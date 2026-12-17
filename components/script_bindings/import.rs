@@ -214,8 +214,8 @@ pub(crate) mod module {
     pub(crate) use crate::interface::{
         CallbackInit, InterfaceInit, NamespaceInit, ProtoOrIfaceIndex,
         create_callback_interface_objects, create_interface, create_namespace_interface_objects,
-        create_unforgeable_holder, define_dom_interface, get_per_interface_object_handle,
-        is_exposed_in,
+        create_proxy_handler, create_unforgeable_holder, define_dom_interface,
+        get_per_interface_object_handle, is_exposed_in,
     };
     // not yet ported: issue 21
     #[cfg(feature = "spidermonkey")]
@@ -224,6 +224,10 @@ pub(crate) mod module {
     pub(crate) use crate::like::{Maplike, Setlike};
     pub(crate) use crate::mem::{
         malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,
+    };
+    pub(crate) use crate::proxyhandler::{
+        generic_proxy_deleter, generic_proxy_getter, generic_proxy_length, generic_proxy_names,
+        generic_proxy_setter,
     };
     pub(crate) use crate::root::{DomSlice, MaybeUnreflectedDom, Root};
     pub(crate) use crate::utils::{

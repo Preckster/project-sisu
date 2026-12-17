@@ -557,7 +557,161 @@ class UnforgeableTests(unittest.TestCase):
             with self.subTest(interface=name):
                 text = self.real[f"Bindings/{name}Binding.rs"]
                 self.assertNotIn("create_unforgeable_holder", text)
-                self.assertIn("// boa: not yet written: unforgeable members (issue 20)", text)
+                self.assertNotIn("// boa: not yet written: unforgeable members", text)
+                # The members go in the holder like any other interface's (the target of the proxy has them); what
+                # is left is the forwarding setter of `location`, which issue 13 writes.
+                self.assertRegex(
+                    text,
+                    r"not yet written: entry points and member tables of the members that need .*\(issue (13|22)\)",
+                )
+
+
+class ProxyTests(unittest.TestCase):
+    """What the Boa back end writes for indexed and named properties (issue 20, decision D6): for each such
+    interface the operations as functions over the interface's own, the table that `js::dom::proxy` reads, the eight
+    traps, and the handler that `CreateInterfaceObjects` makes from them."""
+
+    TRAPS = (
+        "get",
+        "set",
+        "has",
+        "get_own_property_descriptor",
+        "define_property",
+        "delete_property",
+        "own_keys",
+        "prevent_extensions",
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+        cls.real = generate_real_set("boa")
+
+    @staticmethod
+    def table(text: str, name: str = "PROXY: &'static js::dom::proxy::ProxyOperations") -> dict[str, str]:
+        """The fields of one of the two tables, by name."""
+        match = re.search(rf"pub const {name} = &js::dom::proxy::\w+ \{{\n(.*?)\n    \}};", text, re.DOTALL)
+        assert match is not None, name
+        return dict(re.findall(r"            (\w+): (.*),", match.group(1)))
+
+    def test_an_indexed_getter_and_setter_and_the_length_are_functions_of_the_interface(self) -> None:
+        text = self.small["Bindings/TestIndexedBinding.rs"]
+        fields = self.table(text)
+        self.assertEqual("Some(proxy_indexed_getter::<D>)", fields["indexed_getter"])
+        self.assertEqual("Some(proxy_indexed_setter::<D>)", fields["indexed_setter"])
+        self.assertEqual("Some(proxy_length::<D>)", fields["length"])
+        for field in ("named_getter", "named_setter", "named_deleter", "supported_names"):
+            self.assertEqual("None", fields[field], field)
+        self.assertEqual("false", fields["unenumerable_named_properties"])
+        self.assertEqual("false", fields["override_builtins"])
+        # The call and the conversion are the ones that SpiderMonkey's traps have, less the engine's.
+        self.assertIn("generic_proxy_getter::<D::TestIndexed>(context, target, |cx, this, mut rval, found| {", text)
+        self.assertIn("let result: Option<DOMString> = this.IndexedGetter(index);", text)
+        # A found value is reported as found, and a missing one leaves `found` false.
+        self.assertIn("if let Some(result) = result {", text)
+        self.assertIn("*found = true;", text)
+        self.assertIn("generic_proxy_setter::<D::TestIndexed>(context, target, value, |cx, this, value_in| {", text)
+        self.assertIn("rooted!(&in(cx) let value = value_in.get());", text)
+        self.assertIn("let result: () = this.IndexedSetter(index, value);", text)
+        self.assertIn("generic_proxy_length::<D::TestIndexed>(context, target, |cx, this| this.Length())", text)
+
+    def test_a_named_getter_setter_and_deleter_read_the_name_as_a_string_of_the_domstring_type(self) -> None:
+        text = self.small["Bindings/TestNamedBinding.rs"]
+        fields = self.table(text)
+        for field in ("named_getter", "named_setter", "named_deleter", "supported_names"):
+            self.assertNotEqual("None", fields[field], field)
+        for field in ("indexed_getter", "indexed_setter", "length"):
+            self.assertEqual("None", fields[field], field)
+        self.assertEqual("false", fields["unenumerable_named_properties"])
+        self.assertEqual("false", fields["override_builtins"])
+        self.assertIn("let name = DOMString::from(name.to_std_string_lossy());", text)
+        self.assertIn("let result: Option<DOMString> = this.NamedGetter(name);", text)
+        self.assertIn("let result: () = this.NamedSetter(name, value);", text)
+        self.assertIn("let result: () = this.NamedDeleter(name);", text)
+        self.assertIn("generic_proxy_deleter::<D::TestNamed>(context, target, |cx, this| {", text)
+        self.assertIn("generic_proxy_names::<D::TestNamed>(context, target, |cx, this| {", text)
+        self.assertIn("this.SupportedPropertyNames(cx.no_gc())", text)
+        # What is SpiderMonkey's does not come with the call.
+        for engine in ("UnwrapProxy", "jsid_to_string", "desc.value_", "RawHandleId", "opresult"):
+            self.assertNotIn(engine, text)
+
+    def test_override_built_ins_is_a_field_of_the_table_and_an_index_is_not_a_name(self) -> None:
+        text = self.small["Bindings/TestOverrideBinding.rs"]
+        fields = self.table(text)
+        self.assertEqual("true", fields["override_builtins"])
+        self.assertEqual("true", fields["unenumerable_named_properties"])
+        self.assertNotEqual("None", fields["indexed_getter"])
+        self.assertNotEqual("None", fields["named_getter"])
+        # Two operations without identifiers: both are `getter`s, one for each kind of key.
+        self.assertIn("this.IndexedGetter(index)", text)
+        self.assertIn("this.NamedGetter(name)", text)
+
+    def test_the_eight_traps_call_the_library_with_the_table_of_the_interface(self) -> None:
+        for name in ("TestIndexed", "TestNamed", "TestOverride", "DOMTokenList", "Storage"):
+            text = self.small[f"Bindings/{name}Binding.rs"]
+            with self.subTest(file=name):
+                traps = self.table(text, "PROXY_TRAPS: &'static js::dom::proxy::ProxyTraps")
+                self.assertEqual(set(self.TRAPS), set(traps))
+                for trap in self.TRAPS:
+                    self.assertEqual(f"proxy_{trap}::<D>", traps[trap])
+                    self.assertIn(f"    js::dom::proxy::{trap}(args, context, BindingTables::<D>::PROXY)\n", text, trap)
+
+    def test_the_handler_is_made_after_the_objects_of_the_interface(self) -> None:
+        text = self.small["Bindings/StorageBinding.rs"]
+        self.assertEqual(1, text.count("create_proxy_handler("))
+        self.assertLess(text.index("    create_interface("), text.index("    create_proxy_handler("))
+        self.assertIn(
+            "create_proxy_handler(\n        cx,\n        PrototypeList::ID::Storage,\n        BindingTables::<D>::PROXY_TRAPS,\n",
+            text,
+        )
+
+    def test_an_interface_that_is_not_a_proxy_has_none_of_it(self) -> None:
+        for name in ("Event", "Node", "TestArguments", "TestUnforgeable"):
+            with self.subTest(interface=name):
+                text = self.small[f"Bindings/{name}Binding.rs"]
+                for part in ("PROXY", "create_proxy_handler", "proxy_get", "generic_proxy"):
+                    self.assertNotIn(part, text)
+
+    def test_every_proxy_of_the_real_set_has_its_traps_and_location_says_it_waits(self) -> None:
+        proxies = {
+            path.split("/")[1][: -len("Binding.rs")]
+            for path, text in self.real.items()
+            if path.startswith("Bindings/") and "pub const PROXY_TRAPS" in text
+        }
+        # 31 interfaces that declare indexed or named operations and 5 that inherit them (the real set has 37
+        # descriptors that are proxies; `Location` is the cross-origin one).
+        self.assertEqual(36, len(proxies))
+        for name in (
+            "NodeList",
+            "HTMLCollection",
+            "DOMTokenList",
+            "Storage",
+            "Document",
+            "HTMLDocument",
+            "CSSStyleProperties",
+        ):
+            self.assertIn(name, proxies)
+        self.assertNotIn("Location", proxies)
+        text = self.real["Bindings/LocationBinding.rs"]
+        self.assertIn("// boa: not yet written: proxy handler (6e)", text)
+        for name in proxies:
+            with self.subTest(interface=name):
+                self.assertNotIn("proxy handler", self.real[f"Bindings/{name}Binding.rs"])
+
+    def test_no_note_waits_for_proxies_and_the_one_that_waits_for_issue_20_is_an_observable_array(self) -> None:
+        for path, text in self.real.items():
+            with self.subTest(file=path):
+                self.assertNotIn("proxy handler (issue 20)", text)
+                self.assertNotIn("registration of proxy handlers", text)
+                self.assertNotIn("unforgeable members (issue 20)", text)
+                for line in text.splitlines():
+                    if "not yet written" in line and "(issue 20)" in line:
+                        self.assertIn("observable arrays", line)
+
+    def test_the_registration_of_handlers_is_a_function_that_does_nothing_and_says_why(self) -> None:
+        text = self.real["RegisterBindings.rs"]
+        self.assertIn("pub fn RegisterProxyHandlers<D: DomTypes>() {}", text)
+        self.assertIn("each interface that has indexed or named properties makes its", text)
 
 
 def unbalanced(text: str) -> str | None:

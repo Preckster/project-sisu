@@ -9,7 +9,7 @@ use std::os::raw::{c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-// not yet ported: issue 20
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 use js::JS_CALLEE;
 use js::context::{JSContext, RawJSContext};
@@ -18,10 +18,10 @@ use js::gc::Handle;
 // SpiderMonkey's: it reads the table of prototypes from a reserved slot of the global (see `DOM_PROTOTYPE_SLOT`).
 #[cfg(feature = "spidermonkey")]
 use js::glue::JS_GetReservedSlot;
-// not yet ported: issue 20
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 use js::glue::RUST_FUNCTION_VALUE_TO_JITINFO;
-// not yet ported: issue 20
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     AtomToLinearString, CallArgs, GetLinearStringCharAt, GetLinearStringLength,
@@ -44,7 +44,7 @@ use js::jsapi::{Heap, JSObject, JSTracer};
 use js::jsid::StringId;
 use js::jsval::{JSVal, UndefinedValue};
 use js::rooted;
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (a `jsid` that is an array index); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 use js::rust::HandleId;
 // SpiderMonkey's: it reads the class of the global (see `get_proto_or_iface_array`).
@@ -61,7 +61,7 @@ use js::rust::wrappers2::{CallOriginalPromiseReject, JS_GetPendingException};
 use js::rust::wrappers2::{
     JS_ClearPendingException, JS_FreezeObject, JS_HasOwnProperty, JS_HasProperty, JS_SetProperty,
 };
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (the property of an object by `jsid`); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{JS_ForwardGetPropertyTo, JS_HasPropertyById};
 use js::rust::{HandleObject, HandleValue, MutableHandleValue, Runtime};
@@ -72,7 +72,7 @@ use crate::codegen::Globals::Globals;
 use crate::codegen::InheritTypes::TopTypeId;
 use crate::codegen::PrototypeList::{self, MAX_PROTO_CHAIN_LENGTH, PROTO_OR_IFACE_LENGTH};
 use crate::conversions::PrototypeCheck;
-// not yet ported: issue 20
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 use crate::conversions::private_from_proto_check;
 use crate::error::throw_invalid_this;
@@ -80,14 +80,14 @@ use crate::interfaces::DomHelpers;
 // SpiderMonkey's: the import of `define_dictionary_property` below, whose only callers are in `dom/indexeddb/key.rs` in `script`, which is milestone 4's.
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_DefineProperty;
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (the prototype of an object); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_GetPrototype;
 // SpiderMonkey's: what its `exception_to_promise` uses (below); Boa's is in `boa/utils.rs`.
 #[cfg(feature = "spidermonkey")]
 use crate::js::JS_SetPendingException;
 use crate::js::{JS_GetProperty, JS_IsExceptionPending, PropertyFlags};
-// not yet ported: issue 20
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 use crate::proxyhandler::{
     is_cross_origin_object, is_platform_object_same_origin, report_cross_origin_denial,
@@ -184,7 +184,7 @@ pub(crate) unsafe fn get_proto_or_iface_array(global: *mut JSObject) -> *mut Pro
 /// An array of *mut JSObject of size PROTO_OR_IFACE_LENGTH.
 pub type ProtoOrIfaceArray = [*mut JSObject; PROTO_OR_IFACE_LENGTH];
 
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (a property of the prototype of a proxy); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 /// Gets the property `id` on  `proxy`'s prototype. If it exists, `*found` is
 /// set to true and `*vp` to the value, otherwise `*found` is set to false.
@@ -215,7 +215,7 @@ pub(crate) fn get_property_on_prototype(
     unsafe { JS_ForwardGetPropertyTo(cx, proto.handle(), id, receiver, vp) }
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (a `jsid` that is an array index); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 /// Get an array index from the given `jsid`. Returns `None` if the given
 /// `jsid` is not an integer.
@@ -398,7 +398,7 @@ pub fn has_own_property(
     Ok(found)
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (whether a proxy has a property on its prototype); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 /// Computes whether `proxy` has a property `id` on its prototype and stores
 /// the result in `found`.
@@ -492,7 +492,7 @@ pub struct CallPolicyInfo {
     pub needs_security_check_on_interface_match: bool,
 }
 
-// not yet ported: issue 20
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 unsafe fn generic_call<D: DomTypes, const EXCEPTION_TO_REJECTION: bool>(
     cx: &mut JSContext,
