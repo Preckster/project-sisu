@@ -468,6 +468,23 @@ impl ProcessRecord {
             .min()
     }
 
+    /// One page that the constellation put into the process and has not closed, for each web view
+    /// that the process holds a page of: the pages that a message of the process may be judged as
+    /// sent by when the number that it speaks for is one that the constellation does not know yet
+    /// and the web view that it names is none of the process's.
+    pub fn a_pipeline_of_each_webview(&self) -> Vec<PipelineId> {
+        let held = self.held();
+        let mut each: HashMap<WebViewId, PipelineId> = HashMap::new();
+        for (id, info) in &held.pipelines {
+            each.entry(info.webview_id)
+                .and_modify(|best| *best = (*best).min(*id))
+                .or_insert(*id);
+        }
+        let mut pages: Vec<PipelineId> = each.into_values().collect();
+        pages.sort();
+        pages
+    }
+
     /// Whether `pipeline` is one that the process holds, or made, whatever its web view.
     pub fn holds_pipeline(&self, pipeline: PipelineId) -> bool {
         let held = self.held();

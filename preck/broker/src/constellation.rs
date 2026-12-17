@@ -515,7 +515,7 @@ pub trait Pages {
 /// The constellation's half of the checks (check 17): the pages that the message names are ones
 /// that the sender may name.
 pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused> {
-    let (_, source, content) = message;
+    let (webview, source, content) = message;
     let names = named(content);
     // Fail closed: the sender of a message that names other pages is a page that the constellation
     // knows. (For a page that it does not know, `None` below would be read as "no effect", and the
@@ -525,7 +525,7 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
         return Err(Refused::new(
             variant_name(content),
             format!(
-                "it named other pages for {source:?}, a page that the first process has not put anywhere, or has closed"
+                "it named other pages for {source:?} (in {webview:?}), a page that the first process has not put anywhere, or has closed"
             ),
         ));
     }

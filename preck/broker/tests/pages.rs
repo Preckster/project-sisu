@@ -1284,6 +1284,20 @@ fn check_17_a_number_that_the_process_made_is_judged_as_a_page_of_the_web_view_i
     let made = PipelineId::new();
     assert_eq!(world.record.a_pipeline_of(world.webview), Some(world.page));
     assert_eq!(world.record.a_pipeline_of(world.foreign_webview), None);
+    // When the message names no web view of the process's (a placeholder): one page for each web
+    // view that it holds, the lowest numbered.
+    assert_eq!(world.record.a_pipeline_of_each_webview(), vec![world.page]);
+    let in_another_window = pipeline(1, 9);
+    world
+        .record
+        .hold_pipeline(in_another_window, world.foreign_webview, &own());
+    world.record.hold_pipeline(pipeline(1, 10), world.webview, &own());
+    assert_eq!(
+        world.record.a_pipeline_of_each_webview(),
+        vec![world.page, in_another_window]
+    );
+    world.record.release_pipeline(in_another_window);
+    world.record.release_pipeline(pipeline(1, 10));
     assert!(!world.record.holds_live_pipeline(made));
     assert!(world.record.made_and_not_given_away(made));
     // A page that was put into another process is judged as nothing at all.

@@ -98,19 +98,34 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
                         .filter(|record| record.made_and_not_given_away(sender))
                         .cloned()
                 });
-                if let Some(held) = record
-                    .as_ref()
-                    .and_then(|record| record.a_pipeline_of(message.0))
-                {
-                    message.1 = held;
-                }
                 record
             },
         };
         let Some(record) = record else {
             return Some(message);
         };
-        let verdict = check_named(self, &message);
+        // The page that a number that the constellation does not know is judged as: one of the
+        // process's, in the web view that the message names, or, if that is none that it holds,
+        // in any web view that it holds: the message may name what a page of the process may.
+        let candidates = if self.pipelines.contains_key(&sender) {
+            vec![sender]
+        } else {
+            match record.a_pipeline_of(message.0) {
+                Some(held) => vec![held],
+                None => record.a_pipeline_of_each_webview(),
+            }
+        };
+        let mut verdict = check_named(self, &message);
+        if !self.pipelines.contains_key(&sender) {
+            verdict = candidates
+                .iter()
+                .map(|candidate| {
+                    message.1 = *candidate;
+                    check_named(self, &message)
+                })
+                .find(Result::is_ok)
+                .unwrap_or(verdict);
+        }
         message.1 = sender;
         match verdict {
             Ok(()) => Some(message),
