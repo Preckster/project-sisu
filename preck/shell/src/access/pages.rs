@@ -1,0 +1,270 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The accessibility tree of the pages of bookmarks and of history, which share their list, and
+//! of the star that keeps a page.
+
+use super::*;
+
+/// The bookmarks page, when a tab shows it: the list of what it holds, and the item that has the
+/// keyboard (`bookmarks/describe.rs`), as for the settings page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookmarksTree {
+    pub items: Vec<BookmarkItem>,
+    pub keyboard: Option<usize>,
+}
+
+/// The node of an item of the bookmarks page.
+pub fn bookmarks_node(index: usize) -> NodeId {
+    NodeId(BOOKMARKS_FIRST + index as u64)
+}
+
+/// The item of the bookmarks page that a node stands for, if it is one.
+pub fn bookmarks_item_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(BOOKMARKS_FIRST)
+        .filter(|index| *index < SUGGESTION_FIRST - BOOKMARKS_FIRST)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+/// The history page, when a tab shows it: the list of what it holds, and the item that has the
+/// keyboard (`history/describe.rs`), as for the bookmarks page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryTree {
+    pub items: Vec<HistoryItem>,
+    pub keyboard: Option<usize>,
+}
+
+/// The node of an item of the history page.
+pub fn history_node(index: usize) -> NodeId {
+    NodeId(HISTORY_FIRST + index as u64)
+}
+
+/// The item of the history page that a node stands for, if it is one.
+pub fn history_item_of(node: NodeId) -> Option<usize> {
+    node.0
+        .checked_sub(HISTORY_FIRST)
+        .filter(|index| *index < 10_000)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+/// The star of the address field: whether it can be pressed (the page is of a kind that is kept)
+/// and whether the page is kept (rule BK1).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Star {
+    pub available: bool,
+    pub kept: bool,
+}
+
+impl Star {
+    /// The name of the star: it changes with the page being kept, and never with its being
+    /// available (rule BK1); what it cannot do is in its description.
+    pub fn name(self) -> &'static str {
+        if self.kept {
+            strings::bookmarks::STAR_EDIT
+        } else {
+            strings::bookmarks::STAR_ADD
+        }
+    }
+}
+
+/// The nodes of the bookmarks page: one for each item of the list, in the order it is read, put
+/// inside the item above that stands one step less far in (section 3 of
+/// `docs/design/ux/bookmarks.md`), as for the settings page.
+pub(super) fn bookmarks_nodes(
+    tree: &BookmarksTree,
+    layout: &Layout,
+    nodes: &mut Vec<(NodeId, Node)>,
+) {
+    page_nodes(&tree.items, BOOKMARKS_FIRST, Part::Bookmarks, layout, nodes);
+}
+
+/// What the tree needs of an item of a page of the window's own that is a list: the bookmarks
+/// page and the history page are both made of items like these.
+pub(super) trait PageItem {
+    fn depth(&self) -> u8;
+    fn kind(&self) -> BookmarkKind;
+    fn name(&self) -> &str;
+    fn value(&self) -> &str;
+    fn description(&self) -> &[String];
+    fn place(&self) -> Option<(usize, usize)>;
+    fn has_stop(&self) -> bool;
+    /// Whether a choice is chosen or a box ticked (the history page's form).
+    fn checked(&self) -> bool {
+        false
+    }
+}
+
+impl PageItem for BookmarkItem {
+    fn depth(&self) -> u8 {
+        self.depth
+    }
+    fn kind(&self) -> BookmarkKind {
+        self.kind
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn value(&self) -> &str {
+        &self.value
+    }
+    fn description(&self) -> &[String] {
+        &self.description
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        self.place
+    }
+    fn has_stop(&self) -> bool {
+        self.stop.is_some()
+    }
+}
+
+impl PageItem for HistoryItem {
+    fn depth(&self) -> u8 {
+        self.depth
+    }
+    fn kind(&self) -> BookmarkKind {
+        self.kind
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn value(&self) -> &str {
+        &self.value
+    }
+    fn description(&self) -> &[String] {
+        &self.description
+    }
+    fn place(&self) -> Option<(usize, usize)> {
+        self.place
+    }
+    fn has_stop(&self) -> bool {
+        self.stop.is_some()
+    }
+    fn checked(&self) -> bool {
+        self.checked
+    }
+}
+
+/// The nodes of a list page: the nodes are numbered from `first`, and the place of an item that
+/// the window found is `part(its number)`.
+pub(super) fn page_nodes<I: PageItem>(
+    items: &[I],
+    first: u64,
+    part: fn(usize) -> Part,
+    layout: &Layout,
+    nodes: &mut Vec<(NodeId, Node)>,
+) {
+    let node_of = |index: usize| NodeId(first + index as u64);
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+    let mut open: Vec<(u8, usize)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        while open.last().is_some_and(|(depth, _)| *depth >= item.depth()) {
+            open.pop();
+        }
+        if let Some((_, parent)) = open.last() {
+            children[*parent].push(index);
+        }
+        open.push((item.depth(), index));
+    }
+    let page = layout.parts.get(&Part::Page).copied();
+    let mut places: Vec<Option<Rect>> = vec![None; items.len()];
+    for index in (0..items.len()).rev() {
+        let own = layout.parts.get(&part(index)).copied();
+        let within = children[index]
+            .iter()
+            .filter_map(|child| places[*child])
+            .reduce(|a, b| a.union(b));
+        places[index] = if matches!(items[index].kind(), BookmarkKind::Document) {
+            page
+        } else {
+            own.or(within).or(page)
+        };
+    }
+    for (index, item) in items.iter().enumerate() {
+        let mut node = page_item_node(item);
+        if !item.description().is_empty() {
+            node.set_description(item.description().join(" "));
+        }
+        if !children[index].is_empty() {
+            node.set_children(
+                children[index]
+                    .iter()
+                    .map(|child| node_of(*child))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if let Some((place, _)) = item.place() {
+            node.set_position_in_set(place.saturating_sub(1));
+        }
+        if let Some((_, of)) = children[index]
+            .iter()
+            .find_map(|child| items[*child].place())
+        {
+            node.set_size_of_set(of);
+        }
+        if let Some(rect) = places[index] {
+            node.set_bounds(rect);
+        }
+        if item.has_stop() {
+            node.add_action(Action::Focus);
+            if !matches!(item.kind(), BookmarkKind::Search | BookmarkKind::Field) {
+                node.add_action(Action::Click);
+            }
+        }
+        nodes.push((node_of(index), node));
+    }
+}
+
+fn page_item_node(item: &impl PageItem) -> Node {
+    let named = |role: Role| {
+        let mut node = Node::new(role);
+        node.set_label(item.name().to_owned());
+        node
+    };
+    match item.kind() {
+        BookmarkKind::Document => named(Role::Document),
+        BookmarkKind::Heading => {
+            let mut node = named(Role::Heading);
+            node.set_level(1);
+            node
+        },
+        BookmarkKind::Text | BookmarkKind::Name => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name().to_owned());
+            node
+        },
+        BookmarkKind::Status => {
+            let mut node = Node::new(Role::Label);
+            node.set_value(item.name().to_owned());
+            node.set_live(Live::Polite);
+            node
+        },
+        BookmarkKind::Search => {
+            let mut node = named(Role::SearchInput);
+            node.set_value(item.value().to_owned());
+            node
+        },
+        BookmarkKind::Field => {
+            let mut node = named(Role::TextInput);
+            node.set_value(item.value().to_owned());
+            node
+        },
+        BookmarkKind::Button => named(Role::Button),
+        BookmarkKind::Radio | BookmarkKind::Check => {
+            let mut node = named(if item.kind() == BookmarkKind::Radio {
+                Role::RadioButton
+            } else {
+                Role::CheckBox
+            });
+            node.set_toggled(Toggled::from(item.checked()));
+            node
+        },
+        BookmarkKind::List => named(Role::List),
+        BookmarkKind::Row => named(Role::ListItem),
+        BookmarkKind::Group => named(Role::Group),
+    }
+}

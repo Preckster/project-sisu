@@ -28,6 +28,22 @@ The window opens, starts the engine with a software rendering context, loads the
 - sends Back, Forward, Reload, and the address typed in the address bar to the engine;
 - draws its own panel over the page where it has something to say (see [The interface over the page](#the-interface-over-the-page)).
 
+### Where the code is, and where a new feature's code goes (issue #404)
+
+No file under `preck/shell/src` is over 60 kB (generated files apart), so that two people who work on different features of the window do not edit the same lines. The files that were over that size (`app.rs`, `access.rs`, `check.rs` and `settings/page.rs`, the last two only in their tests and in a few steps) were broken up by feature, as a move of whole functions and nothing else: the code that was in them is where the table says, and each module opens with a line that says what it holds.
+
+| What | Where | What is in it |
+| --- | --- | --- |
+| The window's state and its dispatch | `src/app.rs` | The fields of `App`, the `Message` type, `update` and `handle` (the one `match` that sends each message to a feature), the title and the start of the program. A feature adds its variants to `Message` and one line to `handle`; the work is in the feature's module. |
+| What the window does, by feature | `src/app/` | `tabs.rs` (tabs, their order, what each keeps), `bookmarks_page.rs` (the star and the page of bookmarks), `history_page.rs` and `downloads.rs` (the pages of history and of downloads, clearing), `find.rs` and `zoom.rs` (find in the page, zoom), `permissions.rs` (the questions a page asks, the answers, notifications), `location.rs` (the place, the page test), `settings_page.rs` (the page of settings), `site_panel.rs` (the site button and its panel), `report.rs` (the report page), `address.rs` (the address bar and its suggestions), `notices.rs` (the line under the toolbar and the pages for a failure) |
+| What the window does for all features | `src/app/` | `view.rs` (what is drawn), `focus_keys.rs` (where the keyboard is, and what a key does), `page_input.rs` (keys and text on their way to the page), `pump.rs` (the engine's news and the steps of the self-check), `events.rs` (what the window listens for), `command.rs` (what a command does), `tree.rs` (the look at the window's parts, and what a screen reader asks), `startup.rs` (how the window starts) |
+| The accessibility tree | `src/access.rs` and `src/access/` | `access.rs` has the numbers of the nodes, `State`, `Layout` and `build`; each feature's part of the tree is its module (`settings.rs`, `pages.rs` for bookmarks and history, `question.rs`, `downloads.rs`, `panel.rs`, `notice.rs`, `report.rs`, `find.rs`, `suggestions.rs`), and `build` calls it |
+| The tests of the tree | `src/access/tests.rs` and `src/access/tests/` | The helpers that several tests share, and one file for each feature's tests; the expected trees of Windows (`uia-expected-*.txt`) are read from there |
+| The self-check's script | `src/check.rs` and `src/check/` | `check.rs` has the stages and `poll`; the steps of the checks of the downloads, of the place and of the tabs, and of the report page are modules of their own; the tests are `check/tests.rs` |
+| The commands | `src/commands.rs` | One table, `Command::ALL`: a feature's rows sit together |
+
+**A new feature.** Put its model, which needs no window and no engine, in a module of its own under `src` (as `bookmarks/` and `history/` are), with its tests. Put what the window does for it in `src/app/<feature>.rs`, as `impl App` with the methods marked `pub(super)` that the dispatch calls; the messages go in `Message` and are sent on in `handle` in `app.rs`. Put its part of the accessibility tree in `src/access/<feature>.rs`, called from `build`, with the numbers of its nodes in `access.rs` (one range for each feature, so that none collides; a test checks it), and its tests in `src/access/tests/<feature>.rs`. Its commands are rows of `commands.rs`, together. If a module grows past 60 kB, break it up before adding to it.
+
 ## Building and running
 
 ### Linux
@@ -406,8 +422,8 @@ Iced tells the system nothing about what is in its window, so a screen reader wo
 
 - **The join** is `preck/shell/src/bridge.rs`. On Windows it attaches AccessKit's `SubclassingAdapter` to the window that Iced opened. The adapter must be attached before the window is first shown, so the window is opened hidden and shown once the adapter is there (`bridge::HIDE_UNTIL_INSTALLED`; on other systems the window is shown at once). Requests from a screen reader come back as ordinary messages of the window, the path a mouse click takes. On other systems there is no adapter yet, and nothing reads the window.
 - **The tree** is `preck/shell/src/access.rs`. It knows nothing of Iced or of Windows: the window's state and the places of its parts go in, and AccessKit's tree comes out, so its tests need neither the window nor the engine. Names and roles are not read from Iced, which has none. They come from the words the window draws (`Command::label`, `strings`) and from the roles in `strings::CONTROLS`.
-- **One state.** The window is drawn from the same `access::State` that the tree is made from (`App::access_state` in `app.rs`), so that the tree cannot say a button can be pressed while the window draws it greyed out.
-- **The places** come from asking Iced where the parts of the window are (an `Operation`, Iced's way of asking all widgets a question; `Survey` in `app.rs`), after each change. Iced's buttons and text pass no identifier to such a question, so each is wrapped in a container that has one.
+- **One state.** The window is drawn from the same `access::State` that the tree is made from (`App::access_state` in `app/tree.rs`), so that the tree cannot say a button can be pressed while the window draws it greyed out.
+- **The places** come from asking Iced where the parts of the window are (an `Operation`, Iced's way of asking all widgets a question; `Survey` in `app.rs`, and the look itself in `app/tree.rs`), after each change. Iced's buttons and text pass no identifier to such a question, so each is wrapped in a container that has one.
 
 What the tree holds, for the window as it opens (the control types are those of UI Automation, which is what `uia-dump` prints):
 
