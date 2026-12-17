@@ -20,6 +20,7 @@ pub(crate) use crate::dom::testmaplike::TestMaplike;
 pub(crate) use crate::dom::testmemberextras::TestMemberExtras;
 pub(crate) use crate::dom::testnamed::TestNamed;
 pub(crate) use crate::dom::testnointerfaceobject::TestNoInterfaceObject;
+pub(crate) use crate::dom::testobservablearray::TestObservableArray;
 pub(crate) use crate::dom::testoverloads::TestOverloads;
 pub(crate) use crate::dom::testoverride::TestOverride;
 pub(crate) use crate::dom::testpromises::TestPromises;

@@ -90,6 +90,10 @@ mod unforgeable;
 // with a named getter, setter and deleter, written by hand in the generated text over `proxyhandler.rs`.
 #[cfg(not(feature = "spidermonkey"))]
 mod proxies;
+// Observable arrays (issue 20): the attributes of an interface with `ObservableArray<DOMString>` and
+// `ObservableArray<EventTarget>` types, written by hand in the generated text over `observablearray.rs`.
+#[cfg(not(feature = "spidermonkey"))]
+mod observable_arrays;
 // Promises (issue 18): an interface written by hand in the generated text, with a promise type of the test build
 // and the runtime's job executor and rejection hook (`js::jobs`).
 #[cfg(not(feature = "spidermonkey"))]

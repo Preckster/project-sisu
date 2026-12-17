@@ -82,8 +82,12 @@ mod mem;
 #[cfg(feature = "spidermonkey")]
 mod namespace;
 pub mod num;
-// not yet ported: issue 20
+// The observable arrays (milestone 3, issue 20): the attribute's getter and setter and the two algorithms that the
+// generated glue calls; the arrays themselves are `js::dom::observable_array`'s.
 #[cfg(feature = "spidermonkey")]
+pub mod observablearray;
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/observablearray.rs"]
 pub mod observablearray;
 #[cfg(feature = "spidermonkey")]
 pub mod permanent_root;

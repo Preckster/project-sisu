@@ -63,6 +63,8 @@
 
 <li><a href="#TestNoInterfaceObject">TestNoInterfaceObject</a></li>
 
+<li><a href="#TestObservableArray">TestObservableArray</a></li>
+
 <li><a href="#TestObserver">TestObserver</a></li>
 
 <li><a href="#TestOverloads">TestOverloads</a></li>
@@ -490,6 +492,28 @@
 </tr>
 <tr>
   <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestObservableArray">
+<tr>
+<th>TestObservableArray</th>
+</tr>
+<tr>
+  <td>names</td>
+</tr>
+
+<tr>
+  <td>targets</td>
+</tr>
+
+<tr>
+  <td>count</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>
