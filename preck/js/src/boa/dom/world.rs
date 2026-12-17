@@ -34,6 +34,7 @@ use std::ops::DerefMut;
 
 use boa_engine::Context;
 use boa_engine::object::JsObject;
+use boa_engine::object::builtins::JsWeakMap;
 use boa_gc::{Finalize, GcRefCell, Trace};
 
 use super::handle::{Dom, DomRoot};
@@ -100,10 +101,33 @@ pub(super) struct WorldData {
     /// for each such interface, made once for the realm (issue 20), and the functions of `Reflect` that its traps
     /// hand ordinary work to.
     handlers: GcRefCell<Vec<Prototype>>,
-    reflect: GcRefCell<Option<Reflect>>,
+    /// The functions of `Reflect` that the traps of proxies and observable arrays hand ordinary work to, taken
+    /// when the world is made so that script cannot change them.
+    reflect: Reflect,
+    /// The observable arrays of the realm (issue 20): the traps that every array of the world shares, and for
+    /// each observable array attribute the cache from an object to its array.
+    pub(super) observables: GcRefCell<Observables>,
     #[unsafe_ignore_trace]
     exposure: std::cell::Cell<u32>,
     document: GcRefCell<Option<Dom<ReflectorBase>>>,
+}
+
+/// What the world keeps for its observable arrays (`observable_array.rs`), made when the first array is.
+#[derive(Trace, Finalize, Default)]
+pub(super) struct Observables {
+    /// The object that is the prototype of every array's handler, with the eight traps as its properties.
+    pub(super) traps: Option<JsObject>,
+    /// One cache for each observable array attribute: a `WeakMap` from the object that script sees to its array.
+    pub(super) caches: Vec<ObservableCache>,
+}
+
+/// The cache of one observable array attribute.
+#[derive(Trace, Finalize)]
+pub(super) struct ObservableCache {
+    /// The prototype id of the interface and the index of the attribute among its observable arrays.
+    #[unsafe_ignore_trace]
+    pub(super) key: (u16, u16),
+    pub(super) map: JsWeakMap,
 }
 
 impl WorldData {
@@ -134,9 +158,9 @@ impl WorldData {
             .map(|row| row.object.clone())
     }
 
-    /// The functions of `Reflect` that the traps use, once a handler has been made.
-    pub(super) fn reflect(&self) -> Option<Reflect> {
-        self.reflect.borrow().clone()
+    /// The functions of `Reflect` that the traps use.
+    pub(super) fn reflect(&self) -> Reflect {
+        self.reflect.clone()
     }
 }
 
@@ -146,13 +170,15 @@ impl WorldData {
 /// If the current realm is a world already.
 pub fn install_world(cx: &mut impl ContextAccess, number: u32) {
     let ctx = cx.boa_context();
+    let reflect = Reflect::new(ctx);
     let replaced = ctx.realm().host_defined_mut().insert(WorldData {
         number,
         prototypes: GcRefCell::new(Vec::new()),
         interfaces: GcRefCell::new(Vec::new()),
         holders: GcRefCell::new(Vec::new()),
         handlers: GcRefCell::new(Vec::new()),
-        reflect: GcRefCell::new(None),
+        reflect,
+        observables: GcRefCell::new(Observables::default()),
         exposure: std::cell::Cell::new(0),
         document: GcRefCell::new(None),
     });
@@ -228,8 +254,8 @@ pub fn world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16) -> O
 }
 
 /// Sets the handler of the proxies of the interface `proto_id` in the current world (what `create_proxy_handler`
-/// calls), and keeps `reflect` for the traps if the world has none yet. A wrapper of that interface that is made in
-/// this world after the call is a proxy with this handler (`wrap`); one that was made before it is not.
+/// calls). A wrapper of that interface that is made in this world after the call is a proxy with this handler
+/// (`wrap`); one that was made before it is not.
 ///
 /// # Panics
 /// If the current realm is not a world.
@@ -237,19 +263,12 @@ pub(super) fn set_world_proxy_handler(
     cx: &mut impl ContextAccess,
     proto_id: u16,
     handler: &JsObject,
-    reflect: Reflect,
 ) {
     let ctx = cx.boa_context();
     let host = ctx.realm().host_defined();
     let world = host
         .get::<WorldData>()
         .expect("the current realm is not a world");
-    {
-        let mut slot = world.reflect.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(reflect);
-        }
-    }
     let mut rows = world.handlers.borrow_mut();
     match rows.iter_mut().find(|row| row.id == proto_id) {
         Some(row) => row.object = handler.clone(),

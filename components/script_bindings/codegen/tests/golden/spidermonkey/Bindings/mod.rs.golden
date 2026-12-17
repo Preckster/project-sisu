@@ -20,6 +20,7 @@ pub mod TestMaplikeBinding;
 pub mod TestMemberExtrasBinding;
 pub mod TestNamedBinding;
 pub mod TestNoInterfaceObjectBinding;
+pub mod TestObservableArrayBinding;
 pub mod TestObserverBinding;
 pub mod TestOverloadsBinding;
 pub mod TestOverrideBinding;

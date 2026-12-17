@@ -134,6 +134,7 @@ pub mod interface;
 mod live;
 mod macros;
 mod mutable;
+pub mod observable_array;
 pub mod proxy;
 mod reflector;
 mod slice;
