@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>What a page says to the constellation</title>
+<!-- The smoke test's check of what the first process lets a content process say about its pages
+     (issue #396): a page with an iframe of its own site and one of another (the same server by
+     another name, `localhost`), each of which is sent a message and sends one back; and a page
+     that changes its title and its history. All of it must work in several processes with no
+     refusal. The test reads the text. -->
+<pre id="state">same-site frame: waiting
+cross-site frame: waiting
+history: waiting</pre>
+<iframe id="same" src="/windows-child.html"></iframe>
+<iframe id="cross"></iframe>
+<script>
+  var seen = { "same-site frame": "waiting", "cross-site frame": "waiting", "history": "waiting" };
+  function say(name, what) {
+    seen[name] = what;
+    document.getElementById("state").textContent = Object.keys(seen)
+      .map(function (key) { return key + ": " + seen[key]; }).join("\n");
+  }
+  var names = { same: "same-site frame", cross: "cross-site frame" };
+  function ping(id) {
+    var frame = document.getElementById(id);
+    frame.addEventListener("load", function () { frame.contentWindow.postMessage("ping", "*"); });
+  }
+  ping("same");
+  ping("cross");
+  document.getElementById("cross").src = "http://localhost:" + location.port + "/windows-child.html";
+  window.addEventListener("message", function (event) {
+    var which = event.data && event.data.frame;
+    if (which) { say(names[which], "pong"); }
+  });
+  document.title = "windows";
+  history.pushState({}, "", "?pushed=1");
+  location.hash = "done";
+  say("history", location.search + location.hash === "?pushed=1#done" ? "pushed" : "wrong " + location.search + location.hash);
+</script>

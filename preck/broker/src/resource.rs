@@ -549,6 +549,13 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
             _ => None,
         };
         record.hold_answer(pipeline, &metadata.final_url, location);
+        // What the page may be said to be at, if it is redirected (`SetFinalUrl`, F10): only an
+        // address that the network named in an answer to this page's own navigation, which the
+        // process could make only for a page that the constellation named, once.
+        record.hold_answer_for_pipeline(pipeline, &metadata.final_url);
+        if let Some(location) = location {
+            record.hold_answer_for_pipeline(pipeline, location);
+        }
     }
 }
 

@@ -96,6 +96,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_shared_worker_is_refused(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
+        report(check_pages_say_what_they_hold(&server, &options.load));
     }
     #[cfg(windows)]
     if options.load.shell.sandbox {
@@ -436,6 +437,64 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A page with an iframe of its own site and one of another, each sent a message and sending one
+/// back, that changes its title and its history. A content process says all of this to the
+/// constellation and to painting about pages that the constellation put in it, or that it made for
+/// an iframe (checks 13 to 18 of `docs/design/process-broker.md`, issue #396): none may be refused,
+/// or the frames would not load, or would not answer.
+fn check_pages_say_what_they_hold(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a page with frames of its own site and of another says what it holds"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/windows.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("same-site frame: pong") || page.text.contains("crashed")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            // The frame of the other site is asked about its parent, in another process, and the
+            // page does not crash for it. (Whether that frame loads is not looked at here: a
+            // request for its document is the other process's, with the parent's origin, and
+            // the check of the request's origin refuses it, as it did before issue #396.)
+            if page.text.contains("crashed") {
+                result
+                    .problems
+                    .push(format!("the page crashed: {:?}", page.text.trim()));
+            }
+            for wanted in ["same-site frame: pong", "history: pushed"] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page does not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    // What a page says to the constellation and to painting is not refused (checks 13 to 18).
+    let refused: Vec<_> = refusals
+        .iter()
+        .filter(|line| line.contains("script-to-constellation") || line.contains("paint"))
+        .collect();
+    if !refused.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refused:?}"));
     }
     result
 }

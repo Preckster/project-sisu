@@ -12,14 +12,14 @@
 //! the channel that a message came in on, and so there is a lock: the record is shared between the
 //! constellation's thread and the gates of the process.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use servo_base::generic_channel::GenericSender;
-use servo_base::id::PipelineId;
+use servo_base::id::{BrowsingContextId, PainterId, PipelineId, PipelineNamespaceId, WebViewId};
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 
@@ -44,6 +44,34 @@ const MOST_NAMED_PAGES: usize = 1024;
 /// cannot make the network answer more than it was given names for, so this is not a way to
 /// fill the record.
 const MOST_UNFOLLOWED_ANSWERS: usize = 256;
+
+/// How many closed pipelines a record still remembers. A message of a process can name a
+/// pipeline that the constellation has just closed (the process has not heard yet): that is not
+/// speaking for another's page, and must not be refused. The oldest is forgotten first.
+const MOST_RELEASED_PIPELINES: usize = 1024;
+
+/// How many addresses of answers a record remembers for one pipeline.
+const MOST_ANSWERED_PER_PIPELINE: usize = 64;
+
+/// How many addresses of its own history entries a record remembers for one pipeline.
+const MOST_PUSHED_PER_PIPELINE: usize = 64;
+
+/// How many numbers a record remembers that the process made and that the constellation then put
+/// into another process. The constellation makes them, so this is not a way to fill the record.
+const MOST_GIVEN_AWAY_PIPELINES: usize = 4096;
+
+/// What the first process knows of a pipeline that it put into a process.
+struct HeldPipeline {
+    webview_id: WebViewId,
+    /// The address that the constellation put the page at ([`navigation_key`]).
+    named_url: String,
+    /// The addresses that the network's answers to this pipeline's navigation named: the address
+    /// of each response and the one that a redirect leads to.
+    answered_urls: Vec<String>,
+    /// The addresses that the page's own history messages (`PushHistoryState`,
+    /// `ReplaceHistoryState`) were passed on for: each is of an origin that the page was at.
+    pushed_urls: Vec<String>,
+}
 
 /// A page that the constellation put into the process, which the process may fetch once.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -87,6 +115,20 @@ pub fn navigation_key(url: &ServoUrl) -> String {
     text.split_once('#')
         .map_or(text, |(before, _)| before)
         .to_owned()
+}
+
+/// Whether `url` is of the origin of `known` (an address as [`navigation_key`] gives it), as the
+/// HTML standard asks of a history entry: a `file:` address is of any `file:` address of the same
+/// host, and an address of an opaque origin is of no other.
+fn same_origin_for_history(known: &str, url: &ServoUrl) -> bool {
+    let Ok(known) = ServoUrl::parse(known) else {
+        return false;
+    };
+    if known.scheme() == "file" {
+        return url.scheme() == "file" && known.host_str() == url.host_str();
+    }
+    let origin = known.origin();
+    matches!(origin, ImmutableOrigin::Tuple(..)) && origin == url.origin()
 }
 
 /// One message that the first process did not pass on.
@@ -148,6 +190,17 @@ struct Held {
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
     answers: VecDeque<Answer>,
+    /// The pipelines that the constellation has put into this process and has not closed.
+    pipelines: HashMap<PipelineId, HeldPipeline>,
+    /// The ones that it closed lately, with their web views, the oldest first.
+    released: VecDeque<(PipelineId, WebViewId)>,
+    /// The namespace of the pipeline and browsing context numbers that the process makes for
+    /// itself, for the iframes of its own pages. No other process has it.
+    own_namespace: Option<u32>,
+    /// The numbers of the process's own namespace that the constellation put into **another**
+    /// process (an iframe of another site that this process made a number for). They stopped
+    /// being the process's to speak for at that moment.
+    given_away: VecDeque<PipelineId>,
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
@@ -273,6 +326,276 @@ impl ProcessRecord {
         }
         if let Some(site) = registered_domain_name(url) {
             held.sites.insert(site);
+        }
+    }
+
+    /// The constellation puts the pipeline `pipeline` into this process, for the page at `url` of
+    /// `webview`. From now on the process may speak for it to the constellation and to painting,
+    /// and for no pipeline that was not put into it (`docs/design/process-broker.md`, F4). It
+    /// must happen before the pipeline is sent. It does not name the address (that is
+    /// [`hold_url`](ProcessRecord::hold_url)'s: a page that the process made, an `about:blank`
+    /// iframe, is held without naming anything).
+    pub fn hold_pipeline(&self, pipeline: PipelineId, webview: WebViewId, url: &ServoUrl) {
+        let mut held = self.held();
+        held.released.retain(|(id, _)| *id != pipeline);
+        held.pipelines
+            .entry(pipeline)
+            .or_insert_with(|| HeldPipeline {
+                webview_id: webview,
+                named_url: navigation_key(url),
+                answered_urls: Vec::new(),
+                pushed_urls: Vec::new(),
+            });
+    }
+
+    /// The constellation closed `pipeline`. The process may still name it for a while (it has
+    /// not heard yet), and then no longer.
+    pub fn release_pipeline(&self, pipeline: PipelineId) {
+        let mut held = self.held();
+        if let Some(gone) = held.pipelines.remove(&pipeline) {
+            if held.released.len() >= MOST_RELEASED_PIPELINES {
+                held.released.pop_front();
+            }
+            held.released.push_back((pipeline, gone.webview_id));
+        }
+    }
+
+    /// The process makes its own pipeline and browsing context numbers in `namespace`: the
+    /// constellation gave it the namespace, and no other process has it.
+    pub fn set_own_namespace(&self, namespace: PipelineNamespaceId) {
+        self.held().own_namespace = Some(namespace.0);
+    }
+
+    /// Whether the process made a number for `pipeline` itself (an iframe of a page that it
+    /// holds, which the constellation has perhaps not heard of yet).
+    fn made_by_process(held: &Held, pipeline: PipelineId) -> bool {
+        held.own_namespace == Some(pipeline.namespace_id.0) && !held.given_away.contains(&pipeline)
+    }
+
+    /// The constellation put `pipeline` into **another** process. If it is a number that this
+    /// process made (an iframe of another site, whose page the constellation puts where its site
+    /// is), the number is no longer this process's to speak for: the page is another process's.
+    /// A number that the constellation gave this process (it is in `pipelines`) is not affected.
+    pub fn give_away_pipeline(&self, pipeline: PipelineId) {
+        let mut held = self.held();
+        if held.own_namespace == Some(pipeline.namespace_id.0) &&
+            !held.pipelines.contains_key(&pipeline) &&
+            !held.given_away.contains(&pipeline)
+        {
+            keep_newest(&mut held.given_away, MOST_GIVEN_AWAY_PIPELINES, pipeline);
+        }
+    }
+
+    /// Whether the constellation has put `pipeline` into this process and not closed it: it is
+    /// a page of the process, as the constellation sees it. (A released one and a number that the
+    /// process made and that nobody has been given are not.)
+    pub fn holds_live_pipeline(&self, pipeline: PipelineId) -> bool {
+        self.held().pipelines.contains_key(&pipeline)
+    }
+
+    /// Whether the process has made `pipeline` itself and the constellation has not put it into
+    /// any process yet, or has put it into this one: it names no other process's page.
+    pub fn made_and_not_given_away(&self, pipeline: PipelineId) -> bool {
+        Self::made_by_process(&self.held(), pipeline)
+    }
+
+    /// Whether the process made the number `pipeline` itself: it is in the process's own
+    /// namespace. A page of an iframe that the process makes has one.
+    pub fn made_pipeline(&self, pipeline: PipelineId) -> bool {
+        Self::made_by_process(&self.held(), pipeline)
+    }
+
+    /// The same for a browsing context: the process makes one for each iframe of its pages.
+    pub fn made_browsing_context(&self, context: BrowsingContextId) -> bool {
+        self.held().own_namespace == Some(context.namespace_id.0)
+    }
+
+    fn knows_webview(held: &Held, webview: WebViewId) -> bool {
+        held.pipelines
+            .values()
+            .any(|info| info.webview_id == webview) ||
+            held.released.iter().any(|(_, view)| *view == webview)
+    }
+
+    /// Whether `pipeline`, of `webview`, is one that the constellation put into this process (and
+    /// has not closed for long), or one that the process made for an iframe of its own: the pair
+    /// that a message of the process names as its source.
+    pub fn holds_pipeline_of(&self, pipeline: PipelineId, webview: WebViewId) -> bool {
+        let held = self.held();
+        match held.pipelines.get(&pipeline) {
+            Some(info) => info.webview_id == webview,
+            None => {
+                held.released
+                    .iter()
+                    .any(|(id, view)| *id == pipeline && *view == webview) ||
+                    (Self::made_by_process(&held, pipeline) &&
+                        Self::knows_webview(&held, webview))
+            },
+        }
+    }
+
+    /// As [`holds_pipeline_of`](ProcessRecord::holds_pipeline_of), for a pipeline that painting
+    /// names by WebRender's two numbers. A process may write any number, so this compares and
+    /// does not convert (the conversion panics for an index of 0).
+    pub fn holds_numbered_pipeline_of(
+        &self,
+        namespace: u32,
+        index: u32,
+        webview: WebViewId,
+    ) -> bool {
+        let number = ((namespace as u64) << 32) + index as u64;
+        let held = self.held();
+        held.pipelines
+            .iter()
+            .any(|(id, info)| u64::from(*id) == number && info.webview_id == webview) ||
+            held.released
+                .iter()
+                .any(|(id, view)| u64::from(*id) == number && *view == webview) ||
+            (held.own_namespace == Some(namespace) &&
+                !held.given_away.iter().any(|id| u64::from(*id) == number) &&
+                Self::knows_webview(&held, webview))
+    }
+
+    /// A page that the constellation put into the process, in `webview`, if there is one: the
+    /// page that a message is for when the process asks about a page of another process that it
+    /// can reach (its parent), see `constellation::rule`.
+    pub fn a_pipeline_of(&self, webview: WebViewId) -> Option<PipelineId> {
+        let held = self.held();
+        held.pipelines
+            .iter()
+            .filter(|(_, info)| info.webview_id == webview)
+            .map(|(id, _)| *id)
+            .min()
+    }
+
+    /// One page that the constellation put into the process and has not closed, for each web view
+    /// that the process holds a page of: the pages that a message of the process may be judged as
+    /// sent by when the number that it speaks for is one that the constellation does not know yet
+    /// and the web view that it names is none of the process's.
+    pub fn a_pipeline_of_each_webview(&self) -> Vec<PipelineId> {
+        let held = self.held();
+        let mut each: HashMap<WebViewId, PipelineId> = HashMap::new();
+        for (id, info) in &held.pipelines {
+            each.entry(info.webview_id)
+                .and_modify(|best| *best = (*best).min(*id))
+                .or_insert(*id);
+        }
+        let mut pages: Vec<PipelineId> = each.into_values().collect();
+        pages.sort();
+        pages
+    }
+
+    /// Whether `pipeline` is one that the process holds, or made, whatever its web view.
+    pub fn holds_pipeline(&self, pipeline: PipelineId) -> bool {
+        let held = self.held();
+        held.pipelines.contains_key(&pipeline) ||
+            held.released.iter().any(|(id, _)| *id == pipeline) ||
+            Self::made_by_process(&held, pipeline)
+    }
+
+    /// Whether the process holds a page of `webview`.
+    pub fn holds_webview(&self, webview: WebViewId) -> bool {
+        Self::knows_webview(&self.held(), webview)
+    }
+
+    /// Whether the process holds a page of a window whose painter is `painter` (the web views of
+    /// a window share one).
+    pub fn holds_painter(&self, painter: PainterId) -> bool {
+        let held = self.held();
+        held.pipelines
+            .values()
+            .any(|info| PainterId::from(info.webview_id) == painter) ||
+            held.released
+                .iter()
+                .any(|(_, view)| PainterId::from(*view) == painter)
+    }
+
+    /// The network's answer to a navigation of the process for `pipeline` names `url`. It is the
+    /// only word that the constellation takes for the address of a page that was redirected
+    /// (`SetFinalUrl`, F10): what the process says is not believed.
+    ///
+    /// The page number in a navigation is the process's to write, so this is called only for a
+    /// navigation that check 8 passed on, which is one that the constellation named an address
+    /// for **for that page**, once (`ProcessRecord::name_page`), or a redirect that an answer to
+    /// that page's navigation led to: the process cannot have an answer noted for a page that
+    /// it was not given, or twice. Only `http` and `https` addresses are noted; a page that was
+    /// not fetched is its named address.
+    pub fn hold_answer_for_pipeline(&self, pipeline: PipelineId, url: &ServoUrl) {
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        let key = navigation_key(url);
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
+            !info.answered_urls.contains(&key)
+        {
+            // A chain of redirects is at most 20 long and a page is answered once; a process that
+            // makes the network answer a pipeline again and again forgets its own older answers.
+            if info.answered_urls.len() >= MOST_ANSWERED_PER_PIPELINE {
+                info.answered_urls.remove(0);
+            }
+            info.answered_urls.push(key);
+        }
+    }
+
+    /// Whether `url` may be said to be the final address of `pipeline`'s page: the address that
+    /// the constellation put the page at, or one that the network's answer to its navigation
+    /// named. (A page that was not fetched, an `about:blank` one or a `data:` one, is its named
+    /// address.)
+    pub fn may_be_final_url_of(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
+        let key = navigation_key(url);
+        self.held()
+            .pipelines
+            .get(&pipeline)
+            .is_some_and(|info| info.named_url == key || info.answered_urls.contains(&key))
+    }
+
+    /// The addresses that `pipeline`'s page has been at, as the first process knows them: where
+    /// the constellation put it, the ones that the network's answers to its navigation named, and
+    /// the ones of its own history entries that were passed on.
+    fn addresses_of(info: &HeldPipeline) -> impl Iterator<Item = &String> {
+        std::iter::once(&info.named_url)
+            .chain(info.answered_urls.iter())
+            .chain(info.pushed_urls.iter())
+    }
+
+    /// Whether `pipeline`'s page may change its history entry to `url` (`PushHistoryState`,
+    /// `ReplaceHistoryState`): the HTML standard allows only an address that is same-origin with
+    /// the document's (for a `file:` page, any `file:` address of the same host), or the
+    /// document's own address but for its fragment (`about:blank#x`, a `data:` address: they have
+    /// no origin to compare, and the standard lets only the fragment change). The origin is
+    /// that of an address that the page was at, not of a site that the process holds: a process
+    /// that holds the bank's site, by a redirect, must not have its other page say it is at the
+    /// bank's address.
+    pub fn may_change_history_to(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
+        let held = self.held();
+        let Some(info) = held.pipelines.get(&pipeline) else {
+            return false;
+        };
+        let key = navigation_key(url);
+        Self::addresses_of(info).any(|known| *known == key || same_origin_for_history(known, url))
+    }
+
+    /// Whether `pipeline`'s page may navigate to the fragment of `url` (`NavigatedToFragment`):
+    /// `url` is an address that the page was at, but for its fragment.
+    pub fn may_navigate_to_fragment_of(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
+        let key = navigation_key(url);
+        let held = self.held();
+        held.pipelines
+            .get(&pipeline)
+            .is_some_and(|info| Self::addresses_of(info).any(|known| *known == key))
+    }
+
+    /// A history message of `pipeline`'s page for `url` was passed on: the page is at `url` from
+    /// now on, so a navigation to a fragment of it is one of the page's own.
+    pub fn note_history_address(&self, pipeline: PipelineId, url: &ServoUrl) {
+        let key = navigation_key(url);
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
+            !Self::addresses_of(info).any(|known| *known == key)
+        {
+            if info.pushed_urls.len() >= MOST_PUSHED_PER_PIPELINE {
+                info.pushed_urls.remove(0);
+            }
+            info.pushed_urls.push(key);
         }
     }
 

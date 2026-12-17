@@ -12,13 +12,15 @@ use std::sync::Arc;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use net_traits::ResourceThreads;
-use servo_base::generic_channel::GenericSend;
+use paint_api::{CrossProcessPaintApi, PaintMessage};
+use servo_base::generic_channel::{GenericSend, SendError};
+use servo_constellation_traits::ScriptToConstellationSender;
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::gate::gate;
 use crate::record::ProcessRecord;
-use crate::{Refused, embedder, resource, storage};
+use crate::{Refused, constellation, embedder, paint, resource, storage};
 
 /// What a content process is given, and what the first process keeps to know it by.
 pub struct Admitted {
@@ -126,6 +128,27 @@ pub fn admit_storage_threads(
             storage::cache_storage_rule,
         ),
     )
+}
+
+/// The channel to the constellation of the process that `record` stands for: what the process
+/// sends into it passes the rules of [`constellation`] (issue #396), and then goes to `target`,
+/// the constellation's own.
+pub fn admit_script_to_constellation(
+    record: &Arc<ProcessRecord>,
+    target: ScriptToConstellationSender,
+) -> ScriptToConstellationSender {
+    gate(record, constellation::CHANNEL, target, constellation::rule)
+}
+
+/// The process's own way to `Paint` (issue #396): what it sends passes the rules of [`paint`],
+/// and then goes to `sender` (the one that `PaintProxy` holds), and wakes the first process.
+pub fn admit_paint(
+    record: &Arc<ProcessRecord>,
+    sender: Sender<Result<PaintMessage, SendError>>,
+    waker: Box<dyn EventLoopWaker>,
+) -> CrossProcessPaintApi {
+    let checked = Arc::clone(record);
+    CrossProcessPaintApi::new_checked(sender, waker, move |message| paint::rule(&checked, message))
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process

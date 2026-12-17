@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame that answers</title>
+<!-- The frame of `windows.html` (issue #396): it answers a message of its parent with which of the
+     two frames it is. -->
+<script>
+  window.addEventListener("message", function (event) {
+    var frame = location.hostname === "localhost" ? "cross" : "same";
+    event.source.postMessage({ frame: frame }, "*");
+  });
+</script>
