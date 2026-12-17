@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Location page</title>
+</head>
+<body>
+<h1>Location page</h1>
+<p>The step of the Windows job that reads the label "No place chosen" through UI Automation
+  (<code>docs/checks.md</code>) serves this page from the loopback address, with a profile that
+  says "Always allow" for the location from it and has no place chosen. A second after it loads,
+  the page watches the position, and is told that no position is available.</p>
+<script>
+setTimeout(function () {
+  navigator.geolocation.watchPosition(function () {}, function () {});
+}, 1000);
+</script>
+</body>
+</html>

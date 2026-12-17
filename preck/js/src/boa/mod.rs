@@ -31,6 +31,7 @@ pub mod rust;
 pub mod typedarray;
 
 mod buffers;
+mod callbacks;
 mod collections;
 mod custom;
 mod object;

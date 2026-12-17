@@ -116,6 +116,31 @@ class Variant:
     notices: list = field(default_factory=list)
 
 
+# The part of the page that the legal check of the list of towns asks for (issue #374; `docs/licences.md`,
+# "What a published build has to carry"): credit to GeoNames, the licence's name and address, that the list
+# was changed, and GeoNames' notice that its data comes without warranty. It stays on the page of each
+# program whose build holds the list (preck-shell) and on no other. Each line is a line of the words as
+# the check wrote them, and has to be on the page as it stands there.
+TOWNS_HEADING = '<h3 id="TOWNS">The list of towns</h3>'
+TOWNS_LINES = [
+    "The list of towns that a place can be chosen from in Settings is not part of",
+    "the browser's program. It is data from GeoNames (https://www.geonames.org/),",
+    "which GeoNames offers under the Creative Commons Attribution 4.0",
+    "International licence. The licence: https://creativecommons.org/licenses/by/4.0/",
+    "GeoNames gathers its data from many sources and names them at",
+    "https://www.geonames.org/datasources/",
+    "The list has been changed for this browser. Of each place only the name, the",
+    "country, the region and the position are kept; some places are left out; and",
+    "the file is in another form. The files that the list was made from are at",
+    "https://download.geonames.org/export/dump/",
+    'GeoNames says of its data: The Data is provided "as is" without warranty or',
+    "any representation of accuracy, timeliness or completeness. GeoNames has",
+    "nothing to do with this browser and has not approved it.",
+    "You may copy the list and pass it on, changed or unchanged, as that licence",
+    "allows. The licences of the browser's program do not apply to the list, and",
+    "the licence of the list does not apply to the program.",
+]
+
 # The programs that are published. A program that is added gets a row here.
 PAGES = [
     Page(
@@ -127,14 +152,14 @@ PAGES = [
         # FreeType left the build in issue #108, and libpng, which came with it, too. A page may
         # hold neither again until a crate that carries it is added to the build.
         no_packages=["freetype-sys", "freetype"],
-        lacks=["FreeType", "libpng"],
+        lacks=["FreeType", "libpng", "The list of towns", "GeoNames"],
     ),
     Page(
         "preck-shell",
         "preck/shell/Cargo.toml",
         "preck/shell/LICENCES.html",
         packages=["servo", "preck-shell", "iced"],
-        holds=["Libraries that are not Rust crates", "It is built on the "],
+        holds=["Libraries that are not Rust crates", "It is built on the ", TOWNS_HEADING, *TOWNS_LINES],
         notices=[(name, "Copyright 2019 Héctor Ramón, Iced contributors") for name in ICED_PACKAGES],
         no_packages=["freetype-sys", "freetype"],
         lacks=["FreeType", "libpng"],
@@ -153,6 +178,8 @@ PAGES = [
             "It is built on the ",
             "In every build",
             "FreeType",
+            "The list of towns",
+            "GeoNames",
         ],
     ),
 ]
@@ -596,6 +623,13 @@ def self_test() -> int:
     template_text = (ROOT / TEMPLATE).read_text(encoding="utf-8")
     assert template_text.count("<!-- if-package ") == template_text.count("<!-- end-if -->") > 0
     assert "<!-- if-package" not in select(template_text) and "<!-- end-if" not in select(template_text)
+    # The part for the list of towns (issue #374): the template holds each line of it as the page must, it
+    # stays on the page of a program that lists preck-shell, and it is left out of any other.
+    assert TOWNS_HEADING in template_text and all(line in template_text for line in TOWNS_LINES)
+    shell = '<a href="y">preck-shell 0.1.0</a>'
+    kept = select(template_text + "\n" + shell)
+    assert TOWNS_HEADING in kept and all(line in kept for line in TOWNS_LINES)
+    assert "GeoNames" not in select(template_text) and "GeoNames" not in select(template_text + "\n" + link)
     assert LEAD + CHECKED_IN_REF + "." not in sample
     assert check_pins() == [], check_pins()
     notice_self_test()

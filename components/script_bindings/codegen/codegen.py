@@ -1042,6 +1042,10 @@ def getJSToNativeConversionInfo(
             name = descriptor.nativeType
             declType = CGWrapper(CGGeneric(f"{name}<D>"), pre="RootedCallback<", post=">")
             template = f"{name}::new(cx, ${{val}}.get().to_object())"
+            if isMember == "Dictionary":
+                # `new` is `unsafe`, and the `new` of a dictionary is not an `unsafe fn`, as an entry point is (the
+                # real set has no dictionary with a member of a callback interface type; the test set has one).
+                template = f"unsafe {{ {template} }}"
             if type.nullable():
                 declType = CGWrapper(declType, pre="Option<", post=">")
                 template = wrapObjectTemplate(f"Some({template})", "None", isDefinitelyObject, type, failureCode)
@@ -8630,7 +8634,9 @@ def getTracingConversion(type: IDLType, resolvedType: str) -> tuple[str, str | N
     if type.isPromise():
         return (resolvedType.replace("StackRoot", "HeapTraced"), ".to_traced()")
 
-    elif type.isCallback():
+    elif type.isCallback() or (type.isGeckoInterface() and type.isCallbackInterface()):
+        # A callback interface too (a dictionary member of one is traced as a callback function is): the real set
+        # has none, and the test set's `TestCallbackOptions.observer` is the first.
         return (resolvedType.replace("RootedCallback", "TracedCallback"), ".to_traced()")
 
     elif type.isDictionary() and type_needs_tracing(type):
@@ -9728,7 +9734,12 @@ class CallbackOperationBase(CallbackMethod):
     ) -> None:
         self.singleOperation = singleOperation
         self.methodName = jsName
-        CallbackMethod.__init__(self, signature, nativeName, descriptor, singleOperation)
+        # Every operation is called through `call_setup`, as `Name_` and `Name__` (see `CGCallback.getMethodImpls`):
+        # the `needThisHandling` that this passed was `singleOperation`, and for an interface with several operations
+        # `getImpl` wrote what is left of Gecko's `CallSetup s(...)`, which is not Rust. (No interface of the real set
+        # has several operations; milestone 3, issue 17 needs the test set's.) A call that is not of a single
+        # operation ignores the `this` that it is given: the object is the callback itself (`getThisObj`).
+        CallbackMethod.__init__(self, signature, nativeName, descriptor, True)
 
     def getThisObj(self) -> str:
         if not self.singleOperation:

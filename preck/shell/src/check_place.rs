@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The page test of the place in Settings, in the window (`preck-shell --check-place`; issue
-//! #373, tests LT3 and LT5 of `docs/design/location.md`, and rule LP3).
+//! The page test of the place in Settings, in the window (`preck-shell --check-place`; issues
+//! #373 and #374, tests LT2, LT3 and LT5 of `docs/design/location.md`, and rule LP3).
 //!
 //! The window starts a small server on the loopback address and loads a page from it that watches
 //! the position (`watchPosition`) and writes everything it is told into its title. The window
@@ -15,8 +15,14 @@
 //! 90 and finds that they are refused and nothing is kept, leaves the field with Escape, opens it
 //! again, types coordinates with four decimals and keeps them, finds that the place is shown and
 //! kept as three decimals (the file of the profile has it too) and that the page, which is behind
-//! Settings, has been told nothing, and then goes Back, which shows the page again, and finds that
-//! it is now told the new place and nothing else.
+//! Settings, has been told nothing. Then, with the list of towns that is in the build, it opens
+//! the field again, types the beginning of a town's name, finds the town listed and nothing kept,
+//! puts the arrow keys on it and picks it, finds that the town is kept in the same three places
+//! and that the page has been told nothing still, and goes Back, which shows the page again, and
+//! finds that it is now told the point of the town and nothing else. The whole run is held under
+//! a trace of the program's network calls by the check that runs it (test LT2): from the first
+//! key typed in the field until the page has its answer, nothing but the loopback server is
+//! reached.
 //!
 //! This file is the plan and what each step must show; [`crate::check::Script`] runs it. Nothing
 //! here knows Iced or the engine, so the tests of the plan run against a model, with no window.
@@ -27,6 +33,7 @@ use std::thread;
 
 use crate::check::Action;
 use crate::commands::{Key, Shortcut};
+use crate::settings::place as place_settings;
 use crate::strings::location as words;
 
 /// What the page's title says when it was told that no position is available: the first of its
@@ -45,6 +52,25 @@ pub const TYPED: &str = "61.4978, 23.7610";
 
 /// The place as it is kept (the table of section 5.4).
 pub const KEPT: &str = "61.498, 23.761";
+
+/// What is typed last: the name of a town, which the list finds by its beginning, and which is
+/// only chosen when it is picked.
+pub const TYPED_TOWN: &str = "Tampere";
+
+/// The town as the list shows it, and as it is kept (rule LP2).
+pub const KEPT_TOWN: &str = "Tampere, Finland";
+
+/// What the title says when the page was told the town: the point that the list has for it, 10 km
+/// (rule LP4), and no height, direction or speed. The point is the list's own, so that a new list
+/// does not break the test.
+pub fn title_told_town() -> String {
+    let town = place_settings::town_of(KEPT_TOWN).expect("the list has the town");
+    let position = town.position();
+    format!(
+        "1:2:told:{},{},{},null,null,null,null",
+        position.latitude, position.longitude, position.accuracy
+    )
+}
 
 /// How many times the window is drawn, after the place is kept, before the page is found to have
 /// been told nothing: Settings is in front of it, and nothing may be told to it meanwhile.
@@ -131,6 +157,10 @@ pub struct Facts {
     pub field_text: String,
     /// The line under the field.
     pub field_line: Option<String>,
+    /// The towns that the field lists, as the list shows them, and the one that the arrow keys
+    /// are on.
+    pub field_matches: Vec<String>,
+    pub field_chosen: Option<usize>,
     /// The place that the profile holds, as it is kept, and the same as the file of the profile
     /// has it.
     pub kept: Option<String>,
@@ -160,8 +190,15 @@ pub enum Expect {
     /// Settings still in front, and the page was told nothing for as long as the window was drawn
     /// [`QUIET_REDRAWS`] times.
     KeptWhileBehind(&'static str),
-    /// The page is shown again, and it was told the new place.
-    PageToldPlace,
+    /// The field holds what was typed, and lists exactly this town, with the arrow keys on none
+    /// of them; the place kept before is still the one that is kept: a name that is typed and
+    /// not picked chooses nothing.
+    Listed(&'static str),
+    /// The arrow keys are on this town, which is the only one listed, and the place kept before
+    /// is still the one that is kept.
+    OnTown(&'static str),
+    /// The page is shown again, and it was told the point of the town of the list.
+    PageToldTown,
 }
 
 /// One step: what is done, and what the window must then show.
@@ -236,9 +273,32 @@ pub fn plan() -> Vec<Step> {
              the page behind Settings was told nothing meanwhile",
         ),
         step(
+            key(false, Key::Enter),
+            Expect::FieldOpen,
+            "Enter opened the field again, empty, with a place already kept",
+        ),
+        step(
+            Some(Action::TypeText(TYPED_TOWN.to_owned())),
+            Expect::Listed(KEPT_TOWN),
+            "the beginning of a town's name was typed: the list found the town, and what was typed \
+             chose nothing",
+        ),
+        step(
+            Some(Action::SettingsDown),
+            Expect::OnTown(KEPT_TOWN),
+            "Down put the arrow keys on the town, and nothing was kept",
+        ),
+        step(
+            key(false, Key::Enter),
+            Expect::KeptWhileBehind(KEPT_TOWN),
+            "Enter picked the town: it was kept as the list shows it, in the profile, in its file \
+             and in the engine, and the page behind Settings was told nothing meanwhile",
+        ),
+        step(
             key(true, Key::Left),
-            Expect::PageToldPlace,
-            "Back showed the page again, and it was told the new place, 100 m, and nothing else",
+            Expect::PageToldTown,
+            "Back showed the page again, and it was told the point of the town, 10 km, and nothing \
+             else",
         ),
     ]
 }
@@ -247,8 +307,8 @@ pub fn plan() -> Vec<Step> {
 pub fn found(facts: &Facts) -> String {
     format!(
         "title {:?}, the page is shown: {}, Settings are shown: {}, the keyboard is on the place: \
-         {}, the field is open: {} with {:?} and the line {:?}, the profile holds {:?}, its file \
-         {:?}, the engine was given {:?}",
+         {}, the field is open: {} with {:?} and the line {:?}, listing {:?} with the arrow keys \
+         on {:?}, the profile holds {:?}, its file {:?}, the engine was given {:?}",
         facts.title,
         facts.page_shown,
         facts.settings_shown,
@@ -256,6 +316,8 @@ pub fn found(facts: &Facts) -> String {
         facts.field_open,
         facts.field_text,
         facts.field_line,
+        facts.field_matches,
+        facts.field_chosen,
         facts.kept,
         facts.in_file,
         facts.told_to_engine
@@ -302,13 +364,37 @@ pub fn holds(step: &Step, facts: &Facts, waited: u64) -> bool {
                 told_nothing &&
                 waited >= QUIET_REDRAWS
         },
-        Expect::PageToldPlace => {
+        Expect::PageToldTown => {
             facts.page_shown &&
                 !facts.settings_shown &&
-                facts.title.as_deref() == Some(TITLE_TOLD) &&
-                facts.kept.as_deref() == Some(KEPT)
+                facts.title.as_deref() == Some(title_told_town().as_str()) &&
+                facts.kept.as_deref() == Some(KEPT_TOWN)
+        },
+        Expect::Listed(town) => {
+            facts.field_open &&
+                facts.field_text == TYPED_TOWN &&
+                facts.field_matches == [town] &&
+                facts.field_chosen.is_none() &&
+                facts.field_line.is_none() &&
+                still_kept_before(facts)
+        },
+        Expect::OnTown(town) => {
+            facts.field_open &&
+                facts.field_matches == [town] &&
+                facts.field_chosen == Some(0) &&
+                still_kept_before(facts)
         },
     }
+}
+
+/// What was kept before the town was typed is still what is kept, in the profile, in its file and
+/// in the engine, and the page behind Settings has been told nothing since.
+fn still_kept_before(facts: &Facts) -> bool {
+    facts.settings_shown &&
+        facts.kept.as_deref() == Some(KEPT) &&
+        facts.in_file.as_deref() == Some(KEPT) &&
+        facts.told_to_engine.as_deref() == Some(KEPT) &&
+        facts.title.as_deref() == Some(TITLE_NO_PLACE)
 }
 
 #[cfg(test)]
@@ -326,19 +412,26 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_goes_from_a_page_told_nothing_to_a_page_told_the_place() {
+    fn the_plan_goes_from_a_page_told_nothing_to_a_page_told_the_town() {
         let plan = plan();
-        assert_eq!(plan.len(), 10);
+        assert_eq!(plan.len(), 14);
         assert_eq!(plan[0].expect, Expect::PageToldNothing);
-        assert_eq!(plan[plan.len() - 1].expect, Expect::PageToldPlace);
-        // It asks to open Settings at the place, to type twice and to go Back.
+        assert_eq!(plan[plan.len() - 1].expect, Expect::PageToldTown);
+        // It asks to open Settings at the place, to type three times (coordinates beyond 90,
+        // coordinates, the beginning of a town's name) and to go Back.
         assert!(matches!(plan[1].ask, Some(Action::OpenSettingsAtPlace)));
         assert_eq!(
             plan.iter()
                 .filter(|step| matches!(step.ask, Some(Action::TypeText(_))))
                 .count(),
-            2
+            3
         );
+        // The town is typed and listed, then picked with the arrow key and Enter, not by typing
+        // all of it.
+        assert_eq!(plan[10].expect, Expect::Listed(KEPT_TOWN));
+        assert!(matches!(plan[11].ask, Some(Action::SettingsDown)));
+        assert_eq!(plan[11].expect, Expect::OnTown(KEPT_TOWN));
+        assert_eq!(plan[12].expect, Expect::KeptWhileBehind(KEPT_TOWN));
         assert!(matches!(
             plan[plan.len() - 1].ask,
             Some(Action::Key(Shortcut {
@@ -356,6 +449,15 @@ mod tests {
         assert_eq!(read(TYPED).unwrap().text(), KEPT);
         assert_eq!(read(TYPED).unwrap().place().accuracy(), 100.0);
         assert!(TITLE_TOLD.contains("61.498,23.761,100,null,null,null,null"));
+        // The name of the town is not coordinates, and is the beginning of one name only; the
+        // title that its page is told holds 10 km and the point of the list.
+        assert_eq!(read(TYPED_TOWN).unwrap_err(), Refusal::NotCoordinates);
+        let found = crate::settings::towns::list().find(TYPED_TOWN, 8);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].shown(), KEPT_TOWN);
+        let title = title_told_town();
+        assert!(title.starts_with("1:2:told:61."), "{title}");
+        assert!(title.ends_with(",10000,null,null,null,null"), "{title}");
     }
 
     #[test]
@@ -451,30 +553,85 @@ mod tests {
         ] {
             assert!(!holds(&steps[8], &broken, QUIET_REDRAWS), "{broken:?}");
         }
-        // Back: the page is shown again and told the place.
+        // The town is typed and listed, and nothing is changed by that; Down puts the arrow keys
+        // on it; Enter picks it.
+        let typed = Facts {
+            field_open: true,
+            field_text: TYPED_TOWN.to_owned(),
+            field_matches: vec![KEPT_TOWN.to_owned()],
+            ..Facts {
+                kept: Some(KEPT.to_owned()),
+                in_file: Some(KEPT.to_owned()),
+                told_to_engine: Some(KEPT.to_owned()),
+                ..at_place()
+            }
+        };
+        assert!(holds(&steps[10], &typed, 0));
+        assert!(!holds(&steps[11], &typed, 0));
+        let on_town = Facts {
+            field_chosen: Some(0),
+            ..typed.clone()
+        };
+        assert!(holds(&steps[11], &on_town, 0));
+        assert!(!holds(&steps[10], &on_town, 0));
+        // More than the town listed, a line under the field, or the place already changed fails.
+        for broken in [
+            Facts {
+                field_matches: vec![KEPT_TOWN.to_owned(), "Tampere, Other".to_owned()],
+                ..typed.clone()
+            },
+            Facts {
+                field_line: Some(words::PLACE_NONE_FOUND.to_owned()),
+                ..typed.clone()
+            },
+            Facts {
+                kept: Some(KEPT_TOWN.to_owned()),
+                ..typed.clone()
+            },
+            Facts {
+                told_to_engine: None,
+                ..typed.clone()
+            },
+        ] {
+            assert!(!holds(&steps[10], &broken, 0), "{broken:?}");
+        }
+        // The town is kept, in the profile, in the file and in the engine, and the page behind
+        // Settings is told nothing meanwhile.
+        let town_kept = Facts {
+            kept: Some(KEPT_TOWN.to_owned()),
+            in_file: Some(KEPT_TOWN.to_owned()),
+            told_to_engine: Some(KEPT_TOWN.to_owned()),
+            ..at_place()
+        };
+        assert!(!holds(&steps[12], &town_kept, QUIET_REDRAWS - 1));
+        assert!(holds(&steps[12], &town_kept, QUIET_REDRAWS));
+        // Back: the page is shown again and told the point of the town.
         let back = Facts {
-            title: Some(TITLE_TOLD.to_owned()),
+            title: Some(title_told_town()),
             page_shown: true,
             settings_shown: false,
-            ..kept
+            ..town_kept
         };
-        assert!(holds(&steps[9], &back, 0));
+        assert!(holds(&steps[13], &back, 0));
         assert!(!holds(
-            &steps[9],
+            &steps[13],
             &Facts {
                 settings_shown: true,
                 ..back.clone()
             },
             0
         ));
-        assert!(!holds(
-            &steps[9],
-            &Facts {
-                title: Some(TITLE_NO_PLACE.to_owned()),
-                ..back
-            },
-            0
-        ));
+        // Told the coordinates that were kept before, or nothing, is not told the town.
+        for wrong in [TITLE_TOLD, TITLE_NO_PLACE] {
+            assert!(!holds(
+                &steps[13],
+                &Facts {
+                    title: Some(wrong.to_owned()),
+                    ..back.clone()
+                },
+                0
+            ));
+        }
     }
 
     #[test]

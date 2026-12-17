@@ -22,5 +22,6 @@ pub mod profile;
 pub mod reset;
 pub mod search;
 pub mod store;
+pub mod towns;
 pub mod tree;
 pub mod window;

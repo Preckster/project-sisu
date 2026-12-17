@@ -922,6 +922,46 @@ jobs:
               'dump'
             )
 
+            # The question for the location (rules LQ1 and LQ2 of docs/design/location.md, issue
+            # #375): the same page and the same way of opening the question, with a profile whose
+            # file says that an allowance for the location was taken back and that has no place
+            # chosen. The question has its second line, which says that no place is chosen and what
+            # an allowing answer will do, and the tree is compared with the file.
+            $locationQuestionProfile = Join-Path $env:RUNNER_TEMP 'uia-location-question-profile'
+            New-Item -ItemType Directory -Force -Path $locationQuestionProfile | Out-Null
+            Set-Content -Path (Join-Path $locationQuestionProfile 'settings.json') -Encoding utf8 -Value '{"form":1,"mode":"user-friendly","lists":{"taken back":[{"host":"127.0.0.1:8731","what":"Use your location","day":"2026-12-01"}]}}'
+            Read-Window 'location-question' @('--profile', $locationQuestionProfile, 'http://127.0.0.1:8731/question.html') @(
+              'expect', 'Button', 'Site information',
+              'expect', 'Edit', 'Address',
+              'sleep', '3000',
+              'focus', 'Site information', 'expect-focused', 'Button', 'Site information',
+              'expand', 'Site information', 'sleep', '1500',
+              'expect', 'Button', 'Show the question: Use your location',
+              'invoke', 'Show the question: Use your location', 'sleep', '1500',
+              'expect', 'Window', 'Use your location?',
+              'expect', 'Text', 'You have not chosen a place yet. If you allow this, it will be told that your location is not known, until you choose a place in Settings.',
+              'expect-focused', 'Group', '127.0.0.1:8731 wants to know your location.',
+              'check-tree', 'preck\shell\uia-expected-location-question-tree.txt',
+              'dump'
+            )
+
+            # The label for a place that is not chosen (rule LQ3, issue #375): a profile whose file
+            # says "Always allow" for the location from the page's host, with no place chosen, and
+            # a page that watches the position a second after it loads. It is told that no position
+            # is available, and the button "No place chosen" stands beside the site button, with no
+            # click on the page first. The tree is compared with the file.
+            $noPlaceProfile = Join-Path $env:RUNNER_TEMP 'uia-no-place-profile'
+            New-Item -ItemType Directory -Force -Path $noPlaceProfile | Out-Null
+            $today = Get-Date -Format 'yyyy-MM-dd'
+            Set-Content -Path (Join-Path $noPlaceProfile 'settings.json') -Encoding utf8 -Value ('{"form":1,"mode":"user-friendly","lists":{"the answers":[{"host":"127.0.0.1:8731","what":"Use your location","state":"always allowed","last_use":"' + $today + '"}]}}')
+            Read-Window 'no-place' @('--profile', $noPlaceProfile, 'http://127.0.0.1:8731/location.html') @(
+              'expect', 'Edit', 'Address',
+              'sleep', '4000',
+              'expect', 'Button', 'No place chosen',
+              'check-tree', 'preck\shell\uia-expected-no-place-tree.txt',
+              'dump'
+            )
+
             # A notification that a page was allowed to show (issue #333, section 15.1 of
             # docs/design/ux/permission-prompts.md): the profile's file says "Always allow" for
             # notifications from the page's host, and the page, a second and a half after it

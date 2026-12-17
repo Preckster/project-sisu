@@ -1079,6 +1079,7 @@ impl Window {
             policy_container,
             origin,
             network_partition_key,
+            top_level_url,
         ) = if let Some(no_gc) = no_gc {
             let document = self.document_unrooted(no_gc);
             (
@@ -1088,6 +1089,7 @@ impl Window {
                 document.policy_container().clone(),
                 document.origin().clone(),
                 document.determine_the_network_partition_key(),
+                document.top_level_url(),
             )
         } else {
             let document = self.Document();
@@ -1098,6 +1100,7 @@ impl Window {
                 document.policy_container().clone(),
                 document.origin().clone(),
                 document.determine_the_network_partition_key(),
+                document.top_level_url(),
             )
         };
         RequestClient {
@@ -1112,6 +1115,7 @@ impl Window {
                 .clone(),
             has_trustworthy_ancestor_origin,
             network_partition_key,
+            top_level_url,
         }
     }
 

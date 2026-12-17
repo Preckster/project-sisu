@@ -30,7 +30,7 @@ for path in (
 ):
     sys.path.insert(0, path)
 
-from boa import load_missing_names, stub_conversions  # noqa: E402
+from boa import BoaPerSignatureCall, load_missing_names, stub_conversions  # noqa: E402
 
 STUB_COUNT = os.path.join(SCRIPT_BINDINGS, "..", "..", "docs", "design", "boa-swap", "measure", "stub_count.py")
 # The directories of the crate's own Rust code that `stub_count.py` reads: the crate's files, `boa/`, and the test
@@ -134,15 +134,17 @@ class StubTests(unittest.TestCase):
 
     def test_the_list_of_missing_names_is_names(self) -> None:
         missing = load_missing_names()
-        self.assertGreater(len(missing), 100)
+        self.assertGreater(len(missing), 90)
         for name in (
             "exception_to_promise",
             "RawHandleValue",
-            "IsCallable",
         ):
             self.assertIn(name, missing)
         # `find_enum_value` is on Boa since issue 12, the properties of dictionaries since issue 14.
         on_boa = ("JSContext", "HandleValue", "ToJSValConvertible", "DomRoot", "DOMString", "find_enum_value")
+        # The names that a callback calls through are on Boa since issue 17.
+        on_boa += ("IsCallable", "Call", "HandleValueArray", "call_setup", "create_callback_rooted")
+        on_boa += ("wrap_call_this_value",)
         for name in on_boa + ("get_dictionary_property", "set_dictionary_property", "JS_NewObject"):
             self.assertNotIn(name, missing, "a name that is on Boa")
         # Since issue 15: what sequences, records and rows of DOM objects use.
@@ -163,7 +165,9 @@ class SmallSetTests(unittest.TestCase):
         boa = generate_small_set("boa")
         stubs = sum(text.count("js::boa_stub!(") for text in boa.values())
         notes = sum(text.count("// boa: not yet written: ") for text in boa.values())
-        self.assertGreater(stubs, 10)
+        # What is left in the small set is the wrapper of the global (issue 22): the glue of every other interface of
+        # it is written.
+        self.assertGreaterEqual(stubs, 1)
         self.assertGreater(notes, 10)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
@@ -390,12 +394,13 @@ class EntryPointTests(unittest.TestCase):
             "StringStringOrLongRecordOrBoolean",
             "NodeOrString<D: DomTypes>",
             "StringOrNode<D: DomTypes>",
+            "TestCallbackOrString<D: DomTypes>",
         ):
             self.assertIn(f"pub enum {name} {{", boa)
         # Every conversion is SpiderMonkey's text: what differs between the files is not in them.
         pattern = re.compile(r"^impl(?:<D: DomTypes>)? (?:\w+ for )?\w+(?:<D>)? \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
         conversions = pattern.findall(boa)
-        self.assertEqual(len(conversions), 3 * 15)
+        self.assertEqual(len(conversions), 3 * 16)
         self.assertEqual(conversions, pattern.findall(spidermonkey))
         # The order of the standard: the members that take an object, inside one test of the value.
         both = boa[boa.index("impl FromJSValConvertible for StringSequenceOrStringStringRecord {") :]
@@ -410,13 +415,11 @@ class EntryPointTests(unittest.TestCase):
         text = (
             "fn to_jsval(&self) { done(); }\n"
             "unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext) { typedarray::HeapArrayBuffer::from(1); }\n"
-            "unsafe fn TryConvertToFunction(cx: &mut JSContext) { if IsCallable(1) { done(); } }\n"
             "unsafe fn TryConvertToWindowProxy(cx: &mut JSContext) { windowproxy_from_handlevalue(1); }\n"
             "unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }\n"
         )
-        missing = frozenset({"IsCallable", "windowproxy_from_handlevalue"})
+        missing = frozenset({"windowproxy_from_handlevalue"})
         stubbed = stub_conversions(text, "union", "X", missing)
-        self.assertIn('"union X: TryConvertToFunction", "issue 17")', stubbed)
         self.assertIn('"union X: TryConvertToWindowProxy", "issue 22")', stubbed)
         # Since issue 19 a buffer source is `js::typedarray`'s: the conversion of it is the shared text, and so is
         # `to_jsval` of a union that has one.
@@ -446,6 +449,93 @@ class EntryPointTests(unittest.TestCase):
                 self.assertNotIn("(issue 19)", text)
         printed = run_stub_count({}, SCRIPT_BINDINGS)
         self.assertNotIn("issue 19", printed)
+
+    def test_no_stub_note_or_marker_waits_for_issue_17(self) -> None:
+        # Since issue 17 the callbacks are the shared text, called through `call_setup` and the stand-in's `Call`:
+        # no conversion of one is a stub, no member that takes, gives or holds one is a note, and `callback.rs`,
+        # `settings_stack.rs` and `realms.rs` are in the build with nothing left out.
+        for path, text in generate_real_set("boa").items():
+            with self.subTest(file=path):
+                self.assertNotIn('"issue 17")', text)
+                self.assertNotIn("(issue 17)", text)
+        printed = run_stub_count({}, SCRIPT_BINDINGS)
+        self.assertNotIn("issue 17", printed)
+
+    def test_a_callback_is_the_text_that_spidermonkey_has(self) -> None:
+        boa, spidermonkey = generate_small_set("boa"), generate_small_set("spidermonkey")
+        for name in ("TestCallbacks", "TestObserver", "TestListener"):
+            file = f"Bindings/{name}Binding.rs"
+            self.assertNotIn("boa_stub", boa[file])
+            # From the first line of the callback's type to the end of its `ToJSValConvertible`, which is the text
+            # that both back ends write for it (`CGCallbackFunction` and `CGCallbackInterface`).
+            callback = "TestCallback" if name == "TestCallbacks" else name
+            at = boa[file].index(f"pub struct {callback}<D: DomTypes> {{")
+            begin = boa[file].rindex("#[derive(JSTraceable", 0, at)
+            end = boa[file].find("\npub use self::", at)
+            shared = boa[file][begin : end if end >= 0 else len(boa[file])]
+            self.assertIn(f"pub struct {callback}<D: DomTypes> {{", shared)
+            self.assertIn(shared, spidermonkey[file])
+        # The call is `Call` of the stand-in, with the arguments in a rooted vector of values, which handles of the
+        # vector write (`handle_mut_at`): `RootedGuard::<Vec<JSVal>>` is the stand-in's.
+        callbacks = boa["Bindings/TestCallbacksBinding.rs"]
+        self.assertIn("rooted!(&in(cx) let mut argv = vec![]);", callbacks)
+        self.assertIn("(message).to_jsval(cx, argv.handle_mut_at(0));", callbacks)
+        self.assertIn("elements_: std::ops::Deref::deref(&argv).as_ptr()", callbacks)
+        # `[LegacyTreatNonObjectAsNull]`: an object that cannot be called is not called, and is not an error.
+        self.assertIn("let ok = !IsCallable(self.callback()) || Call(", callbacks)
+        # A callback interface with one operation can be called itself; one with several is asked for each by name.
+        self.assertIn("let isCallable = IsCallable(self.callback());", boa["Bindings/TestObserverBinding.rs"])
+        listener = boa["Bindings/TestListenerBinding.rs"]
+        self.assertNotIn("isCallable", listener)
+        # An argument that is a sequence is a new array, written by its handle into the vector that holds it.
+        self.assertIn("(items).to_jsval(cx, argv.handle_mut_at(0));", listener)
+        self.assertIn('self.parent.get_callable_property(cx, c"start")?', listener)
+        self.assertIn('self.parent.get_callable_property(cx, c"finish")?', listener)
+
+    def test_a_callback_interface_as_an_argument_is_made_in_an_unsafe_block_and_must_be_an_object(self) -> None:
+        guard = BoaPerSignatureCall.guard_callback_interfaces
+        # A callback interface that is not nullable has no check of the value in SpiderMonkey's text, and the
+        # entry point is not `unsafe`: the Boa text has both.
+        text = "        let arg0: RootedCallback<X<D>> = crate::X::new(cx, args.get(0).get().to_object());\n"
+        self.assertEqual(
+            "        let arg0: RootedCallback<X<D>> = if args.get(0).get().is_object() {\n"
+            "            unsafe { crate::X::new(cx, args.get(0).get().to_object()) }\n"
+            "        } else {\n"
+            '            throw_type_error(cx, c"Value is not an object.");\n'
+            "            return false;\n"
+            "        };\n",
+            guard(text),
+        )
+        # One that is nullable has the check, and only needs the block.
+        nullable = "Some(crate::X::new(cx, args.get(1).get().to_object()))"
+        self.assertEqual("Some(unsafe { crate::X::new(cx, args.get(1).get().to_object()) })", guard(nullable))
+        # A callback function's `new` is in its block already, and is not put in a second.
+        function = "unsafe { X::<D>::new(cx, args.get(0).get().to_object()) }"
+        self.assertEqual(function, guard(function))
+        done = guard(text)
+        self.assertEqual(done, guard(done))
+        observer = generate_small_set("boa")["Bindings/TestCallbacksBinding.rs"]
+        self.assertNotIn("TestObserver::new(cx, args.get(0).get().to_object());", observer)
+        self.assertIn("unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(", observer)
+        # SpiderMonkey's text is as it was.
+        spidermonkey = generate_small_set("spidermonkey")["Bindings/TestCallbacksBinding.rs"]
+        self.assertIn("TestObserver::new(cx, HandleValue::from_raw(args.get(0)).get().to_object());", spidermonkey)
+
+    def test_a_dictionary_and_a_union_with_a_callback_are_written(self) -> None:
+        callbacks = generate_small_set("boa")["Bindings/TestCallbacksBinding.rs"]
+        # A callback function and a callback interface are both traced by the dictionary (it is a heap value), and
+        # the `new` of an interface is in an `unsafe` block.
+        self.assertIn("pub onDone: Option<TracedCallback<TestCallback<D>>>,", callbacks)
+        self.assertIn("pub observer: Option<Option<TracedCallback<", callbacks)
+        self.assertIn(
+            "Some(unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(", callbacks
+        )
+        self.assertIn("value.map(|val| val.map(|val| val.to_traced()))", callbacks)
+        self.assertNotIn("boa_stub", callbacks)
+        unions = generate_small_set("boa")["GenericUnionTypes.rs"]
+        self.assertIn("pub enum TestCallbackOrString<D: DomTypes> {", unions)
+        self.assertIn("if unsafe { IsCallable(value.get().to_object()) } {", unions)
+        self.assertNotIn('boa_stub!("union TestCallbackOrString', unions)
 
     def test_the_entry_points_of_the_buffer_sources_are_written(self) -> None:
         boa = generate_small_set("boa")["Bindings/TestBuffersBinding.rs"]

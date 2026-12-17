@@ -192,7 +192,7 @@ If a new file of ours takes code from one of Servo's files, say so in a line und
 
 This section is about projects other than Servo. Code or a file copied from another project is accepted only if all of this holds:
 
-- **Its licence is on our list.** The licence of that project is on the `allow` list in `deny.toml`.
+- **Its licence is on our list.** The licence of that project is on the `allow` list in `deny.toml`. A data file that is not code (a list of towns, for example) may instead be under a licence that the team's legal counsel has checked for that file; its row in [docs/licences.md](docs/licences.md) names the check. Such a licence is not added to `deny.toml`, which is the list for packages.
 - **It keeps its header.** The file keeps its original header and notices, and does not get ours.
 - **It is listed.** The same pull request adds the file to the table in [docs/licences.md](docs/licences.md), with its origin and its licence.
 - **A change to an Apache-licensed file is marked.** A file that was changed from an original under the Apache licence says in the file that it was changed.
