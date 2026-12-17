@@ -161,7 +161,7 @@ mod font_context {
             let (_, template) = self
                 .context
                 .construct_web_font_from_sanitised_data(
-                    FontData::from_vec(bytes),
+                    fonts::FontData::from_vec(bytes),
                     CSSFontFaceDescriptors::new(name),
                 )
                 .expect("Could not load test font");
