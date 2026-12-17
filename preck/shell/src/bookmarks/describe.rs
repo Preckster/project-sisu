@@ -26,6 +26,10 @@ pub enum Kind {
     Status,
     Search,
     Button,
+    /// A choice of one among several, and a box that is ticked or not (the form that clears
+    /// browsing data, rule CL1 of `docs/design/ux/history.md`): `checked` says which.
+    Radio,
+    Check,
     /// The list of rows, and one row of it.
     List,
     Row,

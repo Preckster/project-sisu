@@ -3322,6 +3322,7 @@ impl App {
             Command::BookmarkPage => return self.bookmark_this_page(),
             Command::ShowBookmarks => return self.open_bookmarks(BookmarkOpenAt::Top),
             Command::ShowHistory => return self.open_history(),
+            Command::ClearBrowsingData => return self.open_clearing(),
             Command::NewTab |
             Command::CloseTab |
             Command::NextTab |
@@ -3656,6 +3657,10 @@ impl App {
         }
         if pressed.contains(&settings_window::LICENCES) {
             self.open_licences();
+        }
+        // "Clear data" opens the form on the history page (rule CL1 of the history page).
+        if pressed.contains(&settings_window::CLEAR_DATA) {
+            return self.open_clearing();
         }
         self.refresh_settings();
         // The part that scrolls shows the stop that has the keyboard (rule EO5).

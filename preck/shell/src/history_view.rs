@@ -11,7 +11,9 @@
 
 use iced::advanced::widget::Id;
 use iced::font::Weight;
-use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, text};
+use iced::widget::{
+    Column, Space, button, checkbox, column, container, mouse_area, row, scrollable, text,
+};
 use iced::{Element, Fill, Font};
 
 use crate::access::{Part, State};
@@ -78,7 +80,22 @@ fn entry<'a, M: Clone + 'a>(
     let keyboard = has_keyboard(page, item);
     let press = |stop: &Option<Stop>| send(stop.clone().unwrap_or(Stop::Search));
     let widget: Element<'a, M> = match item.kind {
-        Kind::Document | Kind::List | Kind::Group | Kind::Row => return None,
+        Kind::Document | Kind::List | Kind::Row => return None,
+        Kind::Group => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        // A choice of one among several, and a box: the same widget as the settings page draws.
+        Kind::Radio | Kind::Check => {
+            let send_stop = send(item.stop.clone().unwrap_or(Stop::Search));
+            stop(
+                paint,
+                checkbox(item.checked)
+                    .label(item.label.clone())
+                    .size(look::TARGET - 8.0)
+                    .text_size(look::TEXT)
+                    .style(paint.checkbox())
+                    .on_toggle(move |_| send_stop.clone()),
+                keyboard,
+            )
+        },
         Kind::Heading => text(item.name.clone())
             .size(look::HEADING)
             .font(BOLD)
@@ -136,6 +153,16 @@ pub fn page<'a, M: Clone + 'a>(
         }
         if !in_list {
             if let Some(widget) = entry(paint, state, index, item, send) {
+                // What hangs from the form's groups is drawn a step in.
+                let widget: Element<'a, M> = if item.depth > 1 {
+                    row![
+                        Space::new().width(look::GAP * item.depth as f32 * 2.0),
+                        widget
+                    ]
+                    .into()
+                } else {
+                    widget
+                };
                 top = top.push(widget);
             }
             continue;
@@ -150,15 +177,20 @@ pub fn page<'a, M: Clone + 'a>(
         }
     }
     list = flush(list, &mut line);
+    // The whole page scrolls, so that a form that is taller than the window can be reached.
     let body = scrollable(
-        container(list)
-            .padding(look::PAGE_PADDING / 2.0)
-            .max_width(look::PAGE_COLUMN * 1.5),
+        column![
+            top,
+            container(list)
+                .padding(look::PAGE_PADDING / 2.0)
+                .max_width(look::PAGE_COLUMN * 1.5)
+        ]
+        .spacing(look::GAP * 2.0),
     )
     .id(MAIN_ID)
     .width(Fill)
     .height(Fill);
-    container(column![top, body].spacing(look::GAP * 2.0))
+    container(body)
         .padding(look::PAGE_PADDING)
         .width(Fill)
         .height(Fill)

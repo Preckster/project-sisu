@@ -10,6 +10,7 @@
 //! address field are `crate::suggest`. Nothing knows of Iced or of the engine, so the page test
 //! (`tests/history_page.rs`) needs neither.
 
+pub mod clear;
 pub mod describe;
 pub mod model;
 pub mod page;

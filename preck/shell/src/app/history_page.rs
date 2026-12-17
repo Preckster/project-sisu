@@ -10,9 +10,72 @@
 //! (`history/page.rs`). Nothing of this asks the engine for anything.
 
 use super::*;
+use crate::history::clear::{Data, Request};
 use crate::tab::Visited;
 
 impl App {
+    /// Brings the history page forward, or shows it in this tab, with the form that clears
+    /// browsing data open (rule CL1): what the command Ctrl+Shift+Delete and the button "Clear
+    /// data" of Settings do.
+    pub(super) fn open_clearing(&mut self) -> Task<Message> {
+        self.site.close_panel();
+        self.history.now = history::now();
+        if let Some(place) = self.history_tab() &&
+            place != self.tabs.active_index()
+        {
+            self.history.open_clearing();
+            self.suggestions = None;
+            let shown = self.show_tab(place);
+            self.refresh_history();
+            return Task::batch([shown, self.set_focus(Focus::Page)]);
+        }
+        self.show_history();
+        self.history.open_clearing();
+        self.refresh_history();
+        self.set_focus(Focus::Page)
+    }
+
+    /// Does what the form asked for besides the history, which the page cleared itself (rule
+    /// CL2): the cookies and site data and the cache through the engine, the list of downloads,
+    /// and the answers given to sites. Nothing is sent (rule CL5).
+    fn carry_out_clearing(&mut self, request: Request) {
+        if let Some(engine) = &self.engine {
+            if request.has(Data::Cookies) {
+                engine.clear_cookies_and_site_data();
+            }
+            if request.has(Data::Cache) {
+                engine.clear_cache();
+            }
+        }
+        if request.has(Data::Downloads) {
+            self.downloads.clear_since(request.since);
+        }
+        if request.has(Data::Answers) {
+            self.forget_the_answers();
+        }
+    }
+
+    /// Takes away every answer that was given to a site, and what was taken back and not
+    /// answered since (the list "Your answers to sites" of Settings), and lets the permissions
+    /// and the page of Settings, if one is open, know.
+    fn forget_the_answers(&mut self) {
+        let mut profile = self.loaded.profile.clone();
+        profile.lists.answers.clear();
+        profile.lists.taken_back.clear();
+        self.apply_profile(&profile);
+        if let Some(page) = self.settings.as_mut() {
+            page.profile.lists.answers.clear();
+            page.profile.lists.taken_back.clear();
+            page.revision += 1;
+        }
+    }
+
+    /// The history page is told the time before it takes a key, so that "Last hour" is the hour
+    /// before the key and not before the page was last drawn.
+    fn history_clock(&mut self) {
+        self.history.now = history::now();
+    }
+
     /// Whether a tab shows the history page and the keyboard is on the page.
     pub(super) fn history_has_the_keyboard(&self) -> bool {
         self.tabs.active().content == Content::History && self.focus == Focus::Page
@@ -130,11 +193,13 @@ impl App {
     /// A key that the history page used, or `None` for one that it did not (Escape with nothing
     /// to do is the window's).
     pub(super) fn history_key(&mut self, key: HistoryKey) -> Option<Task<Message>> {
+        self.history_clock();
         self.history.press(key).then(|| self.history_changed())
     }
 
     /// Up, Down, typing and Backspace, for the history page.
     pub(super) fn history_input(&mut self, input: SettingsInput) -> Task<Message> {
+        self.history_clock();
         match input {
             SettingsInput::Key(SettingsKey::Up) => {
                 self.history.press(HistoryKey::Up);
@@ -152,6 +217,7 @@ impl App {
     /// A stop of the page was pressed with the pointer or an assistive tool.
     pub(super) fn history_act(&mut self, stop: HistoryStop) -> Task<Message> {
         self.site.close_panel();
+        self.history_clock();
         let moved = self.set_focus(Focus::Page);
         self.history.click(stop);
         Task::batch([moved, self.history_changed()])
@@ -161,6 +227,9 @@ impl App {
     /// opened, and the list shows the stop that has the keyboard.
     fn history_changed(&mut self) -> Task<Message> {
         self.save_history();
+        if let Some(request) = self.history.take_clear() {
+            self.carry_out_clearing(request);
+        }
         if let Some(address) = self.history.take_open() {
             self.tabs.active_mut().address = address;
             let opened = self.submit_address();
@@ -168,12 +237,10 @@ impl App {
         }
         self.refresh_history();
         let items = &self.history_items;
-        let Some(start) = items
+        let start = items
             .iter()
             .position(|item| item.kind == crate::bookmarks::describe::Kind::List)
-        else {
-            return Task::none();
-        };
+            .unwrap_or(0);
         let stops: Vec<&HistoryItem> = items[start..]
             .iter()
             .filter(|item| item.stop.is_some())
@@ -201,6 +268,7 @@ impl App {
         else {
             return Task::none();
         };
+        self.history_clock();
         eprintln!(
             "preck-shell: an assistive tool asked {:?} of {stop:?} on the history page",
             request.action

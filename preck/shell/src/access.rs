@@ -441,6 +441,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::BookmarkPage |
         Command::ShowBookmarks |
         Command::ShowHistory |
+        Command::ClearBrowsingData |
         Command::CloseTab |
         Command::NextTab |
         Command::PreviousTab |
@@ -757,6 +758,7 @@ impl State {
             Command::BookmarkPage |
             Command::ShowBookmarks |
             Command::ShowHistory |
+            Command::ClearBrowsingData |
             Command::CloseTab |
             Command::NextTab |
             Command::PreviousTab |
@@ -1280,6 +1282,10 @@ trait PageItem {
     fn description(&self) -> &[String];
     fn place(&self) -> Option<(usize, usize)>;
     fn has_stop(&self) -> bool;
+    /// Whether a choice is chosen or a box ticked (the history page's form).
+    fn checked(&self) -> bool {
+        false
+    }
 }
 
 impl PageItem for BookmarkItem {
@@ -1327,6 +1333,9 @@ impl PageItem for HistoryItem {
     }
     fn has_stop(&self) -> bool {
         self.stop.is_some()
+    }
+    fn checked(&self) -> bool {
+        self.checked
     }
 }
 
@@ -1435,6 +1444,15 @@ fn page_item_node(item: &impl PageItem) -> Node {
             node
         },
         BookmarkKind::Button => named(Role::Button),
+        BookmarkKind::Radio | BookmarkKind::Check => {
+            let mut node = named(if item.kind() == BookmarkKind::Radio {
+                Role::RadioButton
+            } else {
+                Role::CheckBox
+            });
+            node.set_toggled(Toggled::from(item.checked()));
+            node
+        },
         BookmarkKind::List => named(Role::List),
         BookmarkKind::Row => named(Role::ListItem),
         BookmarkKind::Group => named(Role::Group),
@@ -2491,6 +2509,7 @@ mod tests {
                 Command::BookmarkPage,
                 Command::ShowBookmarks,
                 Command::ShowHistory,
+                Command::ClearBrowsingData,
                 Command::CloseTab,
                 Command::NextTab,
                 Command::PreviousTab,
@@ -3825,6 +3844,7 @@ mod tests {
             validator: None,
             referrer: None,
             repeatable: true,
+            started: 0,
         });
         let screen = Screen::page(&list);
         State {
@@ -3876,6 +3896,7 @@ mod tests {
                 validator: None,
                 referrer: None,
                 repeatable: true,
+                started: 0,
             });
             list
         })

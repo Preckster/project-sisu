@@ -128,6 +128,9 @@ impl List {
     /// makes the button appear (rule DL5).
     pub fn add(&mut self, mut entry: Entry) -> u64 {
         entry.id = self.next_id;
+        if entry.started == 0 {
+            entry.started = crate::history::now();
+        }
         self.next_id += 1;
         self.started_here = true;
         self.dirty = true;
@@ -158,6 +161,18 @@ impl List {
     pub fn clear(&mut self) {
         self.entries.retain(|entry| entry.state == State::Running);
         self.dirty = true;
+    }
+
+    /// Takes off the rows that started at or after `since` (everything for none), the ones that
+    /// are not running, as [`List::clear`] does (rule CL2 of `docs/design/ux/history.md`). A row
+    /// whose time was not written down is older than any time. Returns how many went.
+    pub fn clear_since(&mut self, since: Option<u64>) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|entry| {
+            entry.state == State::Running || since.is_some_and(|since| entry.started < since)
+        });
+        self.dirty |= self.entries.len() != before;
+        before - self.entries.len()
     }
 
     /// Every row, newest first (rule DL7).
@@ -249,6 +264,7 @@ mod tests {
             validator: Some("\"v\"".to_string()),
             referrer: None,
             repeatable: true,
+            started: 0,
         }
     }
 

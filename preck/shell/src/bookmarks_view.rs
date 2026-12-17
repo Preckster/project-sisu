@@ -281,6 +281,8 @@ fn entry<'a, M: Clone + 'a>(
     let press = |stop: &Option<Stop>| send(stop.clone().unwrap_or(Stop::Search));
     let widget: Element<'a, M> = match item.kind {
         Kind::Document | Kind::List | Kind::Group | Kind::Row => return None,
+        // Only the history page has boxes and choices.
+        Kind::Radio | Kind::Check => return None,
         Kind::Heading => text(item.name.clone())
             .size(look::HEADING)
             .font(BOLD)
