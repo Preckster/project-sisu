@@ -16,6 +16,7 @@ The whole suite, 63,968 tests, was run twice **without** `--sandbox` and twice *
 
 - **With `--sandbox`, 151 fewer tests pass completely, 203 more crash and 23 more time out** (run 1, all 63,968 tests): 40,680 against 40,529 passed completely, 54 against 257 crashes, 1,269 against 1,292 timeouts. In run 2 (48,659 tests) it is the same: 29,135 against 28,999, 46 against 230 crashes. [Below](#the-four-runs).
 - **140 tests pass completely in both runs without `--sandbox` and in neither with it** (the tests of all four runs), and 4 go the other way. **All 140 are about audio or video** (media elements, tracks, autoplay, `canPlayType`); 3 are `_mozilla` tests named after the media they use, the others have a media element or a media file in the source. Every run with `--sandbox` prints at its start that `media` is switched off in the content processes ("no audio or video is decoded in a content process"), and `canPlayType.html` goes from 66 to 19 subtests passed. So these 140 are the media switch, not something the lockdown refused. [Below](#the-tests-that-fail-only-with---sandbox).
+- **The 203 more crashes in run 1 (207 tests crash with `--sandbox` and not without it, 4 the other way) are, as a reading from the logs and the source, the same media switch-off, and not panics or refusals**: 205 of the 207 end after the runner's wait of about 22 s or 72 s for a page that never gets its media events, and 202 have a media element or file in the test or in a script it loads, a `video-tag` subresource, or a name about media. The other 5 are two WebGL tests that crash by chance in either mode, the font-loading test of [#355](https://github.com/Preckster/project-sisu/issues/355) (the only one of the 207 with a refused call) and two that are not explained. The panics in the logs are 11 or 12 in every run, as many with as without `--sandbox`. [Below](#where-the-extra-crashes-come-from).
 - **None of the 140 has a refused call in the lockdown's log.** The whole run logged 5,691 refused calls in 52 tests (run 1), all of three kinds: reads of the servoshell binary, of `libc.so.6` and of `/proc/self/maps`. 50 of those 52 tests give the same result in both modes. [Below](#what-the-lockdown-refused).
 - **The lockdown does not change the panics**: 11 or 12 in the process output of each run, at the same three places as without it (`components/layout/flexbox/layout.rs` 8, `components/webgl/webgl_thread.rs` 3, `components/webdriver_server/actions.rs` 1 in three of the four runs).
 - **Time:** the 19 slices took 13,693 s with `--sandbox` against 12,247 s without (+11.8 %) in run 1. The tests' own running times add up to 12 % more; the tests that crashed (each waits 22 s for "Browser not responding") account for about 5,200 s of that. Two slices took much longer: `s02` doubled and `d16` took 55 % longer. [Below](#time).
@@ -54,7 +55,7 @@ Run 1 (all tests) and run 2 (the 48,659 tests that finished in every run):
 
 **Directories whose count of passed tests moved with the mode** (section 2 of `mode-diff.txt`; 12 of 51 directories, the others differ by one or two tests with the runs overlapping): `html` 3,511 and 3,513 without, 3,395 and 3,395 with (116 to 118 fewer, nearly all of the 140), `css` 13,475 against 13,473 and 13,472, `content-security-policy` 672 against 665 and 668, `mixed-content` 226 against 223, `_mozilla` 929 and 931 against 928, `custom-elements` 141 against 139, `resource-timing` 40 against 38, `webdriver` 113 against 111 and 112, `webaudio`, `infrastructure`, `mimesniff` one each, and `_webgl` one to four more with the lockdown (the noise of its timeouts).
 
-**The noise** (section 5): 19 tests passed completely in one of the two runs without `--sandbox` and not in the other, 27 with it. So the 36 tests that differ in one pair of runs and not in both are noise and are not counted above.
+**The noise** (section 5 of `mode-diff.txt`): the same mode does not always give the same result twice. 19 tests passed completely in one of the two runs without `--sandbox` and not in the other; 27 did so with it. Separately, 36 tests passed completely in one mode and not in the other in run 1 or in run 2 but not in both; those 36 are the ones that are left out of the 140, because a test that moves with the mode in only one of two runs cannot be told from noise.
 
 ## The tests that fail only with `--sandbox`
 
@@ -63,6 +64,53 @@ The 140 tests of section 3 of `mode-diff.txt` ([`only-sandbox.txt`](only-sandbox
 **Why.** `--sandbox` prints, when the first content process starts, `these are off in content processes: unminification_output_directory, media (no audio or video is decoded in a content process)`. A page that makes a media element and waits for its events then waits for ever, and the runner ends the test with "Browser not responding" after 22 s (`CRASH`) or at the test's own limit (`TIMEOUT`). One such test, `/resource-timing/initiator-type/video.html`, was run alone with `--sandbox` under `strace -f`: the run printed the note, the page's process then did nothing until the runner stopped it, and the lockdown logged **no refused call** (the 106 `SIGSYS` traps that `strace` shows are all `openat` calls that the lockdown answers by opening the file itself, `/sys/devices/system/cpu/...` and the cgroup's `cpu.max`; each succeeds). The test is `CRASH` in all four runs with `--sandbox` and `OK` in both without it. So this is the switch that the lockdown sets, and not a refusal; whether a media element should crash a page instead of failing to load is a question for the process split, not for this comparison.
 
 **The tests that also fail in several processes without `--sandbox`** (#355) **are marked and not counted.** The list is the 79 tests that passed completely in both of #86's runs in one process and not in at least one of its two runs in several processes (25 of them in both; [`known-355.txt`](known-355.txt), made from the digests in [`../suite/digests`](../suite/digests)). One of the 140 is on it, `/mixed-content/tentative/autoupgrades/video-upgrade.https.sub.html` (the line in `only-sandbox.txt` says `see #355`). Nothing here fixes them.
+
+## Where the extra crashes come from
+
+Run 1 has **207 tests that `CRASH` with `--sandbox` and not without it**, and 4 that go the other way (257 − 54 = 203). [`wpt_sandbox_crashes.py`](../wpt_sandbox_crashes.py) groups them ([`crashes.txt`](crashes.txt); [`crashes.tsv`](crashes.tsv) has each test, its status in all four runs and the marker). The media marker is a **reading of the source** (the test's file, or the script it comes from, or a script it loads, has a media element, a media file, `canPlayType`, `autoplay` or a `video-tag` subresource); it is not a trace.
+
+| Group | Tests | Media marker: test's own source / only in a script it loads / only in its name / none | Crash again with `--sandbox` in run 2 |
+| --- | --- | --- | --- |
+| 1. The 140 (they pass completely in every run without `--sandbox`, in none with it), the part that crashes | 118 | 115 / 2 / 1 / 0 | 118 of 118 |
+| 2. In the 48,659, and not passing completely in every run without `--sandbox` (`OK` with failing subtests 45, `ERROR` 12, `TIMEOUT` 5, `FAIL` 4) | 66 | 61 / 5 / 0 / 0 | 64 of 66 |
+| 3. In a slice that was killed in one run, so outside the 48,659 | 23 | 13 / 7 / 0 / 3 | 8 of the 8 that have a run 2 |
+
+How long they took: **189 ended after about 22 s and 16 after about 72 s**, the runner's wait for a page that gives no sign ("Browser not responding"; the tests with the longer wait set a `long` timeout, as the `mixed-content` ones do). **Two ended sooner**: `/_webgl/conformance/extensions/angle-instanced-arrays-out-of-bounds.html` (2.4 s) and `fontfaceset-worker-fontface-crash.html` (81 ms).
+
+**Reading, by cause** (the likely cause, not proved by a trace):
+
+| Likely cause | Tests | Which |
+| --- | --- | --- |
+| **The media switch-off** (a page waits for the events of a media element that is never decoded) | **202** | 186 with a media element or file in their own source; 3 `mixed-content/gen/*/video-tag.https.html` (their source names the `video-tag` subresource and the shared helper `common.sub.js` builds a `video` element); 3 `fetch/orb/tentative/{known-mime-type,nosniff,status}.sub.any.html` (the shared `fetch/orb/resources/utils.js` makes an `audio` and a `video` element for each case); 7 `html/canvas/element/manual/imagebitmap/createImageBitmap-*` (the bitmap helper takes a video as one source); 2 in the 140 that load a helper (`media-elements/error-codes/error.html`, `document-write/contentType.window.html`); 1 named after the media it tests (`resource-selection-source-media-env-change.html`) |
+| **WebGL tests that crash by chance, in either mode** | 2 | `_webgl/conformance2/uniforms/dependent-buffer-change.html` crashed in run 2 *without* `--sandbox` and in run 1 with it, and passed in run 2 with it; `_webgl/conformance/extensions/angle-instanced-arrays-out-of-bounds.html` crashed in run 1 with it only. (They load a WebGL helper that mentions video, so the marker above says `helper`; the runs say it is not that.) |
+| **The font-loading test of #355** | 1 | `fontfaceset-worker-fontface-crash.html`, the only one of the 207 with a refused call; it also crashed without `--sandbox` in #86 ([above](#what-the-lockdown-refused)) |
+| **Not explained** | 2 | `/html/browsers/origin/inheritance/about-srcdoc.html` and `/html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html`: `OK` in both runs without, `CRASH` after 22 s in run 1 with it, no result in run 2 with it (slice `sb-2` `d07`, which has `html/browsers`, was killed). No media in their source, no refused call. Run them alone to find out. |
+
+**They are not panics, and not the lockdown's refusals.** The logs hold 11 or 12 panics in each run, the same three places with and without `--sandbox` ([`mode-diff.txt`](mode-diff.txt), section 6), so the 203 more crashes are not panics: one panic more or less in 200 more crashes would show. The panics at `components/layout/flexbox/layout.rs` are in script threads, which run in the content processes, and they are in the log, so a content process that panics does leave its message there. Only 1 of the 207 has a refused call in the lockdown's log. The crashes come with the note `media` is switched off in the content processes, the same note as for the 140.
+
+## The 15 tests that fail only with `--sandbox` in run 1 and are outside the 48,659
+
+The 140 are counted on the 48,659 tests that have a result in all four runs. Run 1 is complete, and 15 more tests passed completely in every run without `--sandbox` that has them and in no run with it, but one of their runs is a slice that was killed. [`only-sandbox-outside.txt`](only-sandbox-outside.txt) and [`only-sandbox-outside.tsv`](only-sandbox-outside.tsv) list them (`wpt_sandbox_trace.py --skip` the 48,659). **Every test that fails only with `--sandbox` in a complete run is now listed: 155, of which 140 in `only-sandbox.*` and 15 here.** Traced means a refused call in the lockdown's log while the test ran.
+
+| Test | With `--sandbox` | Traced? | Likely cause (a reading) |
+| --- | --- | --- | --- |
+| `/css/css-font-loading/fontfaceset-worker-fontface-crash.html` | `CRASH`, `CRASH` | **traced**: 57 refused reads of the binary, 1 of `/proc/self/maps` | also crashed without `--sandbox` in #86; on the #355 list |
+| `/IndexedDB/idbcursor_iterating.any.serviceworker.html` | `TIMEOUT` | not traced | none known (no media in the source; a service-worker test) |
+| `/html/browsers/browsing-the-web/read-media/pageload-video.html` | `CRASH` | not traced | media (a video as a page) |
+| `/html/browsers/origin/inheritance/about-srcdoc.html` | `CRASH` | not traced | **not explained** (no media in the source) |
+| `/html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html` | `CRASH` | not traced | **not explained** (no media in the source) |
+| `/html/canvas/element/manual/imagebitmap/createImageBitmap-premultiplyAlpha.html` | `CRASH` | not traced | media (the helper takes a video as one source) |
+| `/largest-contentful-paint/animated/observe-video.tentative.html` | `CRASH`, `CRASH` | not traced | media |
+| `/largest-contentful-paint/video-data-uri.html` | `CRASH`, `CRASH` | not traced | media |
+| `/largest-contentful-paint/video-play-after-poster.html` | `CRASH`, `CRASH` | not traced | media |
+| `/navigation-timing/dom-interactive-media-document.html` | `CRASH`, `CRASH` | not traced | media (a media document) |
+| `/paint-timing/fcp-only/fcp-video-frame.html` | `TIMEOUT`, `TIMEOUT` | not traced | media |
+| `/preload/link-header-preload-non-html.html` | `TIMEOUT` (3 of 5 subtests passed) | not traced | media (one subtest loads `white.mp4` as a document) |
+| `/preload/single-download-preload.html` | `CRASH` | not traced | media |
+| `/user-timing/measure_associated_with_navigation_timing.html` | `OK`, 7 of 8 subtests passed, in both runs | not traced | none known; on the #355 list (it also fails in several processes without `--sandbox` in #86) |
+| `/webvtt/api/VTTRegion/non-visible-cue-with-region.html` | `CRASH`, `CRASH` | not traced | media (a text track on a video) |
+
+So 1 of the 15 is traced and 14 are not; 10 are media tests, 2 are on the #355 list (the font-loading one and `user-timing`), 3 are not explained (`about-srcdoc`, `discard_iframe_history_1`, `idbcursor_iterating`).
 
 ## What the lockdown refused
 
@@ -77,14 +125,16 @@ The 140 tests of section 3 of `mode-diff.txt` ([`only-sandbox.txt`](only-sandbox
 | `openat` of `libc.so.6`, worker process | 32 | 16 |
 | `openat` of `/proc/self/maps`, worker process | 12 | 12 |
 
-No `socket` and no `exec` was ever refused; no refusal is of a file the page asked for. 5,691 refusals in 52 tests; **50 of the 52 give the same result in both modes** (the lockdown is refusing something the process does not need). Every refused call comes with the same three reads in the same order (`/proc/self/maps`, then the binary many times): this is what a **panic's backtrace** does (it reads the binary and its map to name the frames), and the 33 tests with it include `_webgl/conformance2/...` where `components/webgl/webgl_thread.rs` panics in both modes. That reading is a guess; it was not traced in the code.
+No `socket` and no `exec` was ever refused; no refusal is of a file the page asked for. 5,691 refusals in 52 tests; **50 of the 52 give the same result in both modes** (the lockdown is refusing something the process does not need). Every refused call comes with the same three reads in the same order (`/proc/self/maps`, then the binary many times): this is what a **panic's backtrace** does (it reads the binary and its map to name the frames), and the 33 tests with it include `_webgl/conformance2/...` where `components/webgl/webgl_thread.rs` panics in both modes. That reading is a guess; it was not traced in the code. **A panic is not the whole explanation**: the logs hold 11 or 12 panics in each run, and 52 tests have refusals, so most tests with refused reads do not have a panic of their own in the log. Something else that reads the binary and the map (for example a crash handler or a backtrace that is not a panic) would fit too. Which one it is was not looked at.
 
 The two tests with a refusal and another result:
 
-1. **`/css/css-font-loading/fontfaceset-worker-fontface-crash.html`**: `PASS` without, **`CRASH` with**, in 80 ms. Its log has one refused read of `/proc/self/maps` and 57 refused reads of the binary, written between 53 and 68 ms after the test began, then the runner says its WebDriver script call failed (`window.__wptrunner_process_next_event is not a function`). A content process of the page dies at once; why is not in the log (the panic's own message was cut from the log by `slice_filter.py`, and the run was not repeated with it). It is the one test where a refusal comes before a crash that does not happen without `--sandbox`; it is not shown that the refusal is the cause.
+1. **`/css/css-font-loading/fontfaceset-worker-fontface-crash.html`**: `PASS` without in run 1 (and in both of #86's single-process runs), **`CRASH` with** in both runs, in 80 ms. It is not a test that fails only with `--sandbox`: it also crashed once without it, in #86's first several-process run (after 3,246 ms; it is on the list of #355, [`known-355.txt`](known-355.txt)). Its log has one refused read of `/proc/self/maps` and 57 refused reads of the binary, written between 53 and 68 ms after the test began, then the runner says its WebDriver script call failed (`window.__wptrunner_process_next_event is not a function`). A content process of the page dies at once; why is not in the log (the panic's own message was cut from the log by `slice_filter.py`, and the run was not repeated with it). The refusal comes before the crash, but it is not shown that it is the cause: the crash also happens without the lockdown, and 28 other tests with refusals crash in both modes.
 2. **`/webdriver/tests/classic/execute_async_script/promise.py`** (and `execute_script/promise.py` in run 2): 13 of 20 subtests without, 12 of 20 with, 207 refusals (198 of the binary, 8 of `libc.so.6`, 1 of the map). One subtest differs in both runs.
 
 The 140 tests of the previous section are **not traced**: `wpt_sandbox_trace.py` finds no refused call in any of them.
+
+Of the 52 tests with a refused call (run 1), 28 crash in both modes (they are among the 54 that crash without `--sandbox`), 23 report `OK` in both, and 1 is `fontfaceset-worker-fontface-crash.html`. So the refusals are in tests that crash anyway or that do not change; none of them is in the 140.
 
 ## Time
 
@@ -120,13 +170,14 @@ So the test grew to 5.3 GB within about 35 s of its start, and the limit of the 
 
 ## Follow-ups
 
-1. **Media elements with `--sandbox`:** 140 tests (and 36 with fewer subtests passed) crash or time out because media is off in the content processes. Decide whether the lockdown should keep the media switch (then the tests need an expectation, or the page should get an error event), or whether the decoder should run in a process of its own with the lockdown (the process split's step for media).
-2. **A crash that only happens with `--sandbox`:** `/css/css-font-loading/fontfaceset-worker-fontface-crash.html` (57 refused reads of the binary, then `CRASH`); run it alone with the raw output of the content process.
-3. **The lockdown refuses a panic's backtrace** (the reads of `/proc/self/maps`, the binary and `libc.so.6`). They are harmless and 5,691 lines long in a suite; either allow them (they are the "few files that describe the machine") or log them once for each process.
+1. **Media elements with `--sandbox`:** 140 tests (155 with the 15 of run 1 outside the 48,659; 36 more with fewer subtests passed) crash or time out because media is off in the content processes, and 202 of the 207 extra crashes of run 1 read the same way. Decide whether the lockdown should keep the media switch (then the tests need an expectation, or the page should get an error event instead of a wait of 22 s), or whether the decoder should run in a process of its own with the lockdown (the process split's step for media).
+2. **A crash that happens with `--sandbox` every time and without it now and then:** `/css/css-font-loading/fontfaceset-worker-fontface-crash.html` (57 refused reads of the binary, then `CRASH` in 80 ms; once without `--sandbox` in #86); on the list of #355. Run it alone with the raw output of the content process.
+3. **The lockdown refuses reads at crashes** (the reads of `/proc/self/maps`, the binary and `libc.so.6`: 5,691 lines in 52 tests, 28 of which crash in both modes). They are harmless and long in a suite; either allow them (they are the "few files that describe the machine") or log them once for each process. What reads them is not known (a panic's backtrace fits, but the logs hold only 11 or 12 panics).
 4. **The build slot's memory limit (9 GB) and the whole suite:** `s01`, `d07` and `d16` need more than a slot gives in some runs. Run the suite with fewer runner processes (`--processes 4`) or in smaller slices, or give a slot more for a whole-suite run. Until then the second run of each mode is missing three slices.
 5. **`/html/canvas/element/manual/shadows/shadowBlur_gaussian_tolerance.1.html` crashes after 22 s in every run** and may use gigabytes of memory (see above); file it with the memory it needs.
 6. **A release build** of both modes, to see whether the crashed media tests' 22 s and the 12 % more time are the same without a debug build's slowness. Not done here.
 7. **`wpt_lockdown.py` and `slice_filter.py`:** the log keeps only the first lines of a failed test's message, so the output of the process that died is lost; the lockdown comparison would profit from keeping the panic's message for a crashed test.
+8. **Three crashes or timeouts that are not explained:** `/html/browsers/origin/inheritance/about-srcdoc.html` and `/html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html` (`CRASH` with `--sandbox`, `OK` without, no media in the source, no refused call) and `/IndexedDB/idbcursor_iterating.any.serviceworker.html` (`TIMEOUT` with it). Run them alone with and without `--sandbox`.
 
 ## How to repeat it
 
@@ -151,6 +202,11 @@ python3 $M/../probe/wpt_compare.py --only ids.txt 'without --sandbox, run 1' $M/
 python3 $M/wpt_lockdown.py --tsv sb-1.lockdown.tsv $OUT/logs/sb-1-*.log.xz     # not the slices that were killed
 python3 $M/wpt_sandbox_trace.py --only ids-common.txt --tsv only-sandbox.tsv \
     --without nosb-1.digest,nosb-2.digest --with sb-1.digest,sb-2.digest --lockdown sb-1.lockdown.tsv,sb-2.lockdown.tsv
+# the 15 more of run 1 (outside the 48,659), and the grouping of the extra crashes (TESTS = tests/wpt/tests of the checkout)
+python3 $M/wpt_sandbox_trace.py --only ids.txt --skip ids-common.txt --tsv only-sandbox-outside.tsv \
+    --without nosb-1.digest,nosb-2.digest --with sb-1.digest,sb-2.digest --lockdown sb-1.lockdown.tsv,sb-2.lockdown.tsv
+python3 $M/wpt_sandbox_crashes.py --tests TESTS --ids ids.txt --common ids-common.txt --only-sandbox only-sandbox.tsv \
+    --tsv crashes.tsv --without nosb-1.digest,nosb-2.digest --with sb-1.digest,sb-2.digest > crashes.txt
 python3 $M/wpt_sandbox_times.py $OUT/logs > slices-time.tsv
 ```
 
@@ -158,9 +214,11 @@ python3 $M/wpt_sandbox_times.py $OUT/logs > slices-time.tsv
 | --- | --- |
 | [`digests/`](digests) | the four runs cut down to one line per test, as #86's (the slices that were killed are left out) |
 | [`mode-diff.txt`](mode-diff.txt) | `wpt_mode_diff.py` on the four runs, 48,659 tests |
+| [`crashes.txt`](crashes.txt), [`crashes.tsv`](crashes.tsv) | the 207 tests that crash only with `--sandbox` in run 1, in groups, with a media marker and their status in the four runs |
+| [`only-sandbox-outside.txt`](only-sandbox-outside.txt), [`only-sandbox-outside.tsv`](only-sandbox-outside.tsv) | the 15 tests that fail only with `--sandbox` in run 1 and are outside the 48,659, traced or not |
 | [`wpt-compare-run1.txt`](wpt-compare-run1.txt), [`wpt-compare-run2.txt`](wpt-compare-run2.txt) | `wpt_compare.py`, without against with, run 1 (63,968 tests) and run 2 (48,659) |
 | [`wpt-compare-86.txt`](wpt-compare-86.txt) | #86's several-process run 1 against run 1 without `--sandbox` here |
 | [`only-sandbox.txt`](only-sandbox.txt), [`only-sandbox.tsv`](only-sandbox.tsv) | the 140 tests that fail only with `--sandbox`, with their results and the refused calls logged (none) |
 | [`sb-1.lockdown.txt`](sb-1.lockdown.txt), [`sb-1.lockdown.tsv`](sb-1.lockdown.tsv), `sb-2.lockdown.*` | what the lockdown refused, in all and test by test |
 | [`slices-time.tsv`](slices-time.tsv) | the seconds, the content processes and the memory of each slice in each run |
-| [`../wpt_lockdown.py`](../wpt_lockdown.py), [`../wpt_sandbox_trace.py`](../wpt_sandbox_trace.py), [`../wpt_sandbox_times.py`](../wpt_sandbox_times.py), [`../common_ids.py`](../common_ids.py) | the new tools |
+| [`../wpt_lockdown.py`](../wpt_lockdown.py), [`../wpt_sandbox_trace.py`](../wpt_sandbox_trace.py), [`../wpt_sandbox_times.py`](../wpt_sandbox_times.py), [`../wpt_sandbox_crashes.py`](../wpt_sandbox_crashes.py), [`../common_ids.py`](../common_ids.py) | the new tools |

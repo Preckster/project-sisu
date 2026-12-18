@@ -6,7 +6,7 @@
 
 """Lists the tests that fail only with `--sandbox`, and the refused calls of the lockdown that were logged in them.
 
-Usage: python3 wpt_sandbox_trace.py [--only IDS] [--tsv FILE] [--mark FILE] --without DIGEST[,DIGEST...] --with DIGEST[,...] --lockdown TSV[,TSV...]
+Usage: python3 wpt_sandbox_trace.py [--only IDS] [--skip IDS] [--tsv FILE] [--mark FILE] --without DIGEST[,DIGEST...] --with DIGEST[,...] --lockdown TSV[,TSV...]
 
 `--without` and `--with` are the digests (`wpt_digest.py`) of the runs without and with `--sandbox`; `--lockdown` is the
 `--tsv` file that `wpt_lockdown.py` wrote for each run with `--sandbox` (the refused calls of each test). A test **fails
@@ -15,7 +15,8 @@ it, and in none of the runs with `--sandbox` that have it. For each such test th
 `--sandbox` reported and which refused calls the lockdown logged while it ran. A test with no refused call logged is
 **not traced**: the lockdown wrote nothing about it, and the cause is not known from the logs.
 
-`--mark FILE` names tests (one id per line, for example the tests that fail only in several processes, from #86's
+`--skip IDS` leaves out the tests in that file (for example the tests that have a result in all four runs, to list only the ones that
+do not: a slice of run 2 was killed). `--mark FILE` names tests (one id per line, for example the tests that fail only in several processes, from #86's
 `mode-diff.txt`); they are marked `[also fails in several processes without --sandbox: see #355]` in the output.
 `--tsv FILE` writes one line for each test: the test, its results, the refused calls, `named` or `not traced`, and `marked` or
 nothing.
@@ -47,6 +48,7 @@ def refusals(paths: list[str]) -> dict[str, str]:
 
 def main(arguments: list[str]) -> int:
     only = None
+    skip: set[str] = set()
     tsv = None
     without: list[str] = []
     with_: list[str] = []
@@ -54,13 +56,15 @@ def main(arguments: list[str]) -> int:
     marked: set[str] = set()
     while arguments:
         name = arguments[0]
-        if name not in ("--only", "--tsv", "--mark", "--without", "--with", "--lockdown") or len(arguments) < 2:
+        if name not in ("--only", "--skip", "--tsv", "--mark", "--without", "--with", "--lockdown") or len(arguments) < 2:
             print(__doc__)
             return 2
         value = arguments[1]
         arguments = arguments[2:]
         if name == "--only":
             only = _compare.read_ids(value)
+        elif name == "--skip":
+            skip = _compare.read_ids(value)
         elif name == "--tsv":
             tsv = value
         elif name == "--mark":
@@ -81,6 +85,8 @@ def main(arguments: list[str]) -> int:
     good = _compare.passed
     rows = []
     for test in tests:
+        if test in skip:
+            continue
         base = [run[test] for run in runs_without if test in run]
         sandboxed = [run[test] for run in runs_with if test in run]
         if not base or not sandboxed:

@@ -1,0 +1,16 @@
+test	without --sandbox	with --sandbox	refused calls	traced	marked
+/IndexedDB/idbcursor_iterating.any.serviceworker.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed		not traced	
+/css/css-font-loading/fontfaceset-worker-fontface-crash.html	PASS	CRASH; CRASH	57 x content process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM); 1 x content process: openat("/proc/self/maps") was refused (EPERM) | 57 x content process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM); 1 x content process: openat("/proc/self/maps") was refused (EPERM)	named	marked
+/html/browsers/browsing-the-web/read-media/pageload-video.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH		not traced	
+/html/browsers/origin/inheritance/about-srcdoc.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH		not traced	
+/html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH		not traced	
+/html/canvas/element/manual/imagebitmap/createImageBitmap-premultiplyAlpha.html	OK, 12 of 12 subtests passed; OK, 12 of 12 subtests passed	CRASH		not traced	
+/largest-contentful-paint/animated/observe-video.tentative.html	OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/largest-contentful-paint/video-data-uri.html	OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/largest-contentful-paint/video-play-after-poster.html	OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/navigation-timing/dom-interactive-media-document.html	OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/paint-timing/fcp-only/fcp-video-frame.html	OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	
+/preload/link-header-preload-non-html.html	OK, 5 of 5 subtests passed; OK, 5 of 5 subtests passed	TIMEOUT, 3 of 5 subtests passed		not traced	
+/preload/single-download-preload.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH		not traced	
+/user-timing/measure_associated_with_navigation_timing.html	OK, 8 of 8 subtests passed	OK, 7 of 8 subtests passed; OK, 7 of 8 subtests passed		not traced	marked
+/webvtt/api/VTTRegion/non-visible-cue-with-region.html	OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
