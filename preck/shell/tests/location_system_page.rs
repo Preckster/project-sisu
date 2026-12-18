@@ -13,13 +13,16 @@
 //!
 //! The engine starts once in a process, so this is one test.
 
+use std::io::Write;
+
 #[test]
 fn the_systems_service_is_asked_only_after_a_site_is_allowed_under_it_and_a_refusal_is_not_hidden()
 {
     // A failed check ends the process at once: with a page waiting for an answer, stopping the
-    // engine after a panic does not come back.
+    // engine after a panic does not come back. The message goes to the real standard error, which
+    // the test harness does not capture, so that it is seen although the process ends here.
     std::panic::set_hook(Box::new(|info| {
-        eprintln!("{info}");
+        let _ = writeln!(std::io::stderr(), "{info}");
         std::process::exit(1);
     }));
     let steps = preck_shell::check_system_location::run().unwrap_or_else(|error| panic!("{error}"));
