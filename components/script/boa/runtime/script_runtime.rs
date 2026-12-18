@@ -180,9 +180,10 @@ pub(crate) fn compute_size(
 ///
 /// SpiderMonkey's report has the Rust objects behind each interface of each global (`dom/out-of-tree`) and the
 /// engine's heap in six figures (`CollectServoSizes`). Boa's has what the collector counts: **the bytes allocated
-/// in the heap of the thread**, as `boa-heap`, as `ExplicitSystemHeapSize` (the collector allocates with the
-/// system's allocator). That includes the DOM objects, which are in the heap. What it **lacks**, and the report
-/// does not claim:
+/// in the heap of the thread**, as `boa-heap`, as `ExplicitJemallocHeapSize` (the collector allocates through
+/// Rust's global allocator, which is jemalloc in the default build and in the Boa build, so the bytes are on that
+/// heap and not on the system's). That includes the DOM objects, which are in the heap. What it **lacks**, and the
+/// report does not claim:
 ///
 /// - the split of the heap by interface and by global (`dom/out-of-tree`): see [`compute_size`];
 /// - what values own outside the heap (the buffers of arrays, strings, vectors in a struct), which the collector
@@ -201,7 +202,7 @@ pub(crate) fn get_reports(
 ) -> Vec<Report> {
     vec![Report {
         path: path![path_seg, "js", "boa-heap"],
-        kind: ReportKind::ExplicitSystemHeapSize,
+        kind: ReportKind::ExplicitJemallocHeapSize,
         size: heap::bytes_allocated(),
     }]
 }
