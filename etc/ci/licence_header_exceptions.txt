@@ -38,6 +38,8 @@ docs/design/process-split/wpt-multiprocess/reftest-timeouts/trace-nofix-1.txt | 
 docs/design/process-split/wpt-multiprocess/window-remeasure/counts.txt | output of `wpt_window_counts.py` for the 80 runs of #356, kept beside the document that reports it
 docs/design/process-split/wpt-multiprocess/window-remeasure/win-ids.txt | list of the 228 test ids that #356 ran, one per line, read by `wpt_window_counts.py`
 docs/design/process-split/wpt-multiprocess/window-remeasure/win-args.txt | the 217 paths that #356 gave to `./mach test-wpt`, one per line, read by `window_passes.sh`
+docs/design/process-split/wpt-multiprocess/suite-sandbox/*.txt | results of #357 (the output of `wpt_mode_diff.py`, `wpt_compare.py`, `wpt_lockdown.py` and `wpt_sandbox_trace.py`, and the list of the 79 tests of #355 that `wpt_sandbox_trace.py --mark` reads), kept beside the document that reports them
+docs/design/process-split/wpt-multiprocess/suite-sandbox/*.tsv | results of #357 (the output of `wpt_lockdown.py`, `wpt_sandbox_trace.py` and `wpt_sandbox_times.py`), kept beside the document that reports them
 docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that Cargo writes
 
 # Files from other projects, which keep the licence they came with (docs/licences.md).
