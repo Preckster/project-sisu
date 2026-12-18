@@ -123,6 +123,14 @@ fn file_request(
 /// the origin of the client that the request names. A request whose origin is its client's must
 /// name a client, and a client's own origin must be an origin: the network panics on either
 /// otherwise.
+///
+/// **One origin is added by name, for a navigation.** A navigation is made for its initiator (the
+/// Fetch Standard: the client of a navigation request is the page that started it), and the
+/// initiator of an iframe of another site is its parent, in another process, whose site this
+/// process does not hold. The constellation names that origin for the page when it puts the page
+/// into the process ([`ProcessRecord::name_initiator`], whose sender holds the site, check 15),
+/// and a request in mode `Navigate` for that page may be made for it. Nothing else is: not another
+/// request, not another page's navigation, not another origin.
 fn made_for_a_held_origin(
     record: &ProcessRecord,
     message: &'static str,
@@ -155,7 +163,9 @@ fn made_for_a_held_origin(
         let Origin::Origin(origin) = origin else {
             continue;
         };
-        if !record.holds_site_of_origin(origin) {
+        if !record.holds_site_of_origin(origin) &&
+            !named_initiator_of_navigation(record, builder, origin)
+        {
             return Err(Refused::new(
                 message,
                 format!(
@@ -167,6 +177,20 @@ fn made_for_a_held_origin(
         }
     }
     Ok(())
+}
+
+/// Whether `origin` is the initiator that the constellation named for the page that `builder` is
+/// the navigation of. Only a request in mode `Navigate` that says which page it is for can have
+/// one; whether it is the page's own navigation, at its named address, is check 8's.
+fn named_initiator_of_navigation(
+    record: &ProcessRecord,
+    builder: &RequestBuilder,
+    origin: &ImmutableOrigin,
+) -> bool {
+    builder.mode == RequestMode::Navigate &&
+        builder
+            .pipeline_id
+            .is_some_and(|pipeline| record.is_initiator_of(pipeline, origin))
 }
 
 /// Whether the first process only looks at a name or an answer (what [`check`] does), or uses it

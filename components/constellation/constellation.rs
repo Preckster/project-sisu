@@ -1083,7 +1083,7 @@ where
         event_loop.hold_url(&load_data.url);
         // It is also named for this pipeline: the one navigation that the page makes for itself is
         // the only one that the process is given an address for (check 8, a name is used up).
-        event_loop.name_page(new_pipeline_id, &load_data.url);
+        event_loop.name_page(new_pipeline_id, &load_data);
         // If another process made this page's number (an iframe of another site), that process
         // may no longer speak for it.
         #[cfg(feature = "multiprocess")]

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>The frame of another site</title>
+<!-- The frame of `cross-site-frame.html` (issue #408). The test server writes into the text below
+     what it was told about the request for this document: `Sec-Fetch-Site` says where the request
+     came from, and it must say that it came from another site, whether the frame's process is the
+     parent's or its own. -->
+<p id="text">the frame of another site loaded; its server was told Sec-Fetch-Site: {{SEC_FETCH_SITE}}</p>
+<script>
+  parent.postMessage({ frameSays: document.getElementById("text").textContent }, "*");
+</script>

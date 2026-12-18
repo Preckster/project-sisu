@@ -26,12 +26,12 @@ use servo_base::id::{
 };
 use servo_constellation_traits::{
     HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, KeyboardScroll, LoadData,
-    NavigationHistoryBehavior, ScriptToConstellationMessage as M, SessionHistoryTraversalRequest,
-    TraversalDirection,
+    LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage as M,
+    SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
-use servo_url::{ImmutableOrigin, ServoUrl};
+use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use webrender_api::{IdNamespace, PipelineId as WebRenderPipelineId};
 
 /// The namespace of the numbers that the content process makes for itself.
@@ -449,6 +449,77 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
     ] {
         assert_eq!(says(&world, same), Ok(()), "{name} for its own site");
         assert!(says(&world, foreign).is_err(), "{name} for another site");
+    }
+}
+
+/// The origin that a load names as its initiator is of a site that the sender holds
+/// (`constellation::load_data`, issue #408). The constellation passes it on to the process that
+/// runs the new page, which makes the navigation's request for it (check 7); the sender must not
+/// be able to name another site's.
+#[test]
+fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
+    let world = world();
+    let (sender, _receiver) = channel().expect("a channel");
+    let initiated_by = |origin_of: ImmutableOrigin| {
+        let mut load = load_of(other(), Some(world.page));
+        load.load_origin = LoadOrigin::Script(MutableOrigin::new(origin_of).snapshot());
+        load
+    };
+    let iframe_loaded_by = |origin_of: ImmutableOrigin| {
+        let mut loaded = iframe_load(
+            world.page,
+            world.webview,
+            PipelineId::new(),
+            context(1, 77),
+            other(),
+        );
+        loaded.load_data = initiated_by(origin_of);
+        loaded
+    };
+    let loads_by = |origin_of: ImmutableOrigin| {
+        [
+            (
+                "LoadUrl",
+                M::LoadUrl(
+                    initiated_by(origin_of.clone()),
+                    NavigationHistoryBehavior::Push,
+                    Default::default(),
+                ),
+            ),
+            (
+                "ScriptLoadedURLInIFrame",
+                M::ScriptLoadedURLInIFrame(iframe_loaded_by(origin_of.clone())),
+            ),
+            (
+                "CreateAuxiliaryWebView",
+                M::CreateAuxiliaryWebView(
+                    servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+                        load_data: initiated_by(origin_of),
+                        opener_webview_id: world.webview,
+                        opener_pipeline_id: world.page,
+                        response_sender: sender.clone(),
+                    },
+                ),
+            ),
+        ]
+    };
+
+    // The page that the process holds is the initiator of a load that it makes; so is a page
+    // with no origin, and a load that no page made (the constellation's own, the embedder's).
+    for (name, message) in loads_by(origin(&own())) {
+        assert_eq!(says(&world, message), Ok(()), "{name} by its own site");
+    }
+    for (name, message) in loads_by(ImmutableOrigin::new_opaque()) {
+        assert_eq!(says(&world, message), Ok(()), "{name} by an opaque origin");
+    }
+    // Another site's origin is not the sender's to name.
+    for (name, message) in loads_by(origin(&other())) {
+        let refused = says(&world, message)
+            .expect_err(&format!("{name} that names another site as its initiator"));
+        assert!(
+            refused.contains("whose site it does not hold"),
+            "{name}: {refused}"
+        );
     }
 }
 
