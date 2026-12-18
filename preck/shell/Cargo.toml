@@ -115,8 +115,16 @@ servo = { workspace = true, optional = true, features = ["no-wgl"] }
 # What Windows says about contrast themes (`src/appearance.rs`): whether one is on, and its
 # colours. The same version and the same calls as the title-bar trial (issue #80) used.
 windows = { workspace = true, features = [
+    # The system's location service, as a choice (issue #376, `src/engine/windows_location.rs`):
+    # `Windows.Devices.Geolocation`, and what it needs of the library: the asynchronous calls
+    # (`Foundation`), the launcher that opens Windows' settings at the page of the location
+    # (`System`) and the call that says a thread may use Windows' runtime (`Win32_System_WinRT`).
+    "Devices_Geolocation",
+    "Foundation",
+    "System",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -208,4 +216,13 @@ required-features = ["window"]
 # that place, or the answer that no position is available, and the window can tell which.
 [[test]]
 name = "location_question_page"
+required-features = ["window"]
+
+# The page test of the system's location service (issue #376, test LT6): a stand-in for the service
+# answers; a page asks after a click; the service is asked only after a site is allowed under that
+# source; a refusal and a service that finds nothing give the page the answer that no position is
+# available; an answer holds for the source it was given under. The same run as
+# `preck-shell --check-system-location`, which the automated checks run on Windows too.
+[[test]]
+name = "location_system_page"
 required-features = ["window"]

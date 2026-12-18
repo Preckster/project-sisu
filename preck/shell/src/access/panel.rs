@@ -24,6 +24,7 @@ pub fn control_node(control: Control) -> NodeId {
         Control::Remove(kind) => PANEL_CONTROL + 10 + kind_number(kind),
         Control::Ask(kind) => PANEL_CONTROL + 20 + kind_number(kind),
         Control::ChoosePlace => PANEL_CONTROL + 8,
+        Control::OpenSystemSettings => PANEL_CONTROL + 9,
     })
 }
 
@@ -55,6 +56,7 @@ pub fn control_of(node: NodeId) -> Option<Control> {
         3 => Some(Control::StepOne),
         7 => Some(Control::StepTwo),
         8 => Some(Control::ChoosePlace),
+        9 => Some(Control::OpenSystemSettings),
         4 => Some(Control::Back),
         5 => Some(Control::CopyList),
         6 => Some(Control::UpdateList),

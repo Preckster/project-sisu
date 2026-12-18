@@ -49,6 +49,28 @@ impl PositionRequest {
         let _ = self.result_sender.send(Err(error));
         self.response_sent = true;
     }
+
+    /// Hand the request on with a function that sees the answer first and may change it. An
+    /// embedder that passes a request to another delegate (for instance
+    /// [`DefaultGeolocationDelegate`]) uses it to learn what the answer was, and to say it in
+    /// its own words, before the page is told. If the engine cannot set up the extra step, the
+    /// request is returned as it was.
+    pub fn map_result(
+        mut self,
+        map: impl FnOnce(GeolocationResult) -> GeolocationResult + Send + 'static,
+    ) -> Self {
+        let inner = self.result_sender.clone();
+        let mut map = Some(map);
+        let callback = GenericCallback::new(move |message| {
+            if let (Ok(result), Some(map)) = (message, map.take()) {
+                let _ = inner.send(map(result));
+            }
+        });
+        if let Ok(callback) = callback {
+            self.result_sender = callback;
+        }
+        self
+    }
 }
 
 impl Drop for PositionRequest {
@@ -65,6 +87,7 @@ impl Drop for PositionRequest {
 
 /// An ongoing subscription to position updates, corresponding to one call to
 /// navigator.geolocation.watchPosition()
+#[derive(Clone)]
 pub struct PositionWatch {
     id: GeolocationWatchId,
     result_sender: GenericCallback<GeolocationResult>,
@@ -103,6 +126,29 @@ impl PositionWatch {
     /// listening, and the embedder may still call PositionWatch::update() later.
     pub fn error(&self, error: GeolocationError) {
         let _ = self.result_sender.send(Err(error));
+    }
+
+    /// Hand the watch on with a function that sees each answer first. It returns the answer to
+    /// pass on to the page, changed or not, or `None` to pass nothing on: an embedder that
+    /// tells the page itself, through a clone of the watch, when it chooses to (see
+    /// [`PositionRequest::map_result`]). If the engine cannot set up the extra step, the watch
+    /// is returned as it was.
+    pub fn map_results(
+        mut self,
+        mut map: impl FnMut(GeolocationResult) -> Option<GeolocationResult> + Send + 'static,
+    ) -> Self {
+        let inner = self.result_sender.clone();
+        let callback = GenericCallback::new(move |message| {
+            if let Ok(result) = message &&
+                let Some(result) = map(result)
+            {
+                let _ = inner.send(result);
+            }
+        });
+        if let Ok(callback) = callback {
+            self.result_sender = callback;
+        }
+        self
     }
 }
 
@@ -152,7 +198,7 @@ fn default_position_response() -> GeolocationResult {
 /// The delegate installed when the embedder does not supply one. It uses the platform's location
 /// service when Servo has a backend for it, and otherwise reports that no position is available.
 #[derive(Default)]
-pub(crate) struct DefaultGeolocationDelegate {}
+pub struct DefaultGeolocationDelegate {}
 
 #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
 impl DefaultGeolocationDelegate {

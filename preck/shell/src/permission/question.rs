@@ -10,6 +10,7 @@
 //! one key or click at a time (section 11.3, rules PK1 to PK9).
 
 use super::kind::{Form, Kind};
+use super::location::System;
 use super::world::{Answer, GUARD_MS};
 use crate::strings::permission as words;
 
@@ -49,10 +50,27 @@ impl Question {
         taken_back: Option<u32>,
         place: Option<&str>,
     ) -> Question {
+        Question::for_source(kinds, host, private, taken_back, place, None)
+    }
+
+    /// The same, when the position comes from the system's location service (rule LS2 of
+    /// `docs/design/location.md`): the second line of the question for the location says so, in
+    /// the words of the system (`system` is `Some`), and the place does not come into it (rule
+    /// LO4: no source stands in for another). With `None` it is the line of the place.
+    pub fn for_source(
+        kinds: &[Kind],
+        host: &str,
+        private: bool,
+        taken_back: Option<u32>,
+        place: Option<&str>,
+        system: Option<System>,
+    ) -> Question {
         let form = Form::of(kinds);
-        let more_location = match place {
-            Some(place) => words::fill(words::Q_MORE_LOCATION_PLACE, &[("place", place)]),
-            None => words::Q_MORE_LOCATION_NONE.to_owned(),
+        let more_location = match (system, place) {
+            (Some(System::Windows), _) => words::Q_MORE_LOCATION_WINDOWS.to_owned(),
+            (Some(System::Linux), _) => words::Q_MORE_LOCATION_LINUX.to_owned(),
+            (None, Some(place)) => words::fill(words::Q_MORE_LOCATION_PLACE, &[("place", place)]),
+            (None, None) => words::Q_MORE_LOCATION_NONE.to_owned(),
         };
         let (label, sentence, more) = match form {
             Form::One(Kind::Location) => (
