@@ -26,35 +26,22 @@
 mod harness;
 
 // The test `DomTypes`: DOM structs written with `#[dom_struct]`, the traits that `DomTypes` asks of them, and the
-// generated `DomTypeHolder` over them. Under SpiderMonkey only for now. What it needs on Boa that the crate does
-// not have yet (found by taking the `cfg`s below away, which gives 117 errors on Boa; issue 6 has done its part
-// of them, the memory files and what `#[dom_struct]` writes):
-//
-// - issue 9 (done): the concrete `Wrap` of each interface (`X_Binding::Wrap`) is written now;
-// - issue 21: `DomObjectIteratorWrap::ITER_WRAP`, which `Headers`, `TestMaplike` and `TestSetOfNames` use.
-//
-// So the issue that removes this marker is issue 21, the last of them (the rule of the markers of issue 5: a
-// marker's issue is never earlier than the issue of any left-out item that it needs). The marker is the one that
-// `docs/design/boa-swap/measure/stub_count.py` counts, and that issue removes it with the `cfg`s below it.
-//
-// What `#[dom_struct]` and `#[derive(JSTraceable)]` write names `JSTraceable` and `MallocSizeOf` of these
-// two crates, on both engines, so they are in scope on both.
+// generated `DomTypeHolder` over them, on both engines (on Boa since issue 21, the last of what it needed:
+// `DomObjectIteratorWrap::ITER_WRAP`). What `#[dom_struct]` and `#[derive(JSTraceable)]` write names `JSTraceable`
+// and `MallocSizeOf` of these two crates, on both engines, so they are in scope on both.
 #[macro_use]
 extern crate jstraceable_derive;
 #[macro_use]
 extern crate malloc_size_of_derive;
 
-// not yet ported: issue 21
 #[cfg(feature = "spidermonkey")]
 mod dom;
-// On Boa, `dom_boa.rs` is the same miniature as far as it goes: the DOM structs and the generated identity of each
-// interface (issue 8), which `identity.rs` tests. It has none of what the marker above is for.
+// On Boa, `dom_boa.rs` is the same miniature: the DOM structs, the generated identity of each interface (issue 8,
+// which `identity.rs` tests) and now the generated glue of every interface.
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "dom_boa.rs"]
 mod dom;
-#[cfg(feature = "spidermonkey")]
 mod helpers;
-#[cfg(feature = "spidermonkey")]
 mod methods;
 // The memory files on Boa (issue 6): the handles, the cells, the reflector and what `#[dom_struct]` writes, with
 // DOM structs of their own, which need no `DomTypes`.
@@ -119,14 +106,16 @@ mod sequences;
 // two unions with an interface among their members, written by hand in the generated text.
 #[cfg(not(feature = "spidermonkey"))]
 mod unions;
+// Iterable, maplike and setlike declarations (issue 21): the generated glue of `Headers`, `TestMaplike`,
+// `TestSetOfNames` and `DOMTokenList`, in a page whose global the generated `Wrap` of `Window` makes.
+#[cfg(not(feature = "spidermonkey"))]
+mod iterables;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.
-#[cfg(feature = "spidermonkey")]
 pub(crate) use dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
 use harness::with_page;
 pub(crate) use js::gc::Traceable as JSTraceable;
-#[cfg(feature = "spidermonkey")]
 pub(crate) use script_bindings::DomTypes;
 use script_bindings::codegen::PrototypeList::ID;
 pub(crate) use script_bindings::inheritance::HasParent;
@@ -179,9 +168,10 @@ fn the_harness_starts_a_runtime_with_a_global_and_runs_script() {
         #[cfg(not(feature = "spidermonkey"))]
         assert_eq!(page.world_number(), Some(js::dom::PAGE_WORLD));
         // The interface objects of the set are on the global where the engine defines them (`with_page`): the
-        // generated `DefineDOMInterface` needs a `DomTypes`, which the test build has on Boa after issue 21 (the
-        // marker in `harness.rs`), so a test defines the interfaces that it needs (`interface_objects.rs`) and
-        // there are none here. An interface that has `LegacyNoInterfaceObject` has none on either engine.
+        // generated `DefineDOMInterface` defines them on SpiderMonkey's page, and on Boa's plain page the tests of
+        // hand-written glue define the interfaces that they need (`interface_objects.rs`), so there are none here
+        // (`with_window_page` is the page that has them all, `iterables.rs`). An interface that has
+        // `LegacyNoInterfaceObject` has none on either engine.
         #[cfg(feature = "spidermonkey")]
         page.check(
             "return typeof EventTarget === 'function' && typeof Node === 'function' &&
@@ -201,7 +191,6 @@ fn the_harness_starts_a_runtime_with_a_global_and_runs_script() {
 /// code names. That `DomTypeHolder` is a `DomTypes` at all is checked by the compiler, which is the point of the
 /// build: every bound of every associated type is met, and the generated traits (`…Methods`, `IDLInterface`,
 /// `Castable`) are implementable by a type that is not Servo's.
-#[cfg(feature = "spidermonkey")]
 #[test]
 fn the_test_dom_types_has_a_dom_struct_for_each_interface_that_the_crate_names() {
     fn is_named<T>(suffix: &str) {

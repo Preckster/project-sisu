@@ -36,24 +36,18 @@ use js::rust::{
 use script_bindings::codegen::Globals::Globals;
 #[cfg(not(feature = "spidermonkey"))]
 use script_bindings::js::JS_NewSimpleGlobal;
-#[cfg(feature = "spidermonkey")]
 use script_bindings::reflector::DomObject;
-#[cfg(feature = "spidermonkey")]
 use script_bindings::root::DomRoot;
-#[cfg(feature = "spidermonkey")]
 use servo_url::{ImmutableOrigin, MutableOrigin};
 #[cfg(feature = "spidermonkey")]
 use style::thread_state::{self, ThreadState};
 
-#[cfg(feature = "spidermonkey")]
 use crate::DomTypeHolder;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::GenericBindings::WindowBinding::Window_Binding::Wrap;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::InterfaceObjectMap;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::RegisterBindings;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::types::Window;
 
 /// What the thread that owns the engine is asked.
@@ -145,8 +139,8 @@ pub struct Page<'a> {
 }
 
 /// The page's global on SpiderMonkey is what the generated `Wrap` of the test set's `Window` makes (a global of
-/// the DOM, with the table of the interface objects that `define` fills), from a `Window` that does nothing.
-#[cfg(feature = "spidermonkey")]
+/// the DOM, with the table of the interface objects that `define` fills), from a `Window` that does nothing. On Boa
+/// it is what [`with_window_page`] starts from, and is the same.
 fn new_window(cx: &mut JSContext) -> DomRoot<Window> {
     let origin = MutableOrigin::new(ImmutableOrigin::new_opaque());
     Wrap::<DomTypeHolder>(cx, &origin, Box::new(Window::for_a_test()))
@@ -204,10 +198,11 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
                 // The page is a window, as far as `Exposed=` goes.
                 #[cfg(not(feature = "spidermonkey"))]
                 js::dom::set_world_exposure(&mut realm, u32::from(Globals::WINDOW.bits()));
-                // On Boa the generated `DefineDOMInterface` of each interface needs a `DomTypes`, which the test
-                // build has on Boa when `dom.rs` does (issue 21): until then a test defines the interfaces that
-                // it needs itself, with the library's own functions (`interface_objects.rs`).
-                // not yet ported: issue 21
+                // The interfaces are defined here on SpiderMonkey. On Boa this page is a plain global with a world
+                // that nothing is defined on: the tests of the hand-written glue of issues 9 to 22 define the
+                // interfaces that they need themselves (`interface_objects.rs`), and the page whose global the
+                // generated `Wrap` of `Window` makes, with every interface of the set defined, is
+                // [`with_window_page`].
                 #[cfg(feature = "spidermonkey")]
                 define_the_interfaces(&mut realm, global.handle());
             }
@@ -216,6 +211,35 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
                 global: global.handle(),
             };
             test(&mut page);
+        }
+        drop(runtime);
+    });
+}
+
+/// [`with_page`] with the page's global made as the generated `Wrap` of the test set's `Window` makes it, on Boa
+/// (issue 21): the realm is the first world of the thread (`PAGE_WORLD`), exposed as a window, and every interface
+/// that a window exposes is defined on it, from the generated `InterfaceObjectMap`. This is the page that tests of
+/// the generated glue itself run in; `test` is given the `Window` too, for what it needs to make objects (the global
+/// that `reflect_dom_object` wraps them for). The window is dropped before the runtime, as `with_page` does.
+#[cfg(not(feature = "spidermonkey"))]
+#[track_caller]
+pub fn with_window_page(test: impl FnOnce(&mut Page, &Window) + Send + 'static) {
+    on_a_thread_of_its_own(move || {
+        let mut runtime = Runtime::new(engine_handle());
+        {
+            let cx = runtime.cx();
+            let window = new_window(cx);
+            let global_object = window.reflector().get_jsobject().get();
+            rooted!(&in(cx) let global = global_object);
+            assert!(!global.get().is_null(), "the window has no global object");
+            {
+                let mut page = Page {
+                    cx,
+                    global: global.handle(),
+                };
+                test(&mut page, &window);
+            }
+            drop(window);
         }
         drop(runtime);
     });

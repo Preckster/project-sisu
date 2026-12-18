@@ -11,6 +11,9 @@
 //! signature is.
 
 #![allow(non_snake_case)]
+// The four interfaces that iterate have their own impls on Boa (`iterable_dom.rs`, issue 21), so their traits are not
+// imported here.
+#![cfg_attr(not(feature = "spidermonkey"), allow(unused_imports))]
 
 use js::context::{JSContext, NoGC};
 use js::gc::RootedVec;
@@ -80,6 +83,7 @@ impl consoleMethods<DomTypeHolder> for Console {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl DOMTokenListMethods<DomTypeHolder> for DOMTokenList {
     fn Length(&self) -> u32 {
         unused()
@@ -135,6 +139,7 @@ impl EventTargetMethods<DomTypeHolder> for EventTarget {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl HeadersMethods<DomTypeHolder> for Headers {
     fn Constructor(
         _cx: &mut JSContext,
@@ -492,6 +497,7 @@ impl TestLegacyAliasMethods<DomTypeHolder> for TestLegacyAlias {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl TestMaplikeMethods<DomTypeHolder> for TestMaplike {
     fn Size(&self) -> u32 {
         unused()
@@ -625,6 +631,7 @@ impl TestSequencesMethods<DomTypeHolder> for TestSequences {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl TestSetOfNamesMethods<DomTypeHolder> for TestSetOfNames {
     fn Size(&self) -> u32 {
         unused()

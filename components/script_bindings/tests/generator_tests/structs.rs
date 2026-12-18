@@ -119,13 +119,11 @@ macro_rules! interfaces {
 interfaces! {
     cssstyleproperties::CSSStyleProperties,
     document::Document: Node,
-    domtokenlist::DOMTokenList,
     element::Element: Node,
     event::Event,
     eventtarget::EventTarget,
     filelist::FileList,
     globalscope::GlobalScope: EventTarget,
-    headers::Headers,
     htmlcollection::HTMLCollection,
     htmlformcontrolscollection::HTMLFormControlsCollection: HTMLCollection,
     htmloptionscollection::HTMLOptionsCollection: HTMLCollection,
@@ -145,7 +143,6 @@ interfaces! {
     testjson::TestJson,
     testjsonchild::TestJsonChild: TestJson,
     testlegacyalias::TestLegacyAlias,
-    testmaplike::TestMaplike,
     testmemberextras::TestMemberExtras,
     testnamed::TestNamed,
     testnointerfaceobject::TestNoInterfaceObject,
@@ -154,7 +151,6 @@ interfaces! {
     testoverride::TestOverride,
     testpromises::TestPromises,
     testsequences::TestSequences,
-    testsetofnames::TestSetOfNames,
     testunforgeable::TestUnforgeable,
     testunions::TestUnions,
     testworkerglobalscope::TestWorkerGlobalScope,
@@ -162,4 +158,14 @@ interfaces! {
     url::URL,
     window::Window: GlobalScope,
     windowproxy::WindowProxy,
+}
+
+// The four interfaces that have an iterable, maplike or setlike declaration, with a struct that does nothing under
+// SpiderMonkey; on Boa they hold what their tests iterate over (`iterable_dom.rs`, issue 21).
+#[cfg(feature = "spidermonkey")]
+interfaces! {
+    domtokenlist::DOMTokenList,
+    headers::Headers,
+    testmaplike::TestMaplike,
+    testsetofnames::TestSetOfNames,
 }

@@ -16,6 +16,7 @@ use std::thread::LocalKey;
 
 use js::context::JSContext;
 use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::CallArgs;
 use js::realm::CurrentRealm;
 use js::rust::{HandleObject, HandleValue, MutableHandleValue};
@@ -26,13 +27,18 @@ use script_bindings::interfaces::{
     DocumentHelpers, DomHelpers, GlobalScopeHelpers, HeapTracedPromiseHelpers, Interface,
     PromiseHelpers, StackRootPromiseHelpers, ThreadTrustedPromiseHelpers,
 };
+#[cfg(feature = "spidermonkey")]
 use script_bindings::iterable::Iterable;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::js::PrincipalsCallbacks;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::like::{Maplike, Setlike};
 use script_bindings::reflector::{DomObject, DomObjectWrap};
 use script_bindings::root::{Dom, DomRoot};
 use script_bindings::settings_stack::StackEntry;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::str::{ByteString, DOMString};
+#[cfg(feature = "spidermonkey")]
 use script_bindings::utils::ProtoOrIfaceArray;
 use servo_base::id::PipelineId;
 use servo_constellation_traits::ScriptToConstellationChan;
@@ -52,16 +58,19 @@ pub(crate) fn unused() -> ! {
 
 /// The principals of the page's global (`Window::Wrap` makes them from an origin): not a system principal, not an
 /// add-on, and never written (no test of generated glue clones a structured value yet).
+#[cfg(feature = "spidermonkey")]
 static PRINCIPALS_CALLBACKS: PrincipalsCallbacks = PrincipalsCallbacks {
     write: None,
     isSystemPrincipal: Some(is_not_privileged),
     isAddonPrincipal: Some(is_not_privileged),
 };
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn is_not_privileged(_principals: *mut js::jsapi::JSPrincipals) -> bool {
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 impl DomHelpers<DomTypeHolder> for DomTypeHolder {
     fn throw_dom_exception(_cx: &mut JSContext, _global: &GlobalScope, _result: Error) {
         unused()
@@ -113,7 +122,70 @@ impl DomHelpers<DomTypeHolder> for DomTypeHolder {
     }
 }
 
+#[cfg(not(feature = "spidermonkey"))]
+impl DomHelpers<DomTypeHolder> for DomTypeHolder {
+    fn throw_dom_exception(cx: &mut JSContext, _global: &GlobalScope, error: Error) {
+        // A `TypeError`, a `RangeError` and an exception that is pending already are the library's; the test build
+        // has no `DOMException` (no test of generated glue throws one yet).
+        script_bindings::error::throw_error(cx, error, |_cx, _error, _rval| unused())
+    }
+
+    fn call_html_constructor<T: DerivedFrom<Element> + DomObject>(
+        _cx: &mut JSContext,
+        _new_target: &js::dom::interface::JsValue,
+        _global: &GlobalScope,
+        _proto_id: PrototypeList::ID,
+        _creator: fn(&mut JSContext, HandleObject),
+        _rval: MutableHandleValue,
+    ) -> bool {
+        unused()
+    }
+
+    fn settings_stack() -> &'static LocalKey<RefCell<Vec<StackEntry<DomTypeHolder>>>> {
+        thread_local! {
+            static STACK: RefCell<Vec<StackEntry<DomTypeHolder>>> = const { RefCell::new(Vec::new()) };
+        }
+        &STACK
+    }
+
+    fn interface_map() -> &'static phf::Map<&'static [u8], Interface> {
+        &crate::dom::bindings::codegen::InterfaceObjectMap::MAP
+    }
+
+    fn push_new_element_queue() {
+        unused()
+    }
+
+    fn pop_current_element_queue(_cx: &mut JSContext) {
+        unused()
+    }
+
+    /// What `script`'s helper does: the wrapper of the object, from the `Wrap` that its interface has.
+    fn reflect_dom_object<T, U>(cx: &mut JSContext, obj: Box<T>, global: &U) -> DomRoot<T>
+    where
+        T: DomObject + DomObjectWrap<DomTypeHolder>,
+        U: DerivedFrom<GlobalScope>,
+    {
+        script_bindings::reflector::reflect_dom_object::<DomTypeHolder, T, U>(cx, obj, global)
+    }
+
+    fn report_pending_exception(_cx: &mut CurrentRealm) {
+        unused()
+    }
+}
+
 impl GlobalScopeHelpers<DomTypeHolder> for GlobalScope {
+    /// The DOM object of the global object of the current realm, which is the realm of the function that is
+    /// running (a native function of the generated glue is run in its own realm).
+    #[cfg(not(feature = "spidermonkey"))]
+    fn from_current_realm(realm: &'_ mut CurrentRealm) -> DomRoot<GlobalScope> {
+        use js::dom::ContextAccess;
+        let global = realm.boa_context().global_object();
+        js::dom::unwrap_dom::<GlobalScope>(&global)
+            .expect("the global object of the realm is the wrapper of a global")
+    }
+
+    #[cfg(feature = "spidermonkey")]
     fn from_current_realm(_realm: &'_ mut CurrentRealm) -> DomRoot<GlobalScope> {
         unused()
     }
@@ -276,6 +348,7 @@ impl ThreadTrustedPromiseHelpers<DomTypeHolder> for PromiseTrusted {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Iterable for Headers {
     type Key = ByteString;
     type Value = ByteString;
@@ -293,6 +366,7 @@ impl Iterable for Headers {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Maplike for TestMaplike {
     type Key = DOMString;
     type Value = i32;
@@ -326,6 +400,7 @@ impl Maplike for TestMaplike {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Setlike for TestSetOfNames {
     type Key = DOMString;
 
