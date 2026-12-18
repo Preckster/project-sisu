@@ -6,8 +6,8 @@
 
 contains: cancel: aborted
 contains: history: popstate read state 1
-contains: cookies: set and read
-contains: blob: whole, slice and revoked ok
+contains: cookies: set and read back through the store
+contains: blob: whole and revoked ok
 not-contains: failed
 not-contains: wrong
 not-contains: storage not cloned

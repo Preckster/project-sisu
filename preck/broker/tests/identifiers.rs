@@ -173,6 +173,10 @@ fn check_19_a_request_that_the_process_did_not_make_is_not_its_to_cancel() {
         }
         // One foreign request among its own is refused as a whole (`Cancel` takes a list).
         refused_as(resource::check(&mine, &message(vec![theirs, made])), name);
+        // And so is a list whose first request is its own (`Cancel` names all of them).
+        if name == "Cancel" {
+            refused_as(resource::check(&mine, &message(vec![made, theirs])), name);
+        }
         // And the other process, which made the other request, may not name this one.
         refused_as(resource::check(&another, &message(vec![made])), name);
         resource::check(&another, &message(vec![theirs]))
@@ -278,7 +282,10 @@ fn check_19_the_keep_alive_records_of_another_processs_page_are_not_asked_about(
     assert!(reason.contains("did not put in it"), "{reason}");
     // The page that asks is answered (with nothing in flight), and the question is not passed on.
     assert!(resource::rule(&record, asked).is_none());
-    assert_eq!(answer.try_recv_timeout(PATIENCE).ok().expect("an answer"), 0);
+    assert_eq!(
+        answer.try_recv_timeout(PATIENCE).ok().expect("an answer"),
+        0
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -348,6 +355,12 @@ fn check_20_a_cookie_listener_that_another_process_registered_is_not_the_process
     assert!(reason.contains("another process"), "{reason}");
     assert!(resource::rule(&second, new_cookie_listener(id)).is_none());
     assert_eq!(second.refused(), 1);
+    assert!(first.owns_cookie_listener(&id));
+    assert!(!second.owns_cookie_listener(&id));
+
+    // Two processes that register one number at once both pass the check above; the claim is what
+    // decides, and the one that comes second does not get it.
+    assert!(!second.claim_cookie_listener(id));
     assert!(first.owns_cookie_listener(&id));
     assert!(!second.owns_cookie_listener(&id));
 
@@ -450,6 +463,12 @@ fn check_21_a_history_state_that_another_process_set_is_not_the_processs_to_use(
     assert!(resource::rule(&second, message).is_none());
     assert_eq!(second.refused(), 1);
     assert_eq!(answer.recv_timeout(PATIENCE).expect("an answer"), None);
+
+    // Two processes that set one number at once both pass the check; the claim decides, and the
+    // one that comes second does not get it.
+    assert!(!second.claim_history_state(id));
+    assert!(first.owns_history_state(&id));
+    assert!(!second.owns_history_state(&id));
 
     // Removing it lets it go: the first no longer has it, and the second may set the number.
     let (message, _) = history_arms()[2].1(id);
@@ -834,6 +853,50 @@ fn check_24_the_token_that_the_first_process_gave_is_the_processs_and_its_sender
     }
     assert_eq!(record.refused(), 3);
     assert!(!record.holds_token(blob, refreshed_token));
+}
+
+/// Check 24, `interpose_replies` in `src/resource.rs`: the same two messages on the process's main
+/// channel to the network are held to the same rule: a revocation of a token that the process was
+/// given is passed on and the token forgotten, a refresh of a blob that it holds a token of is
+/// passed on with an answer that makes the new token the process's, and the others are refused.
+#[test]
+fn check_24_the_same_messages_on_the_main_channel_are_held_to_the_same_rule() {
+    let record = holding_one_site();
+    let (blob, token) = (Uuid::new_v4(), Uuid::new_v4());
+
+    // Neither is passed on while the process holds no token of the blob.
+    assert!(resource::rule(&record, revoke(blob, token)).is_none());
+    let (message, _) = refresh(blob);
+    assert!(resource::rule(&record, message).is_none());
+    assert_eq!(record.refused(), 2);
+
+    // A refresh of a blob that it holds a token of is passed on, and what answers it is the
+    // process's.
+    record.grant_token(blob, token);
+    let (message, answer) = refresh(blob);
+    let Some(CoreResourceMsg::RefreshTokenForFile(request)) = resource::rule(&record, message)
+    else {
+        panic!("a refresh of a blob that it holds a token of is passed on");
+    };
+    let new_token = Uuid::new_v4();
+    assert!(!record.holds_token(blob, new_token));
+    request
+        .new_token_sender
+        .send(new_token)
+        .expect("the first process takes the answer");
+    assert_eq!(
+        answer.recv_timeout(PATIENCE).expect("the new token"),
+        new_token
+    );
+    assert!(record.holds_token(blob, new_token));
+
+    // A revocation of a token that it holds is passed on, and the token is forgotten.
+    assert!(matches!(
+        resource::rule(&record, revoke(blob, new_token)),
+        Some(CoreResourceMsg::RevokeTokenForFile(_))
+    ));
+    assert!(!record.holds_token(blob, new_token));
+    assert_eq!(record.refused(), 2);
 }
 
 /// Check 24: the tokens that are remembered are as many as the cap says, the oldest forgotten
