@@ -457,6 +457,8 @@ macro_rules! unsafe_no_jsmanaged_fields(
                     // Do nothing
                 });
             }
+            // Boa's `Trace` asks for `Finalize` too; nothing on SpiderMonkey (as in script_bindings's macro).
+            ::js::impl_finalize!($ty);
         )+
     );
 );
