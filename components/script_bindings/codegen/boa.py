@@ -330,7 +330,9 @@ class CGBoaIteratorIds(CGThing):
         for name in self.protos:
             interface = self.config.getDescriptor(name).interface
             if interface.isIteratorInterface():
-                rows.append(f"        ID::{interface.iterableInterface.identifier.name} => ID::{name},\n")
+                iterable = interface.iterableInterface
+                assert iterable is not None
+                rows.append(f"        ID::{iterable.identifier.name} => ID::{name},\n")
         return f"""
 /// The id of the iterator interface of the interface with the id `id`, which has an iterable, maplike or setlike
 /// declaration: `ID::HeadersIterator` for `ID::Headers`.
@@ -938,7 +940,6 @@ def written_unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod]
 def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     """The note for the members of an interface that step a does not write: one, with the last of the issues that
     the members wait for, or none if every member is written."""
-    interface = descriptor.interface
     if not has_entry_points(descriptor):
         # A callback interface has no entry points on either engine.
         return []
