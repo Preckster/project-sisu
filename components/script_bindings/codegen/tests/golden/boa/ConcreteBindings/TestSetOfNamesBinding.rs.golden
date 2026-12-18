@@ -30,15 +30,6 @@ pub(crate) use self::TestSetOfNames_Binding::TestSetOfNamesMethods as TestSetOfN
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestSetOfNamesBinding::TestSetOfNamesSetlike_Binding as TestSetOfNamesSetlike_Binding;
 
 
-    impl crate::dom::bindings::iterable::IteratorDerives for TestSetOfNames {
-        #[inline]
-        fn derives(class: &'static DOMClass) -> bool {
-            unsafe { ptr::eq(class, &crate::dom::bindings::codegen::Bindings::TestSetOfNamesBinding::TestSetOfNamesSetlike_Binding::Class.get().dom_class) }
-        }
-    }
-
-
-
 impl DomObjectIteratorWrap<crate::DomTypeHolder> for TestSetOfNames {
     const ITER_WRAP: unsafe fn(
         &mut JSContext,

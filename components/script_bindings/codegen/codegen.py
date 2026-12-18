@@ -3084,10 +3084,10 @@ def DomTypes(
                 )
                 traits += [f"crate::like::Setlike<Key={keytype}>"]
             if iterableDecl.hasKeyType():
-                traits += [
-                    "crate::reflector::DomObjectIteratorWrap<Self>",
-                    "crate::iterable::IteratorDerives",
-                ]
+                traits += ["crate::reflector::DomObjectIteratorWrap<Self>"]
+                # Boa has no `IteratorDerives` (`Backend.iterator_derives`): its iterators are told by prototype id.
+                if config.backend.iterator_derives_required():
+                    traits += ["crate::iterable::IteratorDerives"]
 
         if descriptor.weakReferenceable:
             traits += ["crate::weakref::WeakReferenceable"]
@@ -8875,7 +8875,9 @@ class CGConcreteBindingRoot(CGThing):
 
             if d.concrete:
                 if d.interface.isIteratorInterface():
-                    cgthings.append(CGIteratorDerives(d, generic=generic))
+                    iteratorDerives = config.backend.iterator_derives(d, generic)
+                    if iteratorDerives is not None:
+                        cgthings.append(iteratorDerives)
                 elif config.backend.identity_in_bindings(generic):
                     cgthings.append(CGAssertInheritance(d, generic=generic))
 

@@ -34,10 +34,11 @@ use js::dom::{
     reflect_dom_object_with_proto, unwrap_dom_value, wrap,
 };
 use js::interop::object_to_pointer;
-use js::jsapi::ExceptionStackBehavior;
+use js::jsapi::{ExceptionStackBehavior, JSObject};
 use js::jsval::{ObjectValue, UndefinedValue};
+use js::realm::AutoRealm;
 use js::rooted;
-use js::rust::{HandleObject, MutableHandleValue};
+use js::rust::{HandleObject, MutableHandleObject, MutableHandleValue};
 
 use crate::DomTypes;
 use crate::error::{throw_constructor_without_new, throw_invalid_this};
@@ -436,6 +437,32 @@ where
     T: DomObject + HasPrototype + PrototypeInitializer,
 {
     MaybeUnreflectedDom::from_rc(object).reflect_in_with_proto(cx, global, given_proto)
+}
+
+/// The same as [`wrap_dom_object`], for an iterator (`IterableIterator`, issue 21): its prototype object is not made
+/// with the interface objects of the global (an iterator interface has no interface object, and no global defines
+/// it), so the first iterator that is wrapped in a realm makes it, with `make_prototype` (the generated
+/// `GetProtoObject` of the iterator interface), as SpiderMonkey's `Wrap` asks `GetProtoObject` for the prototype.
+///
+/// # Safety
+/// As for [`wrap_dom_object`].
+pub unsafe fn wrap_iterator_object<T>(
+    cx: &mut JSContext,
+    global: HandleObject,
+    given_proto: Option<HandleObject>,
+    object: Box<T>,
+    make_prototype: fn(&mut JSContext, HandleObject, MutableHandleObject),
+) -> DomRoot<T>
+where
+    T: DomObject + HasPrototype + PrototypeInitializer,
+{
+    {
+        // In the realm of the global, which is where the wrapper is made and where the prototype must be.
+        let realm = &mut AutoRealm::new_from_handle(cx, global);
+        rooted!(&in(realm) let mut prototype = std::ptr::null_mut::<JSObject>());
+        make_prototype(realm, global, prototype.handle_mut());
+    }
+    reflect_dom_object_with_proto(cx, object, global, given_proto)
 }
 
 /// What the generated `Wrap` of a concrete interface does: makes the wrapper of the page world in the realm of

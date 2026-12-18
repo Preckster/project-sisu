@@ -126,3 +126,17 @@ pub const fn ancestors(id: u16) -> &'static [ID] {
 pub const fn derives(object: u16, interface: ID) -> bool {
     object >= interface as u16 && object <= LAST_DESCENDANT[interface as usize]
 }
+
+/// The id of the iterator interface of the interface with the id `id`, which has an iterable, maplike or setlike
+/// declaration: `ID::HeadersIterator` for `ID::Headers`.
+///
+/// # Panics
+/// If the interface has no iterator interface (it is a compile-time error where this is an associated constant).
+pub const fn iterator_id(id: ID) -> ID {
+    match id {
+        ID::Headers => ID::HeadersIterator,
+        ID::TestMaplike => ID::TestMaplikeMaplike,
+        ID::TestSetOfNames => ID::TestSetOfNamesSetlike,
+        _ => panic!("the interface has no iterator interface"),
+    }
+}

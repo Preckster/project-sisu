@@ -127,6 +127,27 @@ impl Attributes {
         configurable: true,
         writable: true,
     };
+
+    /// An operation that is not enumerable: `{ writable: true, enumerable: false, configurable: true }`, which is
+    /// what `[Symbol.iterator]` of an interface is (SpiderMonkey's flags `0`).
+    pub const HIDDEN_OPERATION: Attributes = Attributes {
+        enumerable: false,
+        configurable: true,
+        writable: true,
+    };
+}
+
+/// The name that a [`Member`] has for `[Symbol.iterator]`: `@@iterator`, as WebIDL writes the well-known symbol (a
+/// name of an operation is an identifier, so it cannot be mistaken for one).
+pub const ITERATOR_NAME: &str = "@@iterator";
+
+/// The key of the property that a member is: its name, or `Symbol.iterator` for [`ITERATOR_NAME`].
+fn member_key(name: &str) -> PropertyKey {
+    if name == ITERATOR_NAME {
+        PropertyKey::from(JsSymbol::iterator())
+    } else {
+        PropertyKey::from(JsString::from(name))
+    }
 }
 
 /// What a member is made of.
@@ -134,6 +155,14 @@ impl Attributes {
 pub enum Function {
     /// An operation: a function property.
     Method(NativeFn),
+    /// Another name of an operation that is in the table before this row: the same function object, as WebIDL's
+    /// `[Alias]` makes it (`entries` of a pair iterable or a maplike is also `[Symbol.iterator]`, and `values` of a
+    /// setlike is). A row whose target was not defined (its condition said no) defines nothing.
+    Alias(&'static str),
+    /// A function that `%Array.prototype%` has: the object itself, not a copy, as WebIDL says of `keys`, `values`,
+    /// `entries`, `forEach` and `[Symbol.iterator]` (which is `values`) of an interface that has a value iterable or
+    /// an indexed getter. The name is the property of `%Array.prototype%` of the realm.
+    ArrayMethod(&'static str),
     /// An attribute: an accessor property. A readonly attribute has no setter.
     Accessor {
         /// The getter, named `get <name>`, of length 0.
@@ -204,7 +233,7 @@ pub fn define_members(
             continue;
         }
         let context = cx.boa_context();
-        let key = PropertyKey::from(JsString::from(member.name));
+        let key = member_key(member.name);
         let attributes = member.attributes;
         let descriptor = match member.function {
             Function::Method(function) => PropertyDescriptor::builder()
@@ -218,6 +247,41 @@ pub fn define_members(
                 .enumerable(attributes.enumerable)
                 .configurable(attributes.configurable)
                 .build(),
+            Function::Alias(target) => {
+                let target = PropertyKey::from(JsString::from(target));
+                // The function object that the earlier row made: an own property of `object`.
+                if !object
+                    .has_own_property(target.clone(), context)
+                    .expect("an ordinary object answers whether it has a property")
+                {
+                    continue;
+                }
+                let function = object
+                    .get(target, context)
+                    .expect("the data property of an ordinary object is read");
+                PropertyDescriptor::builder()
+                    .value(function)
+                    .writable(attributes.writable)
+                    .enumerable(attributes.enumerable)
+                    .configurable(attributes.configurable)
+                    .build()
+            },
+            Function::ArrayMethod(name) => {
+                let array_prototype = context.intrinsics().constructors().array().prototype();
+                let function = array_prototype
+                    .get(PropertyKey::from(JsString::from(name)), context)
+                    .expect("`%Array.prototype%` has its methods");
+                assert!(
+                    function.is_callable(),
+                    "`%Array.prototype%` has a function {name}"
+                );
+                PropertyDescriptor::builder()
+                    .value(function)
+                    .writable(attributes.writable)
+                    .enumerable(attributes.enumerable)
+                    .configurable(attributes.configurable)
+                    .build()
+            },
             Function::Accessor { getter, setter } => {
                 let getter = function_object(
                     &realm,
@@ -659,6 +723,10 @@ pub enum PrototypeBase {
     Object,
     /// `%Error.prototype%`: an interface with `[ExceptionClass]` (`DOMException`).
     Error,
+    /// `%IteratorPrototype%`: the prototype object of an iterator interface (`Headers Iterator`), which has
+    /// `Symbol.iterator` returning `this`, so that an iterator is itself iterable (SpiderMonkey's
+    /// `InitType::RealmIteratorPrototype`).
+    Iterator,
 }
 
 /// What an interface needs to be made in a realm. The generator writes it from the descriptor (the member tables
@@ -742,6 +810,20 @@ pub fn create_interface(
                 .constructors()
                 .error()
                 .prototype(),
+        ),
+        // The fork has no public accessor for `%IteratorPrototype%` (the field is private, and the issue asks for no
+        // change to the fork), but `%ArrayIteratorPrototype%` is public, and the specification says that its
+        // [[Prototype]] is `%IteratorPrototype%` (ECMA-262, 23.1.5.2). It is read when the interface is created, which
+        // for an iterator interface is when the first iterator of the realm is wrapped: a script that has changed the
+        // [[Prototype]] of `%ArrayIteratorPrototype%` by then (`Object.setPrototypeOf`) would be followed.
+        PrototypeBase::Iterator => Some(
+            cx.boa_context()
+                .intrinsics()
+                .objects()
+                .iterator_prototypes()
+                .array()
+                .prototype()
+                .expect("%ArrayIteratorPrototype% inherits from %IteratorPrototype%"),
         ),
     };
     let parent = spec.parent_prototype.cloned().or(base);

@@ -39,6 +39,19 @@ class Backend:
     def identity_in_bindings(self, generic: bool) -> bool:
         return True
 
+    def iterator_derives(self, descriptor: Descriptor, generic: bool) -> CGThing | None:
+        """What `CGConcreteBindingRoot` writes for an iterator interface to tell its iterators from other objects
+        (`IteratorDerives`, which compares the class of an object with the iterator interface's); `None` for
+        nothing."""
+        from codegen import CGIteratorDerives
+
+        return CGIteratorDerives(descriptor, generic=generic)
+
+    def iterator_derives_required(self) -> bool:
+        """Whether `DomTypes` asks the struct of an interface that has an iterator interface for `IteratorDerives`,
+        which is what `iterator_derives` writes."""
+        return True
+
     def prototype_list_things(
         self, config: Configuration, protos: list[str], proto_ranges: dict[str, tuple[int, int]]
     ) -> list[CGThing]:
