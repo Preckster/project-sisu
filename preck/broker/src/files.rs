@@ -180,9 +180,16 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         // answer is what makes it the process's (see `interpose`). What the token may be used for
         // is the origin that the request names (check 7 and 23) and the file manager's own check.
         FileManagerThreadMsg::GetTokenForFile(..) => Ok(()),
-        FileManagerThreadMsg::RevokeTokenForFile(token, blob) => {
-            token_held(record, "RevokeTokenForFile", *blob, *token)
-        },
+        // Nothing sends this one: a token is revoked through the network's channel for tokens, and
+        // the gate of that channel forgets the token (`pass_token_message`). Passed on here, the
+        // file manager would revoke a token that the record still holds, and a refresh of it
+        // would make the network panic. So it is refused, which keeps the record true.
+        FileManagerThreadMsg::RevokeTokenForFile(..) => Err(Refused::new(
+            "RevokeTokenForFile",
+            "it revoked a file token through the file manager; a token is revoked through the \
+             gate that the first process gave for it"
+                .to_owned(),
+        )),
     }
 }
 

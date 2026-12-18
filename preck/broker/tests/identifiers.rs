@@ -382,6 +382,41 @@ fn check_20_the_listeners_of_a_process_go_when_it_does() {
     assert!(resource::check(&second, &new_cookie_listener(id)).is_ok());
 }
 
+/// Check 20, `cookie_listener_of_the_process_or_left_behind` in `src/resource.rs`. The constellation
+/// lets go of a process (`close`) just after it tells it to end, and the process's cookie store
+/// removes its listeners as it ends: that message arrives after the record gave the listeners up
+/// (it failed the Windows run of the first version).
+#[test]
+fn check_20_a_process_that_is_closed_may_still_remove_what_it_registered() {
+    let (ending, another) = (holding_one_site(), holding_one_site());
+    let (id, others, nobodys) = (cookie_store_id(), cookie_store_id(), cookie_store_id());
+    assert!(resource::rule(&ending, new_cookie_listener(id)).is_some());
+    assert!(resource::rule(&another, new_cookie_listener(others)).is_some());
+    let remove = CoreResourceMsg::RemoveCookieListener;
+
+    // While it runs, a number that nobody holds is not the process's to remove.
+    assert!(!ending.is_closed());
+    refused_as(resource::check(&ending, &remove(nobodys)), "RemoveCookieListener");
+
+    ending.close();
+    assert!(ending.is_closed());
+    assert!(!another.is_closed());
+    assert!(!ending.owns_cookie_listener(&id));
+    // Its own removal, which arrives after `close`, is passed on, and it is not refused.
+    assert!(resource::rule(&ending, remove(id)).is_some());
+    assert_eq!(ending.refused(), 1, "only the removal before `close`");
+    // Another process's listener is still not its to remove, and none of the other messages that
+    // name a listener is passed on for a closed process.
+    let reason = refused_as(resource::check(&ending, &remove(others)), "RemoveCookieListener");
+    assert!(reason.contains("did not register"), "{reason}");
+    assert!(another.owns_cookie_listener(&others));
+    for (name, message) in listener_arms() {
+        if name != "RemoveCookieListener" {
+            refused_as(resource::check(&ending, &message(id)), name);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Check 21: history states.
 
@@ -707,12 +742,9 @@ fn check_24_a_token_that_the_process_was_not_given_is_not_its_to_revoke_or_refre
     let (other_blob, other_token) = (Uuid::new_v4(), Uuid::new_v4());
 
     type Arm = (&'static str, fn(Uuid, Uuid) -> CoreResourceMsg);
-    let arms: [Arm; 3] = [
+    let arms: [Arm; 2] = [
         ("RevokeTokenForFile (the network's)", revoke),
         ("RefreshTokenForFile", |blob, _| refresh(blob).0),
-        ("RevokeTokenForFile (the file manager's)", |blob, token| {
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::RevokeTokenForFile(token, blob))
-        }),
     ];
     for (row, message) in arms {
         let name = row.split(' ').next().expect("a name");
@@ -732,6 +764,43 @@ fn check_24_a_token_that_the_process_was_not_given_is_not_its_to_revoke_or_refre
             refused_as(result, name);
         }
     }
+}
+
+/// Check 24, `files::check`: the file manager's own `RevokeTokenForFile` is refused for a token that
+/// the process holds too. Nothing sends it, and passed on it would revoke a token that the record
+/// still holds, so that a refresh of it reached an `unreachable!()` in the network (found by the
+/// first review).
+#[test]
+fn check_24_a_token_is_not_revoked_through_the_file_manager() {
+    let record = holding_one_site();
+    let (blob, token) = (Uuid::new_v4(), Uuid::new_v4());
+    record.grant_token(blob, token);
+    let through_the_file_manager = |blob, token| {
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::RevokeTokenForFile(token, blob))
+    };
+
+    // A token that it holds, one that it does not, and a blob that it holds none of.
+    for (blob, token) in [
+        (blob, token),
+        (blob, Uuid::new_v4()),
+        (Uuid::new_v4(), token),
+    ] {
+        let reason = refused_as(
+            resource::check(&record, &through_the_file_manager(blob, token)),
+            "RevokeTokenForFile",
+        );
+        assert!(reason.contains("file manager"), "{reason}");
+        assert!(resource::rule(&record, through_the_file_manager(blob, token)).is_none());
+    }
+    assert_eq!(record.refused(), 3);
+    // The record still holds the token, which the network did not revoke, and so a refresh through
+    // the gate is a refresh of a token that is there.
+    assert!(record.holds_token(blob, token));
+    assert!(resource::check(&record, &refresh(blob).0).is_ok());
+    // The revocation through the gate that the first process gave is what ends it.
+    assert!(resource::rule(&record, revoke(blob, token)).is_some());
+    assert!(!record.holds_token(blob, token));
+    refused_as(resource::check(&record, &refresh(blob).0), "RefreshTokenForFile");
 }
 
 /// Check 24, `interpose` and `token_rule` in `src/files.rs`: the answer to a request for a token

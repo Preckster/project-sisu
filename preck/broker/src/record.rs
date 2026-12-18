@@ -268,6 +268,9 @@ struct Held {
     /// The gate of this process's client-storage channel, kept so that a bottle's handle can be
     /// swapped for it. Taken away by [`ProcessRecord::close`], so that the gate can end.
     client_storage_gate: Option<GenericSender<ClientStorageThreadMessage>>,
+    /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
+    /// may still send what it does while it ends.
+    closed: bool,
     refusals: Vec<Refusal>,
     refused: usize,
     /// The pages that the constellation has put into this process and that the process has not
@@ -893,6 +896,7 @@ impl ProcessRecord {
     pub fn close(&self) {
         {
             let mut held = self.held();
+            held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
         }
@@ -937,6 +941,12 @@ impl ProcessRecord {
     /// Whether the process registered the cookie listener `id`.
     pub fn owns_cookie_listener(&self, id: &CookieStoreId) -> bool {
         COOKIE_LISTENERS.owns(id, self.owner)
+    }
+
+    /// Whether [`close`](ProcessRecord::close) was called. The process may still send its last
+    /// messages: it ends after the constellation has let go of it.
+    pub fn is_closed(&self) -> bool {
+        self.held().closed
     }
 
     /// The process removes the cookie listener `id`.

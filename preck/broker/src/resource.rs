@@ -419,6 +419,23 @@ fn cookie_listener_of_the_process(
     ))
 }
 
+/// As [`cookie_listener_of_the_process`], for the removal of a listener, which a process sends as
+/// it ends (the script thread's cookie store unregisters its listeners when it is dropped). The
+/// constellation lets go of the process, and the record gives its listeners up (`close`), before
+/// that message arrives, so a record that is closed may remove a number that nobody holds now. It
+/// still may not remove one that another process holds, and a record that is not closed may remove
+/// only its own.
+fn cookie_listener_of_the_process_or_left_behind(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &CookieStoreId,
+) -> Result<(), Refused> {
+    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+        return Ok(());
+    }
+    cookie_listener_of_the_process(record, message, id)
+}
+
 fn cookie_listener_that_is_free(
     record: &ProcessRecord,
     message: &'static str,
@@ -568,7 +585,7 @@ fn check_using(
             cookie_listener_that_is_free(record, "NewCookieListener", id)
         },
         CoreResourceMsg::RemoveCookieListener(id) => {
-            cookie_listener_of_the_process(record, "RemoveCookieListener", id)
+            cookie_listener_of_the_process_or_left_behind(record, "RemoveCookieListener", id)
         },
 
         // The origin that a service worker's manager answers the requests of.
