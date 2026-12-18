@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
-use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page};
+use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
 use crate::server::Server;
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
@@ -38,6 +38,7 @@ use crate::shell::{
     end_content_processes, find_servoshell, give_back_broker_refusals, running_content_processes,
     take_broker_refusals,
 };
+use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it.
@@ -89,6 +90,8 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // In both modes, so that what WebDriver does in several processes is what it does in one.
+    report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
         report(check_killed_engine(&server, &pages[0], &options.load));
@@ -231,6 +234,143 @@ fn refusals_caused_by<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
     let caused = take_broker_refusals();
     give_back_broker_refusals(earlier);
     (outcome, caused)
+}
+
+/// WebDriver's cookie commands get, add and delete the cookies of a page, `HttpOnly` ones too,
+/// and the first process refuses nothing for them (issue #399). The `HTTP` cookie source, which
+/// sets an `HttpOnly` cookie, and `DeleteCookie`, which deletes one by name, are refused to a
+/// content process (checks 1 and 6 of `docs/design/process-broker.md`), so WebDriver asks the
+/// first process itself. What the browser sends to the server is read from a page that says it,
+/// because a script cannot read an `HttpOnly` cookie. It runs in both modes: what the commands do
+/// in several processes is what they do in one.
+fn check_webdriver_cookies(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "webdriver: the cookie commands get, add and delete cookies, HttpOnly ones too"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut problems = Vec::new();
+        let mut run = Run::start(options)?;
+        let outcome = exercise_cookie_commands(&mut run.client, server, &mut problems);
+        run.finish();
+        outcome.map(|()| problems)
+    });
+    match outcome {
+        Ok(problems) => result.problems.extend(problems),
+        Err(error) => result
+            .problems
+            .push(format!("the cookie commands failed: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// The names of the cookies in the answer to Get All Cookies.
+fn cookie_names(cookies: &serde_json::Value) -> Vec<String> {
+    cookies
+        .as_array()
+        .map(|cookies| {
+            cookies
+                .iter()
+                .filter_map(|cookie| cookie.get("name")?.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What the browser sends as `Cookie` to the server, `HttpOnly` cookies included.
+fn cookies_sent(client: &mut Client, server: &Server) -> Result<String> {
+    open_page(client, &server.url("/cookies-sent.html"))?;
+    client.page_text()
+}
+
+fn exercise_cookie_commands(
+    client: &mut Client,
+    server: &Server,
+    problems: &mut Vec<String>,
+) -> Result<()> {
+    let mut expect = |holds: bool, what: &str| {
+        if !holds {
+            problems.push(what.to_owned());
+        }
+    };
+    open_page(client, &server.url("/webdriver-cookies.html"))?;
+    // The page set one cookie that a script may read and one that it may not.
+    let names = cookie_names(&client.cookies()?);
+    expect(
+        names.iter().any(|name| name == "from-script-page"),
+        &format!("Get All Cookies does not give the cookie that the page set: {names:?}"),
+    );
+    let sent = cookies_sent(client, server)?;
+    expect(
+        sent.contains("from-server=1") && sent.contains("from-script-page=1"),
+        &format!("the page did not set its cookies: the server was sent {sent:?}"),
+    );
+
+    // Add: an ordinary cookie, and an HttpOnly one (the `HTTP` source).
+    client.add_cookie(serde_json::json!({ "name": "added", "value": "2" }))?;
+    client
+        .add_cookie(serde_json::json!({ "name": "added-http", "value": "3", "httpOnly": true }))?;
+    let names = cookie_names(&client.cookies()?);
+    expect(
+        names.iter().any(|name| name == "added"),
+        &format!("Get All Cookies does not give the cookie that Add Cookie added: {names:?}"),
+    );
+    let named = client.cookie("added")?;
+    expect(
+        named.get("value").and_then(serde_json::Value::as_str) == Some("2"),
+        &format!("Get Named Cookie gave {named} for the cookie \"added\""),
+    );
+    expect(
+        client.cookie("absent").is_err(),
+        "Get Named Cookie gave a cookie that is not there",
+    );
+    let sent = cookies_sent(client, server)?;
+    expect(
+        sent.contains("added=2"),
+        &format!("the cookie that Add Cookie added was not sent to the server: {sent:?}"),
+    );
+    expect(
+        sent.contains("added-http=3"),
+        &format!("the HttpOnly cookie that Add Cookie added was not sent to the server: {sent:?}"),
+    );
+
+    // Delete one by name: an ordinary cookie, and an HttpOnly one that the server set.
+    client.delete_cookie("added")?;
+    client.delete_cookie("added-http")?;
+    client.delete_cookie("from-server")?;
+    let sent = cookies_sent(client, server)?;
+    for gone in ["added=", "added-http=", "from-server="] {
+        expect(
+            !sent.contains(gone),
+            &format!("Delete Cookie did not delete {gone:?}: the server was sent {sent:?}"),
+        );
+    }
+    expect(
+        sent.contains("from-script-page=1"),
+        &format!("Delete Cookie deleted a cookie of another name: the server was sent {sent:?}"),
+    );
+
+    // Delete all.
+    client
+        .add_cookie(serde_json::json!({ "name": "added-http", "value": "3", "httpOnly": true }))?;
+    client.delete_all_cookies()?;
+    let names = cookie_names(&client.cookies()?);
+    expect(
+        names.is_empty(),
+        &format!("Delete All Cookies left cookies that Get All Cookies gives: {names:?}"),
+    );
+    let sent = cookies_sent(client, server)?;
+    expect(
+        !sent.contains('='),
+        &format!("Delete All Cookies left cookies that the server was sent: {sent:?}"),
+    );
+    Ok(())
 }
 
 /// An http page asks for a `file:` address. The first process does not pass the request on, logs
