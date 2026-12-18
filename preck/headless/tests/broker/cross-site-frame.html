@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame of another site</title>
+<!-- The smoke test's check that a frame of another site loads (issue #408). The frame is this
+     server by another name, `localhost`, which is another site to the browser, so that when page
+     content runs in several processes the frame's document is fetched by a process of its own
+     site. The frame says what it holds and what its server was told about the request for it,
+     and this page shows that. The test reads the text. -->
+<pre id="state">frame of another site: waiting</pre>
+<iframe id="frame"></iframe>
+<script>
+  window.addEventListener("message", function (event) {
+    if (event.data && event.data.frameSays) {
+      document.getElementById("state").textContent = "frame of another site: " + event.data.frameSays;
+    }
+  });
+  document.getElementById("frame").src = "http://localhost:" + location.port + "/cross-site-frame-child.html";
+</script>

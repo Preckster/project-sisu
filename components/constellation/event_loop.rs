@@ -26,7 +26,7 @@ use servo_base::id::{PipelineId, ScriptEventLoopId, WebViewId};
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::prefs::{self, Preferences};
-use servo_constellation_traits::ServiceWorkerManagerFactory;
+use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Constellation;
@@ -333,13 +333,23 @@ impl EventLoop {
     /// that address for it: the process may fetch it as a navigation, once, and no other address
     /// (docs/design/process-broker.md, check 8). This must happen before the pipeline is sent to
     /// the process, so that the page's own request for itself is already allowed.
-    pub(crate) fn name_page(&self, pipeline: PipelineId, url: &ServoUrl) {
+    ///
+    /// The load also names the origin of the page that made it, if a page did (the parent of an
+    /// iframe of another site): the navigation's request is made for it, as the Fetch Standard
+    /// says, and the process that runs the new page does not hold its site (check 7). The sender
+    /// of the load held that site (check 15).
+    pub(crate) fn name_page(&self, pipeline: PipelineId, load_data: &LoadData) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.name_page(pipeline, url);
+            record.name_page(pipeline, &load_data.url);
+            if let servo_constellation_traits::LoadOrigin::Script(initiator) =
+                &load_data.load_origin
+            {
+                record.name_initiator(pipeline, initiator.immutable());
+            }
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, url);
+        let _ = (pipeline, load_data);
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
