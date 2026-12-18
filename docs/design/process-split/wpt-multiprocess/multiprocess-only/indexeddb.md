@@ -30,7 +30,9 @@ Build container, debug builds, `./mach test-wpt [--multiprocess] IndexedDB`, 4 p
 | Directory | one process | several processes |
 | --- | --- | --- |
 | before | 274 not passing completely (8 timeouts) | 283 (19 timeouts) |
-| after | 274 (8 timeouts) | 276 (11 timeouts) |
+| after | 274 (8 timeouts) | 276 (11 timeouts) in run 1, 275 (10 timeouts) in run 2 |
+
+The nine tests of the report passed in both runs in several processes (the second run's times: `interleaved-cursors-large` 8.2 to 9.1 s, `-small` 3.7 to 4.4 s).
 
 The tests that still differ between the modes after the change, in the same run:
 
@@ -40,7 +42,7 @@ The tests that still differ between the modes after the change, in the same run:
 | `idb-partitioned-persistence.sub.html` | `OK` | `TIMEOUT` |
 | `idbfactory-origin-isolation.html` | `OK` | `TIMEOUT` |
 
-The first two also differed before the change; the third differed in this run only (it is a timing neighbour of the other two). All three open a page on another site. They are not cursors. They are the same fault as `cookieStore_set_domain_parsing.tentative.sub.https.html` ([`cookiestore.md`](cookiestore.md)): in several processes the opener never receives a message from a window on another site. It is reported on the ticket of the process-split checks and is not changed here. A fourth test that differed before, `idbobjectstore-rename-store.any.sharedworker.html`, no longer differs between the modes (it was probably a slow run).
+The first two also differed before the change and in both runs after it. The third is a flaky test: it timed out in several processes in run 1 and passed there in run 2, where it timed out in one process instead. All three open a page on another site (a frame or a window). They are not cursors. They are probably the same fault as `cookieStore_set_domain_parsing.tentative.sub.https.html` ([`cookiestore.md`](cookiestore.md)): in several processes a page on another site does not load, or its opener never receives its message (the process-split checks' ticket has the two cross-site findings). It is not changed here. A fourth test that differed before, `idbobjectstore-rename-store.any.sharedworker.html`, no longer differs between the modes (it was probably a slow run).
 
 ## The tests
 
