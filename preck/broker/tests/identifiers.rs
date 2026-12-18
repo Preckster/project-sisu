@@ -396,7 +396,8 @@ fn check_20_a_process_that_is_closed_may_still_remove_what_it_registered() {
 
     // While it runs, a number that nobody holds is not the process's to remove.
     assert!(!ending.is_closed());
-    refused_as(resource::check(&ending, &remove(nobodys)), "RemoveCookieListener");
+    assert!(resource::rule(&ending, remove(nobodys)).is_none());
+    assert_eq!(ending.refused(), 1);
 
     ending.close();
     assert!(ending.is_closed());
@@ -407,7 +408,10 @@ fn check_20_a_process_that_is_closed_may_still_remove_what_it_registered() {
     assert_eq!(ending.refused(), 1, "only the removal before `close`");
     // Another process's listener is still not its to remove, and none of the other messages that
     // name a listener is passed on for a closed process.
-    let reason = refused_as(resource::check(&ending, &remove(others)), "RemoveCookieListener");
+    let reason = refused_as(
+        resource::check(&ending, &remove(others)),
+        "RemoveCookieListener",
+    );
     assert!(reason.contains("did not register"), "{reason}");
     assert!(another.owns_cookie_listener(&others));
     for (name, message) in listener_arms() {
@@ -800,7 +804,10 @@ fn check_24_a_token_is_not_revoked_through_the_file_manager() {
     // The revocation through the gate that the first process gave is what ends it.
     assert!(resource::rule(&record, revoke(blob, token)).is_some());
     assert!(!record.holds_token(blob, token));
-    refused_as(resource::check(&record, &refresh(blob).0), "RefreshTokenForFile");
+    refused_as(
+        resource::check(&record, &refresh(blob).0),
+        "RefreshTokenForFile",
+    );
 }
 
 /// Check 24, `interpose` and `token_rule` in `src/files.rs`: the answer to a request for a token
