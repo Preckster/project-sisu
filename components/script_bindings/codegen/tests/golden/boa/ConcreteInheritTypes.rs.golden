@@ -20,18 +20,6 @@ impl EventTarget {
     }
 }
 
-impl TestJson {
-    /// Which interface the object is, as the nested `TypeId` of the interfaces that derive from `TestJson`.
-    #[allow(dead_code)]
-    pub(crate) fn type_id(&self) -> &'static TestJsonTypeId {
-        match script_bindings::reflector::DomObject::reflector(self).proto_id() {
-            id if id == PrototypeList::ID::TestJson as u16 => &TestJsonTypeId::TestJson,
-            id if id == PrototypeList::ID::TestJsonChild as u16 => &TestJsonTypeId::TestJsonChild,
-            _ => unreachable!("an object of `TestJson` has the prototype id of an interface that derives from it"),
-        }
-    }
-}
-
 impl Event {
     /// Which interface the object is, as the nested `TypeId` of the interfaces that derive from `Event`.
     #[allow(dead_code)]
@@ -915,122 +903,6 @@ const _: () = assert!(
     <TestIndexed as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::TestIndexed as u16
 );
 
-    impl TestJson {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-    
-impl IDLInterface for TestJson {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        class.interface_chain[0] == PrototypeList::ID::TestJson
-    }
-
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestJson;
-
-    const PROTO_FIRST: u16 = 17;
-    const PROTO_LAST: u16 = 18;
-}
-
-// SAFETY: `#[dom_struct]` makes `TestJson` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `17..=18` are `TestJson` and
-// every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
-#[allow(unsafe_code)]
-unsafe impl js::dom::DomObject for TestJson {
-    type ReflectorType = <TestJson as script_bindings::reflector::DomObject>::ReflectorType;
-
-    #[inline]
-    fn reflector(&self) -> &js::dom::Reflector<Self::ReflectorType> {
-        <TestJson as script_bindings::reflector::DomObject>::reflector(self)
-    }
-
-    #[inline]
-    fn derives(proto_id: u16) -> bool {
-        (17..=18).contains(&proto_id)
-    }
-}
-
-impl js::dom::HasPrototype for TestJson {
-    const PROTOTYPE_ID: u16 = PrototypeList::ID::TestJson as u16;
-}
-
-impl js::dom::PrototypeInitializer for TestJson {
-    #[inline]
-    fn set_proto_id(&mut self, id: u16) {
-        <TestJson as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
-            self,
-            PrototypeList::proto_id_to_id(id),
-        );
-    }
-}
-
-// What `#[dom_struct]` wrote for `TestJson` (`script_bindings::reflector::HasPrototype`) says the same id.
-const _: () = assert!(
-    <TestJson as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::TestJson as u16
-);
-
-    impl TestJsonChild {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &TestJson = self.as_parent();
-        }
-    }
-    
-impl IDLInterface for TestJsonChild {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        class.interface_chain[1] == PrototypeList::ID::TestJsonChild
-    }
-
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestJsonChild;
-
-    const PROTO_FIRST: u16 = 18;
-    const PROTO_LAST: u16 = 18;
-}
-
-// SAFETY: `#[dom_struct]` makes `TestJsonChild` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `18..=18` are `TestJsonChild` and
-// every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
-#[allow(unsafe_code)]
-unsafe impl js::dom::DomObject for TestJsonChild {
-    type ReflectorType = <TestJsonChild as script_bindings::reflector::DomObject>::ReflectorType;
-
-    #[inline]
-    fn reflector(&self) -> &js::dom::Reflector<Self::ReflectorType> {
-        <TestJsonChild as script_bindings::reflector::DomObject>::reflector(self)
-    }
-
-    #[inline]
-    fn derives(proto_id: u16) -> bool {
-        (18..=18).contains(&proto_id)
-    }
-}
-
-impl js::dom::HasPrototype for TestJsonChild {
-    const PROTOTYPE_ID: u16 = PrototypeList::ID::TestJsonChild as u16;
-}
-
-impl js::dom::PrototypeInitializer for TestJsonChild {
-    #[inline]
-    fn set_proto_id(&mut self, id: u16) {
-        <TestJsonChild as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
-            self,
-            PrototypeList::proto_id_to_id(id),
-        );
-    }
-}
-
-// What `#[dom_struct]` wrote for `TestJsonChild` (`script_bindings::reflector::HasPrototype`) says the same id.
-const _: () = assert!(
-    <TestJsonChild as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::TestJsonChild as u16
-);
-
     impl TestLegacyAlias {
         fn __assert_parent_type(&self) {
             use crate::dom::bindings::inheritance::HasParent;
@@ -1145,64 +1017,6 @@ impl js::dom::PrototypeInitializer for TestMaplike {
 // What `#[dom_struct]` wrote for `TestMaplike` (`script_bindings::reflector::HasPrototype`) says the same id.
 const _: () = assert!(
     <TestMaplike as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::TestMaplike as u16
-);
-
-    impl TestMemberExtras {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-    
-impl IDLInterface for TestMemberExtras {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        class.interface_chain[0] == PrototypeList::ID::TestMemberExtras
-    }
-
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMemberExtras;
-
-    const PROTO_FIRST: u16 = 22;
-    const PROTO_LAST: u16 = 22;
-}
-
-// SAFETY: `#[dom_struct]` makes `TestMemberExtras` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `22..=22` are `TestMemberExtras` and
-// every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
-#[allow(unsafe_code)]
-unsafe impl js::dom::DomObject for TestMemberExtras {
-    type ReflectorType = <TestMemberExtras as script_bindings::reflector::DomObject>::ReflectorType;
-
-    #[inline]
-    fn reflector(&self) -> &js::dom::Reflector<Self::ReflectorType> {
-        <TestMemberExtras as script_bindings::reflector::DomObject>::reflector(self)
-    }
-
-    #[inline]
-    fn derives(proto_id: u16) -> bool {
-        (22..=22).contains(&proto_id)
-    }
-}
-
-impl js::dom::HasPrototype for TestMemberExtras {
-    const PROTOTYPE_ID: u16 = PrototypeList::ID::TestMemberExtras as u16;
-}
-
-impl js::dom::PrototypeInitializer for TestMemberExtras {
-    #[inline]
-    fn set_proto_id(&mut self, id: u16) {
-        <TestMemberExtras as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
-            self,
-            PrototypeList::proto_id_to_id(id),
-        );
-    }
-}
-
-// What `#[dom_struct]` wrote for `TestMemberExtras` (`script_bindings::reflector::HasPrototype`) says the same id.
-const _: () = assert!(
-    <TestMemberExtras as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::TestMemberExtras as u16
 );
 
     impl TestNamed {
@@ -2025,12 +1839,6 @@ impl DerivedFrom<EventTarget> for EventTarget {}
 impl Castable for Node {}
 impl DerivedFrom<EventTarget> for Node {}
 
-impl Castable for TestJson {}
-impl DerivedFrom<TestJson> for TestJson {}
-
-impl Castable for TestJsonChild {}
-impl DerivedFrom<TestJson> for TestJsonChild {}
-
 impl Castable for UIEvent {}
 impl DerivedFrom<Event> for UIEvent {}
 
@@ -2042,18 +1850,6 @@ unsafe impl js::dom::Inherits<EventTarget> for Node {
     #[inline]
     fn is_instance(parent: &EventTarget) -> bool {
         <Node as js::dom::DomObject>::derives(
-            script_bindings::reflector::DomObject::reflector(parent).proto_id(),
-        )
-    }
-}
-
-// SAFETY: `TestJsonChild` starts with `TestJson`, through its parents, each of which starts with its own parent; and
-// `derives` is true for the ids of `TestJsonChild` and of what derives from it.
-#[allow(unsafe_code)]
-unsafe impl js::dom::Inherits<TestJson> for TestJsonChild {
-    #[inline]
-    fn is_instance(parent: &TestJson) -> bool {
-        <TestJsonChild as js::dom::DomObject>::derives(
             script_bindings::reflector::DomObject::reflector(parent).proto_id(),
         )
     }

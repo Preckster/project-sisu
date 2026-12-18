@@ -23,6 +23,11 @@
 //!   (ArrayBufferView or ArrayBuffer) describe((ArrayBufferView or ArrayBuffer) data);
 //!   readonly attribute Float32Array samples;
 //! };
+//! dictionary TestBufferOptions {
+//!   ArrayBuffer buffer;
+//!   ArrayBufferView view;
+//!   Float32Array samples;
+//! };
 //! ```
 //!
 //! The rules for a borrow, written in `preck/js/src/boa/buffers.rs` and in
@@ -32,7 +37,9 @@
 //!   `preck-js-check`'s `borrow_rules` has the programs that must not compile;
 //! - a buffer that script detached has no bytes (`take`, `byteLength`, `fill`, `transfer`), and a view that a
 //!   resize left out of bounds has none either;
-//! - what a method keeps (`keep`) is a `Heap` that the collector traces, and is freed with the object.
+//! - what a method keeps (`keep`) is a `Heap` that the collector traces, and is freed with the object;
+//! - a member of a dictionary that is a buffer source is held as the `Heap…` form of its type, so that a dictionary
+//!   that a DOM object keeps (`options`) keeps the buffers alive across collections (milestone 4, issue 2).
 //!
 //! Every test runs on a thread of its own that ends in order and fails if a DOM object is still alive, with or
 //! without `gc-stress`.
@@ -64,6 +71,7 @@ use js::typedarray::{
 use js::{auto_root, rooted, typedarray};
 use script_bindings::buffer_source::{HeapBufferSource, create_buffer_source};
 use script_bindings::cell::DomRefCell;
+use script_bindings::codegen::GenericBindings::TestBuffersBinding::TestBufferOptions;
 use script_bindings::codegen::GenericUnionTypes::ArrayBufferViewOrArrayBuffer;
 use script_bindings::error::{Error, Fallible};
 use script_bindings::root::MaybeUnreflectedDom;
@@ -85,6 +93,10 @@ struct TestBuffers {
     /// What `samples` gives.
     #[ignore_malloc_size_of = "a test struct"]
     samples: DomRefCell<Option<HeapFloat32Array>>,
+    /// The dictionary that a test of the dictionary's buffers keeps: a field that the collector traces, and the
+    /// only thing that refers to the buffers once script has let go of them.
+    #[ignore_malloc_size_of = "a test struct"]
+    options: DomRefCell<Option<TestBufferOptions>>,
 }
 
 script_bindings::bridge!(unsafe TestBuffers);
@@ -404,7 +416,24 @@ const MEMBERS: &[Member] = &[
 
 /// The page with an object of the interface as `bufs`, whose `samples` is `Float32Array [0.5, 1.5, 2.5]`.
 fn with_the_interface(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
-    with_page(|page| {
+    in_the_page_with_the_object(false, |page, _| test(page));
+}
+
+/// The same page, with the root of the object kept for the test, which is given the object: for a test that reads
+/// a field in Rust (the dictionary that a test keeps, `options`).
+fn with_the_object(test: impl FnOnce(&mut Page<'_>, &TestBuffers) + Send + 'static) {
+    in_the_page_with_the_object(true, |page, object| {
+        test(page, object.expect("the root was kept"));
+    });
+}
+
+/// Starts the page and makes the object. `keep_root` is whether the test is given the object, and then the root is
+/// dropped when the test ends and not before it.
+fn in_the_page_with_the_object(
+    keep_root: bool,
+    test: impl FnOnce(&mut Page<'_>, Option<&TestBuffers>) + Send + 'static,
+) {
+    with_page(move |page| {
         let global = page.global_object();
         let (root, objects) = page.in_the_realm(|realm| {
             let prototype = prototype_object(realm, &global, None, MEMBERS);
@@ -416,6 +445,7 @@ fn with_the_interface(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
                 samples: DomRefCell::new(Some(
                     HeapFloat32Array::from(samples).expect("a Float32Array"),
                 )),
+                options: DomRefCell::new(None),
             }))
             .into_root();
             let wrapper = wrap_object(&*object, realm);
@@ -425,8 +455,13 @@ fn with_the_interface(test: impl FnOnce(&mut Page<'_>) + Send + 'static) {
         for (name, object) in objects {
             page.define_object(name, object);
         }
-        drop(root);
-        test(page);
+        let root = if keep_root {
+            Some(root)
+        } else {
+            drop(root);
+            None
+        };
+        test(page, root.as_deref());
     });
 }
 
@@ -701,5 +736,108 @@ fn a_union_of_a_view_and_a_buffer_gives_back_what_it_was_given() {
             for (let i = 0; i < 2000; i++) { ({ garbage: [i, new Uint8Array(4)] }); }
             return back.join() === '3,4';",
         );
+    });
+}
+
+// --- Buffer sources as members of a dictionary ---------------------------------------------------
+
+/// Converts the value of `code` with the generated conversion of `TestBufferOptions`, and keeps the dictionary in
+/// the field of `object` that the collector traces, as a method that keeps a dictionary does: the dictionary is
+/// moved out of its `RootedTraceableBox`, which roots it for the call and is dropped here.
+#[track_caller]
+fn keep_options(page: &mut Page<'_>, object: &TestBuffers, code: &str) {
+    let mut options = page.with_value(code, |cx, value| {
+        let options: RootedTraceableBox<TestBufferOptions> =
+            match FromJSValConvertible::from_jsval(cx, value, ()) {
+                Ok(ConversionResult::Success(options)) => options,
+                _ => panic!("the value did not convert:\n{code}"),
+            };
+        options
+    });
+    *object.options.borrow_mut() = Some(std::mem::take(&mut *options));
+}
+
+#[test]
+fn a_buffer_member_of_a_dictionary_is_kept_alive_by_the_dictionary() {
+    with_the_object(|page, object| {
+        keep_options(
+            page,
+            object,
+            "({ buffer: new Uint8Array([1, 2, 3, 4]).buffer, view: new Uint8Array([5, 6, 7]),
+                samples: new Float32Array([0.5, 1.5]) })",
+        );
+        // Script has let go of the buffers: the field alone holds them, across collections (under `gc-stress` there
+        // is one at every allocation).
+        page.check(
+            "for (let i = 0; i < 2000; i++) { ({ garbage: [i, new Uint8Array(4), new ArrayBuffer(8)] }); }
+            return true;",
+        );
+        // Read through the dictionary, in Rust: a member is the `Heap…` form of its type.
+        {
+            let options = object.options.borrow();
+            let options = options.as_ref().expect("the dictionary was kept");
+            assert_eq!(
+                options.buffer.as_ref().expect("buffer").to_vec(),
+                Some(vec![1, 2, 3, 4])
+            );
+            assert_eq!(
+                options.view.as_ref().expect("view").to_vec(),
+                Some(vec![5, 6, 7])
+            );
+            assert_eq!(
+                options.samples.as_ref().expect("samples").to_vec(),
+                Some(vec![0.5, 1.5])
+            );
+        }
+        // And written as an object, with the same buffers, for script to see.
+        page.define_value("kept", |cx, rval| {
+            object
+                .options
+                .borrow()
+                .as_ref()
+                .expect("the dictionary was kept")
+                .to_jsval(cx, rval);
+        });
+        page.check(
+            "return kept.buffer instanceof ArrayBuffer && new Uint8Array(kept.buffer).join() === '1,2,3,4' &&
+                kept.view instanceof Uint8Array && kept.view.join() === '5,6,7' &&
+                kept.samples instanceof Float32Array && kept.samples.join() === '0.5,1.5';",
+        );
+        // A buffer that script writes to after the dictionary was made is the buffer that the dictionary holds.
+        page.check("kept.buffer; new Uint8Array(kept.buffer)[0] = 9; return true;");
+        assert_eq!(
+            object
+                .options
+                .borrow()
+                .as_ref()
+                .and_then(|options| options.buffer.as_ref().and_then(|buffer| buffer.to_vec())),
+            Some(vec![9, 2, 3, 4])
+        );
+        page.check("delete globalThis.kept; return true;");
+    });
+}
+
+#[test]
+fn a_member_that_is_missing_is_none_and_the_dictionary_gives_back_an_object_without_it() {
+    with_the_object(|page, object| {
+        keep_options(page, object, "({ view: new Uint8Array([1]) })");
+        {
+            let options = object.options.borrow();
+            let options = options.as_ref().expect("the dictionary was kept");
+            assert!(options.buffer.is_none() && options.samples.is_none());
+            assert!(options.view.is_some());
+        }
+        page.define_value("kept", |cx, rval| {
+            object
+                .options
+                .borrow()
+                .as_ref()
+                .expect("the dictionary was kept")
+                .to_jsval(cx, rval);
+        });
+        page.check(
+            "return Object.keys(kept).join() === 'view' && !('buffer' in kept) && !('samples' in kept);",
+        );
+        page.check("delete globalThis.kept; return true;");
     });
 }

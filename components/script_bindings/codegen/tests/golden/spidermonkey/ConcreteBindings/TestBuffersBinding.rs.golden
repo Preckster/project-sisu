@@ -3,6 +3,8 @@
 pub(crate) use crate::dom::bindings::import::module::*;
 pub(crate) use crate::dom::types::*;
 
+pub(crate) type TestBufferOptions = crate::dom::bindings::codegen::GenericBindings::TestBuffersBinding::TestBufferOptions;
+
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestBuffersBinding as GenericBindings;
 
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestBuffersBinding::TestBuffers_Binding as TestBuffers_Binding;
