@@ -26,16 +26,27 @@ pub use super::context::RawJSContext as JSContext;
 pub use super::gc::Heap;
 pub use super::jsval::Value;
 // The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::clone::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::execution::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::globals::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::promises::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::runtime::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::tracing::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::values::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::web::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::webapis::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::window_proxy::jsapi::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::workers::jsapi::*;
 
 /// The kind of element of a typed array: `js::Scalar::Type` of SpiderMonkey, with its numbers. `Int64` and

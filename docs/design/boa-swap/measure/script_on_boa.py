@@ -614,7 +614,9 @@ def self_test() -> int:
         package_id = f"path+file:///checkout/components/{directory}#{package}@0.9.0"
         return json.dumps({"reason": reason, "package_id": package_id, **more})
 
-    def error(package: str, file: str, text: str = "unresolved import `js::jsapi::CallArgs`", code: str = "E0432") -> str:
+    def error(
+        package: str, file: str, text: str = "unresolved import `js::jsapi::CallArgs`", code: str = "E0432"
+    ) -> str:
         span = {"file_name": file, "is_primary": True, "line_start": 1, "column_start": 1, "expansion": None}
         message = {"level": "error", "message": text, "code": {"code": code}, "spans": [span]}
         return record("compiler-message", package, message=message)

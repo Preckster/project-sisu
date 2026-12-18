@@ -24,26 +24,26 @@
 // Each area is a module of its own, in the file of the same name. They are not public to the crate's users:
 // `jsapi.rs` and the other files re-export their contents.
 
-/// Issue 3: `Rootable`, `Traceable` (and the `Traceable` of `Rc<T>`), `Initialize` of `js::gc`.
-pub(super) mod tracing;
+/// Issue 11: `JSStructuredCloneReader`, `JSStructuredCloneWriter` and the other names of cloning.
+pub(super) mod clone;
+/// Issue 7: `Compile1`, `JS_ExecuteScript`, `transform_str_to_source_text`, `offthread`.
+pub(super) mod execution;
+/// Issue 5: `get_object_class`, `JSCLASS_IS_GLOBAL`.
+pub(super) mod globals;
+/// Issue 8: `AddPromiseReactions`, `IsPromiseObject`, the native functions.
+pub(super) mod promises;
 /// Issue 4: `temp_cx`, `ParentRuntime`, `during_gc_collection`, `GetNonCCWObjectGlobal`, `JSGCParamKey`,
 /// `PromiseUserInputEventHandlingState`.
 pub(super) mod runtime;
-/// Issue 5: `get_object_class`, `JSCLASS_IS_GLOBAL`.
-pub(super) mod globals;
-/// Issue 6: the names `WindowProxy` needs.
-pub(super) mod window_proxy;
-/// Issue 7: `Compile1`, `JS_ExecuteScript`, `transform_str_to_source_text`, `offthread`.
-pub(super) mod execution;
-/// Issue 8: `AddPromiseReactions`, `IsPromiseObject`, the native functions.
-pub(super) mod promises;
+/// Issue 3: `Rootable`, `Traceable` (and the `Traceable` of `Rc<T>`), `Initialize` of `js::gc`.
+pub(super) mod tracing;
 /// Issue 9: `CallArgs`, `PrivateValue`, the handles, `IntoHandle`, `JSErrNum` and the other shared names.
 pub(super) mod values;
 /// Issue 10: `serialize_jsval_to_json_utf8`, `js_string_to_code_units`.
 pub(super) mod web;
-/// Issue 11: `JSStructuredCloneReader`, `JSStructuredCloneWriter` and the other names of cloning.
-pub(super) mod clone;
-/// Issue 12: the names workers and worklets need.
-pub(super) mod workers;
 /// Issue 13: the names `script_webcrypto` and `script_webgpu` need.
 pub(super) mod webapis;
+/// Issue 6: the names `WindowProxy` needs.
+pub(super) mod window_proxy;
+/// Issue 12: the names workers and worklets need.
+pub(super) mod workers;

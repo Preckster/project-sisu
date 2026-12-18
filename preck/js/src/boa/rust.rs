@@ -23,18 +23,28 @@ pub use super::gc::{
 use super::gc::{Keep, RootKind};
 use super::jsapi;
 use super::jsapi::{JSClass, JSClassOps, MutableHandleIdVector, jsid};
-
 // The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::clone::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::execution::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::globals::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::promises::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::runtime::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::tracing::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::values::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::web::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::webapis::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::window_proxy::rust::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::workers::rust::*;
 
 thread_local! {
@@ -532,18 +542,6 @@ pub mod wrappers2 {
     pub use super::super::buffers::wrappers2::*;
     // `Call`, `EnterRealm`, `LeaveRealm` and `JS_WrapObject` (milestone 3, issue 17).
     pub use super::super::callbacks::wrappers2::*;
-    // The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
-    pub use super::super::script::clone::wrappers2::*;
-    pub use super::super::script::execution::wrappers2::*;
-    pub use super::super::script::globals::wrappers2::*;
-    pub use super::super::script::promises::wrappers2::*;
-    pub use super::super::script::runtime::wrappers2::*;
-    pub use super::super::script::tracing::wrappers2::*;
-    pub use super::super::script::values::wrappers2::*;
-    pub use super::super::script::web::wrappers2::*;
-    pub use super::super::script::webapis::wrappers2::*;
-    pub use super::super::script::window_proxy::wrappers2::*;
-    pub use super::super::script::workers::wrappers2::*;
     use super::super::context::JSContext;
     use super::super::gc::{
         HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleValue,
@@ -557,6 +555,29 @@ pub mod wrappers2 {
     use super::super::jsval::{Int32Value, StringValue, UndefinedValue};
     use super::super::object::{ClassData, id_to_key, key_to_id, object_to_raw, register_realm};
     use super::super::roots;
+    // The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::clone::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::execution::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::globals::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::promises::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::runtime::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::tracing::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::values::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::web::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::webapis::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::window_proxy::wrappers2::*;
+    #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+    pub use super::super::script::workers::wrappers2::*;
     use super::super::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
 
     fn property_key(name: *const c_char) -> JsString {
