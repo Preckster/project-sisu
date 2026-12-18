@@ -56,7 +56,10 @@ def main(arguments: list[str]) -> int:
     marked: set[str] = set()
     while arguments:
         name = arguments[0]
-        if name not in ("--only", "--skip", "--tsv", "--mark", "--without", "--with", "--lockdown") or len(arguments) < 2:
+        if (
+            name not in ("--only", "--skip", "--tsv", "--mark", "--without", "--with", "--lockdown")
+            or len(arguments) < 2
+        ):
             print(__doc__)
             return 2
         value = arguments[1]

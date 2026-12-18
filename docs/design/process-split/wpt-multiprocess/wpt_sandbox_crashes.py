@@ -86,7 +86,11 @@ def media_marker(root: str, test: str) -> str:
         if reference.startswith("/resources/") or reference.startswith("http"):
             continue
         reference = reference.split("?")[0]
-        helper = resolve(root, reference) if reference.startswith("/") else os.path.join(os.path.dirname(files[0]), reference)
+        helper = (
+            resolve(root, reference)
+            if reference.startswith("/")
+            else os.path.join(os.path.dirname(files[0]), reference)
+        )
         if os.path.isfile(helper) and MEDIA.search(read(helper)):
             return "helper"
     return "name" if NAME.search(test) else "none"
@@ -95,7 +99,10 @@ def media_marker(root: str, test: str) -> str:
 def main(arguments: list[str]) -> int:
     options: dict[str, str] = {}
     while arguments:
-        if arguments[0] not in ("--tests", "--ids", "--common", "--only-sandbox", "--tsv", "--without", "--with") or len(arguments) < 2:
+        if (
+            arguments[0] not in ("--tests", "--ids", "--common", "--only-sandbox", "--tsv", "--without", "--with")
+            or len(arguments) < 2
+        ):
             print(__doc__)
             return 2
         options[arguments[0][2:]] = arguments[1]
@@ -134,22 +141,40 @@ def main(arguments: list[str]) -> int:
             group = "2 not passed completely without --sandbox"
         else:
             group = "3 in a slice that was killed"
-        rows.append((group, test, media_marker(options["tests"], test), [status(run, test) for run in runs], short(without[0], test)))
+        rows.append(
+            (
+                group,
+                test,
+                media_marker(options["tests"], test),
+                [status(run, test) for run in runs],
+                short(without[0], test),
+            )
+        )
 
     print(f"tests that crash in run 1 with --sandbox and not without it: {len(rows)}; the other way: {reverse}")
     print(f"{'group':<46} {'tests':>5}  media in source / through a helper / in the name only / none")
     for group in sorted({row[0] for row in rows}):
         part = [row for row in rows if row[0] == group]
-        counts = {marker: sum(1 for row in part if row[2] == marker) for marker in ("source", "helper", "name", "none", "no file")}
-        print(f"{group:<46} {len(part):>5}  {counts['source']} / {counts['helper']} / {counts['name']} / {counts['none']}" + (f" / no file {counts['no file']}" if counts["no file"] else ""))
+        counts = {
+            marker: sum(1 for row in part if row[2] == marker)
+            for marker in ("source", "helper", "name", "none", "no file")
+        }
+        print(
+            f"{group:<46} {len(part):>5}  {counts['source']} / {counts['helper']} / {counts['name']} / {counts['none']}"
+            + (f" / no file {counts['no file']}" if counts["no file"] else "")
+        )
     print()
-    print("tests with no media marker and no other explanation, with the status in without run 1, without run 2, with run 1, with run 2:")
+    print(
+        "tests with no media marker and no other explanation, with the status in without run 1, without run 2, with run 1, with run 2:"
+    )
     for group, test, marker, statuses, _ in rows:
         if marker in ("none", "no file"):
             print(f"  {test}  {', '.join(statuses)}  ({group})")
     if "tsv" in options:
         with open(options["tsv"], "w", encoding="utf-8") as handle:
-            handle.write("test\tgroup\tmedia\twithout run 1\twithout run 2\twith run 1\twith run 2\tresult without run 1\n")
+            handle.write(
+                "test\tgroup\tmedia\twithout run 1\twithout run 2\twith run 1\twith run 2\tresult without run 1\n"
+            )
             for group, test, marker, statuses, described in rows:
                 handle.write("\t".join([test, group, marker, *statuses, described]) + "\n")
     return 0
