@@ -56,6 +56,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Callable, Iterator
 
 CRATES = {
     "servo-script": "script",
@@ -104,7 +105,7 @@ ENGINE_FEATURES = {
 }
 
 
-def edit(path: str, change) -> None:
+def edit(path: str, change: Callable[[str], str]) -> None:
     with open(path, encoding="utf-8") as file:
         text = file.read()
     new = change(text)
@@ -141,7 +142,9 @@ def manifests(root: str, without_webcrypto: bool) -> None:
                 spidermonkey.append("script_webcrypto/spidermonkey")
                 boa.append("script_webcrypto/boa")
 
-        def change(text: str, spidermonkey=spidermonkey, boa=boa, crate=crate) -> str:
+        def change(
+            text: str, spidermonkey: list[str] = spidermonkey, boa: list[str] = boa, crate: str = crate
+        ) -> str:
             text = re.sub(r"^js = \{ workspace = true \}$", JS_BY_PATH, text, count=1, flags=re.M)
             if crate == "script" and without_webcrypto:
                 text = re.sub(r"^script_webcrypto = .*\n", "", text, count=1, flags=re.M)
@@ -232,7 +235,7 @@ def lacks(message: dict) -> tuple[str, str]:
     return f"an error of types ({code or 'no code'})", text.split("\n")[0][:120]
 
 
-def read_errors(root: str, paths: list[str]):
+def read_errors(root: str, paths: list[str]) -> Iterator[tuple[str, str, str, str, str]]:
     """(crate, file, group, name, code) for each error of the scripting crates; files deduplicated by message."""
     seen = set()
     for path in paths:
