@@ -110,6 +110,35 @@ jobs:
       - name: Check of servo-script-bindings on Boa (cargo check)
         run: cargo check --locked -p servo-script-bindings --no-default-features --features boa
 
+      # The scripting crates on Boa (milestone 4 of the Boa plan, decisions D1 to D4 of
+      # docs/design/boa-swap/milestone-4.md). `script`, `script_webcrypto` and `script_webgpu` have the features
+      # `spidermonkey` and `boa`, as `script_bindings` does. `cargo check` ends with status 101 while files do not
+      # build: the result is the ratchet, which compares the files with an error with the lists of
+      # docs/design/boa-swap/measure/boa-not-yet/ and fails for a file that has an error and is on no list, and for a
+      # listed file that has none. Cargo does not compile a crate whose dependency failed, even with `--keep-going`,
+      # so the first check stops at `script_webcrypto` and `script_webgpu`; the second takes `script_webcrypto` out of
+      # `script` (`manifests`, in this checkout, which is thrown away) so that `script` itself is compiled. The
+      # `--self-test`s run the ratchet and the stub count on made-up input; the stub count is printed for the log.
+      - name: Check of servo-script on Boa, and the ratchet (cargo check)
+        run: |
+          set -euo pipefail
+          measure=docs/design/boa-swap/measure
+          python3 "$measure/script_on_boa.py" --self-test
+          python3 "$measure/stub_count.py" --self-test
+          python3 "$measure/stub_count.py" --scripting
+          status=0
+          cargo check --locked -p servo-script --no-default-features \
+            --features boa,webgpu,webgl,gamepad,devtools \
+            --keep-going --message-format=json > "$RUNNER_TEMP/boa.json" || status=$?
+          echo "the first cargo check ended with status ${status}"
+          python3 "$measure/script_on_boa.py" manifests . --without-webcrypto
+          status=0
+          cargo check -p servo-script --no-default-features \
+            --features boa,webgl,gamepad,devtools \
+            --keep-going --message-format=json > "$RUNNER_TEMP/boa-script.json" || status=$?
+          echo "the second cargo check ended with status ${status}"
+          python3 "$measure/script_on_boa.py" ratchet . "$RUNNER_TEMP/boa.json" "$RUNNER_TEMP/boa-script.json"
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true

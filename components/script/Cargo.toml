@@ -15,11 +15,30 @@ name = "script"
 path = "lib.rs"
 
 [features]
+# The engine, handed on to `preck-js`, `script_bindings`, `malloc_size_of` and the scripting crates below this one:
+# exactly one of the two (docs/design/boa-swap/milestone-4.md, D1). `spidermonkey` is the default, and
+# `cargo check -p servo-script --no-default-features --features boa,...` is the build on Boa. With both on,
+# `preck-js` offers SpiderMonkey only.
+default = ["spidermonkey"]
+spidermonkey = [
+    "preck-js/spidermonkey",
+    "script_bindings/spidermonkey",
+    "malloc_size_of/spidermonkey",
+    "script_webcrypto/spidermonkey",
+    "script_webgpu?/spidermonkey",
+]
+boa = [
+    "preck-js/boa",
+    "script_bindings/boa",
+    "malloc_size_of/boa",
+    "script_webcrypto/boa",
+    "script_webgpu?/boa",
+]
 bluetooth = ['servo-bluetooth-traits', 'script_bindings/bluetooth']
 # Allow brotli to be used in stream/compressionstream
 brotli-compression-stream = ["dep:brotli"]
-crown = ['js/crown']
-debugmozjs = ['js/debugmozjs']
+crown = ['preck-js/crown']
+debugmozjs = ['preck-js/debugmozjs']
 devtools = [
     "dep:devtools_traits",
     "script_bindings/devtools",
@@ -27,10 +46,10 @@ devtools = [
     "servo-constellation-traits/devtools",
 ]
 gamepad = ["script_bindings/gamepad", "embedder_traits/gamepad"]
-jitspew = ['js/jitspew']
+jitspew = ['preck-js/jitspew']
 js_backtrace = []
-js_jit = ["js/jit"]
-profilemozjs = ['js/profilemozjs']
+js_jit = ["preck-js/jit"]
+profilemozjs = ['preck-js/profilemozjs']
 testbinding = ["script_bindings/testbinding"]
 tracing = ["dep:tracing", "script_bindings/tracing"]
 
@@ -92,7 +111,6 @@ indexmap = { workspace = true }
 ipc-channel = { workspace = true }
 itertools = { workspace = true }
 jiff = { workspace = true }
-js = { workspace = true }
 jstraceable_derive = { workspace = true }
 keyboard-types = { workspace = true }
 layout_api = { workspace = true }
@@ -115,6 +133,7 @@ percent-encoding = { workspace = true }
 phf = { workspace = true }
 pixels = { workspace = true }
 postcard = { workspace = true }
+preck-js = { workspace = true }
 profile_traits = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }

@@ -25,6 +25,18 @@ pub use super::callbacks::jsapi::{
 pub use super::context::RawJSContext as JSContext;
 pub use super::gc::Heap;
 pub use super::jsval::Value;
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+pub use super::script::clone::jsapi::*;
+pub use super::script::execution::jsapi::*;
+pub use super::script::globals::jsapi::*;
+pub use super::script::promises::jsapi::*;
+pub use super::script::runtime::jsapi::*;
+pub use super::script::tracing::jsapi::*;
+pub use super::script::values::jsapi::*;
+pub use super::script::web::jsapi::*;
+pub use super::script::webapis::jsapi::*;
+pub use super::script::window_proxy::jsapi::*;
+pub use super::script::workers::jsapi::*;
 
 /// The kind of element of a typed array: `js::Scalar::Type` of SpiderMonkey, with its numbers. `Int64` and
 /// `Simd128` are not kinds that script can make; they are there for the `match` of code that names them.

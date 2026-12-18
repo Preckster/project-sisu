@@ -14,6 +14,19 @@ use std::fmt;
 
 use super::jsapi::{JSObject, JSString};
 
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+pub use super::script::clone::jsval::*;
+pub use super::script::execution::jsval::*;
+pub use super::script::globals::jsval::*;
+pub use super::script::promises::jsval::*;
+pub use super::script::runtime::jsval::*;
+pub use super::script::tracing::jsval::*;
+pub use super::script::values::jsval::*;
+pub use super::script::web::jsval::*;
+pub use super::script::webapis::jsval::*;
+pub use super::script::window_proxy::jsval::*;
+pub use super::script::workers::jsval::*;
+
 const TAG_SHIFT: u32 = 47;
 const TAG_MAX_DOUBLE: u64 = 0x1FFF0;
 const TAG_INT32: u64 = TAG_MAX_DOUBLE | 1;

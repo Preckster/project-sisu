@@ -36,4 +36,5 @@ mod collections;
 mod custom;
 mod object;
 mod roots;
+mod script;
 mod value;

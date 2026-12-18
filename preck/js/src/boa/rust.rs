@@ -24,6 +24,19 @@ use super::gc::{Keep, RootKind};
 use super::jsapi;
 use super::jsapi::{JSClass, JSClassOps, MutableHandleIdVector, jsid};
 
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+pub use super::script::clone::rust::*;
+pub use super::script::execution::rust::*;
+pub use super::script::globals::rust::*;
+pub use super::script::promises::rust::*;
+pub use super::script::runtime::rust::*;
+pub use super::script::tracing::rust::*;
+pub use super::script::values::rust::*;
+pub use super::script::web::rust::*;
+pub use super::script::webapis::rust::*;
+pub use super::script::window_proxy::rust::*;
+pub use super::script::workers::rust::*;
+
 thread_local! {
     /// The context of this thread's runtime, while there is one ([`Runtime::get`]).
     static RUNTIME_CONTEXT: Cell<Option<NonNull<RawJSContext>>> = const { Cell::new(None) };
@@ -519,6 +532,18 @@ pub mod wrappers2 {
     pub use super::super::buffers::wrappers2::*;
     // `Call`, `EnterRealm`, `LeaveRealm` and `JS_WrapObject` (milestone 3, issue 17).
     pub use super::super::callbacks::wrappers2::*;
+    // The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+    pub use super::super::script::clone::wrappers2::*;
+    pub use super::super::script::execution::wrappers2::*;
+    pub use super::super::script::globals::wrappers2::*;
+    pub use super::super::script::promises::wrappers2::*;
+    pub use super::super::script::runtime::wrappers2::*;
+    pub use super::super::script::tracing::wrappers2::*;
+    pub use super::super::script::values::wrappers2::*;
+    pub use super::super::script::web::wrappers2::*;
+    pub use super::super::script::webapis::wrappers2::*;
+    pub use super::super::script::window_proxy::wrappers2::*;
+    pub use super::super::script::workers::wrappers2::*;
     use super::super::context::JSContext;
     use super::super::gc::{
         HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleValue,

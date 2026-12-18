@@ -26,6 +26,10 @@ mod tasks;
 #[macro_use]
 extern crate script_bindings;
 
+// The Boa versions of the files that change (docs/design/boa-swap/milestone-4.md, D5), one module for each area.
+// With both engines on the build is SpiderMonkey's only, as `preck-js` has it, so the Boa side is not compiled.
+#[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+mod boa;
 pub(crate) mod browsing_context;
 pub(crate) mod conversions;
 mod css;

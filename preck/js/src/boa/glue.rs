@@ -14,6 +14,19 @@ use std::ffi::c_char;
 
 use super::jsapi::{Heap, JSObject, JSTracer};
 
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+pub use super::script::clone::glue::*;
+pub use super::script::execution::glue::*;
+pub use super::script::globals::glue::*;
+pub use super::script::promises::glue::*;
+pub use super::script::runtime::glue::*;
+pub use super::script::tracing::glue::*;
+pub use super::script::values::glue::*;
+pub use super::script::web::glue::*;
+pub use super::script::webapis::glue::*;
+pub use super::script::window_proxy::glue::*;
+pub use super::script::workers::glue::*;
+
 /// Tells SpiderMonkey's collector that `objp` holds an object, during a trace.
 ///
 /// **A no-op on Boa.** Nothing calls a trace on Boa's side, so there is nothing to tell. The

@@ -33,19 +33,27 @@ OriginalFilename = "servoshell.exe"
 ProductName = "ServoShell"
 
 [features]
-# Don't add new features to `default` directly. Add to `default_base` instead.
+# Don't add new features to `default` directly. Add to `default_engine` (a feature that is not tied to an
+# engine) or to `default_base` (one that is) instead.
 default = ["default_base", "media-gstreamer"]
 # Feature groups:
 # Base default features, without GStreamer media support.
-default_base = [
+default_base = ["default_engine", "spidermonkey", "js_jit"]
+# The default features that do not depend on the engine: what `./mach build --features boa` builds with
+# `--no-default-features`, with `boa` and without `spidermonkey` and `js_jit`, as it does for
+# `--media-stack dummy` (docs/design/boa-swap/milestone-4.md, D1). A feature that is not tied to an engine
+# belongs here.
+default_engine = [
     "bundled",
     "default_web_features",
     "default_tooling",
     "jemalloc",
     "max_log_level",
     "multiprocess",
-    "js_jit",
 ]
+# The engine, handed on to `servo`: exactly one of the two. With both on, the engine is SpiderMonkey's only.
+spidermonkey = ["servo/spidermonkey"]
+boa = ["servo/boa"]
 # Enable jemalloc on platforms that support it (not OHOS and not Windows).
 jemalloc = ["servo-allocator/use-jemalloc"]
 # Default web features should be kept in sync with the list in servo/Cargo.toml.

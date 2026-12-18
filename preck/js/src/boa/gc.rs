@@ -55,6 +55,19 @@ mod boa_traceable {
     pub use jstraceable_derive::JSTraceable as Trace;
 }
 
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+pub use super::script::clone::gc::*;
+pub use super::script::execution::gc::*;
+pub use super::script::globals::gc::*;
+pub use super::script::promises::gc::*;
+pub use super::script::runtime::gc::*;
+pub use super::script::tracing::gc::*;
+pub use super::script::values::gc::*;
+pub use super::script::web::gc::*;
+pub use super::script::webapis::gc::*;
+pub use super::script::window_proxy::gc::*;
+pub use super::script::workers::gc::*;
+
 pub use super::collections::{RootableVec, RootedTraceableBox, RootedVec};
 use super::context::{NoGC, RawJSContext};
 pub use super::custom::{CustomAutoRooter, CustomAutoRooterGuard, CustomTrace};
