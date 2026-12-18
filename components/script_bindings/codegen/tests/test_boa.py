@@ -1392,6 +1392,21 @@ class RealSetTests(unittest.TestCase):
         assert total is not None, printed
         self.assertGreater(int(total.group(1)), 0)
 
+    def test_the_stand_in_has_one_stub_and_it_waits_for_milestone_6a(self) -> None:
+        """`stub_count.py` reads the crate and the generator's output, not `preck/js`; the stand-in has its own stubs,
+        and the milestone's check lists them (`milestone-3-check.md`, section 3)."""
+        source = os.path.join(SCRIPT_BINDINGS, "..", "..", "preck", "js", "src")
+        stubs = []
+        for directory, _, names in os.walk(source):
+            for name in names:
+                if name.endswith(".rs"):
+                    with open(os.path.join(directory, name), encoding="utf-8") as file:
+                        for number, line in enumerate(file, 1):
+                            if "boa_stub!(" in line and not line.lstrip().startswith("//"):
+                                stubs.append((os.path.relpath(os.path.join(directory, name), source), number, line))
+        self.assertEqual(["boa/buffers.rs"], [path for path, _, _ in stubs], stubs)
+        self.assertIn('"6a")', stubs[0][2])
+
 
 def interface_ranges(files: dict[str, str], directory: str) -> dict[str, tuple[int, int]]:
     """`(PROTO_FIRST, PROTO_LAST)` of each `impl IDLInterface for X` in the files under `directory`."""
