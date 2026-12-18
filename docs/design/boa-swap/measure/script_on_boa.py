@@ -8,7 +8,10 @@
 
 Usage:
   python3 script_on_boa.py manifests <checkout> [--without-webcrypto]
+  python3 script_on_boa.py stand-ins <checkout>
   python3 script_on_boa.py report <checkout> <cargo output> [<cargo output> ...] [--files]
+
+`script_on_boa.sh`, beside this file, runs the whole measurement in a checkout (milestone 4's document, section 9).
 
 Milestone 4 of docs/design/boa-swap.md is "the scripting crates build on Boa". Only `script_bindings` has
 the features `spidermonkey` and `boa` today (milestone 3, issue 5); `script`, `script_webcrypto` and
@@ -23,10 +26,19 @@ the same two features, in the checkout it is run in:
   on `script_webcrypto` at all, so that `script` is checked even when `script_webcrypto` does not build (its
   uses in `script` then fail to resolve, and are counted as what they are).
 
+* `stand-ins` makes two edits **for the measurement only**, so that `script_bindings` builds with every web
+  feature on Boa and the crates behind it are reached (milestone 4's document, section 4.1): `Finger`'s trace in
+  `components/script_bindings/trace.rs` is written as `Hand`'s is (`mark_custom:`), and a `TypedArray` on the
+  stack (`TypedArray<T, *mut JSObject>`, which the dictionaries of `SubtleCrypto` hold) is given a `Trace` that
+  traces nothing. The second is **not** a fix: a dictionary member must keep its buffer alive (issue 2 of the
+  document). `git checkout` the two files afterwards.
+
 Then `cargo check` writes its messages as JSON, for example:
 
-  cargo check --locked -p servo-script --no-default-features --features boa,<the web features> \\
+  cargo check --offline -p servo-script --no-default-features --features boa,<the web features> \\
       --message-format=json > script.json
+
+(`--offline` and not `--locked`: without `script_webcrypto` the lock file changes.)
 
 * `report` reads one or more such files, takes each error of the four crates, finds the file of the crate it is
   in (following macro expansions back to the crate's own text), and groups the files by what the errors say they
@@ -144,6 +156,29 @@ def manifests(root: str, without_webcrypto: bool) -> None:
         edit(os.path.join(root, "components", crate, "Cargo.toml"), change)
 
 
+# The two measurement-only edits of `stand-ins` (see the module's documentation).
+FINGER_BEFORE = "unsafe impl<J> CustomTraceable for Finger<J>"
+TYPED_ARRAY_TRACE = """
+// Measurement only (milestone 4, docs/design/boa-swap/milestone-4.md, section 4.1): NOT a fix.
+impl<T: TypedArrayElement> Finalize for TypedArray<T, *mut JSObject> {}
+// SAFETY: measurement only; nothing is run.
+unsafe impl<T: TypedArrayElement> Trace for TypedArray<T, *mut JSObject> {
+    boa_gc::empty_trace!();
+}
+"""
+
+
+def stand_ins(root: str) -> None:
+    def finger(text: str) -> str:
+        start = text.index(FINGER_BEFORE)
+        plain = "js::custom_trace!(this, mark, {"
+        at = text.index(plain, start)
+        return text[:at] + "js::custom_trace!(this, mark, mark_custom: CustomTraceable, {" + text[at + len(plain):]
+
+    edit(os.path.join(root, "components", "script_bindings", "trace.rs"), finger)
+    edit(os.path.join(root, "preck", "js", "src", "boa", "typedarray.rs"), lambda text: text + TYPED_ARRAY_TRACE)
+
+
 def crate_file(root: str, crate_dir: str, first: dict) -> str | None:
     """The file of the crate that a span is in, following macro expansions back to the crate's own text."""
     span: dict | None = first
@@ -159,10 +194,10 @@ def crate_file(root: str, crate_dir: str, first: dict) -> str | None:
 
 
 def generated_file(span: dict) -> str | None:
+    """A file that a build script wrote (the generator's output, copied into each crate's `OUT_DIR`)."""
     name = span["file_name"]
-    for marker in ("/ConcreteBindings/", "/Bindings/", "UnionTypes.rs", "DomTypes.rs", "InheritTypes.rs"):
-        if marker in name:
-            return "generated: " + name.split("/out/", 1)[-1]
+    if "/out/" in name:
+        return "generated: " + name.split("/out/", 1)[-1]
     return None
 
 
@@ -314,6 +349,8 @@ def report(root: str, paths: list[str], list_files: bool) -> None:
 def main() -> None:
     if len(sys.argv) >= 3 and sys.argv[1] == "manifests":
         manifests(sys.argv[2], "--without-webcrypto" in sys.argv[3:])
+    elif len(sys.argv) == 3 and sys.argv[1] == "stand-ins":
+        stand_ins(sys.argv[2])
     elif len(sys.argv) >= 4 and sys.argv[1] == "report":
         rest = [a for a in sys.argv[3:] if not a.startswith("--")]
         report(sys.argv[2], rest, "--files" in sys.argv[3:])
