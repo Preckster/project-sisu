@@ -85,7 +85,9 @@ JS_MODULES = (
 )
 
 # What `manifests` writes. The features are those that `script_bindings` has (milestone 3, issue 5).
-JS_BY_PATH = 'js = { package = "preck-js", path = "../../preck/js", default-features = false, features = ["intl", "libz-sys"] }'
+JS_BY_PATH = (
+    'js = { package = "preck-js", path = "../../preck/js", default-features = false, features = ["intl", "libz-sys"] }'
+)
 ENGINE_FEATURES = {
     "script": (
         ["js/spidermonkey", "script_bindings/spidermonkey", "malloc_size_of/spidermonkey"],
@@ -143,11 +145,11 @@ def manifests(root: str, without_webcrypto: bool) -> None:
             text = re.sub(r"^js = \{ workspace = true \}$", JS_BY_PATH, text, count=1, flags=re.M)
             if crate == "script" and without_webcrypto:
                 text = re.sub(r"^script_webcrypto = .*\n", "", text, count=1, flags=re.M)
-                text = re.sub(r'^subtlecrypto = \["script_webcrypto/subtlecrypto"\]$', "subtlecrypto = []", text, flags=re.M)
+                text = re.sub(
+                    r'^subtlecrypto = \["script_webcrypto/subtlecrypto"\]$', "subtlecrypto = []", text, flags=re.M
+                )
             features = (
-                'default = ["spidermonkey"]\n'
-                f"spidermonkey = {json.dumps(spidermonkey)}\n"
-                f"boa = {json.dumps(boa)}\n"
+                f'default = ["spidermonkey"]\nspidermonkey = {json.dumps(spidermonkey)}\nboa = {json.dumps(boa)}\n'
             )
             if re.search(r"^\[features\]$", text, flags=re.M):
                 return re.sub(r"^\[features\]\n", "[features]\n" + features, text, count=1, flags=re.M)
@@ -173,7 +175,7 @@ def stand_ins(root: str) -> None:
         start = text.index(FINGER_BEFORE)
         plain = "js::custom_trace!(this, mark, {"
         at = text.index(plain, start)
-        return text[:at] + "js::custom_trace!(this, mark, mark_custom: CustomTraceable, {" + text[at + len(plain):]
+        return text[:at] + "js::custom_trace!(this, mark, mark_custom: CustomTraceable, {" + text[at + len(plain) :]
 
     edit(os.path.join(root, "components", "script_bindings", "trace.rs"), finger)
     edit(os.path.join(root, "preck", "js", "src", "boa", "typedarray.rs"), lambda text: text + TYPED_ARRAY_TRACE)
@@ -248,8 +250,16 @@ def read_errors(root: str, paths: list[str]):
                 message = record["message"]
                 if message.get("level") != "error" or not message.get("spans"):
                     continue
-                package = next((p for p in CRATES if f"/{CRATES[p]}#" in record["package_id"] or
-                                f"{p}@" in record["package_id"] or f"#{p}@" in record["package_id"]), None)
+                package = next(
+                    (
+                        p
+                        for p in CRATES
+                        if f"/{CRATES[p]}#" in record["package_id"]
+                        or f"{p}@" in record["package_id"]
+                        or f"#{p}@" in record["package_id"]
+                    ),
+                    None,
+                )
                 if package is None:
                     package = next((p for p in CRATES if p in record["package_id"]), None)
                 if package is None:
