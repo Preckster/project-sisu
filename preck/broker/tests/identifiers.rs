@@ -1,0 +1,1058 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Identifiers, file tokens and blobs: what a content process may name (issue #397, F1 and F2 of
+//! `docs/design/process-broker.md`; checks 19 to 25).
+//!
+//! One test for each check, and in each a table with one row for each message (arm) that the
+//! check covers: what a process that holds the number may do, what another process and a process
+//! that was never given it may not, and the answer that a refused message gets. As for #95 and
+//! #396, each arm was shown to be needed by making it pass everything, alone (section 4.1b of the
+//! design note), and the tests name the function that the arm is in.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use cookie::Cookie;
+use embedder_traits::{
+    EmbedderControlId, EmbedderControlResponse, EmbedderMsg, EventLoopWaker, FilePickerRequest,
+};
+use hyper_serde::Serde;
+use net_traits::blob_url_store::{BlobBuf, BlobURLStoreError, UrlWithBlobClaim};
+use net_traits::filemanager_thread::{
+    FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
+};
+use net_traits::request::{Referrer, RequestBuilder, RequestId};
+use net_traits::{
+    BlobTokenRefreshRequest, BlobTokenRevocationRequest, CookieSource, CoreResourceMsg,
+    FetchChannels, ResourceThreads,
+};
+use preck_broker::{ProcessRecord, Refused, admit, files, resource, storage};
+use servo_base::Epoch;
+use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
+use servo_base::id::{
+    CookieStoreId, HistoryStateId, Index, PainterId, PipelineId, PipelineNamespace,
+    PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId,
+};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use servo_url::{ImmutableOrigin, ServoUrl};
+use storage_traits::StorageThreads;
+use storage_traits::webstorage_thread::WebStorageThreadMsg;
+use uuid::Uuid;
+use webrender_api::IdNamespace;
+
+/// How long a test waits for a message that must arrive.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How long it waits to see that one does not.
+const NOT_LONG: Duration = Duration::from_millis(400);
+
+fn url(text: &str) -> ServoUrl {
+    ServoUrl::parse(text).expect("an address")
+}
+
+fn own() -> ServoUrl {
+    url("http://www.own.example/page.html")
+}
+
+fn other() -> ServoUrl {
+    url("https://shop.other.example/basket")
+}
+
+fn origin(url: &ServoUrl) -> ImmutableOrigin {
+    url.origin()
+}
+
+/// A process that holds one site and nothing else.
+fn holding_one_site() -> Arc<ProcessRecord> {
+    let record = ProcessRecord::quiet("test");
+    record.hold_url(&own());
+    record
+}
+
+/// The namespace that numbers are made in is one for each thread, and each test runs on a thread
+/// of its own. The numbers of cookie listeners and history states are owned for the whole
+/// program (checks 20 and 21), so each thread takes a namespace that no other test has.
+fn a_namespace_of_its_own() {
+    static NEXT_NAMESPACE: AtomicU32 = AtomicU32::new(40_000);
+    thread_local! {
+        static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    INSTALLED.with(|installed| {
+        if !installed.replace(true) {
+            let namespace = NEXT_NAMESPACE.fetch_add(1, Ordering::Relaxed);
+            PipelineNamespace::install(PipelineNamespaceId(namespace));
+        }
+    });
+}
+
+fn cookie_store_id() -> CookieStoreId {
+    a_namespace_of_its_own();
+    CookieStoreId::new()
+}
+
+fn history_state_id() -> HistoryStateId {
+    a_namespace_of_its_own();
+    HistoryStateId::new()
+}
+
+fn webview() -> WebViewId {
+    a_namespace_of_its_own();
+    static NEXT_PAINTER: AtomicU32 = AtomicU32::new(100);
+    WebViewId::new(PainterId::from(IdNamespace(
+        NEXT_PAINTER.fetch_add(1, Ordering::Relaxed),
+    )))
+}
+
+fn pipeline(index: u32) -> PipelineId {
+    PipelineId {
+        namespace_id: PipelineNamespaceId(7),
+        index: Index::new(index).expect("an index"),
+    }
+}
+
+fn refused_as(result: Result<(), Refused>, message: &str) -> String {
+    let refused = result.expect_err(&format!("{message} must be refused"));
+    assert_eq!(refused.message, message);
+    refused.reason
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 19: requests.
+
+/// A `Fetch` that the process makes and the first process passes on: the id of its request.
+fn fetch_of(record: &Arc<ProcessRecord>) -> RequestId {
+    let builder = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(own()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(origin(&own()));
+    let id = builder.id;
+    assert!(
+        resource::rule(
+            record,
+            CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch)
+        )
+        .is_some(),
+        "a request for the process's own origin is passed on"
+    );
+    id
+}
+
+/// Check 19, `requests_of_the_process` in `src/resource.rs`: `Cancel` and
+/// `SetResponseBackpressure` name only requests that the process made.
+#[test]
+fn check_19_a_request_that_the_process_did_not_make_is_not_its_to_cancel() {
+    let mine = holding_one_site();
+    let another = holding_one_site();
+    let made = fetch_of(&mine);
+    let theirs = fetch_of(&another);
+    let never = RequestId::default();
+
+    type Arm = (&'static str, fn(Vec<RequestId>) -> CoreResourceMsg);
+    let arms: [Arm; 2] = [
+        ("Cancel", CoreResourceMsg::Cancel),
+        ("SetResponseBackpressure", |ids| {
+            CoreResourceMsg::SetResponseBackpressure(ids[0], 4096)
+        }),
+    ];
+    for (name, message) in arms {
+        resource::check(&mine, &message(vec![made]))
+            .unwrap_or_else(|refused| panic!("{name} of its own request: {}", refused.reason));
+        // Another process's request, and one that nobody made: refused, with the number named.
+        for foreign in [theirs, never] {
+            let reason = refused_as(resource::check(&mine, &message(vec![foreign])), name);
+            assert!(reason.contains(&foreign.0.to_string()), "{reason}");
+        }
+        // One foreign request among its own is refused as a whole (`Cancel` takes a list).
+        refused_as(resource::check(&mine, &message(vec![theirs, made])), name);
+        // And the other process, which made the other request, may not name this one.
+        refused_as(resource::check(&another, &message(vec![made])), name);
+        resource::check(&another, &message(vec![theirs]))
+            .unwrap_or_else(|refused| panic!("{name} of the other's own: {}", refused.reason));
+    }
+    // A cancel of nothing is nothing.
+    resource::check(&mine, &CoreResourceMsg::Cancel(Vec::new())).expect("nothing to cancel");
+
+    // Through the gate's rule: refused and dropped, counted, and the process's own goes on.
+    assert!(resource::rule(&mine, CoreResourceMsg::Cancel(vec![theirs])).is_none());
+    assert_eq!(mine.refused(), 1);
+    assert!(resource::rule(&mine, CoreResourceMsg::Cancel(vec![made])).is_some());
+    assert_eq!(mine.refused(), 1);
+}
+
+/// Check 19, `note_passed` in `src/resource.rs` for `FetchRedirect`: a request that the process
+/// follows a redirect with is its own as well, and a request that was refused is not.
+#[test]
+fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_refused() {
+    let record = holding_one_site();
+    let (from, to) = (
+        url("http://www.own.example/old"),
+        url("http://b.example/new"),
+    );
+    let page = pipeline(1);
+    record.hold_answer(page, &from, Some(&to));
+    let builder = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(from.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(origin(&own()))
+    .mode(net_traits::request::RequestMode::Navigate)
+    .pipeline_id(Some(page))
+    .redirect_mode(net_traits::request::RedirectMode::Manual);
+    let followed = builder.id;
+    let answer = net_traits::response::ResponseInit {
+        url: from,
+        headers: http::HeaderMap::new(),
+        status_code: 302,
+        referrer: None,
+        location_url: Some(Ok(to)),
+    };
+    let callback = GenericCallback::new(|_| {}).expect("a callback");
+    assert!(!record.made_request(&followed));
+    let message = CoreResourceMsg::FetchRedirect(builder, answer, callback);
+    assert!(resource::rule(&record, message).is_some());
+    assert!(record.made_request(&followed));
+
+    // A request that a rule refused is not remembered: a `file:` request of a page that is not a
+    // `file:` page (check 4).
+    let refused = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(url("file:///etc/passwd")).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(origin(&own()));
+    let not_made = refused.id;
+    let message = CoreResourceMsg::Fetch(refused, FetchChannels::Prefetch);
+    assert!(resource::rule(&record, message).is_none());
+    assert!(!record.made_request(&not_made));
+}
+
+/// Check 19, the memory of the record: the oldest request is forgotten first, and the number that
+/// is kept does not grow with the requests that are made.
+#[test]
+fn check_19_the_oldest_request_is_forgotten_first() {
+    let record = holding_one_site();
+    let first = RequestId::default();
+    record.note_request(first);
+    let mut last = first;
+    for _ in 0..preck_broker::MOST_REQUESTS {
+        last = RequestId::default();
+        record.note_request(last);
+    }
+    assert!(!record.made_request(&first));
+    assert!(record.made_request(&last));
+    // Noting a request again does not make it newer, or twice as heavy.
+    record.note_request(last);
+    assert!(record.made_request(&last));
+}
+
+/// Check 19, `pipeline_of_the_process` in `src/resource.rs`: the keep-alive records of a page.
+#[test]
+fn check_19_the_keep_alive_records_of_another_processs_page_are_not_asked_about() {
+    let record = holding_one_site();
+    let (webview, page, foreign) = (webview(), pipeline(1), pipeline(2));
+    record.hold_pipeline(page, webview, &own());
+    let message = |pipeline| {
+        let (reply, answer) = channel::<u64>().expect("a channel");
+        (
+            CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline, reply),
+            answer,
+        )
+    };
+    let (asked, _answer) = message(page);
+    resource::check(&record, &asked).expect("its own page");
+    let (asked, answer) = message(foreign);
+    let reason = refused_as(
+        resource::check(&record, &asked),
+        "TotalSizeOfInFlightKeepAliveRecords",
+    );
+    assert!(reason.contains("did not put in it"), "{reason}");
+    // The page that asks is answered (with nothing in flight), and the question is not passed on.
+    assert!(resource::rule(&record, asked).is_none());
+    assert_eq!(answer.try_recv_timeout(PATIENCE).ok().expect("an answer"), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 20: cookie listeners.
+
+type ListenerArm = (&'static str, fn(CookieStoreId) -> CoreResourceMsg);
+
+fn listener_arms() -> [ListenerArm; 4] {
+    [
+        ("GetCookieDataForUrlAsync", |id| {
+            CoreResourceMsg::GetCookieDataForUrlAsync(id, own(), None)
+        }),
+        ("GetAllCookieDataForUrlAsync", |id| {
+            CoreResourceMsg::GetAllCookieDataForUrlAsync(id, own(), None)
+        }),
+        ("SetCookieForUrlAsync", |id| {
+            CoreResourceMsg::SetCookieForUrlAsync(
+                id,
+                own(),
+                Serde(Cookie::new("a", "b")),
+                CookieSource::NonHTTP,
+            )
+        }),
+        (
+            "RemoveCookieListener",
+            CoreResourceMsg::RemoveCookieListener,
+        ),
+    ]
+}
+
+fn new_cookie_listener(id: CookieStoreId) -> CoreResourceMsg {
+    let callback = GenericCallback::new(|_| {}).expect("a callback");
+    CoreResourceMsg::NewCookieListener(id, callback, own())
+}
+
+/// Check 20, `cookie_listener_of_the_process` and `cookie_listener_that_is_free` in
+/// `src/resource.rs`.
+#[test]
+fn check_20_a_cookie_listener_that_another_process_registered_is_not_the_processs_to_use() {
+    let (first, second) = (holding_one_site(), holding_one_site());
+    let id = cookie_store_id();
+    let unregistered = cookie_store_id();
+
+    // Nobody has it yet: nobody may use it, and either may register it.
+    for (name, message) in listener_arms() {
+        refused_as(resource::check(&first, &message(id)), name);
+    }
+    resource::check(&second, &new_cookie_listener(id)).expect("a number that nobody has");
+    // The first registers it, through the rule of the gate.
+    assert!(resource::rule(&first, new_cookie_listener(id)).is_some());
+    assert!(first.owns_cookie_listener(&id));
+
+    for (name, message) in listener_arms() {
+        resource::check(&first, &message(id))
+            .unwrap_or_else(|refused| panic!("{name} of its own listener: {}", refused.reason));
+        let reason = refused_as(resource::check(&second, &message(id)), name);
+        assert!(reason.contains("did not register"), "{reason}");
+        // A number that nobody registered is nobody's.
+        refused_as(resource::check(&first, &message(unregistered)), name);
+    }
+    // The second may not take the first's number over: the first's listener would be replaced, and
+    // the answers about the first's cookies would go to the second.
+    let reason = refused_as(
+        resource::check(&second, &new_cookie_listener(id)),
+        "NewCookieListener",
+    );
+    assert!(reason.contains("another process"), "{reason}");
+    assert!(resource::rule(&second, new_cookie_listener(id)).is_none());
+    assert_eq!(second.refused(), 1);
+    assert!(first.owns_cookie_listener(&id));
+    assert!(!second.owns_cookie_listener(&id));
+
+    // The first removes it: it is nobody's, and the second may register the number.
+    assert!(resource::rule(&first, CoreResourceMsg::RemoveCookieListener(id)).is_some());
+    assert!(!first.owns_cookie_listener(&id));
+    resource::check(&second, &new_cookie_listener(id)).expect("a number that nobody has now");
+}
+
+/// Check 20: the listeners of a process go with it.
+#[test]
+fn check_20_the_listeners_of_a_process_go_when_it_does() {
+    let (first, second) = (holding_one_site(), holding_one_site());
+    let id = cookie_store_id();
+    assert!(resource::rule(&first, new_cookie_listener(id)).is_some());
+    assert!(resource::check(&second, &new_cookie_listener(id)).is_err());
+    first.close();
+    assert!(!first.owns_cookie_listener(&id));
+    assert!(resource::check(&second, &new_cookie_listener(id)).is_ok());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 21: history states.
+
+/// A message of the network about a history state, and the receiver of the answer that the process
+/// is waiting for (only `GetHistoryState` has one).
+type HistoryArm = (
+    &'static str,
+    fn(HistoryStateId) -> (CoreResourceMsg, mpsc::Receiver<Option<Vec<u8>>>),
+);
+
+fn history_arms() -> [HistoryArm; 3] {
+    fn get(id: HistoryStateId) -> (CoreResourceMsg, mpsc::Receiver<Option<Vec<u8>>>) {
+        let (reply, answer) = watched::<Option<Vec<u8>>>();
+        (CoreResourceMsg::GetHistoryState(id, reply), answer)
+    }
+    fn set(id: HistoryStateId) -> (CoreResourceMsg, mpsc::Receiver<Option<Vec<u8>>>) {
+        (
+            CoreResourceMsg::SetHistoryState(id, vec![1, 2, 3]),
+            mpsc::channel().1,
+        )
+    }
+    fn remove(id: HistoryStateId) -> (CoreResourceMsg, mpsc::Receiver<Option<Vec<u8>>>) {
+        (
+            CoreResourceMsg::RemoveHistoryStates(vec![id]),
+            mpsc::channel().1,
+        )
+    }
+    [
+        ("GetHistoryState", get),
+        ("SetHistoryState", set),
+        ("RemoveHistoryStates", remove),
+    ]
+}
+
+/// Check 21, `history_state_of_the_process` and `history_state_that_is_free` in
+/// `src/resource.rs`.
+#[test]
+fn check_21_a_history_state_that_another_process_set_is_not_the_processs_to_use() {
+    let (first, second) = (holding_one_site(), holding_one_site());
+    let id = history_state_id();
+    let nobodys = history_state_id();
+
+    // A state that nobody set cannot be read or removed (there is nothing to), and either process
+    // may set it.
+    for (name, arm) in history_arms() {
+        let (message, _) = arm(nobodys);
+        let result = resource::check(&first, &message);
+        if name == "SetHistoryState" {
+            result.expect("a number that nobody has is free to set");
+        } else {
+            refused_as(result, name);
+        }
+    }
+    // The first sets it, through the rule of the gate.
+    let (message, _) = history_arms()[1].1(id);
+    assert!(resource::rule(&first, message).is_some());
+    assert!(first.owns_history_state(&id));
+
+    for (name, arm) in history_arms() {
+        let (message, _) = arm(id);
+        resource::check(&first, &message)
+            .unwrap_or_else(|refused| panic!("{name} of its own state: {}", refused.reason));
+        let (message, _) = arm(id);
+        let reason = refused_as(resource::check(&second, &message), name);
+        assert!(
+            reason.contains("did not set") || reason.contains("another process"),
+            "{reason}"
+        );
+    }
+    // A list is refused as a whole if one of the states in it is another process's.
+    let both = CoreResourceMsg::RemoveHistoryStates(vec![id, nobodys]);
+    refused_as(resource::check(&first, &both), "RemoveHistoryStates");
+    resource::check(&first, &CoreResourceMsg::RemoveHistoryStates(Vec::new()))
+        .expect("nothing to remove");
+
+    // The question of the second process is answered with no state, as for a page that has none,
+    // and is not passed on.
+    let (message, answer) = history_arms()[0].1(id);
+    assert!(resource::rule(&second, message).is_none());
+    assert_eq!(second.refused(), 1);
+    assert_eq!(answer.recv_timeout(PATIENCE).expect("an answer"), None);
+
+    // Removing it lets it go: the first no longer has it, and the second may set the number.
+    let (message, _) = history_arms()[2].1(id);
+    assert!(resource::rule(&first, message).is_some());
+    assert!(!first.owns_history_state(&id));
+    let (message, _) = history_arms()[1].1(id);
+    resource::check(&second, &message).expect("free again");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 22: the session storage of a web view.
+
+/// Check 22, `webview_of_the_process` in `src/storage.rs`.
+#[test]
+fn check_22_session_storage_is_copied_only_between_web_views_the_process_holds() {
+    let record = holding_one_site();
+    let (opener, opened, foreign) = (webview(), webview(), webview());
+    record.hold_pipeline(pipeline(1), opener, &own());
+    record.hold_pipeline(pipeline(2), opened, &own());
+
+    // (what the row says, source, destination, passed on)
+    let rows = [
+        ("a window that a page opened", opener, opened, true),
+        ("the same web view", opener, opener, true),
+        (
+            "a web view of another process as the source",
+            foreign,
+            opened,
+            false,
+        ),
+        (
+            "a web view of another process as the destination",
+            opener,
+            foreign,
+            false,
+        ),
+        ("two web views of another process", foreign, foreign, false),
+    ];
+    for (row, src, dest, passed) in rows {
+        let (sender, answer) = channel::<()>().expect("a channel");
+        let message = WebStorageThreadMsg::Clone { sender, src, dest };
+        let result = storage::check_web_storage(&record, &message);
+        assert_eq!(result.is_ok(), passed, "{row}: {result:?}");
+        if !passed {
+            assert_eq!(result.unwrap_err().message, "Clone");
+            // The page that opened the window waits for the copy: it is answered.
+            assert!(storage::web_storage_rule(&record, message).is_none());
+            answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
+        } else {
+            assert!(storage::web_storage_rule(&record, message).is_some());
+        }
+    }
+    assert_eq!(record.refused(), 3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 23: blobs and files.
+
+/// What a refused message of the file manager is answered with, and how the test sees it.
+type Answered = Box<dyn Fn() -> bool>;
+
+fn answered_with_an_origin_error<T>(
+    receiver: mpsc::Receiver<Result<T, BlobURLStoreError>>,
+) -> Answered
+where
+    T: 'static,
+{
+    Box::new(move || {
+        matches!(
+            receiver.recv_timeout(PATIENCE),
+            Ok(Err(BlobURLStoreError::InvalidOrigin))
+        )
+    })
+}
+
+/// Pipe what arrives at a channel of the engine to a channel of the test.
+fn watched<T>() -> (GenericSender<T>, mpsc::Receiver<T>)
+where
+    T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static,
+{
+    let (sender, port) = channel::<T>().expect("a channel");
+    let (forward, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(message) = port.recv() {
+            if forward.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    (sender, receiver)
+}
+
+/// One message of the file manager for each kind that names an origin, made for `of`, and the way
+/// to see that the process that sent it is answered when it is refused.
+fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answered)> {
+    let id = Uuid::new_v4();
+    let o = || of.clone();
+    let (read, read_answer) = mpsc::channel();
+    let read = profile_traits::generic_callback::GenericCallback::new(move |message| {
+        if let Ok(message) = message {
+            let _ = read.send(message);
+        }
+    })
+    .expect("a callback");
+    let (slice, slice_answer) = watched::<Result<Uuid, BlobURLStoreError>>();
+    let (dec_ref, dec_ref_answer) = watched::<Result<(), BlobURLStoreError>>();
+    let (activate, activate_answer) = watched::<Result<(), BlobURLStoreError>>();
+    let (revoke, revoke_answer) = watched::<Result<(), BlobURLStoreError>>();
+    vec![
+        (
+            "ReadFile",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(read, id, o())),
+            Box::new(move || {
+                matches!(
+                    read_answer.recv_timeout(PATIENCE),
+                    Ok(Err(FileManagerThreadError::BlobURLStoreError(
+                        BlobURLStoreError::InvalidOrigin
+                    )))
+                )
+            }),
+        ),
+        (
+            "PromoteMemory",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::PromoteMemory(
+                id,
+                BlobBuf {
+                    filename: None,
+                    type_string: "text/plain".to_owned(),
+                    size: 0,
+                    bytes: Vec::new(),
+                },
+                true,
+                o(),
+            )),
+            // Nothing waits for it.
+            Box::new(|| true),
+        ),
+        (
+            "AddSlicedURLEntry",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::AddSlicedURLEntry(
+                id,
+                RelativePos::full_range(),
+                slice,
+                o(),
+            )),
+            answered_with_an_origin_error(slice_answer),
+        ),
+        (
+            "DecRef",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::DecRef(id, o(), dec_ref)),
+            answered_with_an_origin_error(dec_ref_answer),
+        ),
+        (
+            "ActivateBlobURL",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ActivateBlobURL(
+                id,
+                activate,
+                o(),
+            )),
+            answered_with_an_origin_error(activate_answer),
+        ),
+        (
+            "RevokeBlobURL",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::RevokeBlobURL(id, o(), revoke)),
+            answered_with_an_origin_error(revoke_answer),
+        ),
+    ]
+}
+
+/// Check 23, `blob_of_a_held_origin` in `src/files.rs`.
+#[test]
+fn check_23_a_blob_of_an_origin_the_process_does_not_hold_is_not_its_to_name() {
+    let record = holding_one_site();
+    let held = [
+        ("its own origin", origin(&own())),
+        (
+            "another origin of its site",
+            origin(&url("https://login.own.example:8443/")),
+        ),
+        ("an opaque origin", ImmutableOrigin::new_opaque()),
+    ];
+    for (row, of) in &held {
+        for (name, message, _) in blob_arms(of) {
+            let CoreResourceMsg::ToFileManager(message) = message else {
+                unreachable!()
+            };
+            files::check(&record, &message)
+                .unwrap_or_else(|refused| panic!("{name} for {row}: {}", refused.reason));
+        }
+    }
+    let foreign = origin(&other());
+    let mut refused = 0;
+    for (name, message, answered) in blob_arms(&foreign) {
+        let CoreResourceMsg::ToFileManager(inner) = &message else {
+            unreachable!()
+        };
+        let reason = refused_as(files::check(&record, inner), name);
+        assert!(reason.contains("other.example"), "{reason}");
+        assert!(reason.contains("own.example"), "{reason}");
+        // Through the rule of the gate: not passed on, counted, and answered.
+        assert!(resource::rule(&record, message).is_none(), "{name}");
+        refused += 1;
+        assert_eq!(record.refused(), refused);
+        assert!(answered(), "{name} must be answered with an error");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 24: file tokens.
+
+fn revoke(blob: Uuid, token: Uuid) -> CoreResourceMsg {
+    CoreResourceMsg::RevokeTokenForFile(BlobTokenRevocationRequest {
+        blob_id: blob,
+        token,
+    })
+}
+
+fn refresh(blob: Uuid) -> (CoreResourceMsg, mpsc::Receiver<Uuid>) {
+    let (new_token_sender, answer) = watched::<Uuid>();
+    (
+        CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
+            blob_id: blob,
+            new_token_sender,
+        }),
+        answer,
+    )
+}
+
+/// Check 24, `token_held` and `blob_with_a_token` in `src/files.rs`, for the messages and the
+/// arms that name a token.
+#[test]
+fn check_24_a_token_that_the_process_was_not_given_is_not_its_to_revoke_or_refresh() {
+    let (mine, another) = (holding_one_site(), holding_one_site());
+    let (blob, token) = (Uuid::new_v4(), Uuid::new_v4());
+    mine.grant_token(blob, token);
+    let (other_blob, other_token) = (Uuid::new_v4(), Uuid::new_v4());
+
+    type Arm = (&'static str, fn(Uuid, Uuid) -> CoreResourceMsg);
+    let arms: [Arm; 3] = [
+        ("RevokeTokenForFile (the network's)", revoke),
+        ("RefreshTokenForFile", |blob, _| refresh(blob).0),
+        ("RevokeTokenForFile (the file manager's)", |blob, token| {
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::RevokeTokenForFile(token, blob))
+        }),
+    ];
+    for (row, message) in arms {
+        let name = row.split(' ').next().expect("a name");
+        let check =
+            |record: &ProcessRecord, blob, token| resource::check(record, &message(blob, token));
+        check(&mine, blob, token).unwrap_or_else(|refused| panic!("{row}: {}", refused.reason));
+        // A blob that it was given no token of; another process, which was given none at all.
+        refused_as(check(&mine, other_blob, token), name);
+        refused_as(check(&another, blob, token), name);
+        // A token that it was not given for a blob that it was given another of: a revocation
+        // names the token (the refresh of a blob that it holds a token of is passed on whatever the
+        // old token is: the message does not name one).
+        let result = check(&mine, blob, other_token);
+        if name == "RefreshTokenForFile" {
+            result.expect("a refresh names a blob, not a token");
+        } else {
+            refused_as(result, name);
+        }
+    }
+}
+
+/// Check 24, `interpose` and `token_rule` in `src/files.rs`: the answer to a request for a token
+/// holds the gates of the process in place of the file manager's own senders, and the token is
+/// the process's from then on.
+#[test]
+fn check_24_the_token_that_the_first_process_gave_is_the_processs_and_its_senders_are_gates() {
+    let record = holding_one_site();
+    let (blob, token) = (Uuid::new_v4(), Uuid::new_v4());
+    // What the file manager's own channels for revoking and refreshing end in.
+    let (network_revoke, revoked) = channel::<CoreResourceMsg>().expect("a channel");
+    let (network_refresh, refreshed) = channel::<CoreResourceMsg>().expect("a channel");
+
+    // The process asks for a token; the first process passes the question on with a channel of its
+    // own for the answer.
+    let (reply, answer) = channel::<GetTokenForFileReply>().expect("a channel");
+    let message =
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply));
+    let Some(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+        _,
+        to_the_file_manager,
+    ))) = resource::rule(&record, message)
+    else {
+        panic!("a request for a token is passed on");
+    };
+    assert!(!record.holds_token(blob, token));
+    // The file manager answers.
+    to_the_file_manager
+        .send(GetTokenForFileReply {
+            token: Some(token),
+            revoke_sender: network_revoke,
+            refresh_sender: network_refresh,
+        })
+        .expect("the first process takes the answer");
+    let given = answer
+        .try_recv_timeout(PATIENCE)
+        .ok()
+        .expect("the answer arrives");
+    assert_eq!(given.token, Some(token));
+    assert!(record.holds_token(blob, token));
+    assert!(record.holds_a_token_of(blob));
+
+    // Its revoke gate: a token that it was not given is refused and not passed on; the one it was
+    // given is passed on, and forgotten. (The refused one was sent first: the one that arrives is
+    // the second, so the first did not.)
+    let not_given = Uuid::new_v4();
+    given
+        .revoke_sender
+        .send(revoke(blob, not_given))
+        .expect("the gate takes it");
+    given
+        .revoke_sender
+        .send(revoke(blob, token))
+        .expect("the gate takes it");
+    match revoked.try_recv_timeout(PATIENCE).ok() {
+        Some(CoreResourceMsg::RevokeTokenForFile(request)) => {
+            assert_eq!((request.blob_id, request.token), (blob, token));
+        },
+        other => panic!("the network was not told to revoke the token it gave: {other:?}"),
+    }
+    assert!(revoked.try_recv_timeout(NOT_LONG).is_err());
+    assert!(!record.holds_token(blob, token));
+    assert_eq!(record.refused(), 1);
+    let refusals = record.refusals();
+    assert_eq!(refusals[0].channel, "file-token");
+    assert_eq!(refusals[0].message, "RevokeTokenForFile");
+
+    // Its refresh gate: a blob that it holds no token of is refused, and not passed on; one that
+    // it holds a token of is passed on. (The refused one was sent first, and the gate takes them
+    // in order: the one that arrives is the second.)
+    record.grant_token(blob, Uuid::new_v4());
+    let (message, _) = refresh(Uuid::new_v4());
+    given
+        .refresh_sender
+        .send(message)
+        .expect("the gate takes it");
+    let (message, new_token) = refresh(blob);
+    given
+        .refresh_sender
+        .send(message)
+        .expect("the gate takes it");
+    let CoreResourceMsg::RefreshTokenForFile(request) = refreshed
+        .try_recv_timeout(PATIENCE)
+        .ok()
+        .expect("the refresh is passed on")
+    else {
+        panic!("not a refresh");
+    };
+    assert_eq!(request.blob_id, blob);
+    assert_eq!(record.refused(), 2);
+    // The network answers with a token: it reaches the process, and it is the process's.
+    let refreshed_token = Uuid::new_v4();
+    assert!(!record.holds_token(blob, refreshed_token));
+    request
+        .new_token_sender
+        .send(refreshed_token)
+        .expect("the first process takes the answer");
+    assert_eq!(
+        new_token.recv_timeout(PATIENCE).expect("the new token"),
+        refreshed_token
+    );
+    assert!(record.holds_token(blob, refreshed_token));
+
+    // A message of another kind is not the business of these channels. (A revocation that is
+    // passed on follows it, and tells that it was taken first.)
+    given
+        .revoke_sender
+        .send(CoreResourceMsg::Cancel(Vec::new()))
+        .expect("the gate takes it");
+    given
+        .revoke_sender
+        .send(revoke(blob, refreshed_token))
+        .expect("the gate takes it");
+    match revoked.try_recv_timeout(PATIENCE).ok() {
+        Some(CoreResourceMsg::RevokeTokenForFile(request)) => {
+            assert_eq!((request.blob_id, request.token), (blob, refreshed_token));
+        },
+        other => panic!("the revocation of the new token was not passed on: {other:?}"),
+    }
+    assert_eq!(record.refused(), 3);
+    assert!(!record.holds_token(blob, refreshed_token));
+}
+
+/// Check 24: the tokens that are remembered are as many as the cap says, the oldest forgotten
+/// first, and tokens that are given and revoked do not make the record grow.
+#[test]
+fn check_24_the_oldest_token_is_forgotten_first() {
+    let record = holding_one_site();
+    let blob = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    record.grant_token(blob, first);
+    let mut last = first;
+    for _ in 0..preck_broker::MOST_FILE_TOKENS {
+        last = Uuid::new_v4();
+        record.grant_token(blob, last);
+    }
+    assert!(!record.holds_token(blob, first));
+    assert!(record.holds_token(blob, last));
+    // Given and revoked, again and again, in a record that holds one token.
+    let other_blob = Uuid::new_v4();
+    for _ in 0..3 * preck_broker::MOST_FILE_TOKENS {
+        let token = Uuid::new_v4();
+        record.grant_token(other_blob, token);
+        record.drop_token(other_blob, token);
+    }
+    assert!(!record.holds_a_token_of(other_blob));
+    assert!(record.holds_token(blob, last));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 25: the file picker.
+
+fn picker(
+    control: EmbedderControlId,
+    of: &ImmutableOrigin,
+    for_testing: bool,
+) -> (CoreResourceMsg, mpsc::Receiver<EmbedderControlResponse>) {
+    let (sender, answer) = mpsc::channel();
+    let callback = profile_traits::generic_callback::GenericCallback::new(move |message| {
+        if let Ok(message) = message {
+            let _ = sender.send(message);
+        }
+    })
+    .expect("a callback");
+    let request = FilePickerRequest {
+        origin: of.clone(),
+        current_paths: vec![PathBuf::from("/etc/passwd")],
+        filter_patterns: Vec::new(),
+        allow_select_multiple: false,
+        accept_current_paths_for_testing: for_testing,
+        select_directory: false,
+    };
+    (
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::SelectFiles(
+            control, request, callback,
+        )),
+        answer,
+    )
+}
+
+/// Check 25, `picker_of_a_page_of_the_process` in `src/files.rs`.
+#[test]
+fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not_given() {
+    let (page_view, foreign_view) = (webview(), webview());
+    let (page, foreign_page) = (pipeline(1), pipeline(2));
+    let control = |webview_id, pipeline_id| EmbedderControlId {
+        webview_id,
+        pipeline_id,
+        index: Epoch(1),
+    };
+    let own_control = control(page_view, page);
+
+    // (what the row says, control, origin, asked to select the named paths, a test or WebDriver
+    // session, passed on)
+    let rows = [
+        (
+            "an ordinary picker for its own page",
+            own_control,
+            origin(&own()),
+            false,
+            false,
+            true,
+        ),
+        (
+            "the same in a test session",
+            own_control,
+            origin(&own()),
+            false,
+            true,
+            true,
+        ),
+        (
+            "the paths named, in a test session",
+            own_control,
+            origin(&own()),
+            true,
+            true,
+            true,
+        ),
+        (
+            "the paths named, in a session that is no test",
+            own_control,
+            origin(&own()),
+            true,
+            false,
+            false,
+        ),
+        (
+            "a page of another process",
+            control(foreign_view, foreign_page),
+            origin(&own()),
+            false,
+            false,
+            false,
+        ),
+        (
+            "its page in another web view",
+            control(foreign_view, page),
+            origin(&own()),
+            false,
+            false,
+            false,
+        ),
+        (
+            "another page of its web view",
+            control(page_view, foreign_page),
+            origin(&own()),
+            false,
+            false,
+            false,
+        ),
+        (
+            "an origin that it does not hold",
+            own_control,
+            origin(&other()),
+            false,
+            false,
+            false,
+        ),
+        (
+            "an origin that it does not hold, in a test session",
+            own_control,
+            origin(&other()),
+            true,
+            true,
+            false,
+        ),
+    ];
+    for (row, control, of, naming_paths, testing, passed) in rows {
+        let record = holding_one_site();
+        record.hold_pipeline(page, page_view, &own());
+        record.allow_file_selection_for_testing(testing);
+        let (message, answer) = picker(control, &of, naming_paths);
+        let CoreResourceMsg::ToFileManager(inner) = &message else {
+            unreachable!()
+        };
+        let result = files::check(&record, inner);
+        assert_eq!(result.is_ok(), passed, "{row}: {result:?}");
+        if passed {
+            assert!(resource::rule(&record, message).is_some(), "{row}");
+        } else {
+            assert_eq!(result.unwrap_err().message, "SelectFiles", "{row}");
+            // Not passed on, and the page is told that nothing was chosen.
+            assert!(resource::rule(&record, message).is_none(), "{row}");
+            assert_eq!(record.refused(), 1, "{row}");
+            assert!(
+                matches!(
+                    answer.recv_timeout(PATIENCE),
+                    Ok(EmbedderControlResponse::FilePicker(None))
+                ),
+                "{row}"
+            );
+        }
+    }
+    // A session is not a test session unless the first process says so.
+    assert!(!holding_one_site().may_select_files_for_testing());
+}
+
+/// A waker that wakes nothing: `admit` needs one for the process's way to the embedder.
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(NoWaker)
+    }
+
+    fn wake(&self) {}
+}
+
+/// Check 25, `admit` in `src/admit.rs`: a process is admitted as one of a test or WebDriver
+/// session only when the first process's preference says so, which WebDriver turns on. The one
+/// test of this program that sets the preference, and it puts it back.
+#[test]
+fn check_25_a_process_is_admitted_to_select_files_for_testing_only_when_the_preference_is_on() {
+    let admitted = || {
+        let resource_threads = ResourceThreads::new(channel().expect("a channel").0);
+        let storage_threads = StorageThreads::new(
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+        );
+        let (embedder, _port) = crossbeam_channel::unbounded::<EmbedderMsg>();
+        admit(
+            "test".to_owned(),
+            &resource_threads,
+            &storage_threads,
+            embedder,
+            Box::new(NoWaker),
+        )
+        .record
+    };
+    let original = servo_config::prefs::get().clone();
+    let mut webdriver = original.clone();
+    webdriver.dom_testing_html_input_element_select_files_enabled = true;
+
+    assert!(!admitted().may_select_files_for_testing());
+    servo_config::prefs::set(webdriver);
+    let testing = admitted().may_select_files_for_testing();
+    servo_config::prefs::set(original);
+    assert!(testing);
+    assert!(!admitted().may_select_files_for_testing());
+}

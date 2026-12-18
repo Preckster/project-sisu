@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread;
 
 use servo_base::generic_channel::{self, GenericSender};
+use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
 use storage_traits::cache_storage::CacheStorageThreadMessage;
 use storage_traits::client_storage::{
@@ -62,6 +63,24 @@ fn bottle_of(record: &ProcessRecord, message: &'static str, bottle_id: i64) -> R
     ))
 }
 
+/// **Check 22, the web views of the process.** The session storage of a web view belongs to its
+/// tab. A process may copy it only from a web view that it holds a page of, into one that it holds
+/// a page of: a window that a page opens has its first page in the process of its opener, and the
+/// constellation puts that page in before it answers the opener.
+fn webview_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+) -> Result<(), Refused> {
+    if record.holds_webview(webview) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named {webview:?}, a web view that it holds no page of"),
+    ))
+}
+
 /// **Check 6, what is not a content process's to send.**
 fn first_process_only(message: &'static str) -> Result<(), Refused> {
     Err(Refused::new(
@@ -95,8 +114,12 @@ pub fn check_web_storage(
         WebStorageThreadMsg::Exit(_) => first_process_only("Exit"),
         WebStorageThreadMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
 
-        // Names two web views, not an origin. Not checked: see the table.
-        WebStorageThreadMsg::Clone { .. } => Ok(()),
+        // Copies the session storage of one top-level page into another: both are web views that
+        // the process holds a page of (check 22).
+        WebStorageThreadMsg::Clone { src, dest, .. } => {
+            webview_of_the_process(record, "Clone", *src)?;
+            webview_of_the_process(record, "Clone", *dest)
+        },
     }
 }
 
@@ -124,6 +147,10 @@ pub fn answer_web_storage_refusal(message: WebStorageThreadMsg) {
         },
         WebStorageThreadMsg::Clear(reply, ..) => {
             let _ = reply.send(false);
+        },
+        // The page that opened the window waits for the copy.
+        WebStorageThreadMsg::Clone { sender, .. } => {
+            let _ = sender.send(());
         },
         _ => {},
     }

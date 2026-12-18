@@ -13,19 +13,20 @@
 
 use std::sync::Arc;
 
-use net_traits::request::{Origin, RedirectMode, RequestBuilder, RequestMode};
+use net_traits::filemanager_thread::FileManagerThreadMsg;
+use net_traits::request::{Origin, RedirectMode, RequestBuilder, RequestId, RequestMode};
 use net_traits::response::ResponseInit;
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType,
 };
 use servo_base::generic_channel::{GenericCallback, SendError};
-use servo_base::id::PipelineId;
+use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
-use crate::Refused;
 use crate::orb::OpaqueResponseBlocking;
 use crate::record::{ProcessRecord, navigation_key};
+use crate::{Refused, files};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "resource";
@@ -362,6 +363,108 @@ fn mediator_for_a_held_origin(
     ))
 }
 
+/// **Check 19, the requests of the process.** A request is named by a number that the page's
+/// script makes (`RequestId`, random), and `Cancel` and `SetResponseBackpressure` name it. A process
+/// may name only a request that it made and the first process passed on (`Fetch`, `FetchRedirect`):
+/// not another process's, which it could not have been given.
+fn requests_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    ids: &[RequestId],
+) -> Result<(), Refused> {
+    match ids.iter().find(|id| !record.made_request(id)) {
+        None => Ok(()),
+        Some(id) => Err(Refused::new(
+            message,
+            format!(
+                "it named request {}, which it did not make (or made so long ago that it is forgotten)",
+                id.0
+            ),
+        )),
+    }
+}
+
+/// **Check 19, the pages of the process.** The network adds up the keep-alive bytes that the
+/// pages of one pipeline have in flight. A process may ask about a pipeline that it holds.
+fn pipeline_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    pipeline: PipelineId,
+) -> Result<(), Refused> {
+    if record.holds_pipeline(pipeline) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it asked about {pipeline:?}, a page that the first process did not put in it"),
+    ))
+}
+
+/// **Check 20, the cookie listeners of the process.** A cookie store is named by a number, a pair
+/// of counters, that the process makes and the network answers to: the answer to
+/// `GetCookieDataForUrlAsync` and the changes of a site's cookies go to the callback that the
+/// number was registered with. A process may name only a listener that it registered; one that
+/// another process registered is refused, and so is registering a number that another process has.
+fn cookie_listener_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &CookieStoreId,
+) -> Result<(), Refused> {
+    if record.owns_cookie_listener(id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named cookie listener {id:?}, which it did not register"),
+    ))
+}
+
+fn cookie_listener_that_is_free(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &CookieStoreId,
+) -> Result<(), Refused> {
+    if !record.cookie_listener_is_taken(id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it registered cookie listener {id:?}, which another process has registered"),
+    ))
+}
+
+/// **Check 21, the history states of the process.** A history state is what a page saved with
+/// `pushState`, as structured data, under a number that the process makes. A process may read and
+/// remove only a state that it set; setting one that another process set is refused (it would
+/// replace the page's state).
+fn history_state_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &HistoryStateId,
+) -> Result<(), Refused> {
+    if record.owns_history_state(id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named history state {id:?}, which it did not set"),
+    ))
+}
+
+fn history_state_that_is_free(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &HistoryStateId,
+) -> Result<(), Refused> {
+    if !record.history_state_is_taken(id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it set history state {id:?}, which another process has set"),
+    ))
+}
+
 /// Everything that is checked of a request.
 fn request_rules(
     record: &ProcessRecord,
@@ -442,8 +545,9 @@ fn check_using(
         CoreResourceMsg::SetCookiesForUrl(url, _, source) => {
             cookies_with_source(record, "SetCookiesForUrl", url, source)
         },
-        CoreResourceMsg::SetCookieForUrlAsync(_, url, _, source) => {
-            cookies_with_source(record, "SetCookieForUrlAsync", url, source)
+        CoreResourceMsg::SetCookieForUrlAsync(id, url, _, source) => {
+            cookies_with_source(record, "SetCookieForUrlAsync", url, source)?;
+            cookie_listener_of_the_process(record, "SetCookieForUrlAsync", id)
         },
         CoreResourceMsg::GetCookieStringForUrl(url, _, source) => {
             cookies_with_source(record, "GetCookieStringForUrl", url, source)
@@ -451,14 +555,20 @@ fn check_using(
         CoreResourceMsg::GetCookiesForUrl(url, _, source) => {
             cookies_with_source(record, "GetCookiesForUrl", url, source)
         },
-        CoreResourceMsg::GetCookieDataForUrlAsync(_, url, _) => {
-            cookies_of(record, "GetCookieDataForUrlAsync", url)
+        CoreResourceMsg::GetCookieDataForUrlAsync(id, url, _) => {
+            cookies_of(record, "GetCookieDataForUrlAsync", url)?;
+            cookie_listener_of_the_process(record, "GetCookieDataForUrlAsync", id)
         },
-        CoreResourceMsg::GetAllCookieDataForUrlAsync(_, url, _) => {
-            cookies_of(record, "GetAllCookieDataForUrlAsync", url)
+        CoreResourceMsg::GetAllCookieDataForUrlAsync(id, url, _) => {
+            cookies_of(record, "GetAllCookieDataForUrlAsync", url)?;
+            cookie_listener_of_the_process(record, "GetAllCookieDataForUrlAsync", id)
         },
-        CoreResourceMsg::NewCookieListener(_, _, url) => {
-            cookies_of(record, "NewCookieListener", url)
+        CoreResourceMsg::NewCookieListener(id, _, url) => {
+            cookies_of(record, "NewCookieListener", url)?;
+            cookie_listener_that_is_free(record, "NewCookieListener", id)
+        },
+        CoreResourceMsg::RemoveCookieListener(id) => {
+            cookie_listener_of_the_process(record, "RemoveCookieListener", id)
         },
 
         // The origin that a service worker's manager answers the requests of.
@@ -492,19 +602,32 @@ fn check_using(
         CoreResourceMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
         CoreResourceMsg::Exit(_) => first_process_only("Exit"),
 
-        // Not checked. Each of these names what it is about by an identifier that the process was
-        // given (a request, a listener, a history state, a pipeline, a file or a blob token) and
-        // not by an address or an origin. The table says why, and what is left to do.
-        CoreResourceMsg::Cancel(_) |
-        CoreResourceMsg::SetResponseBackpressure(..) |
-        CoreResourceMsg::RemoveCookieListener(_) |
-        CoreResourceMsg::GetHistoryState(..) |
-        CoreResourceMsg::SetHistoryState(..) |
-        CoreResourceMsg::RemoveHistoryStates(_) |
-        CoreResourceMsg::ToFileManager(_) |
-        CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(..) |
-        CoreResourceMsg::RevokeTokenForFile(_) |
-        CoreResourceMsg::RefreshTokenForFile(_) => Ok(()),
+        // The identifiers that a process made (F1): the requests, the history states and the pages'
+        // keep-alive records. The cookie listeners are with the cookies, above.
+        CoreResourceMsg::Cancel(ids) => requests_of_the_process(record, "Cancel", ids),
+        CoreResourceMsg::SetResponseBackpressure(id, _) => {
+            requests_of_the_process(record, "SetResponseBackpressure", std::slice::from_ref(id))
+        },
+        CoreResourceMsg::GetHistoryState(id, _) => {
+            history_state_of_the_process(record, "GetHistoryState", id)
+        },
+        CoreResourceMsg::SetHistoryState(id, _) => {
+            history_state_that_is_free(record, "SetHistoryState", id)
+        },
+        CoreResourceMsg::RemoveHistoryStates(ids) => ids
+            .iter()
+            .try_for_each(|id| history_state_of_the_process(record, "RemoveHistoryStates", id)),
+        CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline, _) => {
+            pipeline_of_the_process(record, "TotalSizeOfInFlightKeepAliveRecords", *pipeline)
+        },
+
+        // The files and blobs of an origin, and the tokens that give access to them (F2). The
+        // revoking and refreshing of tokens is for the gates that the process is given for them
+        // (`files::interpose`); the network ignores both on this channel.
+        CoreResourceMsg::ToFileManager(message) => files::check(record, message),
+        CoreResourceMsg::RevokeTokenForFile(..) | CoreResourceMsg::RefreshTokenForFile(..) => {
+            files::check_token_message(record, message)
+        },
     }
 }
 
@@ -546,6 +669,15 @@ pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
         CoreResourceMsg::SetCookieForUrl(_, _, _, Some(reply)) => {
             let _ = reply.send(());
         },
+        // A history state that is not the process's is no state, as for a page that has none; a
+        // page is waiting for each of these two.
+        CoreResourceMsg::GetHistoryState(_, reply) => {
+            let _ = reply.send(None);
+        },
+        CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(_, reply) => {
+            let _ = reply.send(0);
+        },
+        CoreResourceMsg::ToFileManager(message) => files::answer_refusal(message),
         _ => {},
     }
 }
@@ -667,10 +799,50 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
     }
 }
 
+/// What the process holds from now on, because `message` is passed on: the request that it made,
+/// the cookie listener that it registered or removed, the history state that it set or removed.
+fn note_passed(record: &ProcessRecord, message: &CoreResourceMsg) {
+    match message {
+        CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => {
+            record.note_request(builder.id)
+        },
+        CoreResourceMsg::NewCookieListener(id, ..) => {
+            record.claim_cookie_listener(*id);
+        },
+        CoreResourceMsg::RemoveCookieListener(id) => record.release_cookie_listener(id),
+        CoreResourceMsg::SetHistoryState(id, _) => {
+            record.claim_history_state(*id);
+        },
+        CoreResourceMsg::RemoveHistoryStates(ids) => {
+            ids.iter().for_each(|id| record.release_history_state(id))
+        },
+        _ => {},
+    }
+}
+
+/// Put the first process between the process and the answer that the file manager gives to a
+/// request for a token (check 24).
+fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> CoreResourceMsg {
+    match message {
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply)) => {
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+                blob,
+                files::interpose(record, blob, reply),
+            ))
+        },
+        message @ (CoreResourceMsg::RevokeTokenForFile(..) |
+        CoreResourceMsg::RefreshTokenForFile(..)) => files::pass_token_message(record, message),
+        message => message,
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
-        Ok(()) => watch(record, message),
+        Ok(()) => {
+            note_passed(record, &message);
+            watch(record, interpose_replies(record, message))
+        },
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason.clone());
             answer_refusal(message, &refused.reason);

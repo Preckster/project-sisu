@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Identifiers, tokens and blobs</title>
+<!-- The smoke test's check of what the first process lets a content process name by a number
+     (issue #397, checks 19 to 25 of docs/design/process-broker.md): the request that a page
+     cancels, the state that it saves in its history and reads back, the cookie store that it
+     listens with, the blob that it makes a URL of and reads through the URL, and the window that
+     it opens and copies its session storage into. Each is the page's own, so none may be refused:
+     the smoke test fails when the first process logs a refusal. The test reads the text. -->
+<pre id="out">cancel: waiting
+history: waiting
+cookies: waiting
+blob: waiting
+window: waiting</pre>
+<script>
+  var seen = { cancel: "waiting", history: "waiting", cookies: "waiting", blob: "waiting", window: "waiting" };
+  function say(name, what) {
+    seen[name] = what;
+    document.getElementById("out").textContent = Object.keys(seen)
+      .map(function (key) { return key + ": " + seen[key]; }).join("\n");
+    if (Object.keys(seen).every(function (key) { return seen[key] !== "waiting"; })) {
+      document.title = "done";
+    }
+  }
+
+  // A request that the page cancels: the network is told the number of the request that this
+  // page made (Cancel), and the promise is rejected.
+  var controller = new AbortController();
+  fetch("/data.json?delay=3000", { signal: controller.signal }).then(
+    function () { say("cancel", "failed: the request was not aborted"); },
+    function (error) { say("cancel", error.name === "AbortError" ? "aborted" : "failed: " + error); }
+  );
+  setTimeout(function () { controller.abort(); }, 200);
+
+  // A state that the page saves in its history and reads back after going back (SetHistoryState,
+  // GetHistoryState).
+  window.addEventListener("popstate", function (event) {
+    var state = event.state;
+    say("history", state && state.n === 1 ? "popstate read state 1" : "wrong state " + JSON.stringify(state));
+  });
+  history.pushState({ n: 1 }, "", "#one");
+  history.pushState({ n: 2 }, "", "#two");
+  setTimeout(function () { history.back(); }, 100);
+
+  // The cookie store: a listener of its own, and a cookie set and read through it
+  // (NewCookieListener, SetCookieForUrlAsync, GetCookieDataForUrlAsync).
+  if (!window.cookieStore) {
+    say("cookies", "failed: there is no cookie store");
+  } else {
+    cookieStore.set("broker397", "a")
+      .then(function () { return cookieStore.get("broker397"); })
+      .then(function (cookie) {
+        say("cookies", cookie && cookie.value === "a" ? "set and read" : "wrong cookie " + JSON.stringify(cookie));
+      })
+      .catch(function (error) { say("cookies", "failed: " + error); });
+  }
+
+  // A blob that the page makes a URL of, reads through the URL (a token for the file, and a
+  // fetch with it), and a slice of it, and then revokes (PromoteMemory, ActivateBlobURL,
+  // GetTokenForFile, AddSlicedURLEntry, RevokeBlobURL, and the revoking of the tokens).
+  var text = "Grüße from a blob";
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var sliced = URL.createObjectURL(blob.slice(0, 5));
+  fetch(url)
+    .then(function (response) { return response.text(); })
+    .then(function (whole) {
+      if (whole !== text) { throw new Error("whole blob was " + JSON.stringify(whole)); }
+      return fetch(sliced).then(function (response) { return response.text(); });
+    })
+    .then(function (part) {
+      if (part !== text.slice(0, 5)) { throw new Error("slice was " + JSON.stringify(part)); }
+      URL.revokeObjectURL(url);
+      return fetch(url).then(
+        function () { throw new Error("a revoked URL was fetched"); },
+        function () { return "revoked"; }
+      );
+    })
+    .then(function () { say("blob", "whole, slice and revoked ok"); })
+    .catch(function (error) { say("blob", "failed: " + error); });
+
+  // A window that the page opens: its session storage is a copy of this page's (Clone of web
+  // storage, between two web views that this page's process holds).
+  sessionStorage.setItem("broker397", "kept");
+  var opened = window.open("about:blank");
+  if (!opened) {
+    say("window", "no window was opened");
+  } else {
+    setTimeout(function () {
+      var copy = null;
+      try { copy = opened.sessionStorage.getItem("broker397"); } catch (error) { copy = "error " + error; }
+      say("window", copy === "kept" ? "storage cloned" : "storage not cloned: " + copy);
+      opened.close();
+    }, 300);
+  }
+</script>
