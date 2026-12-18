@@ -15,6 +15,11 @@ name = "script_webcrypto"
 path = "lib.rs"
 
 [features]
+# The engine, handed on to `preck-js`, `script_bindings` and `malloc_size_of`: exactly one of the two
+# (docs/design/boa-swap/milestone-4.md, D1). `servo-script` chooses it.
+default = ["spidermonkey"]
+spidermonkey = ["preck-js/spidermonkey", "script_bindings/spidermonkey", "malloc_size_of/spidermonkey"]
+boa = ["preck-js/boa", "script_bindings/boa", "malloc_size_of/boa"]
 subtlecrypto = [
     "dep:aes",
     "dep:aes-gcm",
@@ -84,7 +89,6 @@ ed448-goldilocks = { workspace = true, optional = true }
 elliptic-curve = { workspace = true, optional = true }
 hkdf = { workspace = true, optional = true }
 itertools = { workspace = true, optional = true }
-js = { workspace = true }
 jstraceable_derive = { workspace = true }
 k12 = { workspace = true, optional = true }
 keccak = { workspace = true, optional = true }
@@ -98,6 +102,7 @@ p384 = { workspace = true, optional = true }
 p521 = { workspace = true, optional = true }
 pbkdf2 = { workspace = true, optional = true }
 pkcs8 = { workspace = true, optional = true }
+preck-js = { workspace = true }
 rand = { workspace = true }
 rsa = { workspace = true, optional = true }
 rustc-hash = { workspace = true, optional = true }

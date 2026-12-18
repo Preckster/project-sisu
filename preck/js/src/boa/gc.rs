@@ -55,6 +55,7 @@ mod boa_traceable {
     pub use jstraceable_derive::JSTraceable as Trace;
 }
 
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
 pub use super::collections::{RootableVec, RootedTraceableBox, RootedVec};
 use super::context::{NoGC, RawJSContext};
 pub use super::custom::{CustomAutoRooter, CustomAutoRooterGuard, CustomTrace};
@@ -62,6 +63,28 @@ use super::jsapi::{JSObject, JSString, PropertyDescriptor, Symbol, jsid};
 use super::jsval::{JSVal, NULL_VALUE, UNDEFINED_VALUE};
 use super::object::{object_from_raw, string_from_raw};
 use super::roots;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::clone::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::execution::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::globals::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::promises::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::runtime::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::tracing::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::values::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::web::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::webapis::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::window_proxy::gc::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::workers::gc::*;
 
 /// The counted handle that a rooting slot holds for the value in it. Dropping it gives the count
 /// back. Only Boa's collector reads it, through `Trace`, and only when the slot sits inside an

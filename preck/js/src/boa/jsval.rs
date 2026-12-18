@@ -13,6 +13,29 @@
 use std::fmt;
 
 use super::jsapi::{JSObject, JSString};
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::clone::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::execution::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::globals::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::promises::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::runtime::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::tracing::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::values::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::web::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::webapis::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::window_proxy::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::workers::jsval::*;
 
 const TAG_SHIFT: u32 = 47;
 const TAG_MAX_DOUBLE: u64 = 0x1FFF0;
