@@ -88,7 +88,8 @@ fn the_arguments_of_a_call_are_read_and_the_result_is_written() {
             None,
         )
         .expect("the values have values");
-        let args = call.args();
+        // SAFETY: `call` is alive to the end of the test, and is not moved.
+        let args = unsafe { call.args() };
         assert_eq!(args.argc_, 2);
         assert!(!args.is_constructing());
         assert!(add(args));
@@ -113,9 +114,11 @@ fn a_call_that_writes_nothing_gives_undefined() {
             unsafe { js::interop::pointer_to_object(std::ptr::NonNull::new(callee.get()).unwrap()) };
         let call = NativeCall::new(cx, &callee_object, &JsValue::null(), &[], None)
             .expect("the values have values");
-        assert_eq!(call.args().argc_, 0);
+        // SAFETY: as above.
+        assert_eq!(unsafe { call.args() }.argc_, 0);
         assert!(call.result().is_undefined());
-        assert!(call.args().thisv().get().is_null());
+        // SAFETY: as above.
+        assert!(unsafe { call.args() }.thisv().get().is_null());
     });
 }
 
@@ -136,7 +139,8 @@ fn a_construction_has_a_new_target() {
             Some(&new_target),
         )
         .expect("the values have values");
-        let args = call.args();
+        // SAFETY: `call` is alive to the end of the test, and is not moved.
+        let args = unsafe { call.args() };
         assert!(args.is_constructing());
         assert!(args.new_target().get().is_object());
         assert_eq!(args.new_target().get().to_object(), callee.get());
@@ -157,7 +161,8 @@ fn new_target_of_a_call_that_is_not_a_construction_is_refused() {
             unsafe { js::interop::pointer_to_object(std::ptr::NonNull::new(callee.get()).unwrap()) };
         let call = NativeCall::new(cx, &callee_object, &JsValue::undefined(), &[], None)
             .expect("the values have values");
-        let _ = call.args().new_target();
+        // SAFETY: as above.
+        let _ = unsafe { call.args() }.new_target();
     });
 }
 

@@ -51,6 +51,8 @@ mod memory;
 // `ConcreteInheritTypes.rs` and the structs of `dom_boa.rs`.
 #[cfg(not(feature = "spidermonkey"))]
 mod identity;
+#[cfg(not(feature = "spidermonkey"))]
+mod conversions;
 // The first interface (issue 9): the native functions, the table of members and the prototype object made from it,
 // with an interface written by hand in the text that the generator writes.
 #[cfg(not(feature = "spidermonkey"))]

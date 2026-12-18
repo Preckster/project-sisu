@@ -170,8 +170,14 @@ pub mod jsapi {
         }
 
         /// The arguments, for the function that is called.
+        ///
+        /// # Safety
+        /// The `NativeCall` must outlive every copy of the returned [`CallArgs`] (it is `Copy`, and holds the
+        /// address of this call, not a borrow of it), and must not be moved: keep the `Box` that
+        /// [`NativeCall::new`] gave. As with `CallArgs::from_vp` of `mozjs`, which is `unsafe` for the same
+        /// reason.
         #[must_use]
-        pub fn args(&self) -> CallArgs {
+        pub unsafe fn args(&self) -> CallArgs {
             CallArgs {
                 call: self,
                 argc_: u32::try_from(self.args.len()).expect("fewer than 2^32 arguments"),
@@ -280,16 +286,6 @@ pub mod jsapi {
             unsafe { MutableHandle::from_marked_location(self.call().new_target.get_unsafe()) }
         }
     }
-
-    impl Default for CallArgs {
-        /// No arguments, to nothing: for a value that is overwritten before it is used.
-        fn default() -> CallArgs {
-            CallArgs {
-                call: std::ptr::null(),
-                argc_: 0,
-            }
-        }
-    }
 }
 
 /// `js::jsval`.
@@ -308,6 +304,7 @@ pub mod jsval {
     pub fn PrivateValue(o: *const c_void) -> JSVal {
         let bits = o as usize as u64;
         assert!(bits >> 47 == 0, "a private pointer fits in 47 bits: {o:p}");
+        debug_assert!(bits & 1 == 0, "a private pointer is even, or it loses its low bit: {o:p}");
         DoubleValue(f64::from_bits(bits >> 1))
     }
 
@@ -442,14 +439,14 @@ pub mod rust {
     /// The message of an exception value: the `message` of an error object, and `uncaught exception: ` and the
     /// value as a string for anything else, as SpiderMonkey's report has it.
     fn message_of(ctx: &mut Context, value: &JsValue) -> String {
-        if let Some(object) = value.as_object() {
-            if object.is::<ErrorObject>() {
-                return object
-                    .get(js_string!("message"), ctx)
-                    .and_then(|message| message.to_string(ctx))
-                    .map(|message| message.to_std_string_escaped())
-                    .unwrap_or_default();
-            }
+        if let Some(object) = value.as_object()
+            && object.is::<ErrorObject>()
+        {
+            return object
+                .get(js_string!("message"), ctx)
+                .and_then(|message| message.to_string(ctx))
+                .map(|message| message.to_std_string_escaped())
+                .unwrap_or_default();
         }
         let text = value
             .to_string(ctx)

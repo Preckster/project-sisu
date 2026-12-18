@@ -26,7 +26,8 @@ use js::context::JSContext;
 use js::glue::UnwrapObjectStatic;
 use js::jsapi::{
     CallArgs, ClippedTime, CompilationType, HandleValue as RawHandleValue, HandleValueArray,
-    IsConstructor, JSErrNum, JSITER_OWNONLY, JSObject, JSPROP_ENUMERATE,
+    IsConstructor, JSErrNum, JSITER_OWNONLY, JSObject, JSPROP_ENUMERATE, JSPROP_PERMANENT,
+    JSPROP_READONLY,
     MutableHandleValue as RawMutableHandleValue,
 };
 use js::jsval::{
@@ -375,6 +376,40 @@ fn properties(cx: &mut JSContext, global: HandleObject) {
         ));
         assert!(!found);
 
+        // A key that is only inherited is not own: `toString` is on `Object.prototype`, so a plain object has it
+        // (`in`) and does not have it of its own. The id is taken from an object that has the key of its own.
+        rooted!(&in(cx) let holder = JS_NewPlainObject(cx));
+        assert!(JS_DefineProperty(
+            cx,
+            holder.handle(),
+            c"toString".as_ptr(),
+            value.handle(),
+            JSPROP_ENUMERATE as u32,
+        ));
+        let mut inherited_ids = IdVector::new(cx);
+        assert!(GetPropertyKeys(
+            cx,
+            holder.handle(),
+            JSITER_OWNONLY,
+            inherited_ids.handle_mut()
+        ));
+        assert_eq!(inherited_ids.len(), 1);
+        rooted!(&in(cx) let inherited = inherited_ids[0]);
+        assert!(JS_HasOwnPropertyById(
+            cx,
+            holder.handle(),
+            inherited.handle(),
+            &mut found
+        ));
+        assert!(found);
+        assert!(JS_HasOwnPropertyById(
+            cx,
+            other.handle(),
+            inherited.handle(),
+            &mut found
+        ));
+        assert!(!found, "toString is inherited by `other`, not its own");
+
         rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
         assert!(JS_GetPrototype(cx, object.handle(), prototype.handle_mut()));
         assert!(!prototype.get().is_null());
@@ -398,6 +433,62 @@ fn properties(cx: &mut JSContext, global: HandleObject) {
         assert!(unsafe { JS_GetPrototype(cx, bare.handle(), prototype.handle_mut()) });
         assert!(prototype.get().is_null());
     });
+}
+
+/// The attributes that `JS_DefineProperty` is given are the property's: read back through script's own
+/// `Object.getOwnPropertyDescriptor`, a property that is read-only and permanent is neither writable nor
+/// configurable, and one that is not enumerable says so; a property with only `JSPROP_ENUMERATE` is all three.
+fn attributes(cx: &mut JSContext, global: HandleObject) {
+    // (the attributes, then what the descriptor must say: writable, enumerable, configurable)
+    let cases = [
+        (JSPROP_ENUMERATE as u32, [true, true, true]),
+        (
+            (JSPROP_READONLY | JSPROP_PERMANENT) as u32,
+            [false, false, false],
+        ),
+        (
+            (JSPROP_ENUMERATE | JSPROP_READONLY) as u32,
+            [false, true, true],
+        ),
+        (
+            (JSPROP_ENUMERATE | JSPROP_PERMANENT) as u32,
+            [true, true, false],
+        ),
+    ];
+    for (attrs, [writable, enumerable, configurable]) in cases {
+        // SAFETY: the handles are rooted.
+        unsafe {
+            rooted!(&in(cx) let object = JS_NewPlainObject(cx));
+            rooted!(&in(cx) let value = Int32Value(7));
+            assert!(JS_DefineProperty(
+                cx,
+                object.handle(),
+                c"k".as_ptr(),
+                value.handle(),
+                attrs,
+            ));
+            rooted!(&in(cx) let probe = ObjectValue(object.get()));
+            assert!(JS_DefineProperty(
+                cx,
+                global,
+                c"attribute_probe".as_ptr(),
+                probe.handle(),
+                JSPROP_ENUMERATE as u32,
+            ));
+        }
+        let code = format!(
+            "(() => {{ const d = Object.getOwnPropertyDescriptor(attribute_probe, 'k'); \
+             return d.value === 7 && d.writable === {writable} && d.enumerable === {enumerable} \
+             && d.configurable === {configurable}; }})()"
+        );
+        evaluate(cx, global, &code, |_, value, finished| {
+            assert!(finished);
+            assert!(
+                value.get().to_boolean(),
+                "attributes {attrs}: writable {writable}, enumerable {enumerable}, configurable {configurable}"
+            );
+        });
+    }
 }
 
 /// With no script running there is no scripted caller; an exception that script threw is taken off the context and
@@ -451,6 +542,7 @@ fn names(cx: &mut JSContext) {
     same_values(cx);
     constructors(cx, global.handle());
     properties(cx, global.handle());
+    attributes(cx, global.handle());
     errors(cx, global.handle());
 }
 
