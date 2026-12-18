@@ -168,7 +168,7 @@ class SmallSetTests(unittest.TestCase):
         # What is left in the small set is what waits for a later milestone, if anything: the glue of every interface
         # of it is written, the wrapper of the global since issue 22.
         self.assertGreaterEqual(stubs, 0)
-        self.assertGreaterEqual(notes, 0)
+        self.assertEqual(notes, 0)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
         self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)

@@ -30,10 +30,16 @@
 //! Every test runs on a thread of its own that ends in order and fails if a DOM object is still alive, with or
 //! without `gc-stress`.
 
+use js::dom::wrap_object;
+use js::interop::object_to_pointer;
+use script_bindings::codegen::Globals::Globals;
 use script_bindings::reflector::{DomObject, DomObjectWrap, reflect_dom_object};
 use script_bindings::root::DomRoot;
 
 use crate::DomTypeHolder;
+use crate::dom::bindings::codegen::GenericBindings::HeadersBinding::Headers_Binding::DefineDOMInterface as HeadersDefineDOMInterface;
+use crate::dom::bindings::codegen::GenericBindings::TestMaplikeBinding::TestMaplike_Binding::DefineDOMInterface as MaplikeDefineDOMInterface;
+use crate::dom::bindings::codegen::GenericBindings::TestSetOfNamesBinding::TestSetOfNames_Binding::DefineDOMInterface as SetlikeDefineDOMInterface;
 use crate::dom::types::{DOMTokenList, Headers, TestMaplike, TestSetOfNames, Window};
 use crate::harness::{Page, with_window_page};
 
@@ -200,6 +206,98 @@ fn the_prototype_of_an_iterator_is_the_interfaces_own_whose_prototype_is_the_ite
             &format!("{next}.call(Object.getPrototypeOf(headers.entries()));")
         ));
         assert!(page.throws("TypeError", &format!("{next}.call([][Symbol.iterator]());")));
+    });
+}
+
+#[test]
+fn the_iterator_prototype_is_the_realms_even_if_the_array_iterator_prototype_was_changed() {
+    // `%ArrayIteratorPrototype%.[[Prototype]]` is script's to change; `%IteratorPrototype%` (`Iterator.prototype`)
+    // is the realm's. A page that has changed the first before the realm's first iterator is wrapped must neither
+    // crash the page nor decide what the iterator prototype is.
+    for change in [
+        "null",
+        "{ fake: 1 }",
+        "Object.create(null)",
+        "Object.getPrototypeOf(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())))",
+    ] {
+        with_window_page(move |page, window| {
+            let _headers = headers(page, window);
+            page.check(&format!(
+                "Object.setPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()), {change}); return true;"
+            ));
+            // The first iterator of the realm is made after the change.
+            page.check(
+                "const proto = Object.getPrototypeOf(headers.entries());
+                 return Object.getPrototypeOf(proto) === Iterator.prototype && proto !== Iterator.prototype;",
+            );
+            // It is an iterator that works, and the interface's other iterators have the same prototype.
+            page.check("return [...headers.keys()].join() === 'a,b,c';");
+            page.check(
+                "return Object.getPrototypeOf(headers.values()) === Object.getPrototypeOf(headers.entries()) &&
+                     headers.values()[Symbol.iterator] === Iterator.prototype[Symbol.iterator];",
+            );
+        });
+    }
+}
+
+#[test]
+fn for_each_gives_the_object_of_the_world_that_it_was_called_in_as_the_third_argument() {
+    with_window_page(|page, window| {
+        let first = headers(page, window);
+        // The same DOM object in a second world: its wrapper there is another object, with the prototype object of
+        // that world, and `forEach` called from there must give the function that one.
+        page.in_another_world(1, u32::from(Globals::WINDOW.bits()), |second| {
+            let global = second.global_handle();
+            second.in_the_realm(|realm| HeadersDefineDOMInterface::<DomTypeHolder>(realm, global));
+            let wrapper = second.in_the_realm(|realm| {
+                let wrapper = wrap_object(&*first, realm);
+                object_to_pointer(realm, &wrapper)
+            });
+            second.define_object("headers", wrapper);
+            second.check(
+                "const calls = [];
+                 headers.forEach(function (value, key, object) {
+                     calls.push([key + value, object === headers,
+                         Object.getPrototypeOf(object) === Headers.prototype].join(':'));
+                 });
+                 return calls.join('|') === 'a1:true:true|b2:true:true|c3:true:true';",
+            );
+        });
+        // The first world is as it was: its own wrapper, with its own prototype object.
+        page.check(
+            "const calls = [];
+             headers.forEach((value, key, object) => calls.push(object === headers));
+             return calls.join() === 'true,true,true';",
+        );
+    });
+}
+
+#[test]
+fn set_of_a_maplike_and_add_of_a_setlike_give_the_object_of_the_world_that_they_were_called_in() {
+    with_window_page(|page, window| {
+        let first_map = map(page, window);
+        let first_set = set(page, window);
+        page.in_another_world(1, u32::from(Globals::WINDOW.bits()), |second| {
+            let global = second.global_handle();
+            second.in_the_realm(|realm| {
+                MaplikeDefineDOMInterface::<DomTypeHolder>(realm, global);
+                SetlikeDefineDOMInterface::<DomTypeHolder>(realm, global);
+            });
+            let (map_wrapper, set_wrapper) = second.in_the_realm(|realm| {
+                let map_wrapper = wrap_object(&*first_map, realm);
+                let set_wrapper = wrap_object(&*first_set, realm);
+                (
+                    object_to_pointer(realm, &map_wrapper),
+                    object_to_pointer(realm, &set_wrapper),
+                )
+            });
+            second.define_object("map", map_wrapper);
+            second.define_object("set", set_wrapper);
+            second.check("return map.set('d', 4) === map && Object.getPrototypeOf(map.set('e', 5)) === TestMaplike.prototype;");
+            second.check("return set.add('d') === set && Object.getPrototypeOf(set.add('e')) === TestSetOfNames.prototype;");
+        });
+        // In the first world they are the first world's wrappers, as they were.
+        page.check("return map.set('f', 6) === map && set.add('f') === set;");
     });
 }
 

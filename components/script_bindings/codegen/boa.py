@@ -1004,7 +1004,9 @@ class BoaIterableMethodGenerator(CGIterableMethodGenerator):
                 rooted!(&in(cx) let arg0 = ObjectValue(arg0));
                 rooted!(&in(cx) let mut call_arg1 = UndefinedValue());
                 rooted!(&in(cx) let mut call_arg2 = UndefinedValue());
-                let this_object = ObjectValue(crate::reflector::DomObject::reflector(this).get_jsobject().get());
+                rooted!(&in(cx) let mut this_slot = UndefinedValue());
+                // The wrapper of the current realm's world: a DOM struct's own `to_jsval` is the page world's.
+                DomRoot::from_ref(this).to_jsval(cx, this_slot.handle_mut());
                 rooted!(&in(cx) let mut ignoredReturnVal = UndefinedValue());
 
                 // This has to be a while loop since get_iterable_length() may change during
@@ -1019,7 +1021,7 @@ class BoaIterableMethodGenerator(CGIterableMethodGenerator):
                   (*this).get_value_at_index(cx, i).to_jsval(cx, call_arg1.handle_mut());
                   (*this).get_key_at_index(cx, i).to_jsval(cx, call_arg2.handle_mut());
                   // The values are rooted by the slots above and by `this`, so the array of their bits is enough.
-                  let call_args = [call_arg1.handle().get(), call_arg2.handle().get(), this_object];
+                  let call_args = [call_arg1.handle().get(), call_arg2.handle().get(), this_slot.handle().get()];
                   let call_args_handle = HandleValueArray::from_slice(&call_args);
                   if !unsafe { Call(cx, arg1, arg0.handle(), &call_args_handle,
                            ignoredReturnVal.handle_mut()) } {
@@ -1097,6 +1099,9 @@ class BoaPerSignatureCall(CGPerSignatureCall):
 
     def define(self) -> str:
         text = self.ARGUMENT.sub(r"\1", super().define())
+        # `set` of a maplike and `add` of a setlike give `this` back. A DOM struct's own `to_jsval` is the wrapper of
+        # the page's world; the root's is the wrapper of the current realm's world, which a second global is.
+        text = text.replace("let result = this;\n", "let result = DomRoot::from_ref(this);\n")
         text = text.replace(self.VARIADIC_ITEM, "Dom::from_ref(unsafe { &*slot })")
         text = self.guard_callback_interfaces(text)
         return self.REF_SLICE.sub(r"&\1", text)

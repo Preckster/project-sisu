@@ -92,7 +92,9 @@ fn forEach<D: DomTypes>(
         rooted!(&in(cx) let arg0 = ObjectValue(arg0));
         rooted!(&in(cx) let mut call_arg1 = UndefinedValue());
         rooted!(&in(cx) let mut call_arg2 = UndefinedValue());
-        let this_object = ObjectValue(crate::reflector::DomObject::reflector(this).get_jsobject().get());
+        rooted!(&in(cx) let mut this_slot = UndefinedValue());
+        // The wrapper of the current realm's world: a DOM struct's own `to_jsval` is the page world's.
+        DomRoot::from_ref(this).to_jsval(cx, this_slot.handle_mut());
         rooted!(&in(cx) let mut ignoredReturnVal = UndefinedValue());
 
         // This has to be a while loop since get_iterable_length() may change during
@@ -107,7 +109,7 @@ fn forEach<D: DomTypes>(
           (*this).get_value_at_index(cx, i).to_jsval(cx, call_arg1.handle_mut());
           (*this).get_key_at_index(cx, i).to_jsval(cx, call_arg2.handle_mut());
           // The values are rooted by the slots above and by `this`, so the array of their bits is enough.
-          let call_args = [call_arg1.handle().get(), call_arg2.handle().get(), this_object];
+          let call_args = [call_arg1.handle().get(), call_arg2.handle().get(), this_slot.handle().get()];
           let call_args_handle = HandleValueArray::from_slice(&call_args);
           if !unsafe { Call(cx, arg1, arg0.handle(), &call_args_handle,
                    ignoredReturnVal.handle_mut()) } {
@@ -230,7 +232,7 @@ fn add<D: DomTypes>(
         ;
         Setlike::add(this, cx, arg0);
         // Returns itself per https://webidl.spec.whatwg.org/#es-set-add
-        let result = this;
+        let result = DomRoot::from_ref(this);
 
 
         (result).to_jsval(cx, rval);

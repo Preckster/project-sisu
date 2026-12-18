@@ -811,19 +811,15 @@ pub fn create_interface(
                 .error()
                 .prototype(),
         ),
-        // The fork has no public accessor for `%IteratorPrototype%` (the field is private, and the issue asks for no
-        // change to the fork), but `%ArrayIteratorPrototype%` is public, and the specification says that its
-        // [[Prototype]] is `%IteratorPrototype%` (ECMA-262, 23.1.5.2). It is read when the interface is created, which
-        // for an iterator interface is when the first iterator of the realm is wrapped: a script that has changed the
-        // [[Prototype]] of `%ArrayIteratorPrototype%` by then (`Object.setPrototypeOf`) would be followed.
+        // `%IteratorPrototype%` is the realm's own intrinsic (`Iterator.prototype`), read from the fork's standard
+        // constructors. It is not read through `%ArrayIteratorPrototype%.[[Prototype]]`, which a script can change
+        // (`Object.setPrototypeOf`) before the first iterator of the realm is wrapped.
         PrototypeBase::Iterator => Some(
             cx.boa_context()
                 .intrinsics()
-                .objects()
-                .iterator_prototypes()
-                .array()
-                .prototype()
-                .expect("%ArrayIteratorPrototype% inherits from %IteratorPrototype%"),
+                .constructors()
+                .iterator()
+                .prototype(),
         ),
     };
     let parent = spec.parent_prototype.cloned().or(base);
