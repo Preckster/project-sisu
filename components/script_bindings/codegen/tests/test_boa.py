@@ -1380,6 +1380,18 @@ class RealSetTests(unittest.TestCase):
         self.assertRegex(printed, r"stubs \(js::boa_stub!\): [1-9]\d*\n")
         self.assertRegex(printed, r"glue not yet written \(// boa: not yet written\): [1-9]\d*\n")
 
+    def test_the_milestone_ends_with_the_markers_of_later_milestones_only(self) -> None:
+        """Milestone 3's check (issue 23): the stub count is zero except the markers `6a` and `6e`. The stubs and the
+        notes of the real set, and the markers of the crate's own files, name no issue of milestone 3 any more."""
+        printed = run_stub_count(generate_real_set("boa"), SCRIPT_BINDINGS)
+        # The lines under each heading of the printout are `<count>  <issue or marker>`.
+        waiting_for = set(re.findall(r"^ +\d+  (\S.*)$", printed, re.MULTILINE))
+        self.assertTrue(waiting_for, printed)
+        self.assertEqual(set(), waiting_for - {"6a", "6e"}, printed)
+        total = re.search(r"^total: (\d+)$", printed, re.MULTILINE)
+        assert total is not None, printed
+        self.assertGreater(int(total.group(1)), 0)
+
 
 def interface_ranges(files: dict[str, str], directory: str) -> dict[str, tuple[int, int]]:
     """`(PROTO_FIRST, PROTO_LAST)` of each `impl IDLInterface for X` in the files under `directory`."""
