@@ -606,11 +606,27 @@ fn check_22_a_frame_cannot_replace_the_session_storage_of_its_tab() {
             victims_tab,
         ),
         ("the victim's tab as the source", victims_tab, own_tab),
-        ("the tab of the opened window the wrong way", opened, own_tab),
-        ("the opener of a window that the frame did not open", victims_tab, opened),
+        (
+            "the tab of the opened window the wrong way",
+            opened,
+            own_tab,
+        ),
+        (
+            "the opener of a window that the frame did not open",
+            victims_tab,
+            opened,
+        ),
         ("the same web view", own_tab, own_tab),
-        ("a web view of another process as the source", foreign, opened),
-        ("a web view of another process as the destination", own_tab, foreign),
+        (
+            "a web view of another process as the source",
+            foreign,
+            opened,
+        ),
+        (
+            "a web view of another process as the destination",
+            own_tab,
+            foreign,
+        ),
     ];
     let mut refused = 0;
     for (row, src, dest) in refused_rows {
@@ -619,7 +635,10 @@ fn check_22_a_frame_cannot_replace_the_session_storage_of_its_tab() {
         let reason = refused_as_clone(result, row);
         assert!(reason.contains("not a window"), "{row}: {reason}");
         // Not passed on, counted, and the page that waits for the copy is answered.
-        assert!(storage::web_storage_rule(&record, message).is_none(), "{row}");
+        assert!(
+            storage::web_storage_rule(&record, message).is_none(),
+            "{row}"
+        );
         refused += 1;
         assert_eq!(record.refused(), refused, "{row}");
         answer
@@ -818,10 +837,8 @@ fn check_23_a_blob_of_an_origin_the_process_does_not_hold_is_not_its_to_name() {
 fn claim_on(address: &ServoUrl, origin: ImmutableOrigin, token: Uuid) -> UrlWithBlobClaim {
     let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
     thread::spawn(move || {
-        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
-            _,
-            reply,
-        ))) = requests.recv()
+        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
+            requests.recv()
         {
             let (revoke_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
             let (refresh_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
@@ -878,22 +895,46 @@ fn check_23_a_fetch_of_a_blob_url_of_another_site_is_refused() {
     let record = holding_one_site();
     let (mine, theirs) = (origin(&own()), origin(&other()));
     let (my_file, their_file) = (Uuid::new_v4(), Uuid::new_v4());
-    let blob = |of: &ImmutableOrigin, file: Uuid| url(&format!("blob:{}/{file}", of.ascii_serialization()));
+    let blob = |of: &ImmutableOrigin, file: Uuid| {
+        url(&format!("blob:{}/{file}", of.ascii_serialization()))
+    };
     let (my_blob, their_blob) = (blob(&mine, my_file), blob(&theirs, their_file));
     // The tokens that the first process gave it: one for each file.
     let (my_token, their_token) = (Uuid::new_v4(), Uuid::new_v4());
     record.grant_token(my_file, my_token);
     record.grant_token(their_file, their_token);
-    let unclaimed = |address: &ServoUrl| UrlWithBlobClaim::from_url_without_having_claimed_blob(address.clone());
+    let unclaimed = |address: &ServoUrl| {
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(address.clone())
+    };
 
-    type Row<'a> = (&'a str, UrlWithBlobClaim, Vec<UrlWithBlobClaim>, Option<&'a str>);
+    type Row<'a> = (
+        &'a str,
+        UrlWithBlobClaim,
+        Vec<UrlWithBlobClaim>,
+        Option<&'a str>,
+    );
     // (what the row says, the claim, the list of addresses, the reason if it is refused)
     let rows: Vec<Row> = vec![
         // What it may do: its own blob, with a claim that it was given the token of, or none.
-        ("its own blob, claimed", claim_on(&my_blob, mine.clone(), my_token), vec![], None),
-        ("its own blob, not claimed", unclaimed(&my_blob), vec![], None),
+        (
+            "its own blob, claimed",
+            claim_on(&my_blob, mine.clone(), my_token),
+            vec![],
+            None,
+        ),
+        (
+            "its own blob, not claimed",
+            unclaimed(&my_blob),
+            vec![],
+            None,
+        ),
         // (a) the victim's blob with no claim: the network makes a token for the address's origin.
-        ("the blob of another site, not claimed", unclaimed(&their_blob), vec![], Some("other.example")),
+        (
+            "the blob of another site, not claimed",
+            unclaimed(&their_blob),
+            vec![],
+            Some("other.example"),
+        ),
         // (b) the victim's blob with a token that it was given for itself, the victim's origin
         // written into the claim.
         (
@@ -933,7 +974,10 @@ fn check_23_a_fetch_of_a_blob_url_of_another_site_is_refused() {
             None => {
                 checked.unwrap_or_else(|refused| panic!("{row}: {}", refused.reason));
                 assert!(resource::rule(&record, message).is_some(), "{row}");
-                assert!(told.recv_timeout(NOT_LONG).is_err(), "{row}: nothing told yet");
+                assert!(
+                    told.recv_timeout(NOT_LONG).is_err(),
+                    "{row}: nothing told yet"
+                );
             },
             Some(reason) => {
                 let said = refused_as(checked, "Fetch");
@@ -944,7 +988,10 @@ fn check_23_a_fetch_of_a_blob_url_of_another_site_is_refused() {
                 // The process is told of a network error, and no byte of the blob.
                 match told.recv_timeout(PATIENCE) {
                     Ok(FetchResponseMsg::ProcessResponse(_, Err(error))) => {
-                        assert!(format!("{error:?}").contains("refused by the broker"), "{row}");
+                        assert!(
+                            format!("{error:?}").contains("refused by the broker"),
+                            "{row}"
+                        );
                     },
                     other => panic!("{row}: a network error was expected, not {other:?}"),
                 }

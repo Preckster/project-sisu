@@ -599,7 +599,11 @@ impl ProcessRecord {
     /// The copy is made: the permission is used up. Says whether there was one.
     pub fn use_up_session_storage_copy(&self, src: WebViewId, dest: WebViewId) -> bool {
         let mut held = self.held();
-        match held.session_copies.iter().position(|pair| *pair == (src, dest)) {
+        match held
+            .session_copies
+            .iter()
+            .position(|pair| *pair == (src, dest))
+        {
             Some(index) => {
                 held.session_copies.remove(index);
                 true
