@@ -10,6 +10,7 @@ Usage:
   python3 script_on_boa.py manifests <checkout> [--without-webcrypto]
   python3 script_on_boa.py stand-ins <checkout>
   python3 script_on_boa.py report <checkout> <cargo output> [<cargo output> ...] [--files]
+  python3 script_on_boa.py names <checkout> <cargo output> [<cargo output> ...] [--all]
 
 `script_on_boa.sh`, beside this file, runs the whole measurement in a checkout (milestone 4's document, section 10).
 
@@ -49,6 +50,10 @@ Then `cargo check` writes its messages as JSON, for example:
 A file with an unresolved name may hide errors of types behind it: rustc does not type-check what it could not
 resolve. The count is therefore of files that fail now, and of the first thing each lacks; it falls as names are
 added, and errors of types can appear as it does.
+
+* `names` reads the same files and lists every name that an error of resolution highlights (all the names of an
+  import, not only the first, which is what `report` groups by), with the files that lack it; only names that more
+  than one file lacks, unless `--all`. Milestone 4's document, section 6.1, maps the files to issues with it.
 """
 
 import collections
@@ -357,6 +362,63 @@ def report(root: str, paths: list[str], list_files: bool) -> None:
             print(f"  {len(by_file[file]):4}  {file}: {text}")
 
 
+def unresolved_names(root: str, paths: list[str]) -> dict[str, set[str]]:
+    """Every name that an error of resolution highlights (all of them, not only the first), with the files."""
+    users: dict[str, set[str]] = collections.defaultdict(set)
+    for path in paths:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if record.get("reason") != "compiler-message":
+                    continue
+                message = record["message"]
+                if message.get("level") != "error" or not message.get("spans"):
+                    continue
+                code = (message.get("code") or {}).get("code") or ""
+                text = message["message"]
+                if code not in RESOLUTION and not text.startswith(
+                    ("unresolved import", "failed to resolve", "cannot find")
+                ):
+                    continue
+                package = next(
+                    (
+                        p
+                        for p in CRATES
+                        if f"/{CRATES[p]}#" in record["package_id"]
+                        or f"{p}@" in record["package_id"]
+                        or f"#{p}@" in record["package_id"]
+                    ),
+                    None,
+                )
+                if package is None:
+                    continue
+                crate_dir = CRATES[package]
+                for span in message["spans"]:
+                    file = crate_file(root, crate_dir, span) or generated_file(span) or span["file_name"]
+                    for piece in span.get("text", []):
+                        name = piece["text"][piece["highlight_start"] - 1 : piece["highlight_end"] - 1]
+                        name = name.split(" as ")[0].split("::")[-1].strip()
+                        if name:
+                            users[name].add(file)
+    return users
+
+
+def names(root: str, paths: list[str], every: bool) -> None:
+    users = unresolved_names(root, paths)
+    shown = {n: f for n, f in users.items() if every or len(f) > 1}
+    print(
+        f"Names that do not resolve: {len(users)}; lacked by more than one file: "
+        f"{sum(1 for f in users.values() if len(f) > 1)}"
+    )
+    for name in sorted(shown, key=lambda n: (-len(shown[n]), n)):
+        print(f"  {name}: {', '.join(sorted(shown[name]))}")
+
+
 def main() -> None:
     if len(sys.argv) >= 3 and sys.argv[1] == "manifests":
         manifests(sys.argv[2], "--without-webcrypto" in sys.argv[3:])
@@ -365,6 +427,9 @@ def main() -> None:
     elif len(sys.argv) >= 4 and sys.argv[1] == "report":
         rest = [a for a in sys.argv[3:] if not a.startswith("--")]
         report(sys.argv[2], rest, "--files" in sys.argv[3:])
+    elif len(sys.argv) >= 4 and sys.argv[1] == "names":
+        rest = [a for a in sys.argv[3:] if not a.startswith("--")]
+        names(sys.argv[2], rest, "--all" in sys.argv[3:])
     else:
         print(__doc__)
         sys.exit(2)

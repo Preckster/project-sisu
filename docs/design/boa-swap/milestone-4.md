@@ -23,7 +23,7 @@ The plan gives milestone 4 one paragraph of work and one of check: the scripting
 | How big is it? | **The compiler finds 284 errors in 78 files** (72 of the 1,051 written by hand, and 6 generated; section 4), with every web feature on, and a measurement-only stand-in for two errors of `script_bindings`. After the first slice: 273 in 75. `script`: 194 errors in 64 files; `script_webgpu`: 82 in 10 (73 of them in two generated files); `script_webcrypto`: 8 in 4; `script_bindings`: 10 in 2, all with a web feature on. **This is a floor:** rustc does not type-check what it could not resolve, and does not borrow-check a crate that has errors, so more appear as names are added (section 4.5). |
 | The 49 files that call the engine's API? | 53 by the census today (49 by import, 4 by path), listed with their size in section 4.3: **34 fail, 19 build already** (17 of them `script_bindings`'s, which milestone 3 ported). |
 | Does the stand-in carry the files that call no engine function (plan, risk R1 and wall observation 2)? | **So far, yes: 38 of those 998 files fail (3.8%), against the wall at 30%.** Eleven of the 38 lack only a name that `script_bindings` gates to SpiderMonkey (8: `temp_cx` and the like) or a `Finalize` that one macro writes (3); section 4.4. It is a floor too. |
-| Which come first? | **1, 2, 3, 4 and 9, side by side** (section 6): they touch disjoint files. 3 is small; its first part landed with this document. The critical path is 4, 5, 6, 14, 16, 19. |
+| Which come first? | **1, 2, 3, 4 and 9, side by side** (section 6): they touch disjoint files. 2, 3 and 9 merge after 1, and 4 after 1, 3 and 9, because it uses names that 3 and 9 add (section 6.1). 3 is small; its first part landed with this document. The critical path is 1, then 4 with 9 beside it, then 5, 6, 14, 16 and 19. |
 | Can a first slice land with the document? | **Yes, one line.** Script's own `unsafe_no_jsmanaged_fields!` now writes `Finalize` as `script_bindings`'s does; it is nothing on SpiderMonkey. It removes 11 of the 194 errors of `script`, and 3 files build (section 9). The measurement lands as a script. |
 | Does Boa have to change? | **No**, for this milestone (section 5). Nothing that the compiler reports is about Boa's own interface. `function-realm` (milestone 3's check) is first needed when script runs in a frame, which is milestone 5's; `interrupt` stays milestone 7's, `foreign-buffers` 6a's, `host-objects` 6e's. |
 | Does the plan hold? | In outline, yes. **Ten places do not hold as written** (section 3). The two that cost most: `./mach build --features boa` builds SpiderMonkey, with its compilers (item 2); and a page without script still runs the engine: a realm, a global, a `WindowProxy`, a wrapper for every node and a microtask checkpoint after every task, so "creating the engine, a realm and a global" is working code and not a stub (item 4). The pull request proposes the changed text for the plan's milestone 4 and its wall observation 2. |
@@ -51,11 +51,13 @@ The plan leaves these open or does not see them. They are written down once, so 
 
 **D1. The Boa build is the default build with the engine swapped.** `./mach build --features boa` builds `servoshell` with its default features (`default_base`, the web features, `media-gstreamer`) **without `js_jit`**, with `boa` and not `spidermonkey`. `script`, `script_webcrypto`, `script_webgpu`, `servo` and `servoshell` get the features `spidermonkey` (default) and `boa`, as `script_bindings` has them; each crate that names a scripting crate (`layout`, `servo`, `tests/unit/script`, and the root's workspace entries) takes it with `default-features = false` and hands its own choice down, so that one `--features boa` at the top reaches `preck-js`. `mach` rewrites the features for `--features boa` as it already does for `--media-stack dummy` (`command_base.py`, lines 785 to 796: `--no-default-features` and the default list without `js_jit`). `js_jit` turns on `preck-process`'s `engine-makes-machine-code`, which lifts the ban on new machine code; it never goes with `boa`. `crown` is not run on Boa (milestone 2, D5). SpiderMonkey stays the default until milestone 10.
 
-**D2. Progress is a ratchet in CI, with one list of files for each issue.** The files that do not build on Boa are listed, one file of the list for each issue of section 7, in `docs/design/boa-swap/measure/boa-not-yet/issue-NN.txt` (NN is this document's number), as section 7 gives them. A step of the Clippy-style job runs the Boa check of `script` with every web feature (`--message-format=json`, `--keep-going`) and `script_on_boa.py ratchet`, which fails when a file has an error and is in no list, and when a file is listed and has none. So a list only shrinks, an issue edits only its own list, and a change on SpiderMonkey that breaks the Boa build of a file that built is caught on the pull request that makes it. The monthly merge may add files to a list, and says so. Issue 14 removes the lists and the step becomes a plain `cargo check` that passes.
+**D2. Progress is a ratchet in CI, with one list of files for each issue.** The files that do not build on Boa are listed, one file of the list for each issue of section 7, in `docs/design/boa-swap/measure/boa-not-yet/issue-NN.txt` (NN is this document's number), as section 7 gives them. A step of the Clippy-style job runs the Boa check of `script` with every web feature (`--message-format=json`, `--keep-going`) and `script_on_boa.py ratchet`, which fails when a file has an error and is in no list, and when a file is listed and has none. So a list only shrinks, and a change on SpiderMonkey that breaks the Boa build of a file that built is caught on the pull request that makes it. The monthly merge may add files to a list, and says so. Issue 14 removes the lists and the step becomes a plain `cargo check` that passes.
+
+*Whose list a pull request edits.* A pull request edits its own list, and other issues' lists in two cases only, because its change alters what the compiler sees in files it does not own: (a) it **removes from any list the files that its change makes build** (issue 3's names make the stream files of list 8 and `htmlslotelement.rs` of list 9 build without an edit); (b) it **adds to the owner's list the files that its change makes fail**: a name added can bring out errors that the compiler could not see before in a file that built (section 3, item 9), and a file that is in no issue's row goes to the list of the issue whose change made it fail. It edits nothing else in those files. Its text names each file it moved, from which list to which, and the owner's issue is told in a comment; a file that fails after its owner's issue is merged gets a follow-up issue, proposed in the pull request. So the ratchet stays strict, and the pull request that changes the count also changes the lists, in the same commit.
 
 **D3. A path that a later milestone ports is a stub, and the stub names the milestone.** `js::boa_stub!("<what>", "<marker>")`, which compiles and panics with the file and the line, as the plan's "one macro" asks, with the marker of the milestone that ports it: `5`, `6a` to `6e`, `7`, `8` or `9`, never an issue of this milestone. `measure/stub_count.py` reads `script`, `script_webcrypto`, `script_webgpu` and `preck/js` as well (issue 1); its count at issue 19 is the plan's starting figure, and from then on it only falls. **A stub must not be on the path of a page without script:** issues 15 and 16 run pages, and a panic there is a failed check, not a stub to leave.
 
-**D4. New names of the stand-in go into one module for each issue.** Many issues need names of `js` that Boa lacks (section 4.2), and `preck/js/src/boa/jsapi.rs`, `rust.rs` and `glue.rs` would be edited by all of them. Issue 1 makes empty modules `preck/js/src/boa/script/<area>.rs`, one for each issue that adds names (their names are in section 6), and re-exports each one's `jsapi`, `wrappers2`, `glue`, `jsval`, `rust` and `gc` items from the module of `js` where `mozjs` has them, with a glob. Each issue then edits only its own module. A name that two areas need is added once, by the issue that section 6 gives it to; the others merge after that one. Milestone 3's D4 still holds: SpiderMonkey's glue interface (its tables, hooks, proxy traps and class flags) is not offered; a file that uses it gets a Boa version of the items that do.
+**D4. New names of the stand-in go into one module for each issue.** Many issues need names of `js` that Boa lacks (section 4.2), and `preck/js/src/boa/jsapi.rs`, `rust.rs` and `glue.rs` would be edited by all of them. Issue 1 makes empty modules `preck/js/src/boa/script/<area>.rs`, one for each issue that adds names (their names are in section 6), and re-exports each one's `jsapi`, `wrappers2`, `glue`, `jsval`, `rust` and `gc` items from the module of `js` where `mozjs` has them, with a glob. Each issue then edits only its own module. A name that two areas need is added once, by the issue that section 6.1 gives it to, and every other issue with a file that uses it merges after that one, **unless** the use is on a path that a later milestone ports (running a script or a module, cloning, interrupting script): then the file's owner puts the use under `spidermonkey`, writes the stub of D3 in its place, and needs nothing of the other issue. Section 6.1 lists every name that files of two areas lack, who adds it, and which uses wait and which are stubbed. Milestone 3's D4 still holds: SpiderMonkey's glue interface (its tables, hooks, proxy traps and class flags) is not offered; a file that uses it gets a Boa version of the items that do.
 
 **D5. Servo's text is edited as little as possible.** A file of `script` that needs a Boa version keeps SpiderMonkey's text and puts `#[cfg(feature = "spidermonkey")]` on the items that change; the Boa items are written beside them, under `#[cfg(feature = "boa")]`, in the same file when they are short, and in a file under `components/script/boa/` that mirrors the file's path when they are not (milestone 3 did the same with `components/script_bindings/boa/`). Gating is done inside the file, not on its `mod` line, so that `lib.rs` and the `mod.rs` files are not edited by several issues. Each pull request gives the lines it added and removed in Servo's own files, as milestone 3's issue 1 did for `codegen.py`, because the monthly merge (plan, R8) meets them.
 
@@ -140,7 +142,7 @@ What the files lack, by the first thing the compiler names (a file can be in mor
 | other errors of types (`E0599` 3, `E0046` 3, `E0053` 3, `E0252` 5, `E0038` 1, `E0050` 1) | 9 | 3 | 16 |
 | a name of `js::gc`, `js::offthread`, `js::jsid`, the crate root | 7 | 1 | 7 |
 
-125 names do not resolve. The ones that most files lack: `js::jsapi::CallArgs` (7 files), `root_from_object` of `script`'s own `conversions.rs` (5), `js::jsval::PrivateValue` (5), `script_bindings::script_runtime::temp_cx` (4 files by import, 2 by path), `js::jsapi::HandleObject` (3), `js::rust::ParentRuntime` (3), `js::rust::wrappers2::JS_ParseJSON` (3), and 16 names that two files lack each. Section 6 says which issue adds each of them.
+125 names do not resolve, counting the first name of each error, as `report` does (`names`, which reads every name of an import, finds 314 in run 4, 63 of them in more than one file). The ones that most files lack: `js::jsapi::CallArgs` (7 files), `root_from_object` of `script`'s own `conversions.rs` (5), `js::jsval::PrivateValue` (5), `script_bindings::script_runtime::temp_cx` (4 files by import, 2 by path), `js::jsapi::HandleObject` (3), `js::rust::ParentRuntime` (3), `js::rust::wrappers2::JS_ParseJSON` (3), and 16 names that two files lack each. Section 6.1 says which issue adds each name that files of two issues lack.
 
 ### 4.3 The 53 files that call the engine's API directly
 
@@ -197,7 +199,7 @@ The census's files, with their lines and the errors of the measurement; "builds"
 | `components/script_bindings/wrap.rs` | 172 | builds | |
 | `components/script_webcrypto/subtlecrypto.rs` | 7,061 | 5 | 13 |
 | `components/script_webgpu/datablock.rs` | 142 | 1 | 13 |
-| `components/script/dom/bindings/function.rs` (by path) | 61 | 2 | 7 |
+| `components/script/dom/bindings/function.rs` (by path) | 61 | 2 | 8 |
 | `components/script/dom/workers/workerglobalscope.rs` (by path) | 1,372 | 2 | 12 |
 | `components/script/engine/init.rs` (by path) | 185 | 3 | 4 |
 | `components/script_bindings/js.rs` (by path) | 362 | builds | |
@@ -231,7 +233,7 @@ That is the floor of the plan's measure (section 3, items 9 and 10). The edits t
 | Topic | Needed by | Why not in milestone 4 |
 | --- | --- | --- |
 | `function-realm` (milestone 3's check, section 8, item 6: `get_function_realm` made public) | A callback made in one realm and called from another: a same-origin frame with script | No script runs in milestone 4. **For the orchestrator, before milestone 5.** |
-| `interrupt` | Stopping script (`JS_AddInterruptCallback`, three files of section 4) | Milestone 7; the three places are stubs marked `7` (issues 4, 12). |
+| `interrupt` | Stopping script (`JS_AddInterruptCallback`, three files of section 4) | Milestone 7; the three places are stubs marked `7` (issues 5, 12). |
 | `foreign-buffers` | `script_webgpu/datablock.rs`, WebAssembly's memory | 6a and 8; the stand-in's one `6a` stub stays (D8). |
 | `host-objects` | `WindowProxy`'s and `Location`'s cross-origin behaviour, `Window`'s named properties | 6e; issue 6 makes what a page without script needs of `WindowProxy` on a plain object, with the rest stubs marked `6e`. |
 | (no topic) the size of Boa's heap for the memory reporter (`CollectServoSizes`, `script_runtime.rs`) | `about:memory` | Issue 4 reports the Rust side and says what the engine side lacks; if a figure for Boa's heap needs a change, it is proposed then, as a topic of its own. |
@@ -242,12 +244,12 @@ Five developers can take **1, 2, 3, 4 and 9 at once**. Each issue owns the files
 
 | Wave | Issues | Starts when |
 | --- | --- | --- |
-| 1 | 1, 2, 3, 4, 9 | now (2 and 4 merge after 1; 3 is small, and its developer takes 7 or 11 next) |
-| 2 | 7, 11, 8, 10, 12, 13, 5 | 7 and 11 now (merge after 1 and 9); 8 after 4 and 9; 10 after 9; 12 after 3 and 4; 13 after 2 and 10; 5 after 3, 4 and 9 |
+| 1 | 1, 2, 3, 4, 9 | all five now; 2, 3 and 9 merge after 1, and 4 after 1, 3 and 9 (section 6.1). 3 is small, and its developer takes 7 or 11 next |
+| 2 | 7, 11, 10, 8, 12, 13, 5 | 7, 10 and 11 now, merging after 9 (7 also after 1 and 3, 11 after 1); 8 after 4 and 9; 12 after 3 and 4, merging after 9; 13 after 2 and 10; 5 after 3, 4 and 9 |
 | 3 | 6, then 14 | 6 after 5; 14 after 1 to 13 |
 | 4 | 15, 16, 17, 18, then 19 | 15 to 18 after 14, side by side; 19 last |
 
-**The critical path is 4, 5, 6, 14, 16, 19.** 4 and 5 are the two large issues of `script` (L each); the others of wave 2 are shorter and fit beside them.
+**The critical path is 1, then 4 with 9 beside it, then 5, 6, 14, 16 and 19.** 4, 5 and 9 are the three large issues of `script` (L each). 4 and 9 are worked on at the same time, and 4 merges after 9, so whichever of the two takes longer is on the path: they are the first two issues to staff. 3, which 4 and 5 also wait for, is small; the others of wave 2 are shorter than 5 and fit beside it.
 
 **Files each issue owns.** Paths without a crate are in `components/script/`. A `boa/` directory is the mirror of D5. The stand-in module is D4's `preck/js/src/boa/script/<area>.rs`; the list file is D2's `docs/design/boa-swap/measure/boa-not-yet/issue-NN.txt`.
 
@@ -255,15 +257,15 @@ Five developers can take **1, 2, 3, 4 and 9 at once**. Each issue owns the files
 | --- | --- | --- | --- |
 | 1 | the root `Cargo.toml` and `Cargo.lock`; the `Cargo.toml` of `script`, `script_webcrypto`, `script_webgpu`, `layout`, `servo`, `ports/servoshell` and `tests/unit/script`; `python/servo/command_base.py`; `.github/workflows/clippy.yml`; `docs/checks.md`; `measure/script_on_boa.py`, `measure/stub_count.py`, the new `measure/boa-not-yet/`; the re-export lines in `preck/js/src/boa/{mod,jsapi,rust,glue,jsval,gc}.rs` and the empty modules of `preck/js/src/boa/script/`; `components/script/boa/mod.rs` with its empty area modules, and the one line in `components/script/lib.rs` that declares it | (makes them) | none |
 | 2 | `components/script_bindings/codegen/` (the Boa back end, its tests and goldens), `components/script_bindings/trace.rs`, `components/script_bindings/import.rs`; after 1: its step in `clippy.yml` and row in `docs/checks.md` | none | none |
-| 3 | `dom/macros.rs`, `dom/bindings/trace.rs`, `dom/bindings/root.rs`, `dom/bindings/weakref.rs`, `dom/range/range.rs`, `dom/element/attributes/storage.rs`, `dom/css/cssrulelist.rs`, `dom/html/form_controls/htmlformelement.rs`, `event_loop/timers.rs`, `dom/workers/{dedicated,shared}workerglobalscope.rs`; `components/script_bindings/boa/weakref.rs`, `preck/js/src/boa/dom/mutable.rs`; and, before 4, 5, 7 and 12 take those files, only the `JSTraceable` impls of `window.rs`, `worklet.rs`, `job_queue.rs`, `htmlscriptelement.rs` and `script_module.rs` | `tracing.rs` | `Rootable`, `Traceable` (and the `Traceable` of `Rc<T>`) |
-| 4 | `engine/init.rs`, `runtime/script_runtime.rs`, `runtime/job_queue.rs`, `dom/bindings/refcounted.rs`, `event_loop/document_loader.rs`, `dom/servoparser/mod.rs`, `dom/servoparser/html.rs`, `dom/node/treewalker.rs`, `css/stylesheet_loader.rs`, `boa/runtime/`; `components/script_bindings/script_runtime.rs`, `components/script_bindings/refcounted.rs` | `runtime.rs` | `temp_cx`, `ParentRuntime`, `during_gc_collection` |
-| 5 | `dom/globalscope/globalscope.rs`, `dom/window/window.rs`, `dom/bindings/utils.rs`, `dom/bindings/principals.rs`, `dom/bindings/settings_stack.rs`, `event_loop/script_thread.rs`, `boa/globals/`; `components/script_bindings/principals.rs`; `preck/js/src/boa/dom/{wrap,world,reflector}.rs` (D6) | `globals.rs` | `get_object_class` |
+| 3 | `dom/macros.rs`, `dom/bindings/trace.rs`, `dom/bindings/root.rs`, `dom/bindings/weakref.rs`, `dom/range/range.rs`, `dom/element/attributes/storage.rs`, `dom/css/cssrulelist.rs`, `dom/html/form_controls/htmlformelement.rs`, `event_loop/timers.rs`, `dom/workers/{dedicated,shared}workerglobalscope.rs`; `components/script_bindings/boa/weakref.rs`, `preck/js/src/boa/dom/mutable.rs`; and, before 4, 5 and 12 take those files, only the `JSTraceable` impls of `window.rs`, `worklet.rs` and `job_queue.rs` | `tracing.rs` | `Rootable`, `Traceable` (and the `Traceable` of `Rc<T>`), `Initialize` of `js::gc` |
+| 4 | `engine/init.rs`, `runtime/script_runtime.rs`, `runtime/job_queue.rs`, `dom/bindings/refcounted.rs`, `event_loop/document_loader.rs`, `dom/servoparser/mod.rs`, `dom/servoparser/html.rs`, `dom/node/treewalker.rs`, `css/stylesheet_loader.rs`, `boa/runtime/`; `components/script_bindings/script_runtime.rs`, `components/script_bindings/refcounted.rs` | `runtime.rs` | `temp_cx`, `ParentRuntime`, `during_gc_collection`, `GetNonCCWObjectGlobal`, `JSGCParamKey`, `PromiseUserInputEventHandlingState` |
+| 5 | `dom/globalscope/globalscope.rs`, `dom/window/window.rs`, `dom/bindings/utils.rs`, `dom/bindings/principals.rs`, `dom/bindings/settings_stack.rs`, `event_loop/script_thread.rs`, `boa/globals/`; `components/script_bindings/principals.rs`; `preck/js/src/boa/dom/{wrap,world,reflector}.rs` (D6) | `globals.rs` | `get_object_class`, `JSCLASS_IS_GLOBAL` |
 | 6 | `dom/window/windowproxy.rs`, `window_named_properties.rs`, `event_loop/script_window_proxies.rs`, `boa/window_proxy/`; `components/script_bindings/proxyhandler.rs` | `window_proxy.rs` | none |
-| 7 | `scripting/script_execution.rs`, `scripting/script_module.rs`, `scripting/module_loading.rs`, `scripting/fetching_options.rs`, `dom/html/scripting/htmlscriptelement.rs`, `dom/trustedtypes/trustedscript.rs`, `dom/security/csp.rs`, `dom/event/eventtarget.rs`, `dom/bindings/function.rs`, `boa/scripting/` | `execution.rs` | `offthread`, `Compile1`, `transform_str_to_source_text` |
-| 8 | `dom/promise/promise.rs`, `dom/stream/bytelengthqueuingstrategy.rs`, `dom/stream/countqueuingstrategy.rs`, `dom/stream/readablestreamdefaultreader.rs`, `dom/stream/writablestream.rs`, `dom/node/customelementregistry.rs`, `boa/promise/` | `promises.rs` | `AddPromiseReactions` |
-| 9 | `dom/bindings/error.rs`, `dom/bindings/conversions.rs`, `dom/bindings/constructor.rs`, `dom/node/node.rs`, `dom/html/htmlslotelement.rs`, `dom/animations/keyframeeffect.rs`, `boa/bindings/`; `components/script_bindings/conversions.rs`, `components/script_bindings/js.rs` | `values.rs` | `CallArgs`, `PrivateValue`, `HandleObject`, `Handle`, `IntoHandle`, `GetArrayLength`, `IsConstructor`, `Construct1`, `JS_ParseJSON`, `ClippedTime`, `JS_DefineProperty`, `JS_GetPrototype`, `describe_scripted_caller`, `root_from_object`, `get_dom_class` |
+| 7 | `scripting/script_execution.rs`, `scripting/script_module.rs`, `scripting/module_loading.rs`, `scripting/fetching_options.rs`, `dom/html/scripting/htmlscriptelement.rs`, `dom/trustedtypes/trustedscript.rs`, `dom/security/csp.rs`, `dom/event/eventtarget.rs`, `boa/scripting/` | `execution.rs` | none (`Compile1`, `JS_ExecuteScript`, `transform_str_to_source_text` and `offthread` are used only on paths that are stubs, its own and issue 5's; section 6.1) |
+| 8 | `dom/promise/promise.rs`, `dom/bindings/function.rs`, `dom/stream/bytelengthqueuingstrategy.rs`, `dom/stream/countqueuingstrategy.rs`, `dom/stream/readablestreamdefaultreader.rs`, `dom/stream/writablestream.rs`, `dom/node/customelementregistry.rs`, `boa/promise/` | `promises.rs` | none (issue 7's uses of its native functions and promise reactions are stubs; section 6.1) |
+| 9 | `dom/bindings/error.rs`, `dom/bindings/conversions.rs`, `dom/bindings/constructor.rs`, `dom/node/node.rs`, `dom/html/htmlslotelement.rs`, `dom/animations/keyframeeffect.rs`, `boa/bindings/`; `components/script_bindings/conversions.rs`, `components/script_bindings/js.rs`; and only the calls of `as_ref_slice` in `dom/document/document_event_handler.rs`, `dom/event/pointerevent.rs`, `dom/execcommand/commands/outdent.rs`, `dom/execcommand/contenteditable/{node,selection}.rs`, `dom/gamepad/gamepad.rs` and `dom/webxr/{xrinputsourcearray,xrinputsourceschangeevent}.rs`, which no other issue owns | `values.rs` | `CallArgs`, `PrivateValue`, the handles (`Handle`, `HandleObject`, `HandleValue`, `MutableHandle`, `MutableHandleObject` and their `Raw` forms of `js::jsapi`), `IntoHandle`, `JSErrNum`, `UnwrapObjectStatic`, `GetArrayLength`, `IsConstructor`, `Construct1`, `SameValue`, `JS_ParseJSON`, the dates (`ClippedTime`, `NewDateObject`, `ObjectIsDate`, `DateGetMsecSinceEpoch`), `JS_DefineProperty`, `JS_HasOwnPropertyById`, `JS_GetPrototype`, `CompilationType`, `describe_scripted_caller`, `root_from_object`, `private_from_object`, `get_dom_class` |
 | 10 | `dom/console.rs`, `dom/debugger/` (D7), `dom/xmlhttprequest/xmlhttprequest.rs`, `fetch/body.rs`, `dom/fetch/response.rs`, `dom/encoding/textencoderstream.rs`, `dom/html/form_controls/htmlinputelement.rs`, `event_loop/webdriver_handlers.rs`; `components/script_bindings/str.rs` | `web.rs` | `serialize_jsval_to_json_utf8`, `js_string_to_code_units` |
-| 11 | `dom/bindings/structuredclone.rs`, `dom/globalscope/messageport.rs`, `dom/indexeddb/key.rs` | `clone.rs` | none |
+| 11 | `dom/bindings/structuredclone.rs`, `dom/globalscope/messageport.rs`, `dom/indexeddb/key.rs` | `clone.rs` | none (issue 5's use of the clone names in `principals.rs` is a stub; section 6.1) |
 | 12 | `dom/workers/workerglobalscope.rs`, `dom/serviceworker/serviceworkerglobalscope.rs`, `dom/worklet/worklet.rs`, `dom/worklet/paintworkletglobalscope.rs` | `workers.rs` | none |
 | 13 | `components/script_webcrypto/` (all), `components/script_webgpu/*.rs` (not `build.rs`) | `webapis.rs` | none |
 | 14 | `Cargo.lock` (again), `docs/building.md`, `.github/workflows/clippy.yml` and `build-linux.yml` (the Boa steps), `docs/checks.md`, `measure/script_on_boa.py` and `.sh`, removes `measure/boa-not-yet/`; any file of `layout`, `servo` or `servoshell` that fails | none | none |
@@ -278,7 +280,34 @@ Five developers can take **1, 2, 3, 4 and 9 at once**. Each issue owns the files
 - `preck/js/src/boa/jsapi.rs`, `rust.rs`, `glue.rs`: only issue 1 edits them (D4).
 - `components/script/lib.rs`, the `mod.rs` files of `script` and `components/script_bindings/lib.rs`: nobody edits them for gating (D5). An issue that must (a new module under `boa/`) adds one line in the `boa` module's own `mod.rs`, which issue 1 makes: `components/script/boa/mod.rs`, with one line for each area already in it.
 - `docs/checks.md`, `clippy.yml`, `build-linux.yml`: issues 1, 2, 14, 15 and 18 each add a row and a step; 2 merges after 1, 18 after 15, and 14 comes after all of 1 to 13.
-- `window.rs`, `script_thread.rs`, `job_queue.rs`, `worklet.rs`, `htmlscriptelement.rs`, `script_module.rs`: issue 3 touches only their `JSTraceable` impls and is small; the owners (4, 5, 7, 12) start on them after 3 merges, or rebase on it.
+- `window.rs`, `job_queue.rs`, `worklet.rs`: issue 3 touches only their `JSTraceable` impls and is small; the owners (5, 4, 12) start on them after 3 merges, or rebase on it. (`script_thread.rs`'s one tracing error went with the first slice, section 9; `htmlscriptelement.rs` and `script_module.rs` have no `JSTraceable` impl of their own and need only 3's `Traceable` of `Rc<T>`, so 7 merges after 3.)
+- The callers of `as_ref_slice` (milestone 3's [`dom-handles.md`](dom-handles.md): 13 of the 17 need a `&`, which is right on SpiderMonkey as well): issue 9 owns those lines in its own `node.rs` and in eight files that no issue owns, and edits nothing else in the eight.
+- The names that files of two areas use: section 6.1.
+
+### 6.1 The names that files of two areas lack
+
+Every name that the compiler reports as unresolved in files of more than one issue (every name of each error of resolution, from run 4's output, by `script_on_boa.py names`, section 10), with the issue that adds it and what each other user does: **waits** (its issue merges after the one that adds the name; the "Depends on" lines of section 7 hold every edge) or **stubs** (D4: the use is on a path that a later milestone ports, so the owner gates it and writes the stub of D3, and needs nothing of the other issue). Names that only one issue's files lack, and that this issue adds itself, are not listed.
+
+| Name | Added by | Other users, by issue (files) | So |
+| --- | --- | --- | --- |
+| `CallArgs` | 9 | 5 (`utils.rs`), 7 (`module_loading.rs`, `script_module.rs`), 8 (the two queuing strategies, `promise.rs`) | 5, 7 and 8 wait |
+| the handles of `js::jsapi` and `js::rust` (`Handle`, `HandleObject`, `HandleValue`, `MutableHandle`, `MutableHandleObject`, and their `Raw` forms), `IntoHandle` | 9 | 4 (`script_runtime.rs`, `job_queue.rs`), 5 (`globalscope.rs`, `utils.rs`), 6, 7 (`script_module.rs`), 11 (`structuredclone.rs`), 13 (`gpu.rs`, `gpuadapter.rs`, `gpudevice.rs`) | all wait (13 through 10) |
+| `PrivateValue` | 9 | 4 (`job_queue.rs`), 6 (`windowproxy.rs`), 7 (three files) | wait |
+| `root_from_object`, `private_from_object` (`script`'s `conversions.rs`), `get_dom_class`, `UnwrapObjectStatic` | 9 | 4 (`script_runtime.rs`), 5 (`globalscope.rs`, `utils.rs`), 8 (`promise.rs`, `customelementregistry.rs`), 10 (`console.rs`, `webdriver_handlers.rs`), 11 (`messageport.rs`, `structuredclone.rs`) | wait |
+| `JSErrNum`, `describe_scripted_caller` | 9 | 4 (`script_runtime.rs`), 6 (both files), 7 (`csp.rs`), 10 (`console.rs`) | wait |
+| `JS_DefineProperty`, `JS_HasOwnPropertyById`, `SameValue`, `GetArrayLength`, `Construct1`, `IsConstructor`, `CompilationType` | 9 | 4 (`script_runtime.rs`), 5 (`window.rs`), 6 (`windowproxy.rs`), 7 (`trustedscript.rs`), 8 (`customelementregistry.rs`), 10 (`console.rs`), 11 (`key.rs`), 12 (`paintworkletglobalscope.rs`) | wait |
+| the dates (`ClippedTime`, `NewDateObject`, `ObjectIsDate`, `DateGetMsecSinceEpoch`), `JS_ParseJSON` | 9 | 10 (`htmlinputelement.rs`, `body.rs`, `xmlhttprequest.rs`), 11 (`key.rs`), 13 (`subtlecrypto.rs`) | wait (13 through 10) |
+| `ParentRuntime`, `GetNonCCWObjectGlobal`, `JSGCParamKey`, `PromiseUserInputEventHandlingState` | 4 | 5 (`globalscope.rs`, `script_thread.rs`), 8 (`promise.rs`), 12 (`workerglobalscope.rs`, `worklet.rs`) | wait |
+| `get_object_class`, `JSCLASS_IS_GLOBAL` | 5 | 6 (`windowproxy.rs`) | wait |
+| `serialize_jsval_to_json_utf8` | 10 | 13 (`subtlecrypto.rs`) | wait |
+| `Rootable`, `Traceable`, the `Traceable` of `Rc<T>`, `Initialize` of `js::gc` (section 4.4) | 3 | 7 (`htmlscriptelement.rs`, `script_module.rs`), 8 (`promise.rs`, `readablestreamdefaultreader.rs`, `writablestream.rs`), 9 (`htmlslotelement.rs`) | 7 waits; 8 waits through 4; 9 does not: its file needs no edit, and 3's pull request takes it off list 9 (D2) |
+| `AddPromiseReactions`, `IsPromiseObject`, the native functions (`JS_NewFunction`, `JS_GetFunctionObject`, `NewFunctionWithReserved`, `GetFunctionNativeReserved`, `SetFunctionNativeReserved`) | 8 (with `function.rs`) | 7 (`module_loading.rs`, `script_module.rs`, `eventtarget.rs`) | 7 stubs: module loading and dynamic import are `6c`, an event handler's compilation `5` |
+| `Compile1`, `JS_ExecuteScript`, `transform_str_to_source_text` | 7, for its own files | 5 (`globalscope.rs`: `evaluate_js_on_global`, lines 2730 to 2744) | 5 stubs: running script is `5` |
+| `JSStructuredCloneReader`, `JSStructuredCloneWriter`, `JS_ReadUint32Pair`, `JS_WriteUint32PairUnchecked` | 11, for its own files | 5 (`principals.rs`: writing and reading principals in a structured clone) | 5 stubs: cloning is `6d` |
+| `JS_AddInterruptCallback` | nobody | 5 (`script_thread.rs`), 12 (`workerglobalscope.rs`, `serviceworkerglobalscope.rs`) | both stub: interrupting is `7` (section 5) |
+| `JSScript` | nobody (3 does not offer it) | 3 (`trace.rs`), 7 (three files) | both gate it: compiled scripts are `5` and `6c` |
+
+The count is a floor (section 3, item 9): a name used behind one that did not resolve is not reported, so a pull request that meets a name of another open issue that is not in this table adds it to the table in its text and either waits or stubs by D4's rule, and says which.
 
 ## 7. The issues
 
@@ -298,7 +327,7 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 
 - [ ] `script`, `script_webcrypto`, `script_webgpu`, `servo` and `servoshell` have the features `spidermonkey` (default) and `boa`, each handed on to `js`, `script_bindings`, `malloc_size_of` and the scripting crates below it; `layout`, `servo`, `tests/unit/script` and the root's workspace entries take the scripting crates with `default-features = false` and hand their choice on. `cargo tree -i mozjs -e features` for the Boa build of `servoshell` finds nothing. The pull request says how each crate is declared.
 - [ ] `./mach build --features boa` (and `./mach check`) builds `servoshell` with `--no-default-features` and the default features without `js_jit`, like the rewrite of `--media-stack dummy`; `js_jit` and `boa` together is refused with a message. `crown` is not used with `boa`.
-- [ ] `docs/design/boa-swap/measure/boa-not-yet/issue-NN.txt`, one for each issue of section 6 that owns a failing file, holding the files of section 4 that it owns; `script_on_boa.py ratchet <checkout> <cargo output>…` fails when a file with an error is in no list or a listed file has none, and has a `--self-test` (not in `codegen/tests/`, which is issue 2's).
+- [ ] `docs/design/boa-swap/measure/boa-not-yet/issue-NN.txt`, one for each issue of section 6 that owns a failing file, holding the files of section 4 that it owns; `script_on_boa.py ratchet <checkout> <cargo output>…` fails when a file with an error is in no list or a listed file has none, names the list in its message, and has a `--self-test` (not in `codegen/tests/`, which is issue 2's). The script's help and the row in `docs/checks.md` give D2's rule for other issues' lists: a pull request takes off any list the files its change makes build, and puts on the owner's list (or, for a file in no row, its own) the files its change makes fail, and says so in its text.
 - [ ] A step in the Clippy-style job: `cargo check --locked -p servo-script --no-default-features --features boa,<the web features that script_bindings builds with today: webgpu, webgl, gamepad, devtools> --keep-going --message-format=json` and the ratchet; `script` depends on `script_webcrypto` and, with `webgpu`, on `script_webgpu`, so `--keep-going` checks all four crates. A row in `docs/checks.md`. (Issue 2 adds `subtlecrypto` and `webxr`.)
 - [ ] D4's empty modules `preck/js/src/boa/script/{tracing,runtime,globals,window_proxy,execution,promises,values,web,clone,workers,webapis}.rs` and their glob re-exports; D5's `components/script/boa/mod.rs` with one empty module for each area.
 - [ ] `stub_count.py` also reads `script`, `script_webcrypto`, `script_webgpu` and `preck/js` (milestone 3's check, section 3), behind an option of its own, so that the generator's tests that call it (`codegen/tests/test_boa.py`, issue 2's area) do not change; with the option it allows the markers of D3, and it has a `--self-test`, as the scripts of `etc/ci` have, run in issue 1's step.
@@ -327,12 +356,12 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 
 - [ ] Script's `unsafe_no_jsmanaged_fields!` writes `Finalize` (landed with this document, section 9).
 - [ ] The hand-written impls in `dom/bindings/trace.rs`, `root.rs`, `weakref.rs`, `range.rs`, `attributes/storage.rs`, `window.rs` (`LayoutValue`), `worklet.rs` (`WorkletThread`) and `job_queue.rs` (`JobQueue`) are written with `js::custom_trace!` in the form that fits the type (with `mark_custom:` for a type that cannot have `Finalize`). The weak references (`MutableWeakRef`, `DOMTracker`, `WeakRangeVec`) use milestone 2's weak references (`js::dom::weak`), with a test that a dropped target is gone from the list after a collection.
-- [ ] `Rc<T>` is `Traceable` on Boa (`timers.rs`, `htmlscriptelement.rs`, `script_module.rs`), in `preck/js/src/boa/script/tracing.rs`; `Rootable`, `Traceable` and `js::gc::Initialize` exist where `mozjs` has them (the stream files and `htmlslotelement.rs` then need no edit).
+- [ ] `Rc<T>` is `Traceable` on Boa (`timers.rs`, `htmlscriptelement.rs`, `script_module.rs`), in `preck/js/src/boa/script/tracing.rs`; `Rootable`, `Traceable` and `js::gc::Initialize` exist where `mozjs` has them, through issue 1's re-exports. The stream files (list 8) and `htmlslotelement.rs` (list 9) then need no edit: this pull request takes the ones that build off those lists (D2), and leaves on them, saying so, any that now fail on something else.
 - [ ] `FormControl` (`htmlformelement.rs`, line 2062) is `dyn`-compatible on Boa; the pull request says which bound made it not so.
 - [ ] `trace.rs`'s SpiderMonkey tracer functions (`CallScriptTracer` and the others) are gated to SpiderMonkey; `JSScript` has no Boa counterpart and is not offered.
 - [ ] The two changes of the first monthly merge that the plan's section 10 names: the stand-in's `MutNullableDom` gets `is_some`, and `components/script_bindings/boa/weakref.rs` matches Servo's new `downgrade` (a weak reference that names a parent type), or the pull request says why it need not.
 
-**Depends on.** Nothing. **Boa.** None. **Size.** S.
+**Depends on.** Nothing to start; merges after 1 (its module `tracing.rs` and the re-exports of D4). **Boa.** None. **Size.** S.
 
 ### Issue 4: The engine and the script thread's runtime on Boa
 
@@ -340,13 +369,14 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 
 **Acceptance criteria.**
 
-- [ ] `engine/init.rs` and `runtime/script_runtime.rs` have Boa versions: one Boa `Context` and heap for each runtime, the settings that have a Boa counterpart (the stack limit, the collector's control of milestone 2), and none of SpiderMonkey's callbacks (the pull request lists each one of `Runtime::new` with what replaces it or why nothing does). `trace_roots` and the 17 callers of `as_ref_slice` change as milestone 3's `script-bindings-memory.md` says. `ParentRuntime` and `ThreadSafeJSContext` have the shape that workers need.
+- [ ] `engine/init.rs` and `runtime/script_runtime.rs` have Boa versions: one Boa `Context` and heap for each runtime, the settings that have a Boa counterpart (the stack limit, the collector's control of milestone 2), and none of SpiderMonkey's callbacks (the pull request lists each one of `Runtime::new` with what replaces it or why nothing does). `trace_roots` changes as milestone 3's `script-bindings-memory.md` says (the callers of `as_ref_slice` are issue 9's). `ParentRuntime` and `ThreadSafeJSContext` have the shape that workers need.
 - [ ] `runtime/job_queue.rs` on Boa's `JobExecutor`: promise jobs are queued and run at a microtask checkpoint in order, an empty checkpoint does nothing, and `ClearKeptObjects` empties the weak references' kept list; tests in a runtime on a thread of its own, under `gc-stress`, ending with the orderly shutdown and no live DOM object.
 - [ ] `temp_cx` and `during_gc_collection` (`script_bindings/script_runtime.rs`) and `trace_live_domreferences` (`refcounted.rs`) on Boa, so that the parser files, `treewalker.rs`, `stylesheet_loader.rs` and `document_loader.rs` build unchanged.
-- [ ] The memory reporter (`CollectServoSizes`) reports the Rust side and says what Boa's side lacks (section 5); the interrupt callback is a stub marked `7`.
+- [ ] The memory reporter (`CollectServoSizes`) reports the Rust side and says what Boa's side lacks (section 5). The content security policy's check of `eval` (`code_for_eval_gets` and `content_security_policy_allows`, `script_runtime.rs`, lines 343 and 366) is asked only when script compiles a string, so its Boa counterpart is a stub marked `5`.
+- [ ] The names of section 6.1 that this issue adds for others are in `preck/js/src/boa/script/runtime.rs` with the paths of `mozjs`.
 - [ ] Its files leave its list (D2).
 
-**Depends on.** Merges after 1 (and 3 for `job_queue.rs`). **Boa.** None. **Size.** L.
+**Depends on.** Nothing to start; merges after 1, 3 (`job_queue.rs`'s trace) and 9 (`PrivateValue` in `job_queue.rs`, line 19; `IntoHandle`, `root_from_object`, `private_from_object`, `get_dom_class`, `JSErrNum`, `CompilationType` and the handles in `script_runtime.rs`; section 6.1). **Boa.** None. **Size.** L.
 
 ### Issue 5: A realm and a global for a window, and the page world
 
@@ -357,6 +387,8 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 - [ ] `globalscope.rs`, `window.rs`, `dom/bindings/utils.rs` (the `DomHelpers` of `script`, with `call_html_constructor`'s six arguments), `principals.rs` (and `script_bindings`'s), `settings_stack.rs` and `script_thread.rs` build on Boa. The realm is made with `create_global_object` of milestone 3 and calls `define_all_exposed_interfaces` once; principals are kept in the realm's host data.
 - [ ] D6: every page global and worker global is `PAGE_WORLD`; `next_global_world` is replaced by a counter for isolated worlds only; `wrap` takes the prototype from the realm of the object's global. A test with two same-origin `Window`s on one thread: a node adopted from one document into the other keeps its one wrapper, and `Reflector::get_jsobject` is not null for either window's objects. [`global-interfaces.md`](global-interfaces.md)'s "Known limits" is updated.
 - [ ] The places that take a pointer before `from_box` (milestone 2's `dom-wrappers.md`) in its files are fixed, and `JS_MaybeGC` and the other collector calls of `window.rs` have Boa versions.
+- [ ] The paths of its files that run script or clone are stubs (D3, D4), so that it needs nothing of issues 7 and 11: `evaluate_js_on_global` (`globalscope.rs`, lines 2730 to 2744: `Compile1`, `JS_ExecuteScript`) marked `5`, the interrupt callback of `script_thread.rs` (line 891) marked `7`, and `write_jsprincipal` and `read_jsprincipal` (`principals.rs`, SpiderMonkey's hooks for principals in a structured clone) gated, with `6d` where Boa needs a counterpart.
+- [ ] The names of section 6.1 that this issue adds for others are in `preck/js/src/boa/script/globals.rs`.
 - [ ] A test that a `Window` for `about:blank` is made on Boa, its global has the interface objects (`Node`, `Document`, `HTMLElement` among them), and the document's nodes are wrapped with the prototypes of that realm.
 - [ ] Its files leave its list.
 
@@ -381,12 +413,12 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 
 **Acceptance criteria.**
 
-- [ ] `script_execution.rs`, `script_module.rs`, `module_loading.rs`, `fetching_options.rs`, `htmlscriptelement.rs` (`js::offthread`), `trustedscript.rs`, `csp.rs`, `eventtarget.rs` (the compilation of an event handler attribute) and `dom/bindings/function.rs` build on Boa. Classic scripts and event handlers are stubs marked `5`, modules and import maps `6c`.
-- [ ] The names of section 6 that this issue adds for others exist in `execution.rs` with the paths of `mozjs`.
+- [ ] `script_execution.rs`, `script_module.rs`, `module_loading.rs`, `fetching_options.rs`, `htmlscriptelement.rs` (`js::offthread`), `trustedscript.rs`, `csp.rs` and `eventtarget.rs` (the compilation of an event handler attribute) build on Boa. Classic scripts and event handlers are stubs marked `5`, modules and import maps `6c`.
+- [ ] It needs nothing of issue 8: its uses of the native functions and promise reactions (`AddPromiseReactions`, `IsPromiseObject`, `JS_GetFunctionObject`, `NewFunctionWithReserved` and the reserved slots, in `module_loading.rs`, `script_module.rs` and `eventtarget.rs`) are inside those stubs (D4; section 6.1). The names it needs for its own files (`Compile1`, `transform_str_to_source_text`, `offthread`) are in `execution.rs` with the paths of `mozjs`; no other issue waits for them (issue 5 stubs its one use).
 - [ ] A page with no script element and no event handler attribute reaches none of the stubs (issue 15 shows it); a page with one panics with the stub's file and line, which a test asserts in the runtime of issue 4 (or, if 4 is not merged, which the pull request shows by hand).
 - [ ] Its files leave its list.
 
-**Depends on.** Merges after 1 and 9. **Boa.** None. **Size.** M.
+**Depends on.** Nothing to start; merges after 1, 3 (the `Traceable` of `Rc<T>` that `htmlscriptelement.rs` and `script_module.rs` lack) and 9 (`CallArgs`, `PrivateValue`, the handles, `describe_scripted_caller`, `CompilationType`). **Boa.** None. **Size.** M.
 
 ### Issue 8: Promises, streams' pieces, and the custom element registry
 
@@ -395,6 +427,7 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 **Acceptance criteria.**
 
 - [ ] `promise.rs` on Boa's `JsPromise`: create, resolve, reject, `append_native_handler` with Rust callbacks (what `CallArgs` and `GetFunctionNativeReserved` do today, with Boa's closures), the unhandled-rejection state; tests in issue 4's runtime under `gc-stress`.
+- [ ] `dom/bindings/function.rs` (`native_fn!` and `native_raw_obj_fn!`, which the queuing strategies use) makes a Boa native function from a Rust callback; the names of the native functions and promise reactions (section 6.1) are in `preck/js/src/boa/script/promises.rs` for its own files (issue 7 stubs its uses).
 - [ ] The two queuing strategies, `readablestreamdefaultreader.rs` and `writablestream.rs` build; what streams do that needs promises in full is a stub marked `6b`.
 - [ ] `customelementregistry.rs` builds, with the real registry, the check of the local name, upgrading an element that exists and `is_value` as milestone 3's `constructors.md` lists them; `Construct1` and `IsConstructor` of issue 9.
 - [ ] Its files leave its list.
@@ -407,9 +440,10 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 
 **Acceptance criteria.**
 
-- [ ] The names that section 6 gives this issue are in `preck/js/src/boa/script/values.rs` with the paths of `mozjs` (`CallArgs` as the arguments of a Boa native function, `PrivateValue`, the handles, `GetArrayLength`, `IsConstructor`, `Construct1`, `JS_ParseJSON`, `ClippedTime`), each tested in `preck-js-check` where it exists on both engines; and `JS_DefineProperty`, `JS_GetPrototype` in `components/script_bindings/js.rs`, `is_dom_proxy` and `get_dom_class` in `script_bindings/conversions.rs`.
+- [ ] The names that section 6 gives this issue are in `preck/js/src/boa/script/values.rs` with the paths of `mozjs` (`CallArgs` as the arguments of a Boa native function, `PrivateValue`, the handles, `JSErrNum`, `UnwrapObjectStatic`, `GetArrayLength`, `IsConstructor`, `Construct1`, `SameValue`, `JS_ParseJSON`, the dates, `CompilationType`), each tested in `preck-js-check` where it exists on both engines; and `JS_DefineProperty`, `JS_HasOwnPropertyById`, `JS_GetPrototype` in `components/script_bindings/js.rs`, `is_dom_proxy` and `get_dom_class` in `script_bindings/conversions.rs`. Section 6.1 lists who waits for each: 4, 5, 6, 7, 8, 10, 11 and 12 merge after this issue, so it should be the first of the large ones to finish.
+- [ ] The callers of `as_ref_slice` (milestone 3's `dom-handles.md`: 17 in nine files, 13 of which need a `&`) change in `node.rs` and in the eight files of section 6 that no issue owns, and nothing else in those eight; the change is right on SpiderMonkey as well, so it is not gated.
 - [ ] `error.rs` on Boa: `throw_dom_exception` goes to `throw_error` (milestone 3's `script-bindings-errors.md`); the error report (`ErrorInfo` from an exception, `describe_scripted_caller`) has a Boa version.
-- [ ] `conversions.rs` (`root_from_object`, `native_from_object_static`, `private_from_object`), `node.rs`, `htmlslotelement.rs`, `constructor.rs` (the HTML constructor) and `keyframeeffect.rs` build; `T: DomObject` bounds of generic code gain `js::dom::DomObject` and the calls of `type_id()` change (milestone 3's check, section 8, item 8).
+- [ ] `conversions.rs` (`root_from_object`, `native_from_object_static`, `private_from_object`), `node.rs`, `htmlslotelement.rs`, `constructor.rs` (the HTML constructor) and `keyframeeffect.rs` build; `T: DomObject` bounds of generic code gain `js::dom::DomObject` and the calls of `type_id()` change (milestone 3's check, section 8, item 8). `htmlslotelement.rs` lacks only issue 3's `Initialize`, so 3's pull request takes it off list 9 (D2), whichever of the two merges first.
 - [ ] Its files leave its list.
 
 **Depends on.** Merges after 1. **Boa.** None. **Size.** L.
@@ -449,7 +483,7 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 - [ ] `workerglobalscope.rs`, `serviceworkerglobalscope.rs`, `worklet.rs` and `paintworkletglobalscope.rs` build on Boa; the interrupt callback, the collector parameters and the start of a worker's runtime that issue 4 does not give are stubs marked `7`.
 - [ ] Its files leave its list.
 
-**Depends on.** 3, 4. **Boa.** None before 7 (`interrupt`). **Size.** S.
+**Depends on.** 3, 4; merges after 9 (`Construct1` and `IsConstructor` in `paintworkletglobalscope.rs`). **Boa.** None before 7 (`interrupt`). **Size.** S.
 
 ### Issue 13: `script_webcrypto` and `script_webgpu` by hand on Boa
 
@@ -462,7 +496,7 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 - [ ] `cargo check -p servo-script-webcrypto --no-default-features --features boa,subtlecrypto` passes, and so does the check of `servo-script-webgpu` on Boa with the features that `script` gives it (checked on its own, it lacks `constellation_traits`'s `webgpu` feature, section 4.4); issue 1's step checks them through `script`, and this issue does not edit it.
 - [ ] Its files leave its list.
 
-**Depends on.** 2, 10. **Boa.** None before 6a. **Size.** S.
+**Depends on.** 2, 10 (and so 9: `HandleObject` and `JS_ParseJSON`). **Boa.** None before 6a. **Size.** S.
 
 ### Issue 14: servoshell builds on Boa
 
@@ -576,8 +610,8 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 **The first issues to start**, in this order of value:
 
 1. **Issue 1**, because every other issue reports through its ratchet and adds names to its modules.
-2. **Issue 4**, the start of the critical path; and **issue 9**, which owns the names that most areas need.
-3. **Issue 2** and **issue 3**, which are independent of everything else; 3 is small and its developer then takes 7 or 11.
+2. **Issue 9**, which owns the names that most areas need and which 4 merges after, and **issue 4**, the start of the critical path, side by side.
+3. **Issue 2** and **issue 3**, which need only issue 1; 3 is small and its developer then takes 7 or 11.
 
 ## 10. What was run for this document
 
@@ -592,6 +626,9 @@ python3 docs/design/boa-swap/measure/script_on_boa.py report . out/sb.json out/w
     out/webgpu.json out/scriptA.json --files
 python3 docs/design/boa-swap/measure/script_on_boa.py report . out/scriptA.json --files    # script alone
 python3 docs/design/boa-swap/measure/script_on_boa.py report . out/scriptsm.json           # the one to subtract
+# Section 6.1: every unresolved name lacked by more than one file (63 in run 4), mapped to issues by section 6's table:
+python3 docs/design/boa-swap/measure/script_on_boa.py names . out/sb.json out/webcrypto.json out/webgpu.json \
+    out/scriptA.json
 
 # Run 1, script_bindings without the stand-ins (the 10 errors of section 3, item 3):
 cargo check --locked -p servo-script-bindings --no-default-features \
