@@ -11,7 +11,7 @@ Usage:
   python3 script_on_boa.py stand-ins <checkout>
   python3 script_on_boa.py report <checkout> <cargo output> [<cargo output> ...] [--files]
 
-`script_on_boa.sh`, beside this file, runs the whole measurement in a checkout (milestone 4's document, section 9).
+`script_on_boa.sh`, beside this file, runs the whole measurement in a checkout (milestone 4's document, section 10).
 
 Milestone 4 of docs/design/boa-swap.md is "the scripting crates build on Boa". Only `script_bindings` has
 the features `spidermonkey` and `boa` today (milestone 3, issue 5); `script`, `script_webcrypto` and
@@ -142,9 +142,7 @@ def manifests(root: str, without_webcrypto: bool) -> None:
                 spidermonkey.append("script_webcrypto/spidermonkey")
                 boa.append("script_webcrypto/boa")
 
-        def change(
-            text: str, spidermonkey: list[str] = spidermonkey, boa: list[str] = boa, crate: str = crate
-        ) -> str:
+        def change(text: str, spidermonkey: list[str] = spidermonkey, boa: list[str] = boa, crate: str = crate) -> str:
             text = re.sub(r"^js = \{ workspace = true \}$", JS_BY_PATH, text, count=1, flags=re.M)
             if crate == "script" and without_webcrypto:
                 text = re.sub(r"^script_webcrypto = .*\n", "", text, count=1, flags=re.M)
