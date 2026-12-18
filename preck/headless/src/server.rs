@@ -33,6 +33,26 @@ const FILE_REQUEST_PAGE: &str = include_str!("../tests/broker/file-request.html"
 /// (issue #95).
 const SHARED_WORKER_PAGE: &str = include_str!("../tests/broker/shared-worker.html");
 const SHARED_WORKER_SCRIPT: &str = include_str!("../tests/broker/shared-worker.js");
+/// The page of the check of opaque response blocking (issue #395), and what it loads from another
+/// name of this server.
+const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
+/// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
+const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
+const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
+const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
+const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
+/// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
+const CROSS_SITE_JSON: &str = "{\"name\": \"Ada\", \"balance\": 100}\n";
+/// A page of plain text, which ORB would decide by parsing it as JavaScript.
+const CROSS_SITE_TEXT: &str = "top\n";
+/// A PNG of one pixel.
+const CROSS_SITE_PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc, 0xcf, 0xc0, 0x50,
+    0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 /// The validator of the built-in cached script. A client that kept the script from an earlier run
 /// would send it back in `If-None-Match`.
 const CACHED_SCRIPT_ETAG: &str = "\"preck-cached-1\"";
@@ -237,6 +257,65 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_PAGE.as_bytes(),
+        ),
+        "/cross-site-answers.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_PAGE.as_bytes(),
+        ),
+        "/windows.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WINDOWS_PAGE.as_bytes(),
+        ),
+        "/windows-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WINDOWS_CHILD.as_bytes(),
+        ),
+        "/cross-site/pixel.png" => respond(
+            &mut stream,
+            200,
+            "image/png",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_PIXEL,
+        ),
+        "/cross-site/script.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_SCRIPT.as_bytes(),
+        ),
+        "/cross-site/style.css" => respond(
+            &mut stream,
+            200,
+            "text/css; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_STYLE.as_bytes(),
+        ),
+        "/cross-site/top.txt" => respond(
+            &mut stream,
+            200,
+            "text/plain; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_TEXT.as_bytes(),
+        ),
+        "/cross-site/account.json" => respond(
+            &mut stream,
+            200,
+            "application/json",
+            &[
+                ("Cache-Control", "no-store"),
+                ("Set-Cookie", "session=secret; HttpOnly; Path=/"),
+            ],
+            CROSS_SITE_JSON.as_bytes(),
         ),
         "/shared-worker.js" => respond(
             &mut stream,

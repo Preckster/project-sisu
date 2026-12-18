@@ -136,6 +136,21 @@ pub const PAGE_HOLDER: NodeId = NodeId(31);
 /// The node that the engine's tree of the page is grafted onto (`State::page_tree`). It has no
 /// children of its own: AccessKit puts the page's root in its place.
 pub const PAGE_GRAFT: NodeId = NodeId(32);
+
+/// What the automation id of each of the window's own pages starts with, followed by the page's
+/// address (`own-page:about:history`). A check that reads the id tells the window's pages from the
+/// web's without knowing their names or titles (issue #386). `is_own_page` in
+/// `preck/uia-check/src/lib.rs` reads the same prefix.
+pub const OWN_PAGE_ID: &str = "own-page:";
+
+/// Marks the document at `id`, the head of one of the window's own pages, with the automation id
+/// that says which page it is. `address` is the page's `about:` address.
+fn mark_own_page(nodes: &mut [(NodeId, Node)], id: NodeId, address: &str) {
+    if let Some((_, node)) = nodes.iter_mut().find(|(node_id, _)| *node_id == id) {
+        node.set_author_id(format!("{OWN_PAGE_ID}{address}"));
+    }
+}
+
 pub const STATUS: NodeId = NodeId(40);
 pub const STATUS_TEXT: NodeId = NodeId(41);
 /// The line under the toolbar (`notice.rs`): a status that holds its sentence, its buttons and,
@@ -855,9 +870,11 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     nodes.push((PAGE, page));
     if let Some(settings) = &state.settings {
         settings_nodes(settings, layout, &mut nodes);
+        mark_own_page(&mut nodes, settings_node(0), strings::settings::ADDRESS);
     }
     if let Some(bookmarks) = &state.bookmarks {
         bookmarks_nodes(bookmarks, layout, &mut nodes);
+        mark_own_page(&mut nodes, bookmarks_node(0), strings::bookmarks::ADDRESS);
     }
     if let Some(history) = &state.history {
         page_nodes(
@@ -867,6 +884,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
             layout,
             &mut nodes,
         );
+        mark_own_page(&mut nodes, history_node(0), strings::history::ADDRESS);
     }
     if let Some(list) = &state.suggestions {
         suggestion_nodes(list, layout, &mut nodes);

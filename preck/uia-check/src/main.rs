@@ -353,15 +353,16 @@ mod client {
                 control_type_name(unsafe { element.CurrentControlType() }.unwrap_or_default());
             let name = text(unsafe { element.CurrentName() });
             let children = if tree::is_the_page(&kind, &name) {
-                // Servo's tree is left out; the window's own page of settings is not.
+                // Servo's tree is left out; the window's own pages are not, which the window
+                // marks with an automation id (issue #386).
                 self.children(element)
                     .iter()
                     .filter(|child| {
                         let child_kind = control_type_name(
                             unsafe { child.CurrentControlType() }.unwrap_or_default(),
                         );
-                        let child_name = text(unsafe { child.CurrentName() });
-                        tree::is_own_page(&child_kind, &child_name)
+                        let child_id = text(unsafe { child.CurrentAutomationId() });
+                        tree::is_own_page(&child_kind, &child_id)
                     })
                     .map(|child| self.controls(child))
                     .collect()

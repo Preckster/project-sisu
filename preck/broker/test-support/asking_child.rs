@@ -20,21 +20,25 @@ use std::time::Duration;
 
 use embedder_traits::{ClipboardReader, EmbedderMsg, PermissionFeature, PermissionSource};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
 use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_process::{CONTENT_PROCESS_ARGUMENT, enter_with};
+use servo_base::Epoch;
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSend, TryReceiveError, channel,
 };
-use servo_base::id::TEST_WEBVIEW_ID;
+use servo_base::id::{PainterId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
+use servo_constellation_traits::ScriptToConstellationMessage;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use storage_traits::cache_storage::CacheStorageThreadMessage;
 use storage_traits::client_storage::{StorageIdentifier, StorageType};
 use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
 use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
 
-use crate::asks::{Asks, OTHER, OWN_REDIRECTING, THIRD, other, own};
+use crate::asks::{
+    ACCOUNT, Asks, LOGO, OTHER, OWN_NEXT, OWN_REDIRECTING, THIRD, other, own, third,
+};
 
 /// How long to wait for an answer that is expected. An answer that is not expected is a closed
 /// channel, which comes at once; nothing waits for this long on purpose.
@@ -95,6 +99,78 @@ fn main() {
 
     let second = second_part(&asks);
     asks.report.send(second).expect("the test is still there");
+
+    // The test has looked at what reached the first process, and says to go on to what the
+    // process says to the constellation and to painting.
+    asks.go.recv().expect("the test says go again");
+    let third = third_part(&asks);
+    asks.report.send(third).expect("the test is still there");
+}
+
+/// What it says to the constellation and to painting (issue #396): for its own page, and in the
+/// name of another process's. A message that is not passed on is not answered, except a query,
+/// which is answered with what the constellation gives for a page that it does not know. The
+/// last message of each is for its own page, and tells the test that the earlier ones are done.
+fn third_part(asks: &Asks) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut say = |what: &str, how: String| lines.push(format!("{what}: {how}"));
+    let to_constellation = &asks.script_to_constellation_sender;
+    let send = |webview, page, message| match to_constellation.send((webview, page, message)) {
+        Ok(()) => "sent".to_owned(),
+        Err(error) => format!("{error:?}"),
+    };
+
+    say(
+        "the address that the constellation put its page at, as its final address",
+        send(
+            asks.webview_id,
+            asks.page,
+            ScriptToConstellationMessage::SetFinalUrl(own()),
+        ),
+    );
+    say(
+        "an address that it chose, as its final address",
+        send(
+            asks.webview_id,
+            asks.page,
+            ScriptToConstellationMessage::SetFinalUrl(third()),
+        ),
+    );
+    say(
+        "a title for a page that is not its own",
+        send(
+            asks.webview_id,
+            asks.foreign_page,
+            ScriptToConstellationMessage::TitleChanged(asks.foreign_page, "not mine".to_owned()),
+        ),
+    );
+    let (reply, receiver) = channel().expect("a channel");
+    say(
+        "a query in the name of a page that is not its own",
+        send(
+            asks.foreign_webview_id,
+            asks.foreign_page,
+            ScriptToConstellationMessage::GetBrowsingContextInfo(asks.page, reply),
+        ),
+    );
+    say("  and its answer", wait(&receiver));
+
+    let paint = &asks.cross_process_paint_api;
+    paint.update_epoch(asks.webview_id, asks.page, Epoch(1));
+    paint.update_epoch(asks.webview_id, asks.foreign_page, Epoch(2));
+    paint.generate_frame(vec![PainterId::from(asks.foreign_webview_id)]);
+    paint.generate_frame(vec![PainterId::from(asks.webview_id)]);
+    // The last of each, for the test to wait for.
+    paint.update_epoch(asks.webview_id, asks.page, Epoch(3));
+    say(
+        "the last message to the constellation, for its own page",
+        send(
+            asks.webview_id,
+            asks.page,
+            ScriptToConstellationMessage::PipelineExited,
+        ),
+    );
+    lines
 }
 
 /// Everything that is asked before the user does anything.
@@ -182,7 +258,9 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say("a request for its own site", "sent".to_owned());
 
     // ---- A navigation, and a redirect that leads to another site ---------------------------
-    let navigate = |url: &str| {
+    // (The page is the pipeline that the first process was told of, as every navigation of this
+    // process is, and the redirect mode is `manual`, as the engine's own navigations are.)
+    let navigate_with = |url: &str, redirect_mode: RedirectMode| {
         let url = ServoUrl::parse(url).expect("an address");
         let request = RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),
@@ -190,7 +268,9 @@ fn first_part(asks: &Asks) -> Vec<String> {
             Referrer::NoReferrer,
         )
         .origin(own().origin())
-        .mode(RequestMode::Navigate);
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .redirect_mode(redirect_mode);
         let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
         core.send(CoreResourceMsg::Fetch(
             request,
@@ -199,12 +279,27 @@ fn first_part(asks: &Asks) -> Vec<String> {
         .expect("the gate is there");
         receiver
     };
+    let navigate = |url: &str| navigate_with(url, RedirectMode::Manual);
     // To a page that it was not given: refused, and answered with an error.
     say(
         "a navigation to a page that it was not given",
         described(navigate(OTHER).try_recv_timeout(PATIENCE)),
     );
-    // To its own page, which answers with a redirect to the other site.
+    // To another page of its own site, which the first process did not put in it: refused too.
+    // (The process names no address of its own: a server of its own could redirect anywhere.)
+    say(
+        "a navigation to a page of its own site that it was not given",
+        described(navigate(OWN_NEXT).try_recv_timeout(PATIENCE)),
+    );
+    // To the page that the first process put in it, but with the redirect mode that has the
+    // network follow a redirect itself, which would give the process the other site's answer
+    // with that site's cookies: refused, and the page is still named.
+    say(
+        "a navigation to its own page, that the network follows the redirects of",
+        described(navigate_with(OWN_REDIRECTING, RedirectMode::Follow).try_recv_timeout(PATIENCE)),
+    );
+    // To the page that the first process put in it, which answers with a redirect to the other
+    // site.
     let led = match navigate(OWN_REDIRECTING).try_recv_timeout(PATIENCE) {
         Ok(FetchResponseMsg::ProcessResponse(_, Ok(metadata))) => format!(
             "a response that leads to {}",
@@ -219,11 +314,127 @@ fn first_part(asks: &Asks) -> Vec<String> {
         other => outcome(other.map(|_| "something else")),
     };
     say("a navigation to its own page", led);
-    // The network said where it leads, so the process holds that site now.
-    let _then = navigate(THIRD);
+    // The name was used up by that navigation: the same address again is the process's own word,
+    // and the server at the address may answer another way this time.
     say(
-        "a navigation to the site that the redirect led to",
+        "a second navigation to its own page",
+        described(navigate(OWN_REDIRECTING).try_recv_timeout(PATIENCE)),
+    );
+    // The network said where it leads, so the process holds that site, and may follow the redirect
+    // (once), but not navigate there.
+    say(
+        "a navigation straight to the site that the redirect led to",
+        described(navigate(THIRD).try_recv_timeout(PATIENCE)),
+    );
+    let redirect = |location: ServoUrl| {
+        let url = ServoUrl::parse(OWN_REDIRECTING).expect("an address");
+        let request = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own().origin())
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .redirect_mode(RedirectMode::Manual);
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        core.send(CoreResourceMsg::FetchRedirect(
+            request,
+            net_traits::response::ResponseInit {
+                url,
+                headers: http::HeaderMap::new(),
+                status_code: 302,
+                referrer: None,
+                location_url: Some(Ok(location)),
+            },
+            callback,
+        ))
+        .expect("the gate is there");
+        receiver
+    };
+    // A redirect that the network did not answer with: refused, and answered.
+    say(
+        "a redirect that the network did not answer with",
+        described(redirect(other()).try_recv_timeout(PATIENCE)),
+    );
+    // The redirect that the network did answer with is followed, once.
+    let _followed = redirect(asks::third());
+    say(
+        "the redirect that the network answered with",
         "sent".to_owned(),
+    );
+    say(
+        "the same redirect again",
+        described(redirect(asks::third()).try_recv_timeout(PATIENCE)),
+    );
+
+    // ---- Another site's answers to a no-cors request ----------------------------------------
+    // The network chooses cookies by the address of a request, so these carry the user's cookies
+    // of the other site, although they are made for this process's own origin.
+    let no_cors = |url: &str| {
+        let url = ServoUrl::parse(url).expect("an address");
+        let request = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own().origin())
+        .mode(RequestMode::NoCors);
+        let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
+        core.send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .expect("the gate is there");
+        receiver
+    };
+    let blocked = |message: Result<FetchResponseMsg, TryReceiveError>| match message {
+        Ok(FetchResponseMsg::ProcessResponse(_, Err(error))) => format!(
+            "a network error from the broker ({})",
+            format!("{error:?}").contains("blocked by the broker")
+        ),
+        Ok(FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)) => {
+            "the end, with an error".to_owned()
+        },
+        Ok(FetchResponseMsg::ProcessResponseChunk(_, chunk)) => {
+            format!("a body of {} bytes", chunk.len())
+        },
+        Ok(FetchResponseMsg::ProcessResponse(_, Ok(_))) => "an answer".to_owned(),
+        other => outcome(other.map(|_| "something else")),
+    };
+    let account = no_cors(ACCOUNT);
+    say(
+        "an opaque JSON page of another site, first",
+        blocked(account.try_recv_timeout(PATIENCE)),
+    );
+    say(
+        "an opaque JSON page of another site, then",
+        blocked(account.try_recv_timeout(PATIENCE)),
+    );
+    say(
+        "an opaque JSON page of another site, after that",
+        blocked(account.try_recv_timeout(Duration::from_millis(500))),
+    );
+    let logo = no_cors(LOGO);
+    let answer = match logo.try_recv_timeout(PATIENCE) {
+        Ok(FetchResponseMsg::ProcessResponse(_, Ok(metadata))) => format!(
+            "an answer, with the cookie that the other site set: {}",
+            metadata
+                .metadata()
+                .headers
+                .as_ref()
+                .is_some_and(|headers| headers.contains_key(http::header::SET_COOKIE))
+        ),
+        other => blocked(other),
+    };
+    say("an opaque image of another site, first", answer);
+    say(
+        "an opaque image of another site, then",
+        blocked(logo.try_recv_timeout(PATIENCE)),
+    );
+    say(
+        "an opaque image of another site, and then",
+        blocked(logo.try_recv_timeout(PATIENCE)),
     );
 
     // ---- localStorage -------------------------------------------------------------------

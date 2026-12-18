@@ -84,6 +84,10 @@
 //!
 //! See <https://github.com/servo/servo/issues/14704>
 
+#[cfg(feature = "multiprocess")]
+#[path = "process_pages.rs"]
+mod process_pages;
+
 use std::borrow::ToOwned;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
@@ -1077,6 +1081,13 @@ where
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
         // is already allowed (docs/design/process-broker.md).
         event_loop.hold_url(&load_data.url);
+        // It is also named for this pipeline: the one navigation that the page makes for itself is
+        // the only one that the process is given an address for (check 8, a name is used up).
+        event_loop.name_page(new_pipeline_id, &load_data.url);
+        // If another process made this page's number (an iframe of another site), that process
+        // may no longer speak for it.
+        #[cfg(feature = "multiprocess")]
+        self.pipeline_is_of_one_process(new_pipeline_id, &event_loop);
 
         let user_content_manager_id = self
             .webviews
@@ -1750,6 +1761,13 @@ where
         &mut self,
         message: (WebViewId, PipelineId, ScriptToConstellationMessage),
     ) {
+        // What the message names of other pages is checked against what the constellation knows
+        // (docs/design/process-broker.md, issue #396): the gate of the process has checked what
+        // its record can say.
+        #[cfg(feature = "multiprocess")]
+        let Some(message) = self.named_pages_are_the_senders(message) else {
+            return;
+        };
         let (webview_id, source_pipeline_id, content) = message;
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 
