@@ -39,6 +39,10 @@ const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.h
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
+/// The page of the check that a frame of another site loads (issue #408), and the frame in it. The
+/// frame's text holds what the server was told about the request for it.
+const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
+const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -185,6 +189,7 @@ fn handle(
     let mut if_none_match = None;
     let mut conditional = false;
     let mut content_length = 0usize;
+    let mut sec_fetch_site = None;
     let mut cookie_header = String::new();
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
@@ -198,6 +203,7 @@ fn handle(
             },
             "if-modified-since" => conditional = true,
             "content-length" => content_length = value.trim().parse().unwrap_or(0),
+            "sec-fetch-site" => sec_fetch_site = Some(value.trim().to_owned()),
             _ => {},
         }
     }
@@ -304,6 +310,27 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             WINDOWS_CHILD.as_bytes(),
+        ),
+        "/cross-site-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_FRAME_PAGE.as_bytes(),
+        ),
+        // The frame says which `Sec-Fetch-Site` its request carried: the request of a frame of
+        // another site is made for the page that framed it, so it is `cross-site`.
+        "/cross-site-frame-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_FRAME_CHILD
+                .replace(
+                    "{{SEC_FETCH_SITE}}",
+                    sec_fetch_site.as_deref().unwrap_or("absent"),
+                )
+                .as_bytes(),
         ),
         "/cross-site/pixel.png" => respond(
             &mut stream,

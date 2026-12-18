@@ -90,6 +90,8 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // In one process and in several: the frame says the same.
+    report(check_frame_of_another_site_loads(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
@@ -596,7 +598,9 @@ fn check_pages_say_what_they_hold(server: &Server, options: &LoadOptions) -> Che
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(options).and_then(|mut run| {
             let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
-                page.text.contains("same-site frame: pong") || page.text.contains("crashed")
+                (page.text.contains("same-site frame: pong") &&
+                    page.text.contains("cross-site frame: pong")) ||
+                    page.text.contains("crashed")
             });
             run.finish();
             page
@@ -605,15 +609,18 @@ fn check_pages_say_what_they_hold(server: &Server, options: &LoadOptions) -> Che
     match page {
         Ok(page) => {
             // The frame of the other site is asked about its parent, in another process, and the
-            // page does not crash for it. (Whether that frame loads is not looked at here: a
-            // request for its document is the other process's, with the parent's origin, and
-            // the check of the request's origin refuses it, as it did before issue #396.)
+            // page does not crash for it, and it answers the page's message (it loads: issue
+            // #408 made the request for its document one that the first process passes on).
             if page.text.contains("crashed") {
                 result
                     .problems
                     .push(format!("the page crashed: {:?}", page.text.trim()));
             }
-            for wanted in ["same-site frame: pong", "history: pushed"] {
+            for wanted in [
+                "same-site frame: pong",
+                "cross-site frame: pong",
+                "history: pushed",
+            ] {
                 if !page.text.contains(wanted) {
                     result.problems.push(format!(
                         "the page does not say {wanted:?}: it says {:?}",
@@ -635,6 +642,55 @@ fn check_pages_say_what_they_hold(server: &Server, options: &LoadOptions) -> Che
         result
             .problems
             .push(format!("the first process refused: {refused:?}"));
+    }
+    result
+}
+
+/// A page with a frame of another site, which says what it holds and what its server was told about
+/// the request for it (issue #408). With page content in several processes the frame's document is
+/// fetched by a process of the frame's own site, which does not hold the site of the page that
+/// framed it; the request is made for that page, as the Fetch Standard says (the server is told
+/// `Sec-Fetch-Site: cross-site`), and the first process passes it on because the constellation
+/// named that origin for that one navigation. Before, it refused the request (check 7) and the frame
+/// stayed empty. It is run in one process too, where it must give the same text.
+fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a frame of another site loads, and its server is told that it is cross-site"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/cross-site-frame.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            for wanted in [
+                "the frame of another site loaded",
+                "Sec-Fetch-Site: cross-site",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page does not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
     }
     result
 }

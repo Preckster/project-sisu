@@ -1337,6 +1337,207 @@ fn check_8_a_redirect_to_a_file_address_gives_no_file_page() {
     assert!(resource::check(&record, &message).is_err());
 }
 
+/// The process of a frame of `other()`, framed by a page of `own()` (issue #408): it holds the
+/// frame's site and not the site of the page that framed it, and the constellation put the frame's
+/// page into it, at the frame's address.
+fn process_of_a_frame_of_another_site() -> std::sync::Arc<ProcessRecord> {
+    let record = ProcessRecord::quiet("frame");
+    record.hold_url(&other());
+    record.name_page(PAGE, &other());
+    record
+}
+
+/// A navigation to the frame's address, made for `for_origin` (as the request's origin, or as its
+/// client's), in the mode `mode`, for the page `pipeline`.
+fn frame_request(
+    for_origin: &ServoUrl,
+    as_client: bool,
+    pipeline: PipelineId,
+    mode: RequestMode,
+) -> CoreResourceMsg {
+    let builder = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(other()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .mode(mode)
+    .pipeline_id(Some(pipeline))
+    .redirect_mode(RedirectMode::Manual);
+    let builder = if as_client {
+        builder.client(client_of(Origin::Origin(origin(for_origin))))
+    } else {
+        builder.origin(origin(for_origin))
+    };
+    CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch)
+}
+
+/// Check 7, the navigation of a frame of another site (issue #408):
+/// `named_initiator_of_navigation` in `src/resource.rs`, and `ProcessRecord::name_initiator`.
+///
+/// A navigation is made for its initiator, the page that framed the frame, whose site the frame's
+/// process does not hold. The constellation names that origin for the one page, and only a
+/// navigation of that page may be made for it. Check 7 still refuses every other origin, and every
+/// other request, of the same process.
+#[test]
+fn check_7_a_frame_of_another_site_is_fetched_for_the_origin_that_the_constellation_named() {
+    let record = process_of_a_frame_of_another_site();
+    let parent = own();
+    let request =
+        |for_origin: &ServoUrl, pipeline, mode| frame_request(for_origin, false, pipeline, mode);
+
+    // Nothing is named yet: the page that framed it is of a site that the process does not hold.
+    let refused = resource::check(&record, &request(&parent, PAGE, RequestMode::Navigate))
+        .expect_err("a request for an origin whose site the process does not hold");
+    assert!(
+        refused.reason.contains("whose site it does not hold"),
+        "{}",
+        refused.reason
+    );
+
+    // The constellation names the origin of the page that framed this one, for this page.
+    record.name_initiator(PAGE, &origin(&parent));
+    assert!(resource::check(&record, &request(&parent, PAGE, RequestMode::Navigate)).is_ok());
+    // The origin of the request's client is held to the same rule, and is passed the same way.
+    assert!(
+        resource::check(
+            &record,
+            &frame_request(&parent, true, PAGE, RequestMode::Navigate)
+        )
+        .is_ok()
+    );
+
+    // It is the one origin that was named, not any other origin and not the site that holds it.
+    let third = url("https://third.example/");
+    for (what, message) in [
+        (
+            "another origin",
+            request(&third, PAGE, RequestMode::Navigate),
+        ),
+        (
+            "another origin as the client's",
+            frame_request(&third, true, PAGE, RequestMode::Navigate),
+        ),
+    ] {
+        assert!(resource::check(&record, &message).is_err(), "{what}");
+    }
+    // It is for the navigation of the page that it was named for: not for another page's, even
+    // one that the constellation named an address for, and not for a request that is no
+    // navigation.
+    record.name_page(pipeline(2), &other());
+    let refused = resource::check(
+        &record,
+        &request(&parent, pipeline(2), RequestMode::Navigate),
+    )
+    .expect_err("a navigation of a page that the origin was not named for");
+    assert!(
+        refused.reason.contains("whose site it does not hold"),
+        "{}",
+        refused.reason
+    );
+    for mode in [
+        RequestMode::NoCors,
+        RequestMode::CorsMode,
+        RequestMode::SameOrigin,
+    ] {
+        let shown = format!("{mode:?}");
+        assert!(
+            resource::check(&record, &request(&parent, PAGE, mode)).is_err(),
+            "a request in the mode {shown}"
+        );
+    }
+    // A process of which the constellation named nothing is refused the same request.
+    assert!(
+        resource::check(
+            &process_of_a_frame_of_another_site(),
+            &request(&parent, PAGE, RequestMode::Navigate)
+        )
+        .is_err()
+    );
+
+    // The name is not a way to fetch another address: check 8 still decides what is fetched, and
+    // once.
+    let elsewhere = frame_request(&parent, false, PAGE, RequestMode::Navigate);
+    let CoreResourceMsg::Fetch(mut builder, channels) = elsewhere else {
+        panic!("a request");
+    };
+    builder.url = UrlWithBlobClaim::for_url(url("https://shop.other.example/elsewhere"))
+        .expect("not a blob address");
+    let refused = resource::check(&record, &CoreResourceMsg::Fetch(builder, channels))
+        .expect_err("a navigation to an address that was not named");
+    assert!(
+        refused.reason.contains("navigated to"),
+        "{}",
+        refused.reason
+    );
+    let (first, _answered) = frame_navigation_with_callback(&parent);
+    assert!(resource::rule(&record, first).is_some());
+    let (again, answered) = frame_navigation_with_callback(&parent);
+    assert!(resource::rule(&record, again).is_none());
+    assert!(answered_with_an_error(&answered));
+    assert!(
+        record
+            .refusals()
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains("has fetched already")),
+        "{:?}",
+        record.refusals()
+    );
+}
+
+/// The navigation of the frame's page, as the engine makes it: for `parent`, and with a callback
+/// that writes down what is sent to it.
+fn frame_navigation_with_callback(
+    parent: &ServoUrl,
+) -> (CoreResourceMsg, mpsc::Receiver<FetchResponseMsg>) {
+    let (message, received) = watched_fetch(other().as_str(), RequestMode::Navigate);
+    let CoreResourceMsg::Fetch(builder, channels) = message else {
+        panic!("a request");
+    };
+    (
+        CoreResourceMsg::Fetch(builder.origin(origin(parent)), channels),
+        received,
+    )
+}
+
+/// Check 7 and check 8 together, a redirect of a frame of another site (issue #408): the redirect
+/// that the network answered the frame's navigation with is followed for the same origin as the
+/// navigation was made for, and only that.
+#[test]
+fn check_7_the_redirect_of_a_frame_of_another_site_is_followed_for_the_same_origin() {
+    let to = "https://shop.other.example/basket";
+    let next = url("https://login.other.example/next");
+    let redirect = |pipeline| {
+        redirect_with(
+            to,
+            Some(Ok(next.clone())),
+            RequestMode::Navigate,
+            pipeline,
+            RedirectMode::Manual,
+        )
+        .0
+    };
+
+    // The network answered with a redirect; the constellation named nothing for the page: the
+    // request for the page that framed it is refused.
+    let record = process_of_a_frame_of_another_site();
+    record.hold_answer(PAGE, &url(to), Some(&next));
+    let refused = resource::check(&record, &redirect(PAGE))
+        .expect_err("a redirect for an origin whose site is not held");
+    assert!(
+        refused.reason.contains("whose site it does not hold"),
+        "{}",
+        refused.reason
+    );
+
+    // Named, it is followed (the helper makes the request for `own()`, the page that framed).
+    record.name_initiator(PAGE, &origin(&own()));
+    assert!(resource::check(&record, &redirect(PAGE)).is_ok());
+    // ... for that page's answer only (check 8), and once.
+    assert!(resource::check(&record, &redirect(pipeline(2))).is_err());
+    assert!(resource::rule(&record, redirect(PAGE)).is_some());
+    assert!(resource::rule(&record, redirect(PAGE)).is_none());
+}
+
 /// Check 12, opaque response blocking: `orb::judge` and `watch` in `src/resource.rs`.
 #[test]
 fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_process_as_nothing() {
