@@ -168,7 +168,7 @@ class SmallSetTests(unittest.TestCase):
         # What is left in the small set is what waits for a later milestone, if anything: the glue of every interface
         # of it is written, the wrapper of the global since issue 22.
         self.assertGreaterEqual(stubs, 0)
-        self.assertGreater(notes, 10)
+        self.assertEqual(notes, 0)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
         self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)
@@ -1355,10 +1355,14 @@ class RealSetTests(unittest.TestCase):
             with self.subTest(file=path):
                 self.assertEqual(spidermonkey[path], boa[path])
         # `DomTypes.rs` has, for each type of an interface that has an identity, the three traits of `js::dom` that
-        # the generated entry points need of it (issue 9), and is SpiderMonkey's text otherwise.
+        # the generated entry points need of it (issue 9), and has no `IteratorDerives` for an interface that has an
+        # iterator interface (issue 21: Boa tells its iterators by prototype id); it is SpiderMonkey's text otherwise.
         added = " + js::dom::DomObject + js::dom::HasPrototype + js::dom::PrototypeInitializer"
+        derives = " + crate::iterable::IteratorDerives"
         self.assertGreater(boa["DomTypes.rs"].count(added), 500)
-        self.assertEqual(spidermonkey["DomTypes.rs"], boa["DomTypes.rs"].replace(added, ""))
+        self.assertGreater(spidermonkey["DomTypes.rs"].count(derives), 5)
+        self.assertNotIn(derives, boa["DomTypes.rs"])
+        self.assertEqual(spidermonkey["DomTypes.rs"].replace(derives, ""), boa["DomTypes.rs"].replace(added, ""))
         # `PrototypeList.rs` is SpiderMonkey's, with the table of ancestors after it (issue 8).
         self.assertTrue(boa["PrototypeList.rs"].startswith(spidermonkey["PrototypeList.rs"]))
 
@@ -1413,11 +1417,18 @@ class IdentityTests(unittest.TestCase):
         )
         self.assertGreater(spidermonkey_asserts, 400)
         self.assertEqual(spidermonkey_asserts, self.inherit_types.count("fn __assert_parent_type"))
-        # The sub-crates' files keep what they have: what they import is theirs.
+        # The sub-crates' files keep what they have: what they import is theirs. The one difference is the
+        # `IteratorDerives` of an iterator interface, which Boa does not write (issue 21): an iterator is told by the
+        # prototype id of its interface there (`PrototypeList::iterator_id`), not by the address of a `DOMClass`.
+        derives = re.compile(
+            r"\n    impl<D: DomTypes> crate::dom::bindings::iterable::IteratorDerives for \w+<D> \{\n.*?\n    \}\n\n\n",
+            re.DOTALL,
+        )
         for directory in ("WebCryptoConcreteBindings/", "WebGPUConcreteBindings/"):
             for path in self.boa:
                 if path.startswith(directory) and path.endswith("Binding.rs"):
-                    self.assertEqual(self.spidermonkey[path], self.boa[path], path)
+                    self.assertNotIn("IteratorDerives", self.boa[path], path)
+                    self.assertEqual(derives.sub("", self.spidermonkey[path]), self.boa[path], path)
 
     def test_every_interface_has_the_traits_of_js_dom_and_a_derives_over_its_range(self) -> None:
         ranges = interface_ranges(self.boa, "ConcreteInheritTypes.rs")

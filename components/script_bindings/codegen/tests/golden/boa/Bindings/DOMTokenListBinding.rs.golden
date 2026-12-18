@@ -8,7 +8,6 @@ pub use self::DOMTokenList_Binding::{Wrap, DOMTokenListMethods, GetProtoObject, 
 pub mod DOMTokenList_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: iterable, maplike or setlike methods (issue 21)
 fn item<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -189,6 +188,41 @@ impl<D: DomTypes> BindingTables<D> {
             name: "contains",
             length: 1,
             function: js::dom::interface::Function::Method(contains::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "@@iterator",
+            length: 0,
+            function: js::dom::interface::Function::ArrayMethod("values"),
+            attributes: js::dom::interface::Attributes::HIDDEN_OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "keys",
+            length: 0,
+            function: js::dom::interface::Function::ArrayMethod("keys"),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "values",
+            length: 0,
+            function: js::dom::interface::Function::ArrayMethod("values"),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "entries",
+            length: 0,
+            function: js::dom::interface::Function::ArrayMethod("entries"),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "forEach",
+            length: 1,
+            function: js::dom::interface::Function::ArrayMethod("forEach"),
             attributes: js::dom::interface::Attributes::OPERATION,
             condition: None,
         },

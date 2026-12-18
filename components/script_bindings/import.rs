@@ -222,10 +222,7 @@ pub(crate) mod module {
         define_legacy_window_aliases, define_unscopables, get_per_interface_object_handle,
         is_exposed_in, set_global_prototype,
     };
-    // not yet ported: issue 21
-    #[cfg(feature = "spidermonkey")]
-    pub(crate) use crate::iterable::IterableIterator;
-    pub(crate) use crate::iterable::{Iterable, IteratorType};
+    pub(crate) use crate::iterable::{Iterable, IterableIterator, IteratorType};
     pub(crate) use crate::like::{Maplike, Setlike};
     pub(crate) use crate::mem::{
         malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,

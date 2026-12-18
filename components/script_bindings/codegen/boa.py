@@ -31,6 +31,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any
 
@@ -47,6 +48,7 @@ from codegen import (
     CGImports,
     CGIndenter,
     CGInterfaceTrait,
+    CGIterableMethodGenerator,
     CGList,
     CGMethodCall,
     CGNamespace,
@@ -76,12 +78,19 @@ from codegen import (
     type_needs_auto_root,
     wrapForType,
 )
-from configuration import MakeNativeName, MemberIsLegacyUnforgeable, MethodType
+from configuration import MakeNativeName, MemberIsLegacyUnforgeable, MethodType, iteratorNativeType
 from rust_text import functions, identifiers
 
 if TYPE_CHECKING:
     from configuration import Configuration, Descriptor, DescriptorProvider
-    from WebIDL import IDLAttribute, IDLConst, IDLConstructor, IDLInterfaceMember, IDLMethod
+    from WebIDL import (
+        IDLAttribute,
+        IDLConst,
+        IDLConstructor,
+        IDLInterfaceMember,
+        IDLMaplikeOrSetlikeOrIterableBase,
+        IDLMethod,
+    )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MISSING_NAMES = os.path.join(HERE, "boa_missing_names.txt")
@@ -221,11 +230,6 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         # Entry points and member tables: what is written is `CGBoaMembers`'s; the rest of the members stay a
         # note that names the last issue that they wait for (so that a note falls when its last issue is done).
         pieces.extend(members_not_written(descriptor))
-        if descriptor.concrete and interface.isIteratorInterface():
-            pieces.append(("Wrap", "issue 21"))
-    if interface.isIteratorInterface():
-        # The prototype of an iterator interface is the realm's `%IteratorPrototype%`: issue 21 makes the objects.
-        pieces.append(("interface object and prototype object", "issue 21"))
     constructor_notes = [constructor_issue(descriptor, ctor) for ctor in constructors_of(descriptor)]
     waiting = [issue for issue in constructor_notes if issue is not None]
     if waiting:
@@ -240,8 +244,6 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     if descriptor.proxy and descriptor.isMaybeCrossOriginObject():
         # The traps of a proxy that other origins can reach (`Location`) are the cross-origin ones.
         pieces.append(("proxy handler", "6e"))
-    if interface.maplikeOrSetlikeOrIterable:
-        pieces.append(("iterable, maplike or setlike methods", "issue 21"))
     if descriptor.hasNamedPropertiesObject():
         # The object between a global's prototype object and its parent's (`Window` has the names of its frames and
         # of the named elements of its document), which is a host object like the global's own proxy (D11).
@@ -310,6 +312,39 @@ def boa_type_ids(config: Configuration, only_interfaces: set[str], generic: bool
 """)
         )
     return things
+
+
+class CGBoaIteratorIds(CGThing):
+    """`PrototypeList::iterator_id`: the id of the iterator interface (`HeadersIterator`) of each interface that has
+    an iterable, maplike or setlike declaration (`Headers`), which is not told by the names (the ids are in the
+    order of the hierarchy). `IterableIterator` is one generic struct for them all, and its wrapper is made with the
+    prototype object of the id that this says (issue 21)."""
+
+    def __init__(self, config: Configuration, protos: list[str]) -> None:
+        CGThing.__init__(self)
+        self.config = config
+        self.protos = protos
+
+    def define(self) -> str:
+        rows = []
+        for name in self.protos:
+            interface = self.config.getDescriptor(name).interface
+            if interface.isIteratorInterface():
+                iterable = interface.iterableInterface
+                assert iterable is not None
+                rows.append(f"        ID::{iterable.identifier.name} => ID::{name},\n")
+        return f"""
+/// The id of the iterator interface of the interface with the id `id`, which has an iterable, maplike or setlike
+/// declaration: `ID::HeadersIterator` for `ID::Headers`.
+///
+/// # Panics
+/// If the interface has no iterator interface (it is a compile-time error where this is an associated constant).
+pub const fn iterator_id(id: ID) -> ID {{
+    match id {{
+{"".join(rows)}        _ => panic!("the interface has no iterator interface"),
+    }}
+}}
+"""
 
 
 class CGAncestors(CGThing):
@@ -467,7 +502,6 @@ unsafe impl{decl} js::dom::Inherits<{parent}> for {ty} {{
 
 # What each issue is about, for the note of an interface that still has members waiting for it.
 ISSUE_FEATURES = {
-    21: "iterable, maplike or setlike",
     LATER_THAN_ALL: "other origins",
 }
 
@@ -524,13 +558,10 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
             return None
         if inner.identifier.name == "WindowProxy":
             return LATER_THAN_ALL
-        if provider is None:
-            # A member of a dictionary: the interface itself says whether it is an iterator interface.
-            return 21 if inner.isIteratorInterface() else None
-        interface = provider.getDescriptor(inner.identifier.name)
-        # An interface with no struct of its own that has a prototype id (the iterator interfaces) cannot be
-        # unwrapped by id.
-        return None if has_identity(interface) else 21
+        # Since issue 21: an iterator interface is the result of `entries()` and the like, which is
+        # `IterableIterator`'s own wrapper (`to_jsval` of the root), and cannot be named in WebIDL, so no argument
+        # or member of a dictionary has it.
+        return None
     # Every type of the 589 files is one of the above. A type that is not says so here, where the back end is
     # asked about it, and not as a stub with the label of an issue that is done.
     raise TypeError(f"the Boa back end does not know which issue converts the type {type}")
@@ -598,8 +629,6 @@ def method_issue(descriptor: Descriptor, method: IDLMethod) -> int | None:
     issues: list[int | None] = []
     if method.isDefaultToJSON():
         issues.append(default_to_json_issue(descriptor))
-    if method.isMaplikeOrSetlikeOrIterableMethod():
-        issues.append(21)
     if MemberIsLegacyUnforgeable(method, descriptor):
         issues.append(unforgeable_issue(descriptor))
     if method.getExtendedAttribute("CrossOriginCallable"):
@@ -759,11 +788,10 @@ class CGBoaConstructor(CGThing):
 
 def has_entry_points(descriptor: Descriptor) -> bool:
     """Whether the Boa back end writes entry points and a member table for an interface: not for a callback
-    interface (it has no members of its own that script calls) or an iterator interface (issue 21). A namespace's
-    members are all static (the table is `STATIC_MEMBERS`, which `NamespaceInit` takes), and a global's are the
-    properties of its global object (`MEMBERS`, which `Wrap` defines on it; issue 22)."""
-    interface = descriptor.interface
-    return not (interface.isCallback() or interface.isIteratorInterface())
+    interface (it has no members of its own that script calls). An iterator interface has them (`next`, issue 21),
+    a namespace's members are all static (the table is `STATIC_MEMBERS`, which `NamespaceInit` takes), and a
+    global's are the properties of its global object (`MEMBERS`, which `Wrap` defines on it; issue 22)."""
+    return not descriptor.interface.isCallback()
 
 
 def prototype_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
@@ -787,6 +815,49 @@ def prototype_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDL
         m for m in interface.members if m.isAttr() and not m.isStatic() and not MemberIsLegacyUnforgeable(m, descriptor)
     ]
     return methods, attrs
+
+
+@dataclass(frozen=True)
+class IterationRow:
+    """A row of the member table that makes an interface iterable and that is not an operation of its own: the
+    `name` of the property, a function of `%Array.prototype%` (`array`) or another name of an operation that the
+    table has (`target`), and the member of the interface whose condition the row has."""
+
+    name: str
+    target: str
+    length: int
+    array: bool
+    attributes: str
+    member: IDLInterfaceMember | None
+
+
+def array_methods(descriptor: Descriptor) -> list[IterationRow]:
+    """What an interface has of `%Array.prototype%` (WebIDL's "value iterator" and "indexed property getter",
+    which SpiderMonkey's `MethodDefiner` writes with the self-hosted names `$ArrayValues`, `ArrayKeys`,
+    `ArrayEntries` and `ArrayForEach`): `[Symbol.iterator]` for an interface with an indexed getter, which is not
+    enumerable, then `keys`, `values`, `entries` and `forEach` for a value iterable, which are, each the function
+    of `%Array.prototype%` and not a copy of it."""
+    interface = descriptor.interface
+    rows = []
+    if descriptor.supportsIndexedProperties():
+        rows.append(IterationRow("@@iterator", "values", 0, True, "HIDDEN_OPERATION", None))
+    like = interface.maplikeOrSetlikeOrIterable
+    if like and like.isIterable() and like.isValueIterator():
+        for name, length in (("keys", 0), ("values", 0), ("entries", 0), ("forEach", 1)):
+            rows.append(IterationRow(name, name, length, True, "OPERATION", like))
+    return rows
+
+
+def method_aliases(descriptor: Descriptor) -> list[IterationRow]:
+    """The operations that have `[Alias=@@iterator]` (the generator gives it to `entries` of a pair iterable and
+    of a maplike, and to `values` of a setlike): another row of the same function object."""
+    methods, _ = prototype_members(descriptor)
+    rows = []
+    for method in methods:
+        for alias in method.aliases:
+            assert alias == "@@iterator", f"{alias}: the Boa back end writes the alias of an iterable only"
+            rows.append(IterationRow(alias, method.identifier.name, 0, False, "HIDDEN_OPERATION", method))
+    return rows
 
 
 def unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod], list[IDLAttribute]]:
@@ -869,21 +940,14 @@ def written_unforgeable_members(descriptor: Descriptor) -> tuple[list[IDLMethod]
 def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     """The note for the members of an interface that step a does not write: one, with the last of the issues that
     the members wait for, or none if every member is written."""
-    interface = descriptor.interface
     if not has_entry_points(descriptor):
-        # Nothing is written here for the interface: an iterator interface waits for issue 21, and a callback
-        # interface has no entry points on either engine.
-        if interface.isCallback() or not any(m.isMethod() or m.isAttr() for m in interface.members):
-            return []
-        return [("entry points and member tables", issue_name(21))]
+        # A callback interface has no entry points on either engine.
+        return []
     methods, attrs = prototype_members(descriptor)
     unforgeable_methods, unforgeable_attrs = unforgeable_members(descriptor)
     static_methods, static_attrs = static_members(descriptor)
     needs: set[int] = set()
     for method in [*methods, *unforgeable_methods, *static_methods]:
-        # The methods that a maplike, setlike or iterable declaration makes have their own note (issue 21).
-        if method.isMaplikeOrSetlikeOrIterableMethod():
-            continue
         issue = method_issue(descriptor, method)
         if issue is not None:
             needs.add(issue)
@@ -899,9 +963,96 @@ def members_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
     return [(f"entry points and member tables of the members that need {features}", issue_name(max(needs)))]
 
 
+class BoaIterableMethodGenerator(CGIterableMethodGenerator):
+    """`CGIterableMethodGenerator` for Boa (issue 21): `entries`, `keys` and `values` are the same text (an
+    `IterableIterator` of the object, made in the current realm); `forEach` is written again. It calls the function
+    that script gave with the value, the key and the object that `forEach` was called on, in a loop that asks the
+    object's length at each step, so that a callback that adds or removes entries is seen (WebIDL's `forEach`).
+    What differs from SpiderMonkey's text: the entry point is not `unsafe` and has no `_obj` (the wrapper of
+    `this` is the reflector's), so the unsafe calls are marked.
+
+    `CGMaplikeOrSetlikeMethodGenerator` makes `forEach` of a maplike or setlike with `CGIterableMethodGenerator`
+    (by its name in `codegen.py`), so `BoaPerSignatureCall` points that name here, as `BoaMethodCall` points
+    `CGPerSignatureCall` at its own class, while it is made."""
+
+    def __init__(self, descriptor: Descriptor, iterable: IDLMaplikeOrSetlikeOrIterableBase, methodName: str) -> None:
+        if methodName != "forEach":
+            # The realm is a guard with a destructor on Boa (`CurrentRealm::assert` takes the context, and the
+            # result is converted with the same context afterwards), so it ends before the conversion.
+            CGGeneric.__init__(
+                self,
+                fill(
+                    """
+                    let result = {
+                      let mut realm = CurrentRealm::assert(cx);
+                      ${iterClass}::new(&mut realm, this, IteratorType::${itrMethod})
+                    };
+                    """,
+                    iterClass=iteratorNativeType(descriptor, True),
+                    itrMethod=methodName.title(),
+                ),
+            )
+            return
+        CGGeneric.__init__(
+            self,
+            fill(
+                """
+                if !unsafe { IsCallable(arg0) } {
+                  throw_type_error(cx, c"Argument 1 of ${ifaceName}.forEach is not callable.");
+                  return false;
+                }
+                rooted!(&in(cx) let arg0 = ObjectValue(arg0));
+                rooted!(&in(cx) let mut call_arg1 = UndefinedValue());
+                rooted!(&in(cx) let mut call_arg2 = UndefinedValue());
+                rooted!(&in(cx) let mut this_slot = UndefinedValue());
+                // The wrapper of the current realm's world: a DOM struct's own `to_jsval` is the page world's.
+                DomRoot::from_ref(this).to_jsval(cx, this_slot.handle_mut());
+                rooted!(&in(cx) let mut ignoredReturnVal = UndefinedValue());
+
+                // This has to be a while loop since get_iterable_length() may change during
+                // the callback, and we need to avoid iterator invalidation.
+                //
+                // It is possible for this to loop infinitely, but that matches the spec
+                // and other browsers.
+                //
+                // https://heycam.github.io/webidl/#es-forEach
+                let mut i = 0;
+                while i < (*this).get_iterable_length(cx) {
+                  (*this).get_value_at_index(cx, i).to_jsval(cx, call_arg1.handle_mut());
+                  (*this).get_key_at_index(cx, i).to_jsval(cx, call_arg2.handle_mut());
+                  // The values are rooted by the slots above and by `this`, so the array of their bits is enough.
+                  let call_args = [call_arg1.handle().get(), call_arg2.handle().get(), this_slot.handle().get()];
+                  let call_args_handle = HandleValueArray::from_slice(&call_args);
+                  if !unsafe { Call(cx, arg1, arg0.handle(), &call_args_handle,
+                           ignoredReturnVal.handle_mut()) } {
+                    return false;
+                  }
+
+                  i += 1;
+                }
+
+                let result = ();
+                """,
+                ifaceName=descriptor.interface.identifier.name,
+            ),
+        )
+
+
 class BoaPerSignatureCall(CGPerSignatureCall):
     """`CGPerSignatureCall` for the Boa entry points of step a: the arguments are handles that the library's
     `Arguments` gives (`args.get(i)`), and the result is converted into `rval`, a handle to a rooted slot."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # The methods of an iterable, maplike or setlike declaration are written inside the constructor of the
+        # base class, by `CGIterableMethodGenerator` (see `BoaIterableMethodGenerator`).
+        import codegen
+
+        original = codegen.CGIterableMethodGenerator
+        codegen.CGIterableMethodGenerator = BoaIterableMethodGenerator  # ty: ignore[invalid-assignment]
+        try:
+            CGPerSignatureCall.__init__(self, *args, **kwargs)
+        finally:
+            codegen.CGIterableMethodGenerator = original
 
     ARGUMENT = re.compile(r"HandleValue::from_raw\((args\.get\(\w+\))\)")
     # A row of handles to DOM objects that the method takes as a row of references (`process_arg`, for a
@@ -948,6 +1099,9 @@ class BoaPerSignatureCall(CGPerSignatureCall):
 
     def define(self) -> str:
         text = self.ARGUMENT.sub(r"\1", super().define())
+        # `set` of a maplike and `add` of a setlike give `this` back. A DOM struct's own `to_jsval` is the wrapper of
+        # the page's world; the root's is the wrapper of the current realm's world, which a second global is.
+        text = text.replace("let result = this;\n", "let result = DomRoot::from_ref(this);\n")
         text = text.replace(self.VARIADIC_ITEM, "Dom::from_ref(unsafe { &*slot })")
         text = self.guard_callback_interfaces(text)
         return self.REF_SLICE.sub(r"&\1", text)
@@ -1478,10 +1632,10 @@ def constant_value(constant: IDLConst) -> str:
 
 def has_interface_objects(descriptor: Descriptor) -> bool:
     """Whether the Boa back end writes `CreateInterfaceObjects` for an interface: every interface and namespace
-    but an iterator interface (issue 21) and an inline one, and the callback interfaces that have an interface
-    object (the ones with constants)."""
+    but an inline one (an iterator interface has a prototype object and no interface object), and the callback
+    interfaces that have an interface object (the ones with constants)."""
     interface = descriptor.interface
-    if interface.getExtendedAttribute("Inline") or interface.isIteratorInterface():
+    if interface.getExtendedAttribute("Inline"):
         return False
     if interface.isCallback():
         return interface.hasInterfaceObject()
@@ -1925,6 +2079,30 @@ class CGBoaMembers(CGThing):
             for name in [attr.identifier.name, *attr.bindingAliases]
         )
 
+    def iteration_rows(self, conditions: BoaConditions) -> tuple[list[str], list[str]]:
+        """The rows that make an interface iterable besides its own operations (issue 21): `Array.prototype`'s
+        `[Symbol.iterator]` for an interface with an indexed getter and its `keys`, `values`, `entries` and
+        `forEach` for a value iterable (SpiderMonkey's self-hosted `$ArrayValues`, `ArrayKeys`, ...), which go
+        before the stringifier, and the aliases of operations (`entries` or `values` as `[Symbol.iterator]`),
+        which come after every operation."""
+        return (
+            [self.iteration_row(row, conditions) for row in array_methods(self.descriptor)],
+            [self.iteration_row(row, conditions) for row in method_aliases(self.descriptor)],
+        )
+
+    def iteration_row(self, row: IterationRow, conditions: BoaConditions) -> str:
+        function = f'js::dom::interface::Function::{"ArrayMethod" if row.array else "Alias"}("{row.target}")'
+        condition = conditions.reference(member_condition(self.descriptor, row.member) if row.member else None)
+        return (
+            "        js::dom::interface::Member {\n"
+            f'            name: "{row.name}",\n'
+            f"            length: {row.length},\n"
+            f"            function: {function},\n"
+            f"            attributes: js::dom::interface::Attributes::{row.attributes},\n"
+            f"            condition: {condition},\n"
+            "        },\n"
+        )
+
     def define(self) -> str:
         descriptor = self.descriptor
         conditions = BoaConditions()
@@ -1934,9 +2112,17 @@ class CGBoaMembers(CGThing):
         static_rows: list[str] = []
         if has_entry_points(descriptor):
             methods, attrs = prototype_members(descriptor)
+            array_rows, alias_rows = self.iteration_rows(conditions)
+            stringifier = descriptor.operations["Stringifier"]
             for method in methods:
                 if method_issue(descriptor, method) is None:
+                    if method is stringifier:
+                        # `toString` is the last of the operations; what makes the interface iterable comes first.
+                        rows.extend(array_rows)
+                        array_rows = []
                     rows.append(self.method_rows(method, conditions, "OPERATION", functions))
+            rows.extend(array_rows)
+            rows.extend(alias_rows)
             for attr in attrs:
                 if attribute_issue(descriptor, attr) is None:
                     rows.append(self.attribute_rows(attr, conditions, "ATTRIBUTE", functions))
@@ -2122,6 +2308,11 @@ class CGBoaCreateInterfaceObjects(CGThing):
                 )
                 parent_interface = "Some(parent_interface.handle())"
         base = "Error" if interface.getExtendedAttribute("ExceptionClass") else "Object"
+        if interface.isIteratorInterface():
+            # The prototype object of an iterator interface inherits from the realm's `%IteratorPrototype%`
+            # (`InitType::RealmIteratorPrototype` of SpiderMonkey), which has `Symbol.iterator`, and its class
+            # string is `Headers Iterator` (the interface's name and ` Iterator`), which is not the interface's name.
+            base = "Iterator"
         ctor = interface.ctor()
         length = methodLength(ctor) if ctor else 0
         # A global's members are properties of its global object, not of its prototype object (`Wrap` defines them,
@@ -2188,7 +2379,7 @@ class CGBoaCreateInterfaceObjects(CGThing):
             "        cx,\n"
             "        global,\n"
             "        InterfaceInit {\n"
-            f'            name: "{name}",\n'
+            f'            name: "{interface.getClassName()}",\n'
             f"            base: js::dom::interface::PrototypeBase::{base},\n"
             f"            parent_prototype: {parent_prototype},\n"
             f"            parent_interface: {parent_interface},\n"
@@ -2208,12 +2399,14 @@ class CGBoaCreateInterfaceObjects(CGThing):
             "}\n"
         )
 
-    def members_written(self) -> list[IDLInterfaceMember]:
-        """The members that `CGBoaMembers` puts in the table: the operations and attributes that step a writes."""
+    def members_written(self) -> list[Any]:
+        """The members that `CGBoaMembers` puts in the table: the operations and attributes that step a writes, and
+        what makes an interface iterable besides them (`array_methods`, `method_aliases`)."""
         methods, attrs = prototype_members(self.descriptor)
-        return [m for m in methods if method_issue(self.descriptor, m) is None] + [
+        written: list[Any] = [m for m in methods if method_issue(self.descriptor, m) is None] + [
             a for a in attrs if attribute_issue(self.descriptor, a) is None
         ]
+        return written + array_methods(self.descriptor) + method_aliases(self.descriptor)
 
 
 class CGBoaWrap(CGThing):
@@ -2235,6 +2428,14 @@ class CGBoaWrap(CGThing):
         descriptor = self.descriptor
         wrapped = f"{'Rc' if descriptor.weakReferenceable else 'Box'}<{descriptor.concreteType}>"
         function = "wrap_dom_rc" if descriptor.weakReferenceable else "wrap_dom_object"
+        global_object = "crate::reflector::DomObject::reflector(scope).get_jsobject()"
+        if descriptor.interface.isIteratorInterface():
+            # The prototype object of an iterator interface is made by the first iterator that is wrapped in a realm:
+            # no global defines it (it has no interface object), and SpiderMonkey's `Wrap` asks `GetProtoObject`
+            # too.
+            call = f"crate::utils::wrap_iterator_object(cx, {global_object}, given_proto, object, GetProtoObject::<D>)"
+        else:
+            call = f"crate::utils::{function}(cx, {global_object}, given_proto, object)"
         return (
             "/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.\n"
             "///\n"
@@ -2247,7 +2448,7 @@ class CGBoaWrap(CGThing):
             "    given_proto: Option<HandleObject>,\n"
             f"    object: {wrapped},\n"
             f") -> DomRoot<{descriptor.concreteType}> {{\n"
-            f"    unsafe {{ crate::utils::{function}(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }}\n"
+            f"    unsafe {{ {call} }}\n"
             "}\n"
         )
 
@@ -2309,14 +2510,9 @@ class CGBoaWrapGlobal(CGThing):
 
 def has_boa_wrap(descriptor: Descriptor) -> bool:
     """Whether the Boa back end writes `Wrap` for an interface: a concrete interface that is not a global (issue
-    22) and not an iterator interface (issue 21)."""
+    22), an iterator interface included (issue 21)."""
     interface = descriptor.interface
-    return (
-        descriptor.concrete
-        and not interface.isCallback()
-        and not descriptor.isGlobal()
-        and not interface.isIteratorInterface()
-    )
+    return descriptor.concrete and not interface.isCallback() and not descriptor.isGlobal()
 
 
 class CGBoaDomTypes(CGThing):
@@ -2359,10 +2555,18 @@ class BoaBackend(Backend):
         # `CGAssertInheritance` and `CGIDLInterface` where they were: what they import is theirs.
         return generic
 
+    def iterator_derives_required(self) -> bool:
+        return False
+
+    def iterator_derives(self, descriptor: Descriptor, generic: bool) -> CGThing | None:
+        # An iterator is told by the prototype id of its own interface (`PrototypeList::iterator_id`, issue 21), not
+        # by its class: there is no `Class` of the interface to compare with.
+        return None
+
     def prototype_list_things(
         self, config: Configuration, protos: list[str], proto_ranges: dict[str, tuple[int, int]]
     ) -> list[CGThing]:
-        return [CGAncestors(config, protos, proto_ranges)]
+        return [CGAncestors(config, protos, proto_ranges), CGBoaIteratorIds(config, protos)]
 
     def concrete_inherit_types(
         self,

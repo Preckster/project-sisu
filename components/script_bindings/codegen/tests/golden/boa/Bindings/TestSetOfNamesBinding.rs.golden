@@ -8,7 +8,238 @@ pub use self::TestSetOfNames_Binding::{Wrap as TestSetOfNamesWrap, TestSetOfName
 pub mod TestSetOfNames_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: iterable, maplike or setlike methods (issue 21)
+fn entries<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        let result = {
+          let mut realm = CurrentRealm::assert(cx);
+          crate::iterable::IterableIterator::new(&mut realm, this, IteratorType::Entries)
+        };
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn keys<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        let result = {
+          let mut realm = CurrentRealm::assert(cx);
+          crate::iterable::IterableIterator::new(&mut realm, this, IteratorType::Keys)
+        };
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn values<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        let result = {
+          let mut realm = CurrentRealm::assert(cx);
+          crate::iterable::IterableIterator::new(&mut realm, this, IteratorType::Values)
+        };
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn forEach<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 2, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.forEach\".");
+            return false;
+        }
+        let arg0: *mut JSObject = if args.get(0).get().is_object() {
+            args.get(0).get().to_object()
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+
+        };
+        let arg1: HandleValue = if args.get(1).is_undefined() {
+            HandleValue::undefined()
+        } else {
+            args.get(1)
+        };
+        if !unsafe { IsCallable(arg0) } {
+          throw_type_error(cx, c"Argument 1 of TestSetOfNames.forEach is not callable.");
+          return false;
+        }
+        rooted!(&in(cx) let arg0 = ObjectValue(arg0));
+        rooted!(&in(cx) let mut call_arg1 = UndefinedValue());
+        rooted!(&in(cx) let mut call_arg2 = UndefinedValue());
+        rooted!(&in(cx) let mut this_slot = UndefinedValue());
+        // The wrapper of the current realm's world: a DOM struct's own `to_jsval` is the page world's.
+        DomRoot::from_ref(this).to_jsval(cx, this_slot.handle_mut());
+        rooted!(&in(cx) let mut ignoredReturnVal = UndefinedValue());
+
+        // This has to be a while loop since get_iterable_length() may change during
+        // the callback, and we need to avoid iterator invalidation.
+        //
+        // It is possible for this to loop infinitely, but that matches the spec
+        // and other browsers.
+        //
+        // https://heycam.github.io/webidl/#es-forEach
+        let mut i = 0;
+        while i < (*this).get_iterable_length(cx) {
+          (*this).get_value_at_index(cx, i).to_jsval(cx, call_arg1.handle_mut());
+          (*this).get_key_at_index(cx, i).to_jsval(cx, call_arg2.handle_mut());
+          // The values are rooted by the slots above and by `this`, so the array of their bits is enough.
+          let call_args = [call_arg1.handle().get(), call_arg2.handle().get(), this_slot.handle().get()];
+          let call_args_handle = HandleValueArray::from_slice(&call_args);
+          if !unsafe { Call(cx, arg1, arg0.handle(), &call_args_handle,
+                   ignoredReturnVal.handle_mut()) } {
+            return false;
+          }
+
+          i += 1;
+        }
+
+        let result = ();
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn has<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.has\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result = Setlike::has(this, cx, arg0);
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn clear<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        let result = Setlike::clear(this, cx);
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn delete<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.delete\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result = Setlike::delete(this, cx, arg0);
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn add<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestSetOfNames>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestSetOfNames.add\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        Setlike::add(this, cx, arg0);
+        // Returns itself per https://webidl.spec.whatwg.org/#es-set-add
+        let result = DomRoot::from_ref(this);
+
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
 fn get_size<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -28,6 +259,69 @@ impl<D: DomTypes> BindingTables<D> {
     /// The members of the interface's prototype object that step a writes, in the order of
     /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
     pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "entries",
+            length: 0,
+            function: js::dom::interface::Function::Method(entries::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "keys",
+            length: 0,
+            function: js::dom::interface::Function::Method(keys::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "values",
+            length: 0,
+            function: js::dom::interface::Function::Method(values::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "forEach",
+            length: 1,
+            function: js::dom::interface::Function::Method(forEach::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "has",
+            length: 1,
+            function: js::dom::interface::Function::Method(has::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "clear",
+            length: 0,
+            function: js::dom::interface::Function::Method(clear::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "delete",
+            length: 1,
+            function: js::dom::interface::Function::Method(delete::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "add",
+            length: 1,
+            function: js::dom::interface::Function::Method(add::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "@@iterator",
+            length: 0,
+            function: js::dom::interface::Function::Alias("values"),
+            attributes: js::dom::interface::Attributes::HIDDEN_OPERATION,
+            condition: None,
+        },
         js::dom::interface::Member {
             name: "size",
             length: 0,
@@ -98,15 +392,93 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
 } // mod TestSetOfNames_Binding
 
 
-pub use self::TestSetOfNamesSetlike_Binding::{TestSetOfNamesSetlikeMethods};
+pub use self::TestSetOfNamesSetlike_Binding::{Wrap as TestSetOfNamesSetlikeWrap, TestSetOfNamesSetlikeMethods, GetProtoObject as TestSetOfNamesSetlikeGetProtoObject};
 pub mod TestSetOfNamesSetlike_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables (issue 21)
-// boa: not yet written: Wrap (issue 21)
-// boa: not yet written: interface object and prototype object (issue 21)
+fn next<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<crate::iterable::IterableIterator<D, D::TestSetOfNames>>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        rooted!(&in(cx) let mut retval: *mut JSObject);
+        let result: Result<(), Error> = this.Next(cx, retval.handle_mut());
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (retval).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "next",
+            length: 0,
+            function: js::dom::interface::Function::Method(next::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+    ];
+}
+
+/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
+///
+/// # Safety
+/// `scope` must be reflected, and `object` must be a new DOM object that nothing else points at.
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub unsafe fn Wrap<D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    given_proto: Option<HandleObject>,
+    object: Box<crate::iterable::IterableIterator<D, D::TestSetOfNames>>,
+) -> DomRoot<crate::iterable::IterableIterator<D, D::TestSetOfNames>> {
+    unsafe { crate::utils::wrap_iterator_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object, GetProtoObject::<D>) }
+}
+
 pub trait TestSetOfNamesSetlikeMethods<D: DomTypes> {
     fn Next(&self, r#cx: &mut JSContext, r#rval: MutableHandle<*mut JSObject>) -> Fallible<()>;
-}} // mod TestSetOfNamesSetlike_Binding
+}
+pub fn GetProtoObject<D: DomTypes>
+(cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
+    /* Get the interface prototype object for this class.  This will create the
+       object as needed. */get_per_interface_object_handle(cx, global, ProtoOrIfaceIndex::ID(PrototypeList::ID::TestSetOfNamesSetlike), CreateInterfaceObjects::<D>, rval)
+}
+
+fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject) {
+    create_interface(
+        cx,
+        global,
+        InterfaceInit {
+            name: "TestSetOfNames Setlike",
+            base: js::dom::interface::PrototypeBase::Iterator,
+            parent_prototype: None,
+            parent_interface: None,
+            prototype_id: PrototypeList::ID::TestSetOfNamesSetlike,
+            constructor_id: None,
+            has_interface_object: false,
+            length: 0,
+            constructor: None,
+            factory_functions: &[],
+            members: BindingTables::<D>::MEMBERS,
+            static_members: &[],
+            constants: &[],
+        },
+    );
+}
+} // mod TestSetOfNamesSetlike_Binding
 
 

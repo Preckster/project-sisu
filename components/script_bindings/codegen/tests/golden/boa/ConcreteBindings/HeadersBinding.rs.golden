@@ -30,15 +30,6 @@ pub(crate) use self::Headers_Binding::HeadersMethods as HeadersMethods;
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::HeadersBinding::HeadersIterator_Binding as HeadersIterator_Binding;
 
 
-    impl crate::dom::bindings::iterable::IteratorDerives for Headers {
-        #[inline]
-        fn derives(class: &'static DOMClass) -> bool {
-            unsafe { ptr::eq(class, &crate::dom::bindings::codegen::Bindings::HeadersBinding::HeadersIterator_Binding::Class.get().dom_class) }
-        }
-    }
-
-
-
 impl DomObjectIteratorWrap<crate::DomTypeHolder> for Headers {
     const ITER_WRAP: unsafe fn(
         &mut JSContext,
