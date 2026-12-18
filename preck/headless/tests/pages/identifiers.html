@@ -82,7 +82,7 @@ window: waiting</pre>
     .catch(function (error) { say("blob", "failed: " + error); });
 
   // A window that the page opens: its session storage is a copy of this page's (Clone of web
-  // storage, between two web views that this page's process holds).
+  // storage, which the first process passes on once, for the window that this page opened).
   sessionStorage.setItem("broker397", "kept");
   var opened = window.open("about:blank");
   if (!opened) {
