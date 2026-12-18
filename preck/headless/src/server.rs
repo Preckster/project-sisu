@@ -190,11 +190,13 @@ fn handle(
     let mut conditional = false;
     let mut content_length = 0usize;
     let mut sec_fetch_site = None;
+    let mut cookie_header = String::new();
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         match name.trim().to_ascii_lowercase().as_str() {
+            "cookie" => cookie_header = value.trim().to_owned(),
             "if-none-match" => {
                 conditional = true;
                 if_none_match = Some(value.trim().to_owned());
@@ -270,6 +272,30 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             CROSS_SITE_PAGE.as_bytes(),
+        ),
+        // The pages of the smoke test of WebDriver's cookie commands (issue #399): one that sets
+        // a cookie that a script can read and one that it cannot (`HttpOnly`), and one that says
+        // which cookies the browser sent, as the network sends them, `HttpOnly` ones too.
+        "/webdriver-cookies.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[
+                ("Cache-Control", "no-store"),
+                ("Set-Cookie", "from-script-page=1; Path=/"),
+                ("Set-Cookie", "from-server=1; HttpOnly; Path=/"),
+            ],
+            b"<!doctype html><title>Cookies</title><p>A page that sets cookies.</p>",
+        ),
+        "/cookies-sent.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            format!(
+                "<!doctype html><title>Cookies sent</title><p id=\"sent\">sent: {cookie_header}</p>"
+            )
+            .as_bytes(),
         ),
         "/windows.html" => respond(
             &mut stream,

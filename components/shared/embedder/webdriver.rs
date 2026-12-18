@@ -105,6 +105,11 @@ pub enum WebDriverCommandMsg {
     /// Pass a webdriver command to the script thread of the current pipeline
     /// of a browsing context.
     ScriptCommand(BrowsingContextId, WebDriverScriptCommand),
+    /// Run a WebDriver cookie command for the current pipeline of a browsing context. The
+    /// constellation, which is the first process when page content runs in content processes,
+    /// runs it against the cookie store itself; it is never sent to a script thread (see
+    /// [`WebDriverCookieCommand`]).
+    CookieCommand(BrowsingContextId, WebDriverCookieCommand),
     /// Dispatch an input event to the given [`WebView`]. Once the event has been handled in the
     /// page DOM a single message should be sent through the [`Sender`], if provided, informing the
     /// WebDriver server that the inpute event has been handled.
@@ -158,18 +163,32 @@ pub enum WebDriverCommandMsg {
     ResetAllCookies(Sender<()>),
 }
 
+/// The WebDriver commands that read or change the cookies of the page in a browsing context.
+///
+/// These are not [`WebDriverScriptCommand`]s. A content process may not send the `HTTP` cookie
+/// source (WebDriver sets and reads `HttpOnly` cookies with it) or delete a cookie by name, and
+/// the first process refuses both (checks 1 and 6 of `docs/design/process-broker.md`). The
+/// constellation therefore answers these itself, from the address that it holds for the current
+/// pipeline of the browsing context, and the script thread is not asked.
+#[derive(Debug)]
+pub enum WebDriverCookieCommand {
+    /// <https://w3c.github.io/webdriver/#add-cookie>
+    Add(Cookie<'static>, GenericSender<Result<(), ErrorStatus>>),
+    /// <https://w3c.github.io/webdriver/#delete-all-cookies>
+    DeleteAll(GenericSender<Result<(), ErrorStatus>>),
+    /// <https://w3c.github.io/webdriver/#delete-cookie>
+    Delete(String, GenericSender<Result<(), ErrorStatus>>),
+    /// <https://w3c.github.io/webdriver/#get-all-cookies>
+    GetAll(GenericSender<Result<Vec<Serde<Cookie<'static>>>, ErrorStatus>>),
+    /// <https://w3c.github.io/webdriver/#get-named-cookie>
+    Get(
+        String,
+        GenericSender<Result<Vec<Serde<Cookie<'static>>>, ErrorStatus>>,
+    ),
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub enum WebDriverScriptCommand {
-    AddCookie(
-        #[serde(
-            deserialize_with = "::hyper_serde::deserialize",
-            serialize_with = "::hyper_serde::serialize"
-        )]
-        Cookie<'static>,
-        GenericSender<Result<(), ErrorStatus>>,
-    ),
-    DeleteCookies(GenericSender<Result<(), ErrorStatus>>),
-    DeleteCookie(String, GenericSender<Result<(), ErrorStatus>>),
     ElementClear(String, GenericSender<Result<(), ErrorStatus>>),
     ExecuteScriptWithCallback(String, GenericSender<WebDriverJSResult>),
     FindElementsCSSSelector(String, GenericSender<Result<Vec<String>, ErrorStatus>>),
@@ -230,11 +249,6 @@ pub enum WebDriverScriptCommand {
     GetActiveElement(GenericSender<Option<String>>),
     GetComputedLabel(String, GenericSender<Result<String, ErrorStatus>>),
     GetComputedRole(String, GenericSender<Result<Option<String>, ErrorStatus>>),
-    GetCookie(
-        String,
-        GenericSender<Result<Vec<Serde<Cookie<'static>>>, ErrorStatus>>,
-    ),
-    GetCookies(GenericSender<Result<Vec<Serde<Cookie<'static>>>, ErrorStatus>>),
     GetElementAttribute(
         String,
         String,
