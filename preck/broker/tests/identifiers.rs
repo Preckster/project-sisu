@@ -16,6 +16,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use cookie::Cookie;
@@ -23,14 +24,14 @@ use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, EventLoopWaker, FilePickerRequest,
 };
 use hyper_serde::Serde;
-use net_traits::blob_url_store::{BlobBuf, BlobURLStoreError, UrlWithBlobClaim};
+use net_traits::blob_url_store::{BlobBuf, BlobResolver, BlobURLStoreError, UrlWithBlobClaim};
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
 };
-use net_traits::request::{Referrer, RequestBuilder, RequestId};
+use net_traits::request::{Referrer, RequestBuilder, RequestId, RequestMode};
 use net_traits::{
     BlobTokenRefreshRequest, BlobTokenRevocationRequest, CookieSource, CoreResourceMsg,
-    FetchChannels, ResourceThreads,
+    FetchChannels, FetchResponseMsg, ResourceThreads,
 };
 use preck_broker::{ProcessRecord, Refused, admit, files, resource, storage};
 use servo_base::Epoch;
@@ -517,50 +518,147 @@ fn check_21_a_history_state_that_another_process_set_is_not_the_processs_to_use(
     resource::check(&second, &message).expect("free again");
 }
 
+/// Check 20 and 21, `may_make_numbers_in` in `src/record.rs`, used by `cookie_listener_that_is_free`
+/// and `history_state_that_is_free` in `src/resource.rs`. The numbers of a counter are made in the
+/// sending process's namespace, so the next ones of another process are easy to guess; a process
+/// that takes them first leaves the other without its back and forward state and its cookie store
+/// (found by the second review).
+#[test]
+fn check_21_a_process_cannot_take_the_history_state_or_cookie_store_numbers_of_another() {
+    // The numbers of the victim: made in the namespace of this thread, which is the victim's.
+    let (victims_history, victims_cookies) = (history_state_id(), cookie_store_id());
+    let victim = holding_one_site();
+    victim.set_own_namespace(victims_history.namespace_id);
+    assert_eq!(victims_history.namespace_id, victims_cookies.namespace_id);
+    let attacker = holding_one_site();
+    attacker.set_own_namespace(PipelineNamespaceId(victims_history.namespace_id.0 + 1));
+
+    let set = |id| CoreResourceMsg::SetHistoryState(id, vec![1, 2, 3]);
+    let listen = |id| {
+        let listener = GenericCallback::new(|_| {}).expect("a callback");
+        CoreResourceMsg::NewCookieListener(id, listener, own())
+    };
+    let get = |id| {
+        let (reply, answer) = watched::<Option<Vec<u8>>>();
+        (CoreResourceMsg::GetHistoryState(id, reply), answer)
+    };
+
+    // The process that is not the victim takes the numbers: refused, and not its own afterwards.
+    let reason = refused_as(
+        resource::check(&attacker, &set(victims_history)),
+        "SetHistoryState",
+    );
+    assert!(reason.contains("namespace that is not its own"), "{reason}");
+    let reason = refused_as(
+        resource::check(&attacker, &listen(victims_cookies)),
+        "NewCookieListener",
+    );
+    assert!(reason.contains("namespace that is not its own"), "{reason}");
+    assert!(resource::rule(&attacker, set(victims_history)).is_none());
+    assert!(resource::rule(&attacker, listen(victims_cookies)).is_none());
+    assert_eq!(attacker.refused(), 2);
+    assert!(!attacker.owns_history_state(&victims_history));
+    assert!(!attacker.owns_cookie_listener(&victims_cookies));
+
+    // The victim's own set, get and listener pass.
+    assert!(resource::rule(&victim, set(victims_history)).is_some());
+    let (message, answer) = get(victims_history);
+    assert!(resource::rule(&victim, message).is_some());
+    drop(answer);
+    assert!(resource::rule(&victim, listen(victims_cookies)).is_some());
+    assert_eq!(victim.refused(), 0);
+    assert!(victim.owns_history_state(&victims_history));
+    assert!(victim.owns_cookie_listener(&victims_cookies));
+
+    // A record with no namespace (a worker's manager) is not told its numbers' namespace.
+    let (unnamed, history, cookies) = (holding_one_site(), history_state_id(), cookie_store_id());
+    assert!(resource::check(&unnamed, &set(history)).is_ok());
+    assert!(resource::check(&unnamed, &listen(cookies)).is_ok());
+}
+
 // ---------------------------------------------------------------------------------------------
 // Check 22: the session storage of a web view.
 
-/// Check 22, `webview_of_the_process` in `src/storage.rs`.
+/// Check 22, `copy_that_the_constellation_allowed` in `src/storage.rs`. The session storage of a
+/// tab is replaced whole by a copy, so holding a page of both web views is not enough: a frame of
+/// another site in the victim's tab is a page of that web view too (found by the second review).
 #[test]
-fn check_22_session_storage_is_copied_only_between_web_views_the_process_holds() {
+fn check_22_a_frame_cannot_replace_the_session_storage_of_its_tab() {
     let record = holding_one_site();
-    let (opener, opened, foreign) = (webview(), webview(), webview());
-    record.hold_pipeline(pipeline(1), opener, &own());
-    record.hold_pipeline(pipeline(2), opened, &own());
+    // The process holds a tab of its own and an ad frame in the victim's tab (a page of each).
+    let (own_tab, victims_tab, opened, foreign) = (webview(), webview(), webview(), webview());
+    record.hold_pipeline(pipeline(1), own_tab, &own());
+    record.hold_pipeline(pipeline(2), victims_tab, &own());
+    record.hold_pipeline(pipeline(3), opened, &own());
+    // The constellation made `opened` for a window that a page of `own_tab` opened.
+    record.allow_session_storage_copy(own_tab, opened);
 
-    // (what the row says, source, destination, passed on)
-    let rows = [
-        ("a window that a page opened", opener, opened, true),
-        ("the same web view", opener, opener, true),
-        (
-            "a web view of another process as the source",
-            foreign,
-            opened,
-            false,
-        ),
-        (
-            "a web view of another process as the destination",
-            opener,
-            foreign,
-            false,
-        ),
-        ("two web views of another process", foreign, foreign, false),
-    ];
-    for (row, src, dest, passed) in rows {
+    let clone = |src, dest| {
         let (sender, answer) = channel::<()>().expect("a channel");
-        let message = WebStorageThreadMsg::Clone { sender, src, dest };
+        (WebStorageThreadMsg::Clone { sender, src, dest }, answer)
+    };
+
+    // (what the row says, source, destination)
+    let refused_rows = [
+        (
+            "a copy into the tab that a frame of the process sits in",
+            own_tab,
+            victims_tab,
+        ),
+        ("the victim's tab as the source", victims_tab, own_tab),
+        ("the tab of the opened window the wrong way", opened, own_tab),
+        ("the opener of a window that the frame did not open", victims_tab, opened),
+        ("the same web view", own_tab, own_tab),
+        ("a web view of another process as the source", foreign, opened),
+        ("a web view of another process as the destination", own_tab, foreign),
+    ];
+    let mut refused = 0;
+    for (row, src, dest) in refused_rows {
+        let (message, answer) = clone(src, dest);
         let result = storage::check_web_storage(&record, &message);
-        assert_eq!(result.is_ok(), passed, "{row}: {result:?}");
-        if !passed {
-            assert_eq!(result.unwrap_err().message, "Clone");
-            // The page that opened the window waits for the copy: it is answered.
-            assert!(storage::web_storage_rule(&record, message).is_none());
-            answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
-        } else {
-            assert!(storage::web_storage_rule(&record, message).is_some());
-        }
+        let reason = refused_as_clone(result, row);
+        assert!(reason.contains("not a window"), "{row}: {reason}");
+        // Not passed on, counted, and the page that waits for the copy is answered.
+        assert!(storage::web_storage_rule(&record, message).is_none(), "{row}");
+        refused += 1;
+        assert_eq!(record.refused(), refused, "{row}");
+        answer
+            .try_recv_timeout(PATIENCE)
+            .ok()
+            .unwrap_or_else(|| panic!("{row}: an answer"));
     }
-    assert_eq!(record.refused(), 3);
+
+    // The copy for the window that the page opened is passed on, once.
+    let (message, _) = clone(own_tab, opened);
+    storage::check_web_storage(&record, &message).expect("the window that a page opened");
+    // (Looking does not use it up.)
+    storage::check_web_storage(&record, &message).expect("looked at again");
+    assert!(storage::web_storage_rule(&record, message).is_some());
+    assert_eq!(record.refused(), refused);
+    let (message, answer) = clone(own_tab, opened);
+    refused_as_clone(
+        storage::check_web_storage(&record, &message),
+        "the same copy again",
+    );
+    assert!(storage::web_storage_rule(&record, message).is_none());
+    answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
+    assert_eq!(record.refused(), refused + 1);
+
+    // A process that the constellation made no window in is allowed none, though it holds pages.
+    let (other_process, theirs) = (holding_one_site(), webview());
+    other_process.hold_pipeline(pipeline(4), own_tab, &own());
+    other_process.hold_pipeline(pipeline(5), theirs, &own());
+    let (message, _) = clone(own_tab, theirs);
+    refused_as_clone(
+        storage::check_web_storage(&other_process, &message),
+        "a process that opened no window",
+    );
+}
+
+fn refused_as_clone(result: Result<(), Refused>, row: &str) -> String {
+    let refused = result.expect_err(row);
+    assert_eq!(refused.message, "Clone", "{row}");
+    refused.reason
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -712,6 +810,146 @@ fn check_23_a_blob_of_an_origin_the_process_does_not_hold_is_not_its_to_name() {
         refused += 1;
         assert_eq!(record.refused(), refused);
         assert!(answered(), "{name} must be answered with an error");
+    }
+}
+
+/// A claim on a blob address, made as a content process makes one (`BlobResolver`): the file
+/// manager answers with `token`, and the process writes `origin` into the claim.
+fn claim_on(address: &ServoUrl, origin: ImmutableOrigin, token: Uuid) -> UrlWithBlobClaim {
+    let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
+    thread::spawn(move || {
+        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+            _,
+            reply,
+        ))) = requests.recv()
+        {
+            let (revoke_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
+            let (refresh_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
+            let _ = reply.send(GetTokenForFileReply {
+                token: Some(token),
+                revoke_sender,
+                refresh_sender,
+            });
+        }
+    });
+    let resource_threads = ResourceThreads::new(to_the_file_manager);
+    let guard = BlobResolver {
+        origin,
+        resource_threads: &resource_threads,
+    }
+    .acquire_blob_token_for(address)
+    .expect("a token for a blob address");
+    UrlWithBlobClaim::new(address.clone(), Some(guard))
+}
+
+/// A `Fetch` of `claim`, made for `origin` in the mode of an image, and what the process is told
+/// of it.
+fn blob_fetch(
+    claim: UrlWithBlobClaim,
+    list: Vec<UrlWithBlobClaim>,
+    origin: ImmutableOrigin,
+) -> (CoreResourceMsg, mpsc::Receiver<FetchResponseMsg>) {
+    let (to_the_test, told) = mpsc::channel();
+    let callback = GenericCallback::new(move |message| {
+        if let Ok(message) = message {
+            let _ = to_the_test.send(message);
+        }
+    })
+    .expect("a callback");
+    let builder = RequestBuilder::new(Some(TEST_WEBVIEW_ID), claim, Referrer::NoReferrer)
+        .origin(origin)
+        .mode(RequestMode::NoCors)
+        .url_list(list);
+    (
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
+        told,
+    )
+}
+
+/// Check 23 and 24, `blob_of_a_held_site` in `src/resource.rs`. A request for a `blob:` address
+/// reads the file or the memory blob for the origin that the address or the claim says; the file
+/// manager only compares that origin with the entry's, so it is the origin that the process writes
+/// that chooses whose file it reads. A request for the blob of a site that the process does not
+/// hold is refused whatever claim it carries, and a claim is refused unless its token is one that
+/// the first process gave (found by the second review: with no claim, or with a token that the
+/// process was given and the victim's origin written into it, the file of another site was read).
+#[test]
+fn check_23_a_fetch_of_a_blob_url_of_another_site_is_refused() {
+    let record = holding_one_site();
+    let (mine, theirs) = (origin(&own()), origin(&other()));
+    let (my_file, their_file) = (Uuid::new_v4(), Uuid::new_v4());
+    let blob = |of: &ImmutableOrigin, file: Uuid| url(&format!("blob:{}/{file}", of.ascii_serialization()));
+    let (my_blob, their_blob) = (blob(&mine, my_file), blob(&theirs, their_file));
+    // The tokens that the first process gave it: one for each file.
+    let (my_token, their_token) = (Uuid::new_v4(), Uuid::new_v4());
+    record.grant_token(my_file, my_token);
+    record.grant_token(their_file, their_token);
+    let unclaimed = |address: &ServoUrl| UrlWithBlobClaim::from_url_without_having_claimed_blob(address.clone());
+
+    type Row<'a> = (&'a str, UrlWithBlobClaim, Vec<UrlWithBlobClaim>, Option<&'a str>);
+    // (what the row says, the claim, the list of addresses, the reason if it is refused)
+    let rows: Vec<Row> = vec![
+        // What it may do: its own blob, with a claim that it was given the token of, or none.
+        ("its own blob, claimed", claim_on(&my_blob, mine.clone(), my_token), vec![], None),
+        ("its own blob, not claimed", unclaimed(&my_blob), vec![], None),
+        // (a) the victim's blob with no claim: the network makes a token for the address's origin.
+        ("the blob of another site, not claimed", unclaimed(&their_blob), vec![], Some("other.example")),
+        // (b) the victim's blob with a token that it was given for itself, the victim's origin
+        // written into the claim.
+        (
+            "the blob of another site, with a token it was given and that site's origin",
+            claim_on(&their_blob, theirs.clone(), their_token),
+            vec![],
+            Some("other.example"),
+        ),
+        // A blob of another site hidden in the list of addresses: the network fetches the last.
+        (
+            "the blob of another site, in the list of addresses",
+            claim_on(&my_blob, mine.clone(), my_token),
+            vec![unclaimed(&their_blob)],
+            Some("other.example"),
+        ),
+        // A token that it was not given.
+        (
+            "its own blob, with a token that it was not given",
+            claim_on(&my_blob, mine.clone(), Uuid::new_v4()),
+            vec![],
+            Some("did not give it"),
+        ),
+        // A memory blob of the other site (made by `PromoteMemory`) has an address like a file's.
+        (
+            "a memory blob of another site",
+            unclaimed(&blob(&theirs, Uuid::new_v4())),
+            vec![],
+            Some("other.example"),
+        ),
+    ];
+
+    let mut refused = 0;
+    for (row, claim, list, reason) in rows {
+        let (message, told) = blob_fetch(claim, list, mine.clone());
+        let checked = resource::check(&record, &message);
+        match reason {
+            None => {
+                checked.unwrap_or_else(|refused| panic!("{row}: {}", refused.reason));
+                assert!(resource::rule(&record, message).is_some(), "{row}");
+                assert!(told.recv_timeout(NOT_LONG).is_err(), "{row}: nothing told yet");
+            },
+            Some(reason) => {
+                let said = refused_as(checked, "Fetch");
+                assert!(said.contains(reason), "{row}: {said}");
+                assert!(resource::rule(&record, message).is_none(), "{row}");
+                refused += 1;
+                assert_eq!(record.refused(), refused, "{row}");
+                // The process is told of a network error, and no byte of the blob.
+                match told.recv_timeout(PATIENCE) {
+                    Ok(FetchResponseMsg::ProcessResponse(_, Err(error))) => {
+                        assert!(format!("{error:?}").contains("refused by the broker"), "{row}");
+                    },
+                    other => panic!("{row}: a network error was expected, not {other:?}"),
+                }
+            },
+        }
     }
 }
 

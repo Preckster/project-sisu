@@ -63,21 +63,29 @@ fn bottle_of(record: &ProcessRecord, message: &'static str, bottle_id: i64) -> R
     ))
 }
 
-/// **Check 22, the web views of the process.** The session storage of a web view belongs to its
-/// tab. A process may copy it only from a web view that it holds a page of, into one that it holds
-/// a page of: a window that a page opens has its first page in the process of its opener, and the
-/// constellation puts that page in before it answers the opener.
-fn webview_of_the_process(
+/// **Check 22, the copy of session storage.** The session storage of a web view belongs to its tab,
+/// and a copy **replaces** the whole storage of the destination, for every origin in it. Holding a
+/// page of both web views is not enough (a frame of another site sits in the victim's tab). The
+/// constellation allows one copy for a window that a page opened: from the web view of the opener
+/// into the web view that it has just made, in the process of the opener
+/// ([`ProcessRecord::allow_session_storage_copy`]). Any other copy is refused, and a copy is
+/// made once.
+fn copy_that_the_constellation_allowed(
     record: &ProcessRecord,
     message: &'static str,
-    webview: WebViewId,
+    src: WebViewId,
+    dest: WebViewId,
 ) -> Result<(), Refused> {
-    if record.holds_webview(webview) {
+    if record.may_copy_session_storage(src, dest) {
         return Ok(());
     }
     Err(Refused::new(
         message,
-        format!("it named {webview:?}, a web view that it holds no page of"),
+        format!(
+            "it asked for the session storage of {src:?} to be copied into {dest:?}, which is not \
+             a window that a page of this process has just opened from it (or it has copied it \
+             already)"
+        ),
     ))
 }
 
@@ -114,11 +122,10 @@ pub fn check_web_storage(
         WebStorageThreadMsg::Exit(_) => first_process_only("Exit"),
         WebStorageThreadMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
 
-        // Copies the session storage of one top-level page into another: both are web views that
-        // the process holds a page of (check 22).
+        // Copies the session storage of one top-level page into another: only for a window that a
+        // page of the process has just opened (check 22).
         WebStorageThreadMsg::Clone { src, dest, .. } => {
-            webview_of_the_process(record, "Clone", *src)?;
-            webview_of_the_process(record, "Clone", *dest)
+            copy_that_the_constellation_allowed(record, "Clone", *src, *dest)
         },
     }
 }
@@ -160,7 +167,17 @@ pub fn web_storage_rule(
     record: &Arc<ProcessRecord>,
     message: WebStorageThreadMsg,
 ) -> Option<WebStorageThreadMsg> {
-    match check_web_storage(record, &message) {
+    let checked = check_web_storage(record, &message).and_then(|()| match &message {
+        // The copy that the constellation allowed is made once: the permission is used up here,
+        // where the message is passed on (`check_web_storage` only looks).
+        WebStorageThreadMsg::Clone { src, dest, .. }
+            if !record.use_up_session_storage_copy(*src, *dest) =>
+        {
+            copy_that_the_constellation_allowed(record, "Clone", *src, *dest)
+        },
+        _ => Ok(()),
+    });
+    match checked {
         Ok(()) => Some(message),
         Err(refused) => {
             record.refuse(WEB_STORAGE, refused.message, refused.reason);

@@ -4299,6 +4299,9 @@ where
                 },
             };
         let new_pipeline_id = PipelineId::new();
+        // The page that opened the window may copy its tab's session storage into it, once
+        // (docs/design/process-broker.md, check 22); the copy is what the page asks for next.
+        script_sender.allow_session_storage_copy(opener_webview_id, new_webview_id);
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,

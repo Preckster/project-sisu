@@ -58,6 +58,12 @@ const MOST_UNFOLLOWED_ANSWERS: usize = 256;
 /// speaking for another's page, and must not be refused. The oldest is forgotten first.
 const MOST_RELEASED_PIPELINES: usize = 1024;
 
+/// How many allowed copies of session storage a record remembers (check 22). A window that a page
+/// opens is allowed one, and the page asks for it at once, unless it opens the window without an
+/// opener, which asks for none: those stay until newer ones push them out. The constellation
+/// makes them, so this is not a way to fill the record.
+const MOST_SESSION_COPIES: usize = 1024;
+
 /// How many addresses of answers a record remembers for one pipeline.
 const MOST_ANSWERED_PER_PIPELINE: usize = 64;
 
@@ -307,6 +313,10 @@ struct Held {
     /// Whether the first process runs a test or WebDriver session, in which a page may ask the
     /// file manager to select the files at the paths that it names (check 25).
     file_selection_for_testing: bool,
+    /// The copies of session storage that the constellation has allowed: for each window that a
+    /// page of this process opened, the pair of the opener's web view and the new one, once
+    /// (check 22).
+    session_copies: VecDeque<(WebViewId, WebViewId)>,
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
@@ -555,7 +565,51 @@ impl ProcessRecord {
         Self::made_by_process(&self.held(), pipeline)
     }
 
-    /// The same for a browsing context: the process makes one for each iframe of its pages.
+    /// Whether a number of a counter (a cookie store, a history state) is in a namespace that the
+    /// process may make numbers in (check 20 and 21): its own, which no other process has. A
+    /// record that has no namespace (a worker's manager, whose threads take namespaces of their
+    /// own from the constellation) says yes to every one: the numbers of its threads are not
+    /// known to it (follow-up F26 of `docs/design/process-broker.md`).
+    pub fn may_make_numbers_in(&self, namespace: PipelineNamespaceId) -> bool {
+        match self.held().own_namespace {
+            Some(own) => own == namespace.0,
+            None => true,
+        }
+    }
+
+    /// The constellation made `dest` for a window that a page of `src` opened, in this process:
+    /// the page may ask for the session storage of `src` to be copied into it, once (check 22).
+    pub fn allow_session_storage_copy(&self, src: WebViewId, dest: WebViewId) {
+        let mut held = self.held();
+        if held.session_copies.contains(&(src, dest)) {
+            return;
+        }
+        if held.session_copies.len() >= MOST_SESSION_COPIES {
+            held.session_copies.pop_front();
+        }
+        held.session_copies.push_back((src, dest));
+    }
+
+    /// Whether the copy of the session storage of `src` into `dest` is one that the constellation
+    /// allowed and that has not been made.
+    pub fn may_copy_session_storage(&self, src: WebViewId, dest: WebViewId) -> bool {
+        self.held().session_copies.contains(&(src, dest))
+    }
+
+    /// The copy is made: the permission is used up. Says whether there was one.
+    pub fn use_up_session_storage_copy(&self, src: WebViewId, dest: WebViewId) -> bool {
+        let mut held = self.held();
+        match held.session_copies.iter().position(|pair| *pair == (src, dest)) {
+            Some(index) => {
+                held.session_copies.remove(index);
+                true
+            },
+            None => false,
+        }
+    }
+
+    /// Whether the process made the number `context` itself: the process makes one for each
+    /// iframe of its pages.
     pub fn made_browsing_context(&self, context: BrowsingContextId) -> bool {
         self.held().own_namespace == Some(context.namespace_id.0)
     }

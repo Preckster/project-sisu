@@ -441,13 +441,22 @@ fn cookie_listener_that_is_free(
     message: &'static str,
     id: &CookieStoreId,
 ) -> Result<(), Refused> {
-    if !record.cookie_listener_is_taken(id) {
-        return Ok(());
+    if record.cookie_listener_is_taken(id) {
+        return Err(Refused::new(
+            message,
+            format!("it registered cookie listener {id:?}, which another process has registered"),
+        ));
     }
-    Err(Refused::new(
-        message,
-        format!("it registered cookie listener {id:?}, which another process has registered"),
-    ))
+    if !record.may_make_numbers_in(id.namespace_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it registered cookie listener {id:?}, a number of a namespace that is not its own \
+                 (the next numbers of another process are easy to guess)"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// **Check 21, the history states of the process.** A history state is what a page saved with
@@ -473,13 +482,68 @@ fn history_state_that_is_free(
     message: &'static str,
     id: &HistoryStateId,
 ) -> Result<(), Refused> {
-    if !record.history_state_is_taken(id) {
-        return Ok(());
+    if record.history_state_is_taken(id) {
+        return Err(Refused::new(
+            message,
+            format!("it set history state {id:?}, which another process has set"),
+        ));
     }
-    Err(Refused::new(
-        message,
-        format!("it set history state {id:?}, which another process has set"),
-    ))
+    if !record.may_make_numbers_in(id.namespace_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it set history state {id:?}, a number of a namespace that is not its own (the \
+                 next numbers of another process are easy to guess)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// **Check 23 and 24, a request for a `blob:` address.** The network reads the file or the memory
+/// blob that the address names, for the origin that the address (or the claim on it) says: the
+/// file manager compares that origin with the one that made the entry, so the origin that the
+/// process writes is the one that decides whose file it reads. A process may make the request only
+/// if it holds that origin's site, and may claim an address only with a token that the first
+/// process gave it, for that file. Every address of the request counts (see [`addresses`]).
+fn blob_of_a_held_site(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    for claim in std::iter::once(&builder.url).chain(&builder.url_list) {
+        if claim.url().scheme() != "blob" {
+            continue;
+        }
+        let origin = claim.origin();
+        if !record.holds_site_of_origin(&origin) {
+            return Err(Refused::new(
+                message,
+                format!(
+                    "it asked for {}, a blob of {}, an origin whose site it does not hold (it \
+                     holds {:?})",
+                    claim.url(),
+                    origin.ascii_serialization(),
+                    record.sites()
+                ),
+            ));
+        }
+        if let Some(token) = claim.token() &&
+            !record.holds_token(token.file_id, token.token)
+        {
+            return Err(Refused::new(
+                message,
+                format!(
+                    "it asked for {} with token {} of file {}, which the first process did not \
+                     give it",
+                    claim.url(),
+                    token.token,
+                    token.file_id
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Everything that is checked of a request.
@@ -491,6 +555,7 @@ fn request_rules(
 ) -> Result<(), Refused> {
     file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;
+    blob_of_a_held_site(record, message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)
 }
 
