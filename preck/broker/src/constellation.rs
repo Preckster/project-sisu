@@ -29,7 +29,9 @@
 //! is. The table is section 5.7 of the design note.
 
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
-use servo_constellation_traits::{IFrameLoadInfoWithData, LoadData, ScriptToConstellationMessage};
+use servo_constellation_traits::{
+    IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
+};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Refused;
@@ -131,12 +133,20 @@ fn origin_of_a_held_site(
     ))
 }
 
-/// The pipeline that a load names as its creator, if it names one, is the sender's own.
+/// The pipeline that a load names as its creator, if it names one, is the sender's own; and the
+/// origin that it names as its initiator (`LoadOrigin::Script`: the page whose script made the
+/// load) is of a site that the sender holds. The constellation passes that origin on to the process
+/// that runs the new page, which may make the navigation's request for it (check 7), so it is not
+/// the sender's to choose: a process that holds one site could otherwise name another, and have
+/// the new page's request made for it, with that site's `Sec-Fetch-Site` and `Origin`.
 fn load_data(
     record: &ProcessRecord,
     message: &'static str,
     load: &LoadData,
 ) -> Result<(), Refused> {
+    if let LoadOrigin::Script(initiator) = &load.load_origin {
+        origin_of_a_held_site(record, message, initiator.immutable())?;
+    }
     match load.creator_pipeline_id {
         Some(creator) => own_pipeline(record, message, creator),
         None => Ok(()),

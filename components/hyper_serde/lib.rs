@@ -321,10 +321,22 @@ impl<'de> Deserialize<'de> for De<Cookie<'static>> {
             where
                 E: de::Error,
             {
-                Cookie::parse(v)
-                    .map(Cookie::into_owned)
-                    .map(De::new)
-                    .map_err(|e| E::custom(format!("{:?}", e)))
+                let cookie = match Cookie::parse(v) {
+                    Ok(cookie) => cookie.into_owned(),
+                    // The Cookie Store interface can set a name-less cookie, which serialises as
+                    // `=value; ...`. `Cookie::parse` refuses an empty name, so a cookie like that
+                    // was lost whenever it crossed a process boundary (a value that is sent as
+                    // text). Parse it under a placeholder name, then take the name away again.
+                    Err(cookie::ParseError::EmptyName) if v.starts_with('=') => {
+                        let mut cookie = Cookie::parse(format!("x{v}"))
+                            .map_err(|e| E::custom(format!("{:?}", e)))?
+                            .into_owned();
+                        cookie.set_name("");
+                        cookie
+                    },
+                    Err(e) => return Err(E::custom(format!("{:?}", e))),
+                };
+                Ok(De::new(cookie))
             }
         }
 

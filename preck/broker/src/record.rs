@@ -80,6 +80,15 @@ struct Name {
     address: String,
 }
 
+/// The origin that the constellation named as the initiator of a page's navigation, when it put
+/// the page into the process (the page that made the load: the parent of an iframe, the opener, the
+/// page whose link was followed).
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Initiator {
+    pipeline: PipelineId,
+    origin: ImmutableOrigin,
+}
+
 /// A redirect that the network answered a navigation of the process with, which the process may
 /// follow once: the address that answered and the address that it redirects to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -186,6 +195,10 @@ struct Held {
     /// fetched yet. A navigation of the process is for one of these, once, and for no other
     /// (check 8).
     named: VecDeque<Name>,
+    /// The origins that the constellation named as the initiators of those pages' navigations
+    /// (check 7: the one origin, other than its own, that a request of the navigation may be made
+    /// for).
+    initiators: VecDeque<Initiator>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
@@ -276,6 +289,46 @@ impl ProcessRecord {
                 address: navigation_key(url),
             },
         );
+    }
+
+    /// The constellation names `origin` as the **initiator** of the navigation of `pipeline`'s
+    /// page, when it puts the page into this process: the origin of the page whose script made the
+    /// load (the parent of an iframe of another site, the page whose link was followed). A
+    /// navigation request is made *for* its initiator, as the Fetch Standard says: the server is
+    /// told that the request came from there (`Origin` of a `POST`, `Sec-Fetch-Site`), and a
+    /// framed page of another site must be told so. The process that runs the new page does not
+    /// hold the initiator's site, and check 7 would refuse the request.
+    ///
+    /// So the origin is named by the constellation and not believed from the process: the process
+    /// that sent the load (the initiator's own) must hold its site (check 15), and the one that
+    /// receives it may use it for the navigation of that page and for no other request (check 7,
+    /// [`is_initiator_of`](ProcessRecord::is_initiator_of)). An opaque origin names no site and
+    /// needs no name.
+    pub fn name_initiator(&self, pipeline: PipelineId, origin: &ImmutableOrigin) {
+        if matches!(origin, ImmutableOrigin::Opaque(_)) {
+            return;
+        }
+        let mut held = self.held();
+        held.initiators
+            .retain(|initiator| initiator.pipeline != pipeline);
+        keep_newest(
+            &mut held.initiators,
+            MOST_NAMED_PAGES,
+            Initiator {
+                pipeline,
+                origin: origin.clone(),
+            },
+        );
+    }
+
+    /// Whether the constellation named `origin` as the initiator of the navigation of `pipeline`'s
+    /// page. It is not used up: it only matters for a navigation that check 8 passes on (the
+    /// page's named address, once, and the redirects that the network's answers led to, once each).
+    pub fn is_initiator_of(&self, pipeline: PipelineId, origin: &ImmutableOrigin) -> bool {
+        self.held()
+            .initiators
+            .iter()
+            .any(|initiator| initiator.pipeline == pipeline && initiator.origin == *origin)
     }
 
     /// The network's answer to a navigation of `pipeline` names `response` (the address that
@@ -936,6 +989,30 @@ mod tests {
             assert!(!record.is_answered_with(pipeline(1), &a, &to));
         }
         assert!(!record.holds_file_page());
+    }
+
+    #[test]
+    fn an_initiator_is_named_for_one_page_and_is_not_the_site_of_the_process() {
+        let record = ProcessRecord::quiet("test");
+        let parent = url("http://a.example/").origin();
+        let other = url("http://b.example/").origin();
+        record.hold_url(&url("http://c.example/"));
+        assert!(!record.is_initiator_of(pipeline(1), &parent));
+        record.name_initiator(pipeline(1), &parent);
+        assert!(record.is_initiator_of(pipeline(1), &parent));
+        // It names the origin, for that page: not another origin, not another page, and not the
+        // site (the process does not come to hold it).
+        assert!(!record.is_initiator_of(pipeline(1), &other));
+        assert!(!record.is_initiator_of(pipeline(2), &parent));
+        assert!(!record.holds_site_of_origin(&parent));
+        // A page has one initiator: naming another replaces it. An opaque origin names no site and
+        // is not kept.
+        record.name_initiator(pipeline(1), &other);
+        assert!(!record.is_initiator_of(pipeline(1), &parent));
+        assert!(record.is_initiator_of(pipeline(1), &other));
+        let opaque = ImmutableOrigin::new_opaque();
+        record.name_initiator(pipeline(3), &opaque);
+        assert!(!record.is_initiator_of(pipeline(3), &opaque));
     }
 
     #[test]

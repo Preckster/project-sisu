@@ -13,7 +13,7 @@ use servo_base::threadpool::ThreadPool;
 use storage_traits::indexeddb::{
     AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, AsyncSchemaOperation,
     BackendError, CreateObjectResult, IndexedDBIndex, IndexedDBKeyRange, IndexedDBKeyType,
-    IndexedDBRecord, IndexedDBTxnMode, KeyPath, PutItemResult,
+    IndexedDBRecord, IndexedDBTxnMode, IterationLimit, KeyPath, PutItemResult,
 };
 
 use crate::indexeddb::IndexedDBDescription;
@@ -229,9 +229,46 @@ impl SqliteEngine {
         connection: &Connection,
         store: object_store_model::Model,
         key_range: IndexedDBKeyRange,
+        limit: Option<IterationLimit>,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
-        Self::get_all(connection, store, key_range, None)
-            .map(|models| models.into_iter().map(|m| (m.key, m.data)).collect())
+        let Some(limit) = limit else {
+            return Self::get_all(connection, store, key_range, None)
+                .map(|models| models.into_iter().map(|m| (m.key, m.data)).collect());
+        };
+        // Only the records the iteration can use: the first or the last `count` of the range.
+        let mut sql_query = sea_query::Query::select();
+        sql_query
+            .from(object_data_model::Column::Table)
+            .columns(vec![
+                object_data_model::Column::ObjectStoreId,
+                object_data_model::Column::Key,
+                object_data_model::Column::Data,
+            ])
+            .and_where(
+                range_to_query(key_range)
+                    .and(Expr::col(object_data_model::Column::ObjectStoreId).is(store.id)),
+            )
+            .order_by(
+                object_data_model::Column::Key,
+                if limit.from_end {
+                    sea_query::Order::Desc
+                } else {
+                    sea_query::Order::Asc
+                },
+            )
+            .limit(limit.count as u64);
+        let (sql, values) = sql_query.build_rusqlite(SqliteQueryBuilder);
+        let mut stmt = connection.prepare(&sql)?;
+        let mut records = stmt
+            .query_and_then(&*values.as_params(), |row| {
+                object_data_model::Model::try_from(row)
+            })?
+            .map(|model| model.map(|m| (m.key, m.data)))
+            .collect::<Result<Vec<_>, _>>()?;
+        if limit.from_end {
+            records.reverse();
+        }
+        Ok(records)
     }
 
     fn put_item(
@@ -672,9 +709,10 @@ impl KvsEngine for SqliteEngine {
                     AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                         callback,
                         key_range,
+                        limit,
                     }) => {
                         let _ = callback.send(
-                            Self::get_all_records(&connection, object_store, key_range)
+                            Self::get_all_records(&connection, object_store, key_range, limit)
                                 .map(|records| {
                                     records
                                         .into_iter()
@@ -918,7 +956,8 @@ mod tests {
     };
     use storage_traits::indexeddb::{
         AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, CreateObjectResult,
-        IndexedDBKeyRange, IndexedDBKeyType, IndexedDBTxnMode, KeyPath, PutItemResult,
+        IndexedDBKeyRange, IndexedDBKeyType, IndexedDBTxnMode, IterationLimit, KeyPath,
+        PutItemResult,
     };
     use url::Host;
 
@@ -1465,6 +1504,136 @@ mod tests {
         assert_eq!(
             remaining_keys_after_delete(3, 8, true, true),
             vec![1, 2, 3, 8, 9, 10]
+        );
+    }
+
+    #[test]
+    fn test_iterate_limit_takes_the_records_the_cursor_needs() {
+        fn keys(
+            db: &SqliteEngine,
+            range: IndexedDBKeyRange,
+            limit: Option<IterationLimit>,
+        ) -> Vec<i32> {
+            let store = SqliteEngine::object_store_by_name(&db.connection, "test_store")
+                .expect("Failed to get object store");
+            SqliteEngine::get_all_records(&db.connection, store, range, limit)
+                .expect("Failed to read records")
+                .into_iter()
+                .map(
+                    |(raw_key, value)| match encoding::deserialize(&raw_key).unwrap() {
+                        IndexedDBKeyType::Number(number) => {
+                            assert_eq!(value, vec![number as u8], "the value of key {number}");
+                            number as i32
+                        },
+                        other => panic!("Expected numeric key, got {other:?}"),
+                    },
+                )
+                .collect()
+        }
+        let first = |count| {
+            Some(IterationLimit {
+                count,
+                from_end: false,
+            })
+        };
+        let last = |count| {
+            Some(IterationLimit {
+                count,
+                from_end: true,
+            })
+        };
+        let above = |key: i32, open| {
+            IndexedDBKeyRange::default()
+                .with_lower_bound_at_least(&IndexedDBKeyType::Number(key as f64), open)
+        };
+        let below = |key: i32, open| {
+            IndexedDBKeyRange::default()
+                .with_upper_bound_at_most(&IndexedDBKeyType::Number(key as f64), open)
+        };
+
+        let (_data_directory, path, created, _proxy_map, _handle) =
+            create_db("test_db".to_string());
+        let db = SqliteEngine::new(
+            path,
+            created,
+            &IndexedDBDescription {
+                name: "test_db".to_string(),
+                origin: test_origin(),
+            },
+            get_pool(),
+        )
+        .unwrap();
+        db.create_store("test_store", None, false)
+            .expect("Failed to create store");
+        let store = SqliteEngine::object_store_by_name(&db.connection, "test_store")
+            .expect("Failed to get object store");
+        // Put them in an order that is not the order of the keys.
+        for key in [5, 1, 9, 3, 7, 10, 2, 8, 4, 6] {
+            SqliteEngine::put_item(
+                &db.connection,
+                store.clone(),
+                IndexedDBKeyType::Number(key as f64),
+                vec![key as u8],
+                false,
+                None,
+            )
+            .expect("Failed to seed object store");
+        }
+
+        let all = IndexedDBKeyRange::default;
+        // No limit: every record, as before.
+        assert_eq!(keys(&db, all(), None).len(), 10);
+        // The first records, in order, and no more than asked.
+        assert_eq!(keys(&db, all(), first(1)), vec![1]);
+        assert_eq!(keys(&db, all(), first(3)), vec![1, 2, 3]);
+        assert_eq!(keys(&db, all(), first(20)).len(), 10);
+        // The last records, still in ascending order.
+        assert_eq!(keys(&db, all(), last(1)), vec![10]);
+        assert_eq!(keys(&db, all(), last(3)), vec![8, 9, 10]);
+        // The part of the range above a position (open) or from a key (closed).
+        assert_eq!(keys(&db, above(4, true), first(2)), vec![5, 6]);
+        assert_eq!(keys(&db, above(4, false), first(2)), vec![4, 5]);
+        assert_eq!(keys(&db, above(10, true), first(2)), Vec::<i32>::new());
+        // The part below a position (open) or up to a key (closed).
+        assert_eq!(keys(&db, below(4, true), last(2)), vec![2, 3]);
+        assert_eq!(keys(&db, below(4, false), last(2)), vec![3, 4]);
+        assert_eq!(keys(&db, below(1, true), last(2)), Vec::<i32>::new());
+        // Both bounds of a range are kept while one of them is narrowed.
+        let range = IndexedDBKeyRange::new(
+            Some(IndexedDBKeyType::Number(2.0)),
+            Some(IndexedDBKeyType::Number(8.0)),
+            false,
+            true,
+        );
+        assert_eq!(keys(&db, range.clone(), first(10)), vec![2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            keys(
+                &db,
+                range
+                    .clone()
+                    .with_lower_bound_at_least(&IndexedDBKeyType::Number(5.0), true),
+                first(10)
+            ),
+            vec![6, 7]
+        );
+        // A bound that is looser than the range's own changes nothing.
+        assert_eq!(
+            keys(
+                &db,
+                range
+                    .clone()
+                    .with_lower_bound_at_least(&IndexedDBKeyType::Number(1.0), true),
+                first(10)
+            ),
+            vec![2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(
+            keys(
+                &db,
+                range.with_upper_bound_at_most(&IndexedDBKeyType::Number(9.0), false),
+                last(10)
+            ),
+            vec![2, 3, 4, 5, 6, 7]
         );
     }
 }
