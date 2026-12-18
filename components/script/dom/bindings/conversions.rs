@@ -49,6 +49,9 @@ use crate::dom::bindings::root::DomRoot;
 /// Returns Err(()) if `obj` is an opaque security wrapper or if the object is
 /// not a reflector for a DOM object of the given type (as defined by the
 /// proto_id and proto_depth).
+// SpiderMonkey's text, which reads the class of the object. The bound of the Boa version has `js::dom::DomObject`
+// as well, which is what `js::dom::unwrap_dom` asks of a type (milestone 3's check, section 8, item 8).
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn root_from_object_static<T>(obj: *mut JSObject) -> Result<DomRoot<T>, ()>
 where
     T: DomObject + IDLInterface,
@@ -56,13 +59,35 @@ where
     unsafe { native_from_object_static(obj).map(|ptr| DomRoot::from_ref(&*ptr)) }
 }
 
+/// As above, on Boa.
+#[cfg(feature = "boa")]
+pub(crate) fn root_from_object_static<T>(obj: *mut JSObject) -> Result<DomRoot<T>, ()>
+where
+    T: DomObject + IDLInterface + js::dom::DomObject,
+{
+    unsafe { native_from_object_static(obj).map(|ptr| DomRoot::from_ref(&*ptr)) }
+}
+
 /// Get a `DomRoot<T>` for a DOM object accessible from a `HandleObject`.
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn root_from_handleobject<T>(
     cx: &mut JSContext,
     obj: HandleObject,
 ) -> Result<DomRoot<T>, ()>
 where
     T: DomObject + IDLInterface,
+{
+    unsafe { root_from_object(cx, obj.get()) }
+}
+
+/// As above, on Boa.
+#[cfg(feature = "boa")]
+pub(crate) fn root_from_handleobject<T>(
+    cx: &mut JSContext,
+    obj: HandleObject,
+) -> Result<DomRoot<T>, ()>
+where
+    T: DomObject + IDLInterface + js::dom::DomObject,
 {
     unsafe { root_from_object(cx, obj.get()) }
 }

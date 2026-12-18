@@ -13,6 +13,8 @@
 use std::fmt;
 
 use super::jsapi::{JSObject, JSString};
+// `PrivateValue` (issue 9 of milestone 4, decision D4 of the milestone).
+pub use super::script::values::jsval::*;
 
 const TAG_SHIFT: u32 = 47;
 const TAG_MAX_DOUBLE: u64 = 0x1FFF0;

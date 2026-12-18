@@ -28,6 +28,7 @@ pub mod jsval;
 pub mod panic;
 pub mod realm;
 pub mod rust;
+pub mod script;
 pub mod typedarray;
 
 mod buffers;

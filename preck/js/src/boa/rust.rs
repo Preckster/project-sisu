@@ -23,6 +23,8 @@ pub use super::gc::{
 use super::gc::{Keep, RootKind};
 use super::jsapi;
 use super::jsapi::{JSClass, JSClassOps, MutableHandleIdVector, jsid};
+// The names that issue 9 of milestone 4 adds, at the paths of `mozjs` (decision D4 of the milestone).
+pub use super::script::values::rust::*;
 
 thread_local! {
     /// The context of this thread's runtime, while there is one ([`Runtime::get`]).
@@ -532,6 +534,8 @@ pub mod wrappers2 {
     use super::super::jsval::{Int32Value, StringValue, UndefinedValue};
     use super::super::object::{ClassData, id_to_key, key_to_id, object_to_raw, register_realm};
     use super::super::roots;
+    // `Construct1`, `JS_ParseJSON`, the dates and the rest that issue 9 of milestone 4 adds (decision D4).
+    pub use super::super::script::values::wrappers2::*;
     use super::super::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
 
     fn property_key(name: *const c_char) -> JsString {

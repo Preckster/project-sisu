@@ -13,6 +13,8 @@
 use std::ffi::c_char;
 
 use super::jsapi::{Heap, JSObject, JSTracer};
+// `UnwrapObjectStatic` (issue 9 of milestone 4, decision D4 of the milestone).
+pub use super::script::values::glue::*;
 
 /// Tells SpiderMonkey's collector that `objp` holds an object, during a trace.
 ///

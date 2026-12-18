@@ -25,6 +25,8 @@ pub use super::callbacks::jsapi::{
 pub use super::context::RawJSContext as JSContext;
 pub use super::gc::Heap;
 pub use super::jsval::Value;
+// The names that issue 9 of milestone 4 adds, at the paths of `mozjs` (decision D4 of the milestone).
+pub use super::script::values::jsapi::*;
 
 /// The kind of element of a typed array: `js::Scalar::Type` of SpiderMonkey, with its numbers. `Int64` and
 /// `Simd128` are not kinds that script can make; they are there for the `match` of code that names them.
