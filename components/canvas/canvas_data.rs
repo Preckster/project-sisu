@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use euclid::default::{Point2D, Rect, Size2D, Transform2D};
+use euclid::default::{Point2D, Rect, Size2D, Transform2D, Vector2D};
 use malloc_size_of::MallocSizeOfOps;
 use paint_api::CrossProcessPaintApi;
 use pixels::Snapshot;
@@ -385,6 +385,15 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         F: FnOnce(&mut DrawTarget, Transform2D<f64>),
     {
         let shadow_src_rect = transform.outer_transformed_rect(&rect.cast());
+        // The source surface holds only the part of the shape whose shadow can reach the
+        // canvas. A surface for the whole shape is as large as the page asks for.
+        let Some(shadow_src_rect) = shadow_source_rect(
+            &shadow_src_rect,
+            self.draw_target.get_size().cast(),
+            &shadow_options,
+        ) else {
+            return;
+        };
         // Because this comes from the rect on f32 precision, casting it down should be ok.
         let mut new_draw_target = self.create_draw_target_for_shadow(&shadow_src_rect.cast());
         let shadow_transform = transform
@@ -472,6 +481,46 @@ impl<D: GenericDrawTarget> Drop for CanvasData<D> {
     }
 }
 
+/// How far the blur of a shadow reaches, in standard deviations of its Gaussian. Less than
+/// 0.14% of the weight lies further out on each side, which is under one step of an 8-bit
+/// channel.
+const SHADOW_BLUR_REACH_IN_SIGMAS: f64 = 3.0;
+
+/// The largest standard deviation (a `shadowBlur` of 200) that a shadow's source surface is
+/// sized for, so that a large `shadowBlur` cannot ask for a large surface. Firefox caps the
+/// standard deviation of a canvas shadow at the same value, for the same reason.
+const MAX_SHADOW_BLUR_SIGMA: f64 = 100.0;
+
+/// The largest width and height of a draw target.
+const MAX_DRAW_TARGET_SIZE: f64 = u16::MAX as f64;
+
+/// Returns the part of `shape_bounds` (the bounds of a shape, in canvas pixels) that the
+/// shadow of the shape needs as its source, or `None` if no part of the shadow can reach the
+/// canvas. The shadow of a pixel lands `shadow_options.offset_x` and `offset_y` away from it
+/// and the blur spreads it by [`SHADOW_BLUR_REACH_IN_SIGMAS`] standard deviations, so the
+/// source is needed only that far around the canvas.
+///
+/// <https://html.spec.whatwg.org/multipage/#when-shadows-are-drawn>
+fn shadow_source_rect(
+    shape_bounds: &Rect<f64>,
+    canvas_size: Size2D<f64>,
+    shadow_options: &ShadowOptions,
+) -> Option<Rect<f64>> {
+    // The standard deviation of the blur is half of `shadowBlur`.
+    let sigma = (shadow_options.blur / 2.0).clamp(0.0, MAX_SHADOW_BLUR_SIGMA);
+    let reach = (sigma * SHADOW_BLUR_REACH_IN_SIGMAS).ceil();
+    let offset = Vector2D::new(shadow_options.offset_x, shadow_options.offset_y);
+    let reachable = Rect::from_size(canvas_size)
+        .translate(-offset)
+        .inflate(reach, reach)
+        .round_out();
+    let source = shape_bounds.intersection(&reachable)?;
+    Some(Rect::new(
+        source.origin,
+        source.size.min(Size2D::splat(MAX_DRAW_TARGET_SIZE)),
+    ))
+}
+
 /// It writes an image to the destination target
 /// draw_target: the destination target where the image_data will be copied
 /// image_data: Pixel information of the image to be written. It takes RGBA8
@@ -527,5 +576,103 @@ impl RectToi32 for Rect<f64> {
             Point2D::new(self.origin.x.ceil(), self.origin.y.ceil()),
             Size2D::new(self.size.width.ceil(), self.size.height.ceil()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use style::color::AbsoluteColor;
+
+    use super::*;
+
+    fn shadow(offset_x: f64, offset_y: f64, blur: f64) -> ShadowOptions {
+        ShadowOptions {
+            offset_x,
+            offset_y,
+            blur,
+            color: AbsoluteColor::BLACK,
+        }
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect<f64> {
+        Rect::new(Point2D::new(x, y), Size2D::new(width, height))
+    }
+
+    /// The last case of `shadowBlur_gaussian_tolerance.1.html` fills a square with sides of
+    /// 60,000 pixels that ends at the corner of a canvas of 400 pixels. A source surface for
+    /// the whole square has 3,600,000,000 pixels.
+    #[test]
+    fn shadow_source_is_no_larger_than_the_shadow_can_reach() {
+        let source = shadow_source_rect(
+            &rect(-60000., -60000., 60000., 60000.),
+            Size2D::new(400., 400.),
+            &shadow(200., 200., 120.),
+        );
+        // The canvas moved back by the offset is (-200, -200) to (200, 200); a blur with a
+        // standard deviation of 60 reaches 180 pixels further.
+        assert_eq!(source, Some(rect(-380., -380., 380., 380.)));
+    }
+
+    #[test]
+    fn shadow_source_of_a_shape_within_reach_is_the_whole_shape() {
+        let shape = rect(10.5, 20.25, 30., 40.);
+        let source = shadow_source_rect(&shape, Size2D::new(400., 400.), &shadow(5., -5., 0.));
+        assert_eq!(source, Some(shape));
+    }
+
+    #[test]
+    fn shadow_source_without_blur_is_the_canvas_moved_back_by_the_offset() {
+        let source = shadow_source_rect(
+            &rect(-1000., -1000., 2000., 2000.),
+            Size2D::new(100., 50.),
+            &shadow(30., -20., 0.),
+        );
+        assert_eq!(source, Some(rect(-30., 20., 100., 50.)));
+    }
+
+    #[test]
+    fn no_shadow_source_when_the_shadow_cannot_reach_the_canvas() {
+        // The shadow lands at (-900, -900) to (-800, -800), and the blur reaches 30 pixels.
+        let source = shadow_source_rect(
+            &rect(-1000., -1000., 100., 100.),
+            Size2D::new(400., 400.),
+            &shadow(100., 100., 20.),
+        );
+        assert_eq!(source, None);
+        // The same shape with an offset that brings its shadow onto the canvas.
+        let source = shadow_source_rect(
+            &rect(-1000., -1000., 100., 100.),
+            Size2D::new(400., 400.),
+            &shadow(1000., 1000., 20.),
+        );
+        assert_eq!(source, Some(rect(-1000., -1000., 100., 100.)));
+    }
+
+    #[test]
+    fn shadow_source_is_bounded_for_any_blur() {
+        let reach = MAX_SHADOW_BLUR_SIGMA * SHADOW_BLUR_REACH_IN_SIGMAS;
+        for blur in [200., 1.0e6, f64::MAX] {
+            let source = shadow_source_rect(
+                &rect(-1.0e9, -1.0e9, 2.0e9, 2.0e9),
+                Size2D::new(400., 300.),
+                &shadow(0., 0., blur),
+            );
+            assert_eq!(
+                source,
+                Some(rect(-reach, -reach, 400. + 2. * reach, 300. + 2. * reach))
+            );
+        }
+    }
+
+    /// A draw target larger than `u16::MAX` cannot be made.
+    #[test]
+    fn shadow_source_fits_in_a_draw_target() {
+        let source = shadow_source_rect(
+            &rect(-1.0e9, -1.0e9, 2.0e9, 2.0e9),
+            Size2D::new(65535., 4000.),
+            &shadow(0., 0., 200.),
+        )
+        .unwrap();
+        assert_eq!(source.size, Size2D::new(65535., 4600.));
     }
 }
