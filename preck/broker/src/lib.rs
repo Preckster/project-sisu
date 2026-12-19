@@ -27,10 +27,12 @@
 
 mod admit;
 mod gate;
+mod ids;
 mod record;
 
 pub mod constellation;
 pub mod embedder;
+pub mod files;
 pub mod orb;
 pub mod paint;
 pub mod resource;
@@ -42,7 +44,10 @@ pub use crate::admit::{
     may_start_worker, worker_origin,
 };
 pub use crate::gate::gate;
-pub use crate::record::{MOST_REFUSALS_LOGGED, ProcessRecord, Refusal, USER_ACTION_WINDOW};
+pub use crate::record::{
+    MOST_FILE_TOKENS, MOST_REFUSALS_LOGGED, MOST_REQUESTS, ProcessRecord, Refusal,
+    USER_ACTION_WINDOW,
+};
 
 /// A message that a rule did not allow: its name and why, in a sentence that names what was asked
 /// for and what the process holds.

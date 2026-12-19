@@ -1762,7 +1762,21 @@ impl FormSubmitterElement<'_> {
     }
 }
 
-pub(crate) trait FormControl: DomObject<ReflectorType = ()> + NodeTraits {
+/// What `FormControl` asks of a type besides `NodeTraits`: a DOM object whose reflector holds no associated memory.
+/// It is a trait of its own because on Boa `DomObject` has `DomStruct` among its supertraits, which is `Sized`, and
+/// a trait with a `Sized` supertrait is not dyn-compatible: `as_maybe_form_control` below returns a
+/// `&dyn FormControl`. On Boa the bound is left out, and every implementor of `FormControl` is a DOM struct
+/// all the same.
+#[cfg(feature = "spidermonkey")]
+pub(crate) trait FormControlObject: DomObject<ReflectorType = ()> {}
+#[cfg(feature = "spidermonkey")]
+impl<T: DomObject<ReflectorType = ()> + ?Sized> FormControlObject for T {}
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) trait FormControlObject {}
+#[cfg(not(feature = "spidermonkey"))]
+impl<T: ?Sized> FormControlObject for T {}
+
+pub(crate) trait FormControl: FormControlObject + NodeTraits {
     fn form_owner(&self) -> Option<DomRoot<HTMLFormElement>>;
     fn form_owner_unrooted<'a>(&self, no_gc: &'a NoGC) -> Option<UnrootedDom<'a, HTMLFormElement>>;
     fn set_form_owner(&self, cx: &mut JSContext, form: Option<&HTMLFormElement>);

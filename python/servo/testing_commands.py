@@ -196,6 +196,7 @@ class MachCommands(CommandBase):
         self_contained_tests = [
             "servo-background-hang-monitor",
             "servo-base",
+            "servo-canvas",
             "servo-constellation",
             "servo-devtools",
             "servo-fonts",
