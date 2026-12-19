@@ -1,0 +1,104 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The shadow of a shape filled with a non-repeating pattern is limited to the pattern</title>
+<link rel="help" href="https://html.spec.whatwg.org/multipage/#when-shadows-are-drawn">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+// The pattern is 20x20 pixels and is drawn at the origin. The shapes are larger than
+// that, so the pattern is all that is drawn of them, and all that casts a shadow.
+function make_context() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 200;
+  canvas.height = 200;
+  const ctx = canvas.getContext("2d");
+  ctx.shadowColor = "black";
+  ctx.shadowBlur = 0;
+  return ctx;
+}
+
+function make_pattern(ctx, repetition) {
+  const tile = document.createElement("canvas");
+  tile.width = 20;
+  tile.height = 20;
+  const tile_ctx = tile.getContext("2d");
+  tile_ctx.fillStyle = "#0f0";
+  tile_ctx.fillRect(0, 0, 20, 20);
+  return ctx.createPattern(tile, repetition);
+}
+
+function alpha_at(ctx, x, y) {
+  return ctx.getImageData(x, y, 1, 1).data[3];
+}
+
+function assert_shadow(ctx, inside, outside) {
+  for (const [x, y] of inside) {
+    assert_equals(alpha_at(ctx, x, y), 255, `the shadow covers (${x}, ${y})`);
+  }
+  for (const [x, y] of outside) {
+    assert_equals(alpha_at(ctx, x, y), 0, `the shadow does not cover (${x}, ${y})`);
+  }
+}
+
+test(() => {
+  const ctx = make_context();
+  ctx.fillStyle = make_pattern(ctx, "no-repeat");
+  ctx.shadowOffsetY = 100;
+  ctx.fillRect(0, 0, 100, 60);
+  // The pattern at (0, 0)-(20, 20), its shadow at (0, 100)-(20, 120).
+  assert_shadow(ctx, [[1, 101], [10, 110], [19, 119]], [[50, 130], [10, 130], [50, 110]]);
+}, "fillRect with a no-repeat pattern");
+
+test(() => {
+  const ctx = make_context();
+  ctx.fillStyle = make_pattern(ctx, "repeat-x");
+  ctx.shadowOffsetY = 100;
+  ctx.fillRect(0, 0, 100, 60);
+  // The pattern at (0, 0)-(100, 20), its shadow at (0, 100)-(100, 120).
+  assert_shadow(ctx, [[10, 110], [90, 110]], [[10, 130], [90, 150], [150, 110]]);
+}, "fillRect with a repeat-x pattern");
+
+test(() => {
+  const ctx = make_context();
+  ctx.fillStyle = make_pattern(ctx, "repeat-y");
+  ctx.shadowOffsetX = 100;
+  ctx.fillRect(0, 0, 60, 100);
+  // The pattern at (0, 0)-(20, 100), its shadow at (100, 0)-(120, 100).
+  assert_shadow(ctx, [[110, 10], [110, 90]], [[130, 10], [150, 90], [110, 130]]);
+}, "fillRect with a repeat-y pattern");
+
+test(() => {
+  const ctx = make_context();
+  ctx.fillStyle = make_pattern(ctx, "no-repeat");
+  ctx.shadowOffsetY = 100;
+  ctx.beginPath();
+  ctx.rect(0, 0, 100, 60);
+  ctx.fill();
+  assert_shadow(ctx, [[10, 110]], [[50, 110], [10, 150], [90, 130]]);
+}, "fill of a path with a no-repeat pattern");
+
+test(() => {
+  const ctx = make_context();
+  ctx.strokeStyle = make_pattern(ctx, "no-repeat");
+  ctx.lineWidth = 4;
+  ctx.shadowOffsetY = 100;
+  ctx.strokeRect(0, 0, 100, 60);
+  // The top edge of the rectangle runs from y = -2 to y = 2, and from x = 0 to x = 20 of it
+  // is drawn.
+  assert_shadow(ctx, [[10, 101]], [[60, 101], [10, 130], [98, 150]]);
+}, "strokeRect with a no-repeat pattern");
+
+test(() => {
+  const ctx = make_context();
+  ctx.fillStyle = "#0f0";
+  ctx.shadowOffsetY = 100;
+  ctx.fillRect(0, 0, 100, 60);
+  // With a colour, nothing limits the shape: the whole rectangle casts a shadow.
+  assert_shadow(ctx, [[10, 110], [90, 150]], [[10, 170]]);
+}, "fillRect with a colour is not limited");
+</script>
