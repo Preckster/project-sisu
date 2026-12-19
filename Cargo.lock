@@ -10083,6 +10083,7 @@ dependencies = [
 name = "servo-media-dummy"
 version = "0.9.0"
 dependencies = [
+ "log",
  "malloc_size_of_derive",
  "servo-base",
  "servo-malloc-size-of",
