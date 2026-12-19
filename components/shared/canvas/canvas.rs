@@ -603,7 +603,7 @@ impl ShadowOptions {
     }
 }
 
-#[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct LineOptions {
     pub width: f64,
     pub cap_style: LineCapStyle,

@@ -12,6 +12,7 @@ use servo_canvas_traits::canvas::*;
 use webrender_api::ImageKey;
 
 use crate::backend::GenericDrawTarget;
+use crate::shadow::shadow_blur_sigma;
 
 // Asserts on WR texture cache update for zero sized image with raw data.
 // https://github.com/servo/webrender/blob/main/webrender/src/texture_cache.rs#L1475
@@ -95,33 +96,33 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             snapshot
         };
 
-        let writer = |draw_target: &mut DrawTarget, transform| {
-            write_image::<DrawTarget>(
-                draw_target,
-                snapshot,
-                dest_rect,
-                smoothing_enabled,
-                composition_options,
-                transform,
-            );
-        };
-
         if shadow_options.need_to_draw_shadow() {
-            let rect = Rect::new(
-                Point2D::new(dest_rect.origin.x as f32, dest_rect.origin.y as f32),
-                Size2D::new(dest_rect.size.width as f32, dest_rect.size.height as f32),
-            );
-
-            self.draw_with_shadow(
-                &rect,
-                shadow_options,
+            let snapshot = snapshot.clone();
+            self.draw_shadow(
+                &dest_rect,
+                &shadow_options,
                 composition_options,
                 transform,
-                writer,
+                |draw_target, composition_options, transform| {
+                    write_image::<DrawTarget>(
+                        draw_target,
+                        snapshot,
+                        dest_rect,
+                        smoothing_enabled,
+                        composition_options,
+                        transform,
+                    );
+                },
             );
-        } else {
-            writer(&mut self.draw_target, transform);
         }
+        write_image::<DrawTarget>(
+            &mut self.draw_target,
+            snapshot,
+            dest_rect,
+            smoothing_enabled,
+            composition_options,
+            transform,
+        );
     }
 
     pub(crate) fn fill_text(
@@ -129,10 +130,26 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         text_bounds: Rect<f64>,
         text_runs: Vec<TextRun>,
         fill_or_stroke_style: FillOrStrokeStyle,
-        _shadow_options: ShadowOptions,
+        shadow_options: ShadowOptions,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
     ) {
+        if shadow_options.need_to_draw_shadow() {
+            self.draw_shadow(
+                &text_ink_bounds(&text_runs),
+                &shadow_options,
+                composition_options,
+                transform,
+                |draw_target, composition_options, transform| {
+                    draw_target.fill_text(
+                        &text_runs,
+                        fill_or_stroke_style.clone(),
+                        composition_options,
+                        transform,
+                    );
+                },
+            );
+        }
         self.maybe_bound_shape_with_pattern(
             fill_or_stroke_style,
             composition_options,
@@ -141,7 +158,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             |self_, style| {
                 self_
                     .draw_target
-                    .fill_text(text_runs, style, composition_options, transform);
+                    .fill_text(&text_runs, style, composition_options, transform);
             },
         );
     }
@@ -152,10 +169,27 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         text_runs: Vec<TextRun>,
         fill_or_stroke_style: FillOrStrokeStyle,
         line_options: LineOptions,
-        _shadow_options: ShadowOptions,
+        shadow_options: ShadowOptions,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
     ) {
+        if shadow_options.need_to_draw_shadow() {
+            self.draw_shadow(
+                &stroke_bounds(&text_ink_bounds(&text_runs), &line_options),
+                &shadow_options,
+                composition_options,
+                transform,
+                |draw_target, composition_options, transform| {
+                    draw_target.stroke_text(
+                        &text_runs,
+                        fill_or_stroke_style.clone(),
+                        line_options.clone(),
+                        composition_options,
+                        transform,
+                    );
+                },
+            );
+        }
         self.maybe_bound_shape_with_pattern(
             fill_or_stroke_style,
             composition_options,
@@ -163,7 +197,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             transform,
             |self_, style| {
                 self_.draw_target.stroke_text(
-                    text_runs,
+                    &text_runs,
                     style,
                     line_options,
                     composition_options,
@@ -186,28 +220,27 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         }
 
         if shadow_options.need_to_draw_shadow() {
-            self.draw_with_shadow(
-                rect,
-                shadow_options,
-                composition_options,
-                transform,
-                |new_draw_target, transform| {
-                    new_draw_target.fill_rect(rect, style, composition_options, transform);
-                },
-            );
-        } else {
-            self.maybe_bound_shape_with_pattern(
-                style,
-                composition_options,
+            self.draw_shadow(
                 &rect.cast(),
+                &shadow_options,
+                composition_options,
                 transform,
-                |self_, style| {
-                    self_
-                        .draw_target
-                        .fill_rect(rect, style, composition_options, transform);
+                |draw_target, composition_options, transform| {
+                    draw_target.fill_rect(rect, style.clone(), composition_options, transform);
                 },
             );
         }
+        self.maybe_bound_shape_with_pattern(
+            style,
+            composition_options,
+            &rect.cast(),
+            transform,
+            |self_, style| {
+                self_
+                    .draw_target
+                    .fill_rect(rect, style, composition_options, transform);
+            },
+        );
     }
 
     pub(crate) fn clear_rect(&mut self, rect: &Rect<f32>, transform: Transform2D<f64>) {
@@ -228,38 +261,37 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         }
 
         if shadow_options.need_to_draw_shadow() {
-            self.draw_with_shadow(
-                rect,
-                shadow_options,
+            self.draw_shadow(
+                &stroke_bounds(&rect.cast(), &line_options),
+                &shadow_options,
                 composition_options,
                 transform,
-                |new_draw_target, transform| {
-                    new_draw_target.stroke_rect(
+                |draw_target, composition_options, transform| {
+                    draw_target.stroke_rect(
                         rect,
-                        style,
-                        line_options,
+                        style.clone(),
+                        line_options.clone(),
                         composition_options,
                         transform,
                     );
                 },
             );
-        } else {
-            self.maybe_bound_shape_with_pattern(
-                style,
-                composition_options,
-                &rect.cast(),
-                transform,
-                |self_, style| {
-                    self_.draw_target.stroke_rect(
-                        rect,
-                        style,
-                        line_options,
-                        composition_options,
-                        transform,
-                    );
-                },
-            )
         }
+        self.maybe_bound_shape_with_pattern(
+            style,
+            composition_options,
+            &rect.cast(),
+            transform,
+            |self_, style| {
+                self_.draw_target.stroke_rect(
+                    rect,
+                    style,
+                    line_options,
+                    composition_options,
+                    transform,
+                );
+            },
+        )
     }
 
     pub(crate) fn fill_path(
@@ -267,7 +299,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         path: &Path,
         fill_rule: FillRule,
         style: FillOrStrokeStyle,
-        _shadow_options: ShadowOptions,
+        shadow_options: ShadowOptions,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
     ) {
@@ -275,6 +307,23 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             return; // Paint nothing if gradient size is zero.
         }
 
+        if shadow_options.need_to_draw_shadow() {
+            self.draw_shadow(
+                &path.bounding_box(),
+                &shadow_options,
+                composition_options,
+                transform,
+                |draw_target, composition_options, transform| {
+                    draw_target.fill(
+                        path,
+                        fill_rule.clone(),
+                        style.clone(),
+                        composition_options,
+                        transform,
+                    );
+                },
+            );
+        }
         self.maybe_bound_shape_with_pattern(
             style,
             composition_options,
@@ -293,7 +342,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         path: &Path,
         style: FillOrStrokeStyle,
         line_options: LineOptions,
-        _shadow_options: ShadowOptions,
+        shadow_options: ShadowOptions,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
     ) {
@@ -301,6 +350,23 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             return; // Paint nothing if gradient size is zero.
         }
 
+        if shadow_options.need_to_draw_shadow() {
+            self.draw_shadow(
+                &stroke_bounds(&path.bounding_box(), &line_options),
+                &shadow_options,
+                composition_options,
+                transform,
+                |draw_target, composition_options, transform| {
+                    draw_target.stroke(
+                        path,
+                        style.clone(),
+                        line_options.clone(),
+                        composition_options,
+                        transform,
+                    );
+                },
+            );
+        }
         self.maybe_bound_shape_with_pattern(
             style,
             composition_options,
@@ -367,44 +433,65 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         );
     }
 
-    fn create_draw_target_for_shadow(&self, source_rect: &Rect<f32>) -> DrawTarget {
-        self.draw_target.create_similar_draw_target(&Size2D::new(
-            source_rect.size.width as i32,
-            source_rect.size.height as i32,
-        ))
-    }
-
-    fn draw_with_shadow<F>(
-        &self,
-        rect: &Rect<f32>,
-        shadow_options: ShadowOptions,
+    /// Draws the shadow of a shape (but not the shape): the alpha channel of the shape, moved
+    /// by the offset of `shadow_options` and blurred, in the colour of `shadow_options`.
+    ///
+    /// `bounds` are the bounds of the shape, in the coordinates that `transform` takes to the
+    /// canvas's. `draw_source` draws the shape on a surface of its own, as it is asked to by
+    /// the arguments it gets: with the composition options (`source-over` with the alpha) and
+    /// the transform that put it where the shadow's source is wanted. The surface only holds
+    /// the part of the shape that its shadow can carry onto the canvas (see
+    /// [`shadow_source_rect`]), so its size depends on the canvas and not on the shape.
+    ///
+    /// <https://html.spec.whatwg.org/multipage/#when-shadows-are-drawn>
+    fn draw_shadow<F>(
+        &mut self,
+        bounds: &Rect<f64>,
+        shadow_options: &ShadowOptions,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
-        draw_shadow_source: F,
+        draw_source: F,
     ) where
-        F: FnOnce(&mut DrawTarget, Transform2D<f64>),
+        F: FnOnce(&mut DrawTarget, CompositionOptions, Transform2D<f64>),
     {
-        let shadow_src_rect = transform.outer_transformed_rect(&rect.cast());
-        // The source surface holds only the part of the shape whose shadow can reach the
-        // canvas. A surface for the whole shape is as large as the page asks for.
-        let Some(shadow_src_rect) = shadow_source_rect(
-            &shadow_src_rect,
+        let device_bounds = transform.outer_transformed_rect(bounds);
+        if !(device_bounds.origin.is_finite() && device_bounds.size.to_vector().is_finite()) {
+            return;
+        }
+        let Some(source) = shadow_source_rect(
+            &device_bounds,
             self.draw_target.get_size().cast(),
-            &shadow_options,
+            shadow_options,
         ) else {
             return;
         };
-        // Because this comes from the rect on f32 precision, casting it down should be ok.
-        let mut new_draw_target = self.create_draw_target_for_shadow(&shadow_src_rect.cast());
-        let shadow_transform = transform
-            .then(&Transform2D::identity().pre_translate(-shadow_src_rect.origin.to_vector()));
-        draw_shadow_source(&mut new_draw_target, shadow_transform);
-        self.draw_target.draw_surface_with_shadow(
-            new_draw_target.surface(),
-            &Point2D::new(
-                shadow_src_rect.origin.x as f32,
-                shadow_src_rect.origin.y as f32,
-            ),
+        // The source is made of whole pixels. Its shadow is `offset` away, and the fraction of
+        // that is drawn with the shape, which is antialiased for it, since a surface cannot
+        // be put at a fraction of a pixel. The shape then needs one pixel more on each axis.
+        let source = source.round_out();
+        if source.is_empty() {
+            return;
+        }
+        let offset = Vector2D::new(shadow_options.offset_x, shadow_options.offset_y);
+        let whole_offset = offset.floor();
+        let fraction = offset - whole_offset;
+        let size = Size2D::new(source.size.width + 1., source.size.height + 1.)
+            .min(Size2D::splat(MAX_DRAW_TARGET_SIZE));
+        let mut shadow_source = self.draw_target.create_similar_draw_target(&size.to_i32());
+        // The shadow's source is the shape with the alpha, and not the composition operation,
+        // which is that of the shadow, and the shape.
+        let source_options = CompositionOptions {
+            alpha: composition_options.alpha,
+            composition_operation: CompositionOrBlending::Composition(CompositionStyle::SourceOver),
+        };
+        let transform = transform.then(&Transform2D::translation(
+            fraction.x - source.origin.x,
+            fraction.y - source.origin.y,
+        ));
+        draw_source(&mut shadow_source, source_options, transform);
+        self.draw_target.draw_shadow_of_surface(
+            shadow_source.surface(),
+            (source.origin + whole_offset).to_i32(),
             shadow_options,
             composition_options,
         );
@@ -483,13 +570,8 @@ impl<D: GenericDrawTarget> Drop for CanvasData<D> {
 
 /// How far the blur of a shadow reaches, in standard deviations of its Gaussian. Less than
 /// 0.14% of the weight lies further out on each side, which is under one step of an 8-bit
-/// channel.
+/// channel. The blur of [`crate::shadow`] reaches no further.
 const SHADOW_BLUR_REACH_IN_SIGMAS: f64 = 3.0;
-
-/// The largest standard deviation (a `shadowBlur` of 200) that a shadow's source surface is
-/// sized for, so that a large `shadowBlur` cannot ask for a large surface. Firefox caps the
-/// standard deviation of a canvas shadow at the same value, for the same reason.
-const MAX_SHADOW_BLUR_SIGMA: f64 = 100.0;
 
 /// The largest width and height of a draw target.
 const MAX_DRAW_TARGET_SIZE: f64 = u16::MAX as f64;
@@ -506,8 +588,8 @@ fn shadow_source_rect(
     canvas_size: Size2D<f64>,
     shadow_options: &ShadowOptions,
 ) -> Option<Rect<f64>> {
-    // The standard deviation of the blur is half of `shadowBlur`.
-    let sigma = (shadow_options.blur / 2.0).clamp(0.0, MAX_SHADOW_BLUR_SIGMA);
+    // The standard deviation of the blur is half of `shadowBlur`, and at most 100.
+    let sigma = shadow_blur_sigma(shadow_options.blur);
     let reach = (sigma * SHADOW_BLUR_REACH_IN_SIGMAS).ceil();
     let offset = Vector2D::new(shadow_options.offset_x, shadow_options.offset_y);
     let reachable = Rect::from_size(canvas_size)
@@ -519,6 +601,35 @@ fn shadow_source_rect(
         source.origin,
         source.size.min(Size2D::splat(MAX_DRAW_TARGET_SIZE)),
     ))
+}
+
+/// The bounds of the stroke of a shape that is within `bounds`. A stroke reaches half of the
+/// line's width from the shape; a square cap reaches √2 times that, and a miter join as many
+/// times as the miter limit says.
+fn stroke_bounds(bounds: &Rect<f64>, line_options: &LineOptions) -> Rect<f64> {
+    let join_factor = match line_options.join_style {
+        LineJoinStyle::Miter => line_options.miter_limit.max(1.0),
+        LineJoinStyle::Round | LineJoinStyle::Bevel => 1.0,
+    };
+    // `min` also takes care of a width that is not a number.
+    let reach = (line_options.width / 2.0 * join_factor.max(std::f64::consts::SQRT_2)).min(1.0e9);
+    bounds.inflate(reach, reach)
+}
+
+/// Bounds for the glyphs of `text_runs`, which hold their ink: the glyphs' origins, and two
+/// ems around each of them. (The bounds that come with the text are those of the typographic
+/// metrics of its first run, and not of the ink.)
+fn text_ink_bounds(text_runs: &[TextRun]) -> Rect<f64> {
+    let mut bounds: Option<Rect<f64>> = None;
+    for text_run in text_runs {
+        let em = text_run.pt_size as f64;
+        for glyph in &text_run.glyphs_and_positions {
+            let glyph_bounds =
+                Rect::new(glyph.point.cast(), Size2D::zero()).inflate(2.0 * em, 2.0 * em);
+            bounds = Some(bounds.map_or(glyph_bounds, |bounds| bounds.union(&glyph_bounds)));
+        }
+    }
+    bounds.unwrap_or_default()
 }
 
 /// It writes an image to the destination target
@@ -584,6 +695,7 @@ mod tests {
     use style::color::AbsoluteColor;
 
     use super::*;
+    use crate::shadow::MAX_SHADOW_BLUR_SIGMA;
 
     fn shadow(offset_x: f64, offset_y: f64, blur: f64) -> ShadowOptions {
         ShadowOptions {
