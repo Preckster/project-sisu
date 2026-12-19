@@ -133,6 +133,7 @@ impl App {
             Ok(engine) => {
                 app.engine = Some(engine);
                 app.apply_zoom();
+                app.apply_source();
                 app.apply_place();
                 app.restore_tabs();
             },

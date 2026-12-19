@@ -311,6 +311,7 @@ impl App {
         self.apply_history_setting();
         self.apply_blocking();
         self.apply_zoom();
+        self.apply_source();
         self.apply_place();
         self.apply_size();
     }

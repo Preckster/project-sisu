@@ -19,7 +19,9 @@ use servo_base::generic_channel::GenericCallback;
 use servo_media::{Backend, BackendInit, MediaInstanceError, SupportsMediaType};
 use servo_media_audio::block::{Block, Chunk};
 use servo_media_audio::context::{AudioContext, AudioContextOptions};
-use servo_media_audio::decoder::{AudioDecoder, AudioDecoderCallbacks, AudioDecoderOptions};
+use servo_media_audio::decoder::{
+    AudioDecoder, AudioDecoderCallbacks, AudioDecoderError, AudioDecoderOptions,
+};
 use servo_media_audio::render_thread::AudioRenderThreadMsg;
 use servo_media_audio::sink::{AudioSink, AudioSinkError};
 use servo_media_audio::{AudioBackend, AudioStreamReader};
@@ -37,6 +39,10 @@ use servo_media_webrtc::{
 };
 
 pub struct DummyBackend;
+
+/// What the player and the decoder of this backend say when they are made or asked: nothing can be
+/// decoded here.
+pub const NO_MEDIA_DECODER: &str = "this process has no media decoder";
 
 impl BackendInit for DummyBackend {
     fn init() -> Box<dyn Backend> {
@@ -87,11 +93,18 @@ impl Backend for DummyBackend {
         &self,
         _id: &ClientContextId,
         _: StreamType,
-        _: GenericCallback<PlayerEvent>,
+        events: GenericCallback<PlayerEvent>,
         _: Option<Arc<Mutex<dyn video::VideoFrameRenderer>>>,
         _: Option<Arc<Mutex<dyn audio::AudioRenderer>>>,
         _: Box<dyn PlayerGLContext>,
     ) -> Arc<Mutex<dyn Player>> {
+        // This backend decodes nothing. Say so at once: a player that stays silent leaves the
+        // page waiting for events (`loadedmetadata`, `error`) that never come, and whoever waits
+        // for the page (a person, a test runner) waits until they give up. The media element
+        // turns the error into its `error` event (`MEDIA_ERR_SRC_NOT_SUPPORTED`).
+        if let Err(error) = events.send(PlayerEvent::Error(NO_MEDIA_DECODER.to_owned())) {
+            log::warn!("Could not tell a media element that nothing is decoded: {error:?}");
+        }
         Arc::new(Mutex::new(DummyPlayer))
     }
 
@@ -254,7 +267,11 @@ impl WebRtcBackend for DummyBackend {
 pub struct DummyAudioDecoder;
 
 impl AudioDecoder for DummyAudioDecoder {
-    fn decode(&self, _: Vec<u8>, _: AudioDecoderCallbacks, _: Option<AudioDecoderOptions>) {}
+    fn decode(&self, _: Vec<u8>, callbacks: AudioDecoderCallbacks, _: Option<AudioDecoderOptions>) {
+        // Nothing can be decoded: fail at once, so that `decodeAudioData` rejects its promise
+        // and does not leave it pending for ever.
+        callbacks.error(AudioDecoderError::Backend(NO_MEDIA_DECODER.to_owned()));
+    }
 }
 
 #[derive(MallocSizeOf)]
@@ -399,5 +416,66 @@ struct DummyMediaDeviceMonitor;
 impl MediaDeviceMonitor for DummyMediaDeviceMonitor {
     fn enumerate_devices(&self) -> Option<Vec<MediaDeviceInfo>> {
         Some(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use servo_media_audio::decoder::AudioDecoderCallbacksBuilder;
+    use servo_media_player::context::{GlApi, GlContext, NativeDisplay};
+
+    use super::*;
+
+    struct NoGlContext;
+
+    impl PlayerGLContext for NoGlContext {
+        fn get_gl_context(&self) -> servo_media_player::context::GlContext {
+            GlContext::Unknown
+        }
+        fn get_native_display(&self) -> NativeDisplay {
+            NativeDisplay::Unknown
+        }
+        fn get_gl_api(&self) -> GlApi {
+            GlApi::None
+        }
+    }
+
+    /// A page whose media cannot start gets an error at once, and not a player that says nothing
+    /// (issue #454): the media element turns the error into its `error` event.
+    #[test]
+    fn a_player_says_at_once_that_nothing_is_decoded() {
+        let (events, receiver) = GenericCallback::new_blocking().unwrap();
+        let _player = DummyBackend.create_player(
+            &ClientContextId::build(1, 1),
+            StreamType::Seekable,
+            events,
+            None,
+            None,
+            Box::new(NoGlContext),
+        );
+        let event = receiver
+            .try_recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("the player said nothing"));
+        assert!(
+            matches!(event, PlayerEvent::Error(ref why) if why == NO_MEDIA_DECODER),
+            "unexpected first event: {event:?}"
+        );
+    }
+
+    /// `decodeAudioData` rejects its promise instead of leaving it pending.
+    #[test]
+    fn the_decoder_fails_at_once() {
+        let (sender, receiver) = mpsc::channel();
+        let callbacks = AudioDecoderCallbacksBuilder::default()
+            .error(move |error| sender.send(error).unwrap())
+            .build();
+        DummyAudioDecoder.decode(vec![1, 2, 3], callbacks, None);
+        let error = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the decoder said nothing");
+        assert!(matches!(error, AudioDecoderError::Backend(ref why) if why == NO_MEDIA_DECODER));
     }
 }

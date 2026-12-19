@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::date::Date;
 use super::kind::{Feature, Form, Kind, Route};
+use super::location::{Source, System};
 use super::question::Question;
 use crate::site::{Connection, Tls};
 use crate::strings::permission as words;
@@ -95,6 +96,10 @@ pub struct Saved {
     pub answer: Stored,
     /// The day of last use: a day and not a time (rule PU5).
     pub last_use: Date,
+    /// Where the position came from when this was answered, for the location (rule LO5 of
+    /// `docs/design/location.md`). Only an "Always allow" is carried out for one source and no
+    /// other; every other kind has the usual source, and means nothing by it.
+    pub source: Source,
 }
 
 /// A note that an allowance was taken back, with the day it was (rule PU6).
@@ -109,6 +114,7 @@ pub struct TakenBack {
 struct Entry {
     answer: Stored,
     last_use: Date,
+    source: Source,
 }
 
 /// The host that a page of the web names, as the question names it: in lower case, with its port
@@ -408,14 +414,19 @@ pub struct World {
     taken_back: BTreeMap<(String, Kind), Date>,
     /// Memory: what was answered in private windows (rule PA9).
     private_kept: BTreeMap<(String, Kind), Entry>,
-    /// Memory: "Allow this time", for a tab, a host and a kind (rule PA4).
-    once: BTreeSet<(TabId, String, Kind)>,
+    /// Memory: "Allow this time", for a tab, a host and a kind (rule PA4), with the source that
+    /// the position came from when it was given (rule LO5).
+    once: BTreeMap<(TabId, String, Kind), Source>,
     /// Memory: how often a question was closed without an answer, for private or not, host,
     /// kind (rule PG7).
     dismissals: BTreeMap<(bool, String, Kind), u32>,
     tabs: BTreeMap<TabId, Tab>,
     /// The place that the person chose, as the question shows it (rule LQ1): one for every tab.
     place: Option<String>,
+    /// Where the position comes from now (rule LO1), and the system whose service that is, if
+    /// the source is the system's (rule LS2: the question says it in the words of the system).
+    source: Source,
+    system: Option<System>,
     /// What the profile holds changed since [`World::take_changed`] was last asked.
     changed: bool,
 }
@@ -432,12 +443,44 @@ impl World {
             kept: BTreeMap::new(),
             taken_back: BTreeMap::new(),
             private_kept: BTreeMap::new(),
-            once: BTreeSet::new(),
+            once: BTreeMap::new(),
             dismissals: BTreeMap::new(),
             tabs: BTreeMap::new(),
             place: None,
+            source: Source::Place,
+            system: None,
             changed: false,
         }
+    }
+
+    /// Where the position comes from (rule LO1), and for the system's service, which system's it
+    /// is (rule LS2). An allowing answer holds for the source it was given under (rule LO5): for
+    /// asking, a site that was allowed under the other source is as a site with no answer, and
+    /// is asked again, with the other line. What the answer was is not deleted: it holds again
+    /// if the setting is changed back, until an answer given now takes its place. "Block" holds
+    /// under both. Whatever was in use under the old source is not any more (rule LO5: a page
+    /// that watches is told nothing more, as after "Stop"). Returns whether the source changed.
+    pub fn set_source(&mut self, source: Source, system: Option<System>) -> bool {
+        self.system = system;
+        if self.source == source {
+            return false;
+        }
+        self.source = source;
+        for tab in self.tabs.values_mut() {
+            tab.in_use.remove(&Kind::Location);
+        }
+        true
+    }
+
+    /// Where the position comes from now.
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// Whether an allowing answer that was given under `source` is carried out now (rule LO5).
+    /// Only the location has a source.
+    fn holds(&self, kind: Kind, source: Source) -> bool {
+        kind != Kind::Location || source == self.source
     }
 
     /// The place that the person chose, as it is shown in the question for the location (rule
@@ -538,7 +581,7 @@ impl World {
             return;
         };
         if tab.page.host != page.host {
-            self.once.retain(|(tab_id, _, _)| *tab_id != id);
+            self.once.retain(|(tab_id, _, _), _| *tab_id != id);
         }
         tab.page = page;
         self.visit(id);
@@ -548,7 +591,7 @@ impl World {
         let Some(tab) = self.tabs.remove(&id) else {
             return;
         };
-        self.once.retain(|(tab_id, _, _)| *tab_id != id);
+        self.once.retain(|(tab_id, _, _), _| *tab_id != id);
         // Rule PA9: the last private window takes the private answers with it.
         if tab.page.private && !self.tabs.values().any(|other| other.page.private) {
             self.private_kept.clear();
@@ -659,13 +702,20 @@ impl World {
     fn remembered_in(&self, id: TabId, tab: &Tab, kind: Kind) -> Option<Remembered> {
         let key = (tab.page.host.clone(), kind);
         if let Some(entry) = self.store(tab.page.private).get(&key) {
-            return Some(match entry.answer {
-                Stored::Always => Remembered::Always,
-                Stored::Block => Remembered::Block,
-            });
+            match entry.answer {
+                Stored::Block => return Some(Remembered::Block),
+                // An allowance that was given under the other source of the position is not
+                // carried out (rule LO5): the site is as one with no answer, and the answer is
+                // still there for the day the setting is changed back.
+                Stored::Always if self.holds(kind, entry.source) => {
+                    return Some(Remembered::Always);
+                },
+                Stored::Always => {},
+            }
         }
         self.once
-            .contains(&(id, tab.page.host.clone(), kind))
+            .get(&(id, tab.page.host.clone(), kind))
+            .is_some_and(|source| self.holds(kind, *source))
             .then_some(Remembered::Once)
     }
 
@@ -812,12 +862,15 @@ impl World {
             kinds
                 .iter()
                 .any(|kind| self.taken_back.contains_key(&(host.clone(), *kind)));
-        Some(Question::for_place(
+        Some(Question::for_source(
             kinds,
             host,
             tab.page.private,
             taken_back.then_some(self.weeks),
             self.place.as_deref(),
+            (self.source == Source::System)
+                .then_some(self.system)
+                .flatten(),
         ))
     }
 
@@ -834,12 +887,28 @@ impl World {
         let kinds = tab.open.clone()?;
         let host = tab.page.host.clone();
         let private = tab.page.private;
+        let source = self.source;
         for kind in &kinds {
             tab.asked.remove(kind);
             let key = (host.clone(), *kind);
             match answer {
                 Answer::Once => {
-                    self.once.insert((id, host.clone(), *kind));
+                    // An answer given now takes the place of the one that was waiting for its
+                    // source, whatever that was (rule LO5).
+                    let store = if private {
+                        &mut self.private_kept
+                    } else {
+                        &mut self.kept
+                    };
+                    if *kind == Kind::Location &&
+                        store.get(&key).is_some_and(|entry| entry.source != source)
+                    {
+                        store.remove(&key);
+                        if !private {
+                            self.changed = true;
+                        }
+                    }
+                    self.once.insert((id, host.clone(), *kind), source);
                 },
                 Answer::Block | Answer::Always => {
                     let entry = Entry {
@@ -849,6 +918,7 @@ impl World {
                             Stored::Block
                         },
                         last_use: today,
+                        source,
                     };
                     if private {
                         self.private_kept.insert(key.clone(), entry);
@@ -904,7 +974,7 @@ impl World {
         self.once.remove(&(id, host.clone(), kind));
         // The answer was given for this tab and no other, but "Remove" is for the host.
         self.once
-            .retain(|(_, once_host, once_kind)| !(once_host == &host && *once_kind == kind));
+            .retain(|(_, once_host, once_kind), _| !(once_host == &host && *once_kind == kind));
         if !private && self.taken_back.remove(&key).is_some() {
             self.changed = true;
         }
@@ -953,9 +1023,11 @@ impl World {
             return;
         }
         let host = tab.page.host.clone();
+        let source = self.source;
         for kind in kinds {
             if let Some(entry) = self.kept.get_mut(&(host.clone(), *kind)) &&
                 entry.answer == Stored::Always &&
+                (*kind != Kind::Location || entry.source == source) &&
                 entry.last_use != self.today
             {
                 entry.last_use = self.today;
@@ -1081,6 +1153,7 @@ impl World {
                 kind: *kind,
                 answer: entry.answer,
                 last_use: entry.last_use,
+                source: entry.source,
             })
             .collect()
     }
@@ -1108,6 +1181,7 @@ impl World {
                     Entry {
                         answer: line.answer,
                         last_use: line.last_use,
+                        source: line.source,
                     },
                 )
             })

@@ -190,6 +190,10 @@ pub const RESET_WARN_LISTS: &str =
     "This browser will again ask its makers' server about once a day for newer blocking lists.";
 pub const RESET_WARN_ENGINE: &str = "What you search for will be sent to {engine}.";
 pub const RESET_WARN_TABS: &str = "The pages of your tabs will be loaded again at every start.";
+/// What putting back `location.source` from the system's service to the place does to the answers
+/// of sites (rule LO5 of `docs/design/location.md`): an allowance holds for the source it was given
+/// under.
+pub const RESET_WARN_SOURCE: &str = "Sites that you allowed to know your location while it came from this computer's location service will be asked again.";
 pub const RESET_BOX: &str = "Also put back the text size and the settings under Accessibility";
 pub const RESET_UNTOUCHED: &str = "Not touched: your protection mode ({mode}), history, bookmarks, downloads, passwords, cookies and what sites have stored, your answers to sites, and the lists \"Sites to keep\" and \"Sites where blocking is off\".";
 pub const RESET_FIXED: &str =
