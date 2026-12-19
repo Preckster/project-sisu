@@ -81,7 +81,7 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
             .expect("the gate takes it");
         answers
             .try_recv_timeout(Duration::from_secs(5))
-            .expect("an answer");
+            .unwrap_or_else(|_| panic!("an answer"));
     }
     let before = descriptors();
 
@@ -114,7 +114,7 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
         .expect("the gate takes it");
     answers
         .try_recv_timeout(Duration::from_secs(20))
-        .expect("a request after the burst is answered");
+        .unwrap_or_else(|_| panic!("a request after the burst is answered"));
     assert_eq!(record.refused(), burst - MOST_HELD_NAMESPACE_REQUESTS);
     let after = descriptors();
     assert!(

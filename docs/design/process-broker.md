@@ -381,7 +381,7 @@ A script in the build container changed one place of `preck/broker/src/profilers
 | 31, hang: a process with no event loop may report | `check_31_a_hang_alert_names_the_script_event_loop_of_…` |
 | 31, hang: no limit on alerts | `check_31_hang_alerts_are_few_and_reach_the_constellation_…` |
 | 31, hang: the limit is not looked at in the rule | the same |
-| 31, memory: 4,096 reporters for a process (round 4: the limit is 64) | `check_31_a_process_registers_a_bounded_number_of_reporters` |
+| 31, memory: the limit on reporters is 4,096, not 64 (round 4) | `check_31_a_process_registers_a_bounded_number_of_reporters` |
 
 Round 4 (the second review's three findings, and the test of `close()` that the reviewer's surviving piece asked for) replaced the two rows about a lifetime limit on namespaces by the ones below, and added the first five. These were run on their own, in `tests/profilers.rs` and the new `tests/memory_profiler.rs` (which runs a real `Profiler` over IPC channels):
 
@@ -392,16 +392,27 @@ Round 4 (the second review's three findings, and the test of `close()` that the 
 | 31, collection: the names are not let go | the same |
 | 31, collection: a closed record takes a reporter | the same |
 | 31, `close()` does not wake the gate that waits for the number of the process (`notify_all`) | `check_31_closing_the_record_ends_the_wait_for_the_number_of_the_process` |
-| 31, namespace: a request over the rate is dropped, not held | `check_31_a_request_over_the_rate_is_held_until_the_window_allows_it`, `check_31_a_burst_over_the_rate_is_answered_after_the_window`, `check_31_a_held_request_of_a_process_that_is_gone_is_dropped` |
-| 31, namespace: a held request of a process that is gone is not dropped | `check_31_a_held_request_of_a_process_that_is_gone_is_dropped` |
-| 31, namespace: the rate allows one more than it says | the three above and `check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows` |
-| 31, namespace: the oldest number never leaves the window | `check_31_a_burst_over_the_rate_is_answered_after_the_window` |
 | profiler: a reporter that cannot be reached panics the profiler | `a_reporter_whose_process_is_gone_does_not_stop_the_profiler` |
 | profiler: a reporter that cannot be reached is not taken out | `a_reporter_whose_process_is_gone_does_not_stop_the_profiler` |
 | profiler: no deadline for the answer of a reporter | `a_reporter_that_never_answers_does_not_stop_the_profiler` |
 | reporter: an answer that comes after the deadline panics the reporter's thread | `a_reporter_that_answers_after_the_deadline_does_not_panic` |
 
-With nothing taken out: 20 tests in `profilers` and 4 in `memory_profiler` (10 of 10 repeated runs pass); and all the others as before (30 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 21 in `identifiers.rs`, 19 in `pages.rs`, 27 in `rules.rs`).
+With nothing taken out: 21 tests in `profilers`, 4 in `memory_profiler` and 1 in `namespace_descriptors` (10 of 10 repeated runs pass); and all the others as before (36 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 18 in `embedder.rs`, 21 in `identifiers.rs`, 19 in `pages.rs`, 26 in `rules.rs`).
+
+**Round 5 (the Senior's second round on PR 474: the held requests).** The gate of the namespace request was rewritten: while it holds a request for the rate it keeps reading the queue, and holds at most 4. The old rows about the namespace (the rule `namespace_rule_at`, which slept) are replaced by these, run on the new code (`src/profilers.rs`, in the build container, with `tests/profilers.rs` and `tests/namespace_descriptors.rs`):
+
+| Piece taken out | Tests that fail |
+| --- | --- |
+| 31, namespace: no limit on the requests held | `check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors`, `check_31_the_requests_beyond_the_held_few_are_refused_and_counted` |
+| 31, namespace: one more is held than the limit | the same two |
+| 31, namespace: a request beyond the limit is dropped and not counted | the same two |
+| 31, namespace: the gate sleeps while it holds, and reads once a look (the old behaviour) | the same two |
+| 31, namespace: a request over the rate is dropped, not held | the two above, `check_31_a_request_over_the_rate_is_held_until_the_window_allows_it`, `check_31_a_burst_over_the_rate_is_answered_after_the_window`, `check_31_a_held_request_of_a_process_that_is_gone_is_dropped`, `check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows` |
+| 31, namespace: a held request of a closed process is kept | `check_31_a_held_request_of_a_process_that_is_gone_is_dropped` |
+| 31, namespace: the rate never counts what it gave | the same six as for a request over the rate that is dropped |
+
+**What the descriptor test shows.** `tests/namespace_descriptors.rs` is a program of its own (it counts `/proc/self/fd` for the whole program, so no other test may run in it): the gate at 2 requests in 1.5 seconds, 500 requests sent as fast as they can be, each with a clone of one reply sender. It waits until 496 are refused (the 4 held are all that are left), then counts: the program's descriptors grew by at most 4 (the held requests' reply senders; with no limit on the requests held, the first row above, the test fails). The 4 held are then answered as the window allows, a later request is answered, and the descriptors are back to where they were.
+
 
 **The engine** (a real content process; the smoke test, `preck-headless smoke`, 20 tests with `profilers.html`). Four pieces of the gate were taken out, with a full rebuild each:
 

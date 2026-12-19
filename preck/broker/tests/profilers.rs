@@ -25,7 +25,7 @@ use preck_broker::profilers::{
 };
 use preck_broker::{
     MOST_BOTTLES, MOST_HANG_ALERTS, NAMESPACE_RATE, NamespaceRate, ProcessRecord,
-    admit_hang_monitor, admit_memory_profiler, admit_namespace_requests, admit_time_profiler, gate,
+    admit_hang_monitor, admit_memory_profiler, admit_namespace_requests, admit_time_profiler,
     storage,
 };
 use profile_traits::mem::{self, Reporter};
@@ -830,7 +830,7 @@ fn check_31_a_request_over_the_rate_is_held_until_the_window_allows_it() {
         "held, not answered at once"
     );
     port.try_recv_timeout(Duration::from_secs(5))
-        .expect("answered once the window allows it");
+        .unwrap_or_else(|_| panic!("answered once the window allows it"));
     assert!(
         began.elapsed() >= SLOW.window,
         "held for the window: {:?}",
@@ -860,7 +860,7 @@ fn check_31_a_held_request_of_a_process_that_is_gone_is_dropped() {
     gated.send(first).expect("the gate takes it");
     first_port
         .try_recv_timeout(Duration::from_secs(5))
-        .expect("the first is answered");
+        .unwrap_or_else(|_| panic!("the first is answered"));
 
     let (held, held_port) = namespace_request();
     gated.send(held).expect("the gate takes it");
@@ -899,7 +899,7 @@ fn check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
             .expect("the gate takes it");
         answers
             .try_recv_timeout(Duration::from_secs(5))
-            .expect("an answer");
+            .unwrap_or_else(|_| panic!("an answer"));
     }
     gated
         .send(PipelineNamespaceRequest(reply.clone()))
