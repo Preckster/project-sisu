@@ -18,8 +18,8 @@ use js::dom::{set_world_prototype, wrap_object};
 use js::interop::object_to_pointer;
 use script_bindings::codegen::PrototypeList::ID;
 use script_bindings::conversions::{
-    get_dom_class, is_dom_proxy, native_from_object, native_from_object_static, private_from_object,
-    root_from_object,
+    get_dom_class, is_dom_proxy, native_from_object, native_from_object_static,
+    private_from_object, root_from_object,
 };
 use script_bindings::root::MaybeUnreflectedDom;
 

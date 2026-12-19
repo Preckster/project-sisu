@@ -304,7 +304,10 @@ pub mod jsval {
     pub fn PrivateValue(o: *const c_void) -> JSVal {
         let bits = o as usize as u64;
         assert!(bits >> 47 == 0, "a private pointer fits in 47 bits: {o:p}");
-        debug_assert!(bits & 1 == 0, "a private pointer is even, or it loses its low bit: {o:p}");
+        debug_assert!(
+            bits & 1 == 0,
+            "a private pointer is even, or it loses its low bit: {o:p}"
+        );
         DoubleValue(f64::from_bits(bits >> 1))
     }
 
@@ -439,8 +442,8 @@ pub mod rust {
     /// The message of an exception value: the `message` of an error object, and `uncaught exception: ` and the
     /// value as a string for anything else, as SpiderMonkey's report has it.
     fn message_of(ctx: &mut Context, value: &JsValue) -> String {
-        if let Some(object) = value.as_object()
-            && object.is::<ErrorObject>()
+        if let Some(object) = value.as_object() &&
+            object.is::<ErrorObject>()
         {
             return object
                 .get(js_string!("message"), ctx)

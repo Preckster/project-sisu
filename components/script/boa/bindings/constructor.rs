@@ -17,17 +17,18 @@
 use std::ptr;
 
 use html5ever::interface::QualName;
-use html5ever::{LocalName, ns};
+use html5ever::ns;
 use js::conversions::ToJSValConvertible;
 use js::dom::interface::JsValue;
 use js::interop::object_to_pointer;
 use js::jsapi::JSObject;
-use js::rust::wrappers2::{JS_SetPrototype, JS_WrapObject};
 use js::rust::{HandleObject, MutableHandleValue};
 use script_bindings::interface::{
     ProtoOrIfaceIndex, get_desired_proto, get_per_interface_object_handle,
 };
-use script_bindings::js::JS_GetProperty;
+use script_bindings::js::{
+    JS_ClearPendingException, JS_GetProperty, JS_SetPrototype, JS_WrapObject,
+};
 use script_bindings::reflector::DomObject;
 
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding;
@@ -62,8 +63,7 @@ fn prototype_property(cx: &mut js::context::JSContext, object: HandleObject) -> 
         !prototype.get().is_object()
     {
         // A getter that throws is not an interface object's `prototype`; the exception is not this function's.
-        // SAFETY: a live context.
-        unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
+        JS_ClearPendingException(cx);
         return ptr::null_mut();
     }
     prototype.get().to_object()
@@ -258,14 +258,11 @@ fn html_constructor(
     };
 
     rooted!(&in(cx) let mut element = result.reflector().get_jsobject().get());
-    unsafe {
-        if !JS_WrapObject(cx, element.handle_mut()) {
-            return Err(());
-        }
-
-        if !JS_SetPrototype(cx, element.handle(), prototype.handle()) {
-            return Err(());
-        }
+    if !JS_WrapObject(cx, element.handle_mut()) {
+        return Err(());
+    }
+    if !JS_SetPrototype(cx, element.handle(), prototype.handle()) {
+        return Err(());
     }
     result.to_jsval(cx, rval);
     Ok(())

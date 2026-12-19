@@ -8,8 +8,6 @@
 # docs/design/boa-swap/milestone-4.md; the rule for editing this list is decision D2).
 components/script/dom/event/eventtarget.rs
 components/script/dom/html/scripting/htmlscriptelement.rs
-components/script/dom/security/csp.rs
-components/script/dom/trustedtypes/trustedscript.rs
 components/script/scripting/fetching_options.rs
 components/script/scripting/module_loading.rs
 components/script/scripting/script_execution.rs

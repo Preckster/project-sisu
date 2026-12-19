@@ -11,7 +11,6 @@ components/script_webgpu/datablock.rs
 components/script_webgpu/gpu.rs
 components/script_webgpu/gpuadapter.rs
 components/script_webgpu/gpubuffer.rs
-components/script_webgpu/gpudevice.rs
 components/script_webgpu/gpuexternaltexture.rs
 components/script_webgpu/gpuqueue.rs
 components/script_webgpu/lib.rs

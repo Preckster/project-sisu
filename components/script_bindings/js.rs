@@ -257,6 +257,20 @@ pub fn JS_GetPrototype(cx: &mut JSContext, obj: HandleObject, result: MutableHan
     unsafe { js::rust::wrappers2::JS_GetPrototype(cx, obj, result) }
 }
 
+/// Safe wrapper around [`js::rust::wrappers2::JS_SetPrototype`].
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_SetPrototype(cx: &mut JSContext, obj: HandleObject, proto: HandleObject) -> bool {
+    unsafe { js::rust::wrappers2::JS_SetPrototype(cx, obj, proto) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::JS_WrapObject`].
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_WrapObject(cx: &mut JSContext, obj: MutableHandleObject) -> bool {
+    unsafe { js::rust::wrappers2::JS_WrapObject(cx, obj) }
+}
+
 /// Safe wrapper around [`js::rust::wrappers2::GetPropertyKeys`].
 #[allow(non_snake_case)]
 #[inline]

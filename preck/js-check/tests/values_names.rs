@@ -27,8 +27,7 @@ use js::glue::UnwrapObjectStatic;
 use js::jsapi::{
     CallArgs, ClippedTime, CompilationType, HandleValue as RawHandleValue, HandleValueArray,
     IsConstructor, JSErrNum, JSITER_OWNONLY, JSObject, JSPROP_ENUMERATE, JSPROP_PERMANENT,
-    JSPROP_READONLY,
-    MutableHandleValue as RawMutableHandleValue,
+    JSPROP_READONLY, MutableHandleValue as RawMutableHandleValue,
 };
 use js::jsval::{
     BooleanValue, DoubleValue, Int32Value, NullValue, ObjectValue, PrivateValue, UndefinedValue,
