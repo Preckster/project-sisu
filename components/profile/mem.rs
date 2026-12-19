@@ -155,7 +155,7 @@ impl Profiler {
         let mut waiting = Vec::with_capacity(self.reporters.len());
         let mut gone = Vec::new();
         for (name, reporter) in &self.reporters {
-            let Ok((chan, port)) = generic_channel::channel() else {
+            let Some((chan, port)) = generic_channel::channel() else {
                 warn!("No channel to ask the memory reporter '{name}' on");
                 continue;
             };

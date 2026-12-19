@@ -24,7 +24,12 @@ pub(crate) enum ProcessOwner {
 }
 
 pub(crate) struct ProcessManager {
-    processes: Vec<(Process, ProcessReceiver, ProcessOwner, Option<Arc<ProcessRecord>>)>,
+    processes: Vec<(
+        Process,
+        ProcessReceiver,
+        ProcessOwner,
+        Option<Arc<ProcessRecord>>,
+    )>,
     mem_profiler_chan: ProfilerChan,
 }
 
@@ -81,7 +86,9 @@ impl ProcessManager {
         // is free, and a reporter that is left in the profiler by a registration that was still
         // on its way is one of a process that is gone: the profiler drops it at its next report.
         match record {
-            Some(record) => preck_broker::profilers::unregister_reporters(record, &self.mem_profiler_chan),
+            Some(record) => {
+                preck_broker::profilers::unregister_reporters(record, &self.mem_profiler_chan)
+            },
             None => self
                 .mem_profiler_chan
                 .send(ProfilerMsg::UnregisterReporter(format!(

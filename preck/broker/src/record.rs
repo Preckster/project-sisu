@@ -1147,11 +1147,6 @@ impl ProcessRecord {
         Ok(())
     }
 
-    /// Whether the process is gone, or going ([`ProcessRecord::close`] was called).
-    pub fn is_closed(&self) -> bool {
-        self.held().closed
-    }
-
     /// **Check 27.** The memory reporters that this process registered, by name. Whether the name
     /// may be registered at all is [`crate::profilers`]'s.
     pub(crate) fn add_reporter(&self, name: &str) -> Result<(), String> {

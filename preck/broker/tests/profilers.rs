@@ -568,7 +568,13 @@ fn check_27_the_reporters_of_a_collected_process_are_all_unregistered() {
     let other = running(ScriptEventLoopId::new());
     assert!(mem_rule(&other, register(&worker)).is_some());
     // And nothing more is registered for the collected process, which cannot answer.
-    assert!(mem_rule(&record, register(&unique_name("dedicated-worker-reporter-late"))).is_none());
+    assert!(
+        mem_rule(
+            &record,
+            register(&unique_name("dedicated-worker-reporter-late"))
+        )
+        .is_none()
+    );
     assert!(
         record
             .refusals()
@@ -587,10 +593,7 @@ fn check_27_closing_the_record_ends_the_wait_for_the_number_of_the_process() {
     starting.hold_url(&own());
     let (profiler, _port) = channel::<mem::ProfilerMsg>().expect("a channel");
     let gated = admit_memory_profiler(&starting, &mem::ProfilerChan(profiler));
-    gated.send(register(&format!(
-        "system-content-{}",
-        unique_process_id()
-    )));
+    gated.send(register(&format!("system-content-{}", unique_process_id())));
     thread::sleep(Duration::from_millis(300));
     assert_eq!(starting.refused(), 0, "the gate waits for the number");
 
@@ -912,7 +915,11 @@ fn check_27_a_burst_over_the_rate_is_answered_after_the_window() {
         "three windows for the ten: {:?}",
         began.elapsed()
     );
-    assert!(answers.try_recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(
+        answers
+            .try_recv_timeout(Duration::from_millis(300))
+            .is_err()
+    );
     assert_eq!(given.load(Ordering::Relaxed) as usize, burst);
     assert_eq!(record.refused(), 0);
 }

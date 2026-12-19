@@ -108,6 +108,32 @@ fn a_reporter_that_never_answers_does_not_stop_the_profiler() {
 }
 
 #[test]
+fn a_reporter_that_answers_after_the_deadline_does_not_panic() {
+    in_several_processes();
+    let profiler = Profiler::create();
+    let (callback, port): (_, GenericReceiver<mem::ReporterRequest>) =
+        GenericCallback::new_blocking().expect("a callback");
+    // A process that is slow: it answers when the profiler has stopped waiting.
+    let slow = std::thread::spawn(move || {
+        let request = port.recv().expect("a request for a report");
+        std::thread::sleep(Duration::from_secs(7));
+        request
+            .reports_channel
+            .send(mem::ProcessReports::new(Vec::new()));
+    });
+    profiler.send(mem::ProfilerMsg::RegisterReporter(
+        "dedicated-worker-reporter-slow".to_owned(),
+        Reporter(callback),
+    ));
+
+    assert!(report(&profiler).is_some(), "answered without it");
+    assert!(
+        slow.join().is_ok(),
+        "the late answer is not an error of the reporter's thread"
+    );
+}
+
+#[test]
 fn a_reporter_that_is_unregistered_is_not_asked() {
     in_several_processes();
     let profiler = Profiler::create();

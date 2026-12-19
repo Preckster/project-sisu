@@ -89,9 +89,8 @@ impl EventLoop {
         };
 
         let event_loop_id = ScriptEventLoopId::new();
-        let pipeline_namespace_id = constellation
-            .next_pipeline_namespace_id()
-            .ok_or_else(|| {
+        let pipeline_namespace_id =
+            constellation.next_pipeline_namespace_id().ok_or_else(|| {
                 error!("All the pipeline namespace numbers are used; no script thread is started");
                 SendError::Disconnected
             })?;
