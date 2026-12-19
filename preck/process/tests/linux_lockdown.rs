@@ -205,6 +205,42 @@ fn making_sockets_and_starting_programs_are_errors_and_the_log_names_them() {
     assert!(run.status.success(), "the child ended with {}", run.status);
 }
 
+/// A call that a process is refused again and again is in the log once (issue #456: the backtrace
+/// of a panic opened the program's own file once for each frame, 5,130 lines of one suite's
+/// log). Each of the calls is still refused.
+#[test]
+fn a_call_that_is_refused_again_is_in_the_log_once_for_the_process() {
+    let directory = tempfile::tempdir().unwrap();
+    let run = run_child(directory.path(), "/etc/passwd", false);
+
+    // The child opens the same path four times, once of them in another thread.
+    let opens = [
+        "open:",
+        "open in a thread:",
+        "open after SIGSYS was reset:",
+        "open after machine information:",
+    ];
+    for line in opens {
+        assert_eq!(
+            run.line(line),
+            format!("{line} error PermissionDenied (os error 1)")
+        );
+    }
+    let written =
+        |log: &str| log.matches("openat(\"/etc/passwd\") was refused (EPERM)").count();
+    assert_eq!(
+        written(&run.log),
+        1,
+        "one line for the four refusals:\n{}",
+        run.log
+    );
+    assert!(run.status.success(), "the child ended with {}", run.status);
+
+    // With the stacks asked for, every refusal is written: the stack says where each came from.
+    let traced = run_child_with_stacks(directory.path(), "/etc/passwd", false, true);
+    assert_eq!(written(&traced.log), opens.len(), "{}", traced.log);
+}
+
 /// What a page controls (a path) cannot add a line or an escape sequence to the log.
 #[test]
 fn a_path_with_a_line_break_in_it_stays_on_one_line_of_the_log() {

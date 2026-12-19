@@ -79,7 +79,7 @@ def panics(paths: str) -> collections.Counter:
     for path in paths.split(","):
         with open_log(path) as file:
             for line in file:
-                if "panicked at" not in line and "internal error" not in line:
+                if "panicked at" not in line and "internal error" not in line and "(thread " not in line:
                     continue
                 try:
                     entry = json.loads(line)

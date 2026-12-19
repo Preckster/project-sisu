@@ -21,6 +21,9 @@
 //!    handler writes one line to standard error that names what was asked for (the path of an
 //!    open, the family of a socket, the program of an exec), and makes the call return `-EPERM`.
 //!    The program sees an ordinary error (`PermissionDenied` in Rust), and nothing is killed.
+//!    The line is written **the first time a process asks for that thing**; when it asks again
+//!    the call is refused as before and nothing is written (`first_time`; issue #456: the
+//!    backtrace of a panic opens the program's own file once for each frame, hundreds of times).
 //! 4. If it was asked to, it also bans new machine code (`PR_SET_MDWE`).
 //!
 //! The handler reads the name of the path from the process's own memory with `process_vm_readv`,
@@ -47,7 +50,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use libc::{c_int, c_long, c_void};
 use seccompiler::{
@@ -62,9 +65,20 @@ use crate::lockdown::Lockdown;
 const PR_SET_MDWE: c_int = 65;
 const PR_MDWE_REFUSE_EXEC_GAIN: libc::c_ulong = 1;
 
-/// The most refusals that the handler writes. A page that tries a refused call in a loop must
-/// not fill the log.
+/// The most refusals that the handler writes. A page that tries a refused call in a loop, with a
+/// new path each time, must not fill the log.
 const MAXIMUM_LINES: usize = 5_000;
+
+/// How many different refused calls are remembered, so that each is written once ([`first_time`]).
+/// In the web platform tests no process was refused more than three things (issue #456); when
+/// the places are all taken, a call that is not among them is written every time, up to
+/// [`MAXIMUM_LINES`].
+const REMEMBERED_CALLS: usize = 256;
+
+/// The refused calls that have been written: a number made from the text of each one's line (the
+/// kind of the process, its number, the call and what it asked for), or 0 for a free place.
+static WRITTEN_CALLS: [AtomicU64; REMEMBERED_CALLS] =
+    [const { AtomicU64::new(0) }; REMEMBERED_CALLS];
 
 /// The size of the line that the handler builds. A longer line is cut, and still ends in a newline.
 const LINE_CAPACITY: usize = 1024;
@@ -156,8 +170,40 @@ fn is_machine_information(path: &[u8]) -> bool {
         .any(|name| path.ends_with(name))
 }
 
-/// How many refusals have been seen, written or not.
-static REFUSALS: AtomicUsize = AtomicUsize::new(0);
+/// How many lines about refusals have been asked for: the refusals, less those that were asked
+/// for before and are not written again.
+static LINES: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether `text`, the line about a refused call up to what it asked for, is new in `written`:
+/// the first call with a text is remembered and gives `true`, each later one gives `false`. It
+/// runs in the handler, so it takes no lock and allocates nothing: a text is kept as a number
+/// (FNV-1a, 64 bits) in the first free place after the one that the number points to, and a place
+/// is taken with one compare-and-swap, so that of two threads that ask for the same thing at once
+/// exactly one is told that it is new. Two different texts with the same number count as one,
+/// and the second is never written; a program that wants to hide a refusal that way must first
+/// be refused something that gives the same number, which is written. The text has the number of
+/// the process in it: a child that a locked-down process makes with `fork` starts with a copy of
+/// these places and still writes its own first refusal of each thing.
+fn first_time(written: &[AtomicU64], text: &[u8]) -> bool {
+    let mut number: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in text {
+        number ^= u64::from(byte);
+        number = number.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    // 0 is a free place.
+    let number = number.max(1);
+    let first = (number % written.len() as u64) as usize;
+    for step in 0..written.len() {
+        let place = &written[(first + step) % written.len()];
+        match place.compare_exchange(0, number, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(there) if there == number => return false,
+            Err(_) => {},
+        }
+    }
+    // Every place is taken by another call: written again rather than not at all.
+    true
+}
 
 /// Whether the handler also writes the stack of each refused call. Set from the environment
 /// variable below when the lockdown is entered.
@@ -606,17 +652,17 @@ impl Line {
     }
 }
 
-/// Write the line about one refused call to standard error. Returns whether a line was written.
+/// Write the line about one refused call to standard error, if the process has not been refused
+/// the same thing before. Returns whether a line was written.
+///
+/// With the stacks asked for ([`STACKS_VARIABLE`]) every refusal is written, also one that was
+/// asked for before: the same file may be asked for from two places in the code, and the stack
+/// is how they are told apart.
 ///
 /// # Safety
 ///
 /// Called only from the handler.
 unsafe fn write_line(call: &Registers) -> bool {
-    let count = REFUSALS.fetch_add(1, Ordering::Relaxed);
-    if count > MAXIMUM_LINES {
-        return false;
-    }
-
     let mut line = Line::new();
     line.text(b"preck-lockdown: ");
     line.text(match CHILD_KIND.load(Ordering::Relaxed) {
@@ -626,11 +672,22 @@ unsafe fn write_line(call: &Registers) -> bool {
     // SAFETY: `getpid` takes no arguments.
     line.number(unsafe { libc::getpid() } as u64);
     line.text(b": ");
+    let start = line.length;
+    describe(&mut line, call);
+    if !WRITE_STACKS.load(Ordering::Relaxed) &&
+        !first_time(&WRITTEN_CALLS, &line.bytes[..line.length])
+    {
+        return false;
+    }
 
+    let count = LINES.fetch_add(1, Ordering::Relaxed);
+    if count > MAXIMUM_LINES {
+        return false;
+    }
     if count == MAXIMUM_LINES {
+        line.length = start;
         line.text(b"that is enough: further refusals are counted but not written");
     } else {
-        describe(&mut line, call);
         line.text(b" was refused (EPERM)");
     }
 
@@ -763,7 +820,62 @@ fn describe_family(line: &mut Line, family: c_int) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_machine_information;
+    use std::sync::atomic::AtomicU64;
+
+    use super::{first_time, is_machine_information};
+
+    #[test]
+    fn a_refused_call_is_new_once() {
+        let written = [const { AtomicU64::new(0) }; 8];
+        let maps = b"content process 7: openat(\"/proc/self/maps\")";
+        assert!(first_time(&written, maps));
+        assert!(!first_time(&written, maps));
+        assert!(!first_time(&written, maps));
+        // Another path, another call and another process are each new once.
+        for other in [
+            &b"content process 7: openat(\"/proc/self/map\")"[..],
+            b"content process 7: openat2(\"/proc/self/maps\")",
+            b"content process 8: openat(\"/proc/self/maps\")",
+            b"worker process 7: openat(\"/proc/self/maps\")",
+            b"",
+        ] {
+            assert!(first_time(&written, other), "{other:?}");
+            assert!(!first_time(&written, other), "{other:?}");
+        }
+        assert!(!first_time(&written, maps));
+    }
+
+    #[test]
+    fn with_every_place_taken_a_new_call_is_written_each_time() {
+        let written = [const { AtomicU64::new(0) }; 4];
+        let texts: Vec<String> = (0..4).map(|number| format!("openat(\"/{number}\")")).collect();
+        for text in &texts {
+            assert!(first_time(&written, text.as_bytes()));
+        }
+        // The four that have a place are still known, wherever their place is.
+        for text in &texts {
+            assert!(!first_time(&written, text.as_bytes()), "{text}");
+        }
+        // A fifth has none, and is not mistaken for one of the four.
+        assert!(first_time(&written, b"openat(\"/4\")"));
+        assert!(first_time(&written, b"openat(\"/4\")"));
+    }
+
+    #[test]
+    fn of_many_threads_that_ask_for_one_thing_one_is_told_it_is_new() {
+        let written = [const { AtomicU64::new(0) }; 8];
+        let new = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| first_time(&written, b"socket(family AF_INET)")))
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|new| *new)
+                .count()
+        });
+        assert_eq!(new, 1);
+    }
 
     #[test]
     fn the_files_on_the_list_are_machine_information() {
