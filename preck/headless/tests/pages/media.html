@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Media that cannot be played</title>
+<h1>Audio and video that cannot start</h1>
+<p id="out">Waiting for the error events</p>
+<script>
+  // The address is a JSON file, which no decoder plays. A page whose media cannot start must get
+  // an `error` event at once (issue #454): with `--sandbox` a content process decodes nothing, and
+  // the page used to wait for ever. Every kind of media element is asked, and the page writes
+  // what it got, so that the test sees a result and does not wait for a timeout.
+  var started = Date.now();
+  var said = [];
+  var out = document.getElementById("out");
+  function say(what) {
+    said.push(what + " (" + (Date.now() - started) + " ms)");
+    out.textContent = said.join("; ");
+  }
+  ["video", "audio"].forEach(function (kind) {
+    var element = document.createElement(kind);
+    element.addEventListener("error", function () {
+      say(kind + " error " + (element.error ? element.error.code : "none"));
+    });
+    element.addEventListener("loadedmetadata", function () {
+      say(kind + " loadedmetadata");
+    });
+    element.src = "/data.json";
+    document.body.appendChild(element);
+  });
+  // A page that is still waiting says so, so that the test can tell it from a slow page.
+  setTimeout(function () {
+    if (said.length < 2) {
+      say("still waiting");
+    }
+  }, 8000);
+</script>

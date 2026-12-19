@@ -1032,7 +1032,10 @@ impl Servo {
         // standard error: the default log level shows errors only, and this is not one.
         if opts.multiprocess && opts.sandbox {
             let mut off = opts.off_in_locked_down_content_processes();
-            off.push("media (no audio or video is decoded in a content process)");
+            off.push(
+                "media (no audio or video is decoded in a content process; a media element \
+                 gets an error event at once)",
+            );
             eprintln!(
                 "--sandbox: these are off in content processes: {}",
                 off.join(", ")
@@ -1473,10 +1476,11 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// The media library (GStreamer) scans directories for plug-ins, reads and writes its registry,
 /// starts `gst-plugin-scanner` and reads glib's character set tables, all of which a locked-down
 /// process may not do (gap G6 of `docs/design/process-split.md`). With `--sandbox` the process gets
-/// the backend that decodes nothing, the one that a build without GStreamer has, so that a page
-/// that asks for a player or `canPlayType` gets the answer "no" and does not wait for a library
-/// that is not there. Upstream Servo starts the library in every content process; where media
-/// decoding should live is in `docs/design/process-other-files.md`.
+/// the backend that decodes nothing, the one that a build without GStreamer has. Its
+/// players say so when they are made, so that a media element fires `error` at once, and a page
+/// that asks for `canPlayType` gets the answer "no"; the page does not wait for a library that is
+/// not there (issue #454). Upstream Servo starts the library in every content process; where media
+/// decoding should live is in `docs/design/process-broker.md` (section 8).
 #[cfg(feature = "multiprocess")]
 fn init_media_in_content_process() {
     if opts::get().sandbox {
