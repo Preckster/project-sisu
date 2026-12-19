@@ -45,6 +45,10 @@ pub const SHOWN: &[&str] = &[
     "keys.changed",
     "accessibility.zoom",
     "location.place",
+    // The system's location service is a choice only where this browser has one to ask (rules LS1
+    // and LS3 of `docs/design/location.md`): on Windows and on Linux.
+    #[cfg(any(windows, target_os = "linux"))]
+    "location.source",
     "the version",
     "updates.automatic",
     "licences",
@@ -290,6 +294,27 @@ pub fn downloads_folder(profile: &Profile, _context: &Context) -> Option<std::pa
 pub fn place(profile: &Profile, context: &Context) -> Option<crate::permission::location::Place> {
     super::place::place_of(profile, context)
 }
+
+/// Where a position comes from (the setting `location.source`; rule LO1 of
+/// `docs/design/location.md`). The system's service is the source only where this build can ask
+/// one and shows the setting (rule LS1): a profile that was copied from another system, or
+/// written by hand, with a value that this build does not carry, gives the place, which sends
+/// nothing. A value that is not one of the two is the usual value.
+pub fn source(profile: &Profile, context: &Context) -> crate::permission::location::Source {
+    use crate::permission::location::{Source, System};
+    let stored = profile.in_force(context, "location.source");
+    match Source::from_id(&stored) {
+        Some(Source::System)
+            if System::this().is_some() && context.build.carries(super::tree::thing(SOURCE)) =>
+        {
+            Source::System
+        },
+        _ => Source::Place,
+    }
+}
+
+/// The name of the setting that says where a position comes from.
+pub const SOURCE: &str = "location.source";
 
 #[cfg(test)]
 mod tests {

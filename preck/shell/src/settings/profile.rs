@@ -102,6 +102,30 @@ pub struct Answer {
     /// The day of last use of an "Always allow", as `2026-12-10` (rule PU5). Kept with the answer,
     /// and gone with it. Nothing for "Block", which is never taken back.
     pub last_use: Option<String>,
+    /// For the location only, and only for an "Always allow": `system` when it was given while
+    /// the position came from the system's location service, and nothing when it was given for
+    /// a place (rule LO5 of `docs/design/location.md`). A lasting allowance is carried out only
+    /// while the setting is what it was when it was given, and "Block" holds under both, so it
+    /// has none.
+    pub source: Option<String>,
+}
+
+impl Answer {
+    /// The value of `source` of an allowance that was given while the position came from the
+    /// system's location service (rule LO5 of `docs/design/location.md`).
+    pub const SYSTEM: &'static str = "system";
+
+    /// The row that the list of answers shows, and that removing it is found by: the host, what
+    /// it is about and the state, with the source that a lasting allowance for the location was
+    /// given under, when that was not the usual one.
+    pub fn row(&self) -> String {
+        let mut row = format!("{}   {}   {}", self.host, self.what, self.state);
+        if self.source.as_deref() == Some(Answer::SYSTEM) {
+            row.push(' ');
+            row.push_str(crate::strings::location::ANSWER_UNDER_SYSTEM);
+        }
+        row
+    }
 }
 
 /// A note that an allowance was taken back, with the day it was (permission prompts, rule PU6):

@@ -20,6 +20,7 @@
 //! kind of storage, rule SD2), "Settings for all sites" and "Open settings" (#79).
 
 use crate::counter::{BlockedList, kind_word};
+use crate::permission::location::{System, Trouble};
 use crate::permission::{Kind, RowFacts};
 use crate::site::{Connection, Site};
 use crate::site_button::{Blocking, Waiting, count_row};
@@ -56,6 +57,10 @@ pub enum Control {
     /// "Choose a place", under the row of the location when no place is chosen (rule LQ3 of
     /// `docs/design/location.md`): opens Settings at the place.
     ChoosePlace,
+    /// "Open Windows settings", under the line that says that Windows does not let this program
+    /// use the location (rule LS4 of `docs/design/location.md`): opens Windows' settings at the
+    /// page of the location.
+    OpenSystemSettings,
 }
 
 impl Control {
@@ -74,6 +79,7 @@ impl Control {
             Control::Remove(kind) => format!("panel-remove-{}", kind.id()),
             Control::Ask(kind) => format!("panel-ask-{}", kind.id()),
             Control::ChoosePlace => "panel-choose-place".to_owned(),
+            Control::OpenSystemSettings => "panel-open-system-settings".to_owned(),
         }
     }
 }
@@ -286,6 +292,58 @@ impl Panel {
                 });
             }
         }
+        self
+    }
+
+    /// The same panel, when the person chose the system's location service and it gave the page
+    /// no position (rule LS4 of `docs/design/location.md`): under the row of the location, if
+    /// the site is allowed to know it (the row has the button "Remove"), a line says why, in the
+    /// words of the system, and on Windows a button opens Windows' settings at the page of the
+    /// location when it was refused. Nothing stands in for the service (rule LO4): the line says
+    /// no more than what was found.
+    pub fn with_system_trouble(mut self, system: System, trouble: Trouble) -> Panel {
+        let Some(section) = self
+            .sections
+            .iter_mut()
+            .find(|section| section.name == strings::SECTION_MAY_DO)
+        else {
+            return self;
+        };
+        let Some(at) = section.rows.iter().position(|row| {
+            matches!(
+                row,
+                Row::Button {
+                    control: Control::Remove(Kind::Location),
+                    ..
+                }
+            )
+        }) else {
+            return self;
+        };
+        let who = match system {
+            System::Windows => permission_words::SYS_NAME_WINDOWS,
+            System::Linux => permission_words::SYS_NAME_LINUX,
+        };
+        let line = permission_words::fill(
+            match trouble {
+                Trouble::Refused => permission_words::SYS_REFUSED,
+                Trouble::Nothing => permission_words::SYS_NOTHING,
+            },
+            &[("system", who)],
+        );
+        let row = if system == System::Windows && trouble == Trouble::Refused {
+            Row::Button {
+                control: Control::OpenSystemSettings,
+                beside: Some(line.clone()),
+                label: permission_words::SYS_OPEN_SETTINGS.to_owned(),
+                name: permission_words::SYS_OPEN_SETTINGS.to_owned(),
+                description: Some(line),
+                expanded: None,
+            }
+        } else {
+            Row::Text(line)
+        };
+        section.rows.insert(at + 1, row);
         self
     }
 

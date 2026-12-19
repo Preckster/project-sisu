@@ -57,6 +57,13 @@ Options:
                        for the position are told the place and nothing else. Prints one line
                        per step. Exit code 0 only if every step did what it should. Runs
                        alone.
+  --check-system-location
+                       Run the page test of the system's location service: the engine, with no
+                       window, is given a stand-in for the service, and pages of a small
+                       server on the loopback address ask for the position after the person
+                       chose the service in Settings. On Windows it also asks the real
+                       service once. Prints one line per step. Exit code 0 only if every step
+                       did what it should. Runs alone.
   --check-place        Run the page test of the place in Settings, in the window: a small server
                        on the loopback address sends a page that watches the position; the
                        window opens Settings at the place, refuses a latitude beyond 90, keeps
@@ -140,6 +147,9 @@ pub struct Options {
     pub check_downloads: bool,
     /// Run the page test of the location on the engine, with no window (`check_location.rs`).
     pub check_location: bool,
+    /// Run the page test of the system's location service on the engine, with a stand-in for the
+    /// service (`check_system_location.rs`); on Windows it also asks the real service once.
+    pub check_system_location: bool,
     /// Run the page test of the place in Settings in the window (`check_place.rs`).
     pub check_place: bool,
 }
@@ -165,6 +175,7 @@ impl Default for Options {
             downloads_folder: None,
             check_downloads: false,
             check_location: false,
+            check_system_location: false,
             check_place: false,
         }
     }
@@ -192,6 +203,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-tabs-again" => options.check_tabs_again = true,
             "--check-downloads" => options.check_downloads = true,
             "--check-location" => options.check_location = true,
+            "--check-system-location" => options.check_system_location = true,
             "--check-place" => options.check_place = true,
             "--downloads-folder" => {
                 let path = args
@@ -322,6 +334,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.check_tabs_again ||
             options.check_downloads ||
             options.check_location ||
+            options.check_system_location ||
             options.licences;
         if others {
             return Err(
@@ -346,6 +359,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err(
                 "--check-location starts the engine with no window and runs alone: leave every \
                  other option and the address out"
+                    .to_string(),
+            );
+        }
+    }
+    if options.check_system_location {
+        let alone = Options {
+            check_system_location: true,
+            ..Options::default()
+        };
+        if options != alone {
+            return Err(
+                "--check-system-location starts the engine with no window and runs alone: leave \
+                 every other option and the address out"
                     .to_string(),
             );
         }
@@ -493,6 +519,28 @@ mod tests {
         assert!(!Options::default().check_location);
         for other in ["--check", "--welcome", "--stats", "a.org"] {
             assert!(parse_all(&["--check-location", other]).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_page_test_of_the_systems_location_service_runs_alone() {
+        let Ok(Command::Run(options)) = parse_all(&["--check-system-location"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.check_system_location);
+        assert!(!options.check_location);
+        assert!(!Options::default().check_system_location);
+        for other in [
+            "--check",
+            "--welcome",
+            "--stats",
+            "--check-location",
+            "a.org",
+        ] {
+            assert!(
+                parse_all(&["--check-system-location", other]).is_err(),
+                "{other}"
+            );
         }
     }
 

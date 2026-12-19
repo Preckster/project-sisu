@@ -46,6 +46,25 @@ fn main() -> ExitCode {
         };
     }
 
+    // `--check-system-location` starts the engine with no window and prints what each step showed.
+    if options.check_system_location {
+        return match preck_shell::check_system_location::run() {
+            Ok(steps) => {
+                for step in steps {
+                    println!("ok: {step}");
+                }
+                println!("preck-shell: the page test of the system's location service passed");
+                ExitCode::SUCCESS
+            },
+            Err(error) => {
+                eprintln!(
+                    "preck-shell: the page test of the system's location service failed: {error}"
+                );
+                ExitCode::from(1)
+            },
+        };
+    }
+
     // The page is part of the program: writing it needs no window and no engine.
     if let Some(file) = &options.write_licences {
         if file == "-" {
