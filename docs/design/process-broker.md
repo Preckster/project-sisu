@@ -295,12 +295,29 @@ A script in the build container changed one place of `preck/broker/src/profilers
 | 27, hang: a process with no event loop may report | `check_27_a_hang_alert_names_the_script_event_loop_of_…` |
 | 27, hang: no limit on alerts | `check_27_hang_alerts_are_few_and_reach_the_constellation_…` |
 | 27, hang: the limit is not looked at in the rule | the same |
-| 27, namespace: no limit | `check_27_a_process_is_given_a_bounded_number_of_pipeline_namespaces`, `check_27_the_constellation_gives_numbers_only_to_the_requests_…` |
-| 27, namespace: a request is not counted | the same two |
+| 27, memory: 4,096 reporters for a process (round 4: the limit is 64) | `check_27_a_process_registers_a_bounded_number_of_reporters` |
 
-With nothing taken out: 15 tests in `profilers`; and all the others as before (30 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 19 in `pages.rs`, 15 in `profilers.rs`, 27 in `rules.rs`).
+Round 4 (the second review's three findings, and the test of `close()` that the reviewer's surviving piece asked for) replaced the two rows about a lifetime limit on namespaces by the ones below, and added the first five. These were run on their own, in `tests/profilers.rs` and the new `tests/memory_profiler.rs` (which runs a real `Profiler` over IPC channels):
 
-**The engine** (a real content process; the smoke test, `preck-headless smoke`, 19 tests with `profilers.html`). Four pieces of the gate were taken out, with a full rebuild each:
+| Piece taken out | Tests that fail |
+| --- | --- |
+| 27, collection: the record is not closed (a registration afterwards is kept) | `check_27_the_reporters_of_a_collected_process_are_all_unregistered` |
+| 27, collection: the profiler is not told | the same |
+| 27, collection: the names are not let go | the same |
+| 27, collection: a closed record takes a reporter | the same |
+| 27, `close()` does not wake the gate that waits for the number of the process (`notify_all`) | `check_27_closing_the_record_ends_the_wait_for_the_number_of_the_process` |
+| 27, namespace: a request over the rate is dropped, not held | `check_27_a_request_over_the_rate_is_held_until_the_window_allows_it`, `check_27_a_burst_over_the_rate_is_answered_after_the_window`, `check_27_a_held_request_of_a_process_that_is_gone_is_dropped` |
+| 27, namespace: a held request of a process that is gone is not dropped | `check_27_a_held_request_of_a_process_that_is_gone_is_dropped` |
+| 27, namespace: the rate allows one more than it says | the three above and `check_27_the_constellation_gives_numbers_at_the_rate_the_gate_allows` |
+| 27, namespace: the oldest number never leaves the window | `check_27_a_burst_over_the_rate_is_answered_after_the_window` |
+| profiler: a reporter that cannot be reached panics the profiler | `a_reporter_whose_process_is_gone_does_not_stop_the_profiler` |
+| profiler: a reporter that cannot be reached is not taken out | `a_reporter_whose_process_is_gone_does_not_stop_the_profiler` |
+| profiler: no deadline for the answer of a reporter | `a_reporter_that_never_answers_does_not_stop_the_profiler` |
+| reporter: an answer that comes after the deadline panics the reporter's thread | `a_reporter_that_answers_after_the_deadline_does_not_panic` |
+
+With nothing taken out: 20 tests in `profilers` and 4 in `memory_profiler` (10 of 10 repeated runs pass); and all the others as before (30 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 21 in `identifiers.rs`, 19 in `pages.rs`, 27 in `rules.rs`).
+
+**The engine** (a real content process; the smoke test, `preck-headless smoke`, 20 tests with `profilers.html`). Four pieces of the gate were taken out, with a full rebuild each:
 
 | Piece taken out | Smoke test |
 | --- | --- |

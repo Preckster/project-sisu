@@ -510,7 +510,7 @@ fn check_27_the_system_reporter_name_is_let_go_when_the_process_is_collected() {
 fn check_27_a_process_registers_a_bounded_number_of_reporters() {
     let record = running(ScriptEventLoopId::new());
     // A page needs a system reporter, a script reporter and one for each live worker.
-    assert!(preck_broker::MOST_REPORTERS <= 64);
+    const { assert!(preck_broker::MOST_REPORTERS <= 64) };
     let prefix = unique_name("dedicated-worker-reporter-w");
     for index in 0..preck_broker::MOST_REPORTERS {
         assert!(
