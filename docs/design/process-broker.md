@@ -274,6 +274,45 @@ With nothing taken out: 29 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 25 in `ru
 
 The second review's three findings (A6, A7, A8) and the binding of a final address to the navigation that the constellation named the page for (round 1) were taken out one at a time in a second run (the 15 pieces of the rows above marked 13, 15, 16, 17 and the three of check 16 and 8 that #405 shares): each fails a test of its own check, and with nothing taken out all pass.
 
+### 4.1b Checks 5, 11 and 26 to 29, and the clipboard window (#398)
+
+Each piece was taken out alone, by a script that changes one place in the source in the build container, runs the tests of the crate, and puts the file back (the script is not in the repository). A first run with the 27 pieces of the broker left one alive (the write window of check 28 was one hour: the tests used the constant, not five seconds); `a_write_is_let_through_for_five_seconds_after_an_act_and_not_for_longer` now writes the seconds out, and the piece fails it. Every piece below fails a test of its own check, except the last, which is an equivalent change (see its row). `embedder` is `tests/embedder.rs`; `record` is the unit tests of `src/record.rs`; `input` is `what_kind_of_act_an_input_event_of_the_user_is` (in `tests/embedder.rs`).
+
+| Piece taken out | Tests that failed |
+| --- | --- |
+| 26: `window_held` always allows | `a_refused_message_is_answered_where_its_sender_waits`, `check_26_a_message_may_speak_only_for_a_window_the_process_holds_a_page_of` |
+| 26: `control_held` always allows | `check_26_…` |
+| 26: `watch_held` always allows | `check_26_…`, `check_29_a_position_and_a_notification_follow_only_an_allow_that_the_window_gave` |
+| 26: a dialog's control may be in another window | `check_26_…` |
+| 27: `first_process_only` always allows | `check_27_what_only_the_first_process_sends_is_refused_and_answered` |
+| 28: `written` always allows | `check_28_the_clipboard_is_written_only_after_the_user_acted_on_the_window` |
+| 28: a copy or cut command does not count | `check_28_…`, `the_acts_of_the_user_are_kept_for_each_page_and_a_read_uses_one_up` (record) |
+| 28: the write window is one hour | `a_write_is_let_through_for_five_seconds_after_an_act_and_not_for_longer` (record) |
+| 29: `allowed` always allows | `check_29_…` |
+| 29: a notification needs no allow | `check_29_…` |
+| 29: an allow is noted for any answer | `check_29_…` |
+| 29: the answer is not watched | `check_11_a_process_has_at_most_so_many_questions_open`, `check_29_…` |
+| 5: a `Person` read needs no paste | `a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_logged`, `check_5_the_person_reads_only_after_a_paste_and_a_paste_is_one_read` |
+| 5: a paste is not used up | `check_5_the_person_…`, the record test above |
+| 5: a page reads with no activation | `check_5_a_page_reads_only_with_its_own_unused_activation_and_not_four_seconds_later`, `check_11_a_document_of_another_site_…`, the refused-and-logged test |
+| 5: an activation is not used up | `check_5_a_page_…`, the record test |
+| 5: the read window is 5 seconds, not 2 | `check_5_a_page_…`, the record test |
+| 5: a mouse button coming up is an activation | `input` |
+| 5: a key press that is Escape is an activation | `input` |
+| 5: a paste is any Ctrl or Meta key | `input` |
+| 5: a copy is not a command | `input` |
+| 11: the page that asks need not be the process's | `check_11_the_page_and_the_frame_flag_of_a_permission_request_are_the_constellations` |
+| 11: `is_frame` is believed | `check_11_the_page_and_the_frame_flag_…` |
+| 11: open questions are not counted | `check_11_a_process_has_at_most_so_many_questions_open` |
+| 11: an answer does not close its question | `check_11_a_process_…`, `at_most_so_many_questions_are_open_and_an_answer_closes_one` (record) |
+| 11: the origin's site is not held | the refused-and-logged test, `check_11_a_document_…`, `check_5_a_page_…` |
+| PG10 (the window, `preck/shell`): a read counts a click for 5 seconds | `a_read_of_the_clipboard_uses_its_click_up_and_needs_it_within_two_seconds` |
+| PG10: a read does not use its click up | the same |
+| PG10: a new click is not a new activation | the same, `the_eighteen_requests_of_section_5_2` |
+| PG10: a new document keeps the used click | **none, and none can**: the piece is the line `read_used = false` in the reset of a new document, and a read needs a click that is not older than 2 seconds, which a new document has not got (`gesture_at` is `None`); every new click sets `read_used` to false by itself. The line is kept as the second of two ways to the same end, and the piece is an equivalent change, not a missing test (the document that has no click is `a_read_of_the_clipboard_…`, its last step) |
+
+With nothing taken out (the run of 19 December 2026): 34 unit tests in the library, 3 in `arms.rs`, 1 in `asks.rs`, 12 in `embedder.rs`, 21 in `identifiers.rs`, 19 in `pages.rs` and 26 in `rules.rs` all pass; and in `preck-shell` 806 unit tests and the page tests, among them `permission_page` (its step 19 reads the clipboard 4 seconds after a click, in a timer, and is refused).
+
 ### 4.2 One arm at a time
 
 A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 14 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:

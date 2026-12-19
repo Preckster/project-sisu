@@ -10,6 +10,7 @@
 //! 11.3 and the tables of sections 3.3, 12 and 13 are in `question.rs`, `kind.rs` and
 //! `strings/permission.rs`.
 
+use super::world::CLIPBOARD_GESTURE_MS;
 use super::*;
 
 const LOCATION: &[Kind] = &[Kind::Location];

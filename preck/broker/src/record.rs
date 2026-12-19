@@ -1599,6 +1599,31 @@ mod tests {
     }
 
     #[test]
+    fn a_write_is_let_through_for_five_seconds_after_an_act_and_not_for_longer() {
+        // The windows are written out in seconds, not as the constants, so that a window that
+        // grows is seen (check 28 and the five-second rule of the design note).
+        assert_eq!(WRITE_WINDOW, Duration::from_secs(5));
+        let record = ProcessRecord::quiet("test");
+        let webview = TEST_WEBVIEW_ID;
+        let page = pipeline(1);
+        record.hold_pipeline(page, webview, &url("http://a.example/"));
+        let click = UserInput {
+            activation: true,
+            ..UserInput::default()
+        };
+        record.note_input_at(page, click, Instant::now() - Duration::from_secs(4));
+        assert!(record.user_acted_on_webview(webview, WRITE_WINDOW));
+        record.note_input_at(page, click, Instant::now() - Duration::from_secs(6));
+        assert!(!record.user_acted_on_webview(webview, WRITE_WINDOW));
+        let command = UserInput {
+            command: true,
+            ..UserInput::default()
+        };
+        record.note_input_at(page, command, Instant::now() - Duration::from_secs(6));
+        assert!(!record.user_acted_on_webview(webview, WRITE_WINDOW));
+    }
+
+    #[test]
     fn the_acts_of_the_user_are_kept_for_each_page_and_a_read_uses_one_up() {
         let record = ProcessRecord::quiet("test");
         let webview = TEST_WEBVIEW_ID;
