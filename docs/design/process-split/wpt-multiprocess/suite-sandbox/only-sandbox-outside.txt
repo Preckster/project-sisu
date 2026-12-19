@@ -1,0 +1,17 @@
+tests that passed completely in every run without --sandbox and in none with it: 15
+  with a refused call in the lockdown's log: 1; not traced: 14
+  /IndexedDB/idbcursor_iterating.any.serviceworker.html  (with --sandbox: TIMEOUT, 0 of 1 subtests passed)  not traced
+  /css/css-font-loading/fontfaceset-worker-fontface-crash.html  (with --sandbox: CRASH; CRASH)  refused: 57 x content process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM); 1 x content process: openat("/proc/self/maps") was refused (EPERM) | 57 x content process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM); 1 x content process: openat("/proc/self/maps") was refused (EPERM)  [also fails in several processes without --sandbox: see #355]
+  /html/browsers/browsing-the-web/read-media/pageload-video.html  (with --sandbox: CRASH)  not traced
+  /html/browsers/origin/inheritance/about-srcdoc.html  (with --sandbox: CRASH)  not traced
+  /html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html  (with --sandbox: CRASH)  not traced
+  /html/canvas/element/manual/imagebitmap/createImageBitmap-premultiplyAlpha.html  (with --sandbox: CRASH)  not traced
+  /largest-contentful-paint/animated/observe-video.tentative.html  (with --sandbox: CRASH; CRASH)  not traced
+  /largest-contentful-paint/video-data-uri.html  (with --sandbox: CRASH; CRASH)  not traced
+  /largest-contentful-paint/video-play-after-poster.html  (with --sandbox: CRASH; CRASH)  not traced
+  /navigation-timing/dom-interactive-media-document.html  (with --sandbox: CRASH; CRASH)  not traced
+  /paint-timing/fcp-only/fcp-video-frame.html  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)  not traced
+  /preload/link-header-preload-non-html.html  (with --sandbox: TIMEOUT, 3 of 5 subtests passed)  not traced
+  /preload/single-download-preload.html  (with --sandbox: CRASH)  not traced
+  /user-timing/measure_associated_with_navigation_timing.html  (with --sandbox: OK, 7 of 8 subtests passed; OK, 7 of 8 subtests passed)  not traced  [also fails in several processes without --sandbox: see #355]
+  /webvtt/api/VTTRegion/non-visible-cue-with-region.html  (with --sandbox: CRASH; CRASH)  not traced

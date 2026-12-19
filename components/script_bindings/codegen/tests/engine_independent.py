@@ -53,6 +53,16 @@ def items(text: str, kinds: tuple[str, ...]) -> dict[str, str]:
     return found
 
 
+def held_the_same(text: str) -> str:
+    """A dictionary's text with a buffer-source member written as SpiderMonkey writes it.
+
+    The one difference that the Boa back end makes in a dictionary's fields is that a member of a buffer-source type
+    is held as `typedarray::HeapArrayBuffer` and not `typedarray::ArrayBuffer` (`boa.py`, `heap_buffer_members`):
+    on Boa the second is a pointer for the stack, which a dictionary on the heap cannot keep a buffer alive with.
+    The test of the Boa back end (`test_boa.py`) says that the member is the `Heap` form there."""
+    return re.sub(r"\btypedarray::Heap([A-Z]\w*)", r"typedarray::\1", text)
+
+
 def shared_half(files: dict[str, str]) -> dict[str, str]:
     """The engine-independent half of a run: `files` maps the path of each output file to its text."""
     half: dict[str, str] = {}
@@ -67,7 +77,7 @@ def shared_half(files: dict[str, str]) -> dict[str, str]:
         if path.startswith("Bindings/") and path.endswith("Binding.rs"):
             add("trait", path, items(text, ("trait",)))
             add("enum", path, items(text, ("enum",)))
-            add("dictionary", path, items(text, ("struct",)))
+            add("dictionary", path, {name: held_the_same(text) for name, text in items(text, ("struct",)).items()})
         elif path == "GenericUnionTypes.rs":
             add("union", path, items(text, ("enum",)))
         elif path in ("PrototypeList.rs", "InheritTypes.rs"):

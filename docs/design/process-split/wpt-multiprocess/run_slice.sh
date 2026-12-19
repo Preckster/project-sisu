@@ -21,6 +21,8 @@
 #     NAME.out         what `./mach test-wpt` printed
 #     NAME.processes   one line per second: the number of content processes then
 #     NAME.pids        the process numbers of every content process seen
+#     NAME.mem         every 2 seconds: seconds since the start, then the memory of the build slot's
+#                      cgroup in MiB (all, anonymous, shared, file cache), when the cgroup can be read
 #     NAME.time        the elapsed seconds of the `./mach test-wpt` command
 #     NAME.status      its exit status (1 is usual: some test always has an unexpected result;
 #                      124 and 137 mean it was stopped for taking too long)
@@ -60,6 +62,24 @@ rm -f "${logs}/${name}".*
 ) &
 sampler=${!}
 
+# The memory of the cgroup this command runs in (the build machine limits it): all, anonymous, shared
+# memory (the private /dev/shm is part of it) and file cache. Nothing is written when it cannot be read.
+cgroup=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup 2> /dev/null)
+memsampler=
+if [[ -r "${cgroup}/memory.current" && -r "${cgroup}/memory.stat" ]]; then
+    (
+        t0=$(date +%s)
+        while true; do
+            echo "$(($(date +%s) - t0))" \
+                "$(($(cat "${cgroup}/memory.current") / 1048576))" \
+                "$(awk '$1 == "anon" { a = $2 } $1 == "shmem" { s = $2 } $1 == "file" { f = $2 } END { printf "%d %d %d", a / 1048576, s / 1048576, f / 1048576 }' "${cgroup}/memory.stat")" \
+                >> "${logs}/${name}.mem"
+            sleep 2
+        done
+    ) &
+    memsampler=${!}
+fi
+
 start=$(date +%s)
 # A run that does not end (the runner has been seen to hang near its end) is stopped.
 status=0
@@ -73,8 +93,8 @@ for leftover in $(pgrep -f -- "${OUT}/bin/servoshell" || true); do
     kill -KILL "${leftover}" 2> /dev/null || true
 done
 
-kill "${sampler}" 2> /dev/null || true
-wait "${sampler}" 2> /dev/null || true
+kill "${sampler}" ${memsampler} 2> /dev/null || true
+wait "${sampler}" ${memsampler} 2> /dev/null || true
 rm -f "${logs}/${name}.now"
 sort -un "${logs}/${name}.pids" -o "${logs}/${name}.pids"
 

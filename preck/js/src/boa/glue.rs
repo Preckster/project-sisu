@@ -13,8 +13,29 @@
 use std::ffi::c_char;
 
 use super::jsapi::{Heap, JSObject, JSTracer};
-// `UnwrapObjectStatic` (issue 9 of milestone 4, decision D4 of the milestone).
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::clone::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::execution::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::globals::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::promises::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::runtime::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::tracing::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::values::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::web::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::webapis::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::window_proxy::glue::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::workers::glue::*;
 
 /// Tells SpiderMonkey's collector that `objp` holds an object, during a trace.
 ///

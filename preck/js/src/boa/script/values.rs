@@ -502,6 +502,9 @@ pub mod rust {
     }
 }
 
+/// `js::gc`. Empty: issue 1's `gc.rs` re-exports it with a glob (decision D4), and no name of issue 9 is in it yet.
+pub mod gc {}
+
 /// `js::rust::wrappers2`.
 pub mod wrappers2 {
     use std::ffi::{CStr, c_char};

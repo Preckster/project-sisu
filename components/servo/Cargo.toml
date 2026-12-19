@@ -18,7 +18,13 @@ crate-type = ["rlib"]
 [features]
 # Note: Servoshell does not use the default features of servo, so you also
 # need to add feature-groups that should be default to ports/servoshell/Cargo.toml
-default = ["aws-lc-rs", "bundled", "clipboard", "default_tooling", "js_jit", "multiprocess"]
+default = ["aws-lc-rs", "bundled", "clipboard", "default_tooling", "js_jit", "multiprocess", "spidermonkey"]
+
+## The engine, handed on to `layout` and `script` (docs/design/boa-swap/milestone-4.md, D1): exactly one of the
+#  two. The build on Boa is `--no-default-features` with `boa` and without `js_jit`; `./mach build --features
+#  boa` writes it so. With both on, the engine is SpiderMonkey's only.
+spidermonkey = ["layout/spidermonkey", "script/spidermonkey"]
+boa = ["layout/boa", "script/boa"]
 
 ## Convenience feature groups, to select multiple related features for a sensible
 #  configuration with `--no-default-features` build
@@ -79,7 +85,10 @@ gamepad = [
 geolocation = ["dep:futures", "dep:zbus"]
 jitspew = ["script/jitspew"]
 js_backtrace = ["script/js_backtrace"]
-js_jit = ["script/js_jit", "preck-process?/engine-makes-machine-code"]
+# The JIT is SpiderMonkey's: the feature turns SpiderMonkey on, so that a program that names `js_jit` and not
+# `spidermonkey` (`preck/shell`, `preck/blocker`, `ffi/capi`) still has an engine. It lifts the ban on new machine
+# code in content processes (`preck-process`), so it is never on with `boa` (`./mach` refuses the two together).
+js_jit = ["spidermonkey", "script/js_jit", "preck-process?/engine-makes-machine-code"]
 # The `dep:` prefixes here mean that these do nothing on Android and OHOS, where these
 # dependencies aren't declared.
 media-gstreamer = ["dep:servo-media-gstreamer", "dep:gstreamer"]

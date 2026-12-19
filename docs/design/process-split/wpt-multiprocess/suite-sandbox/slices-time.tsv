@@ -1,0 +1,22 @@
+slice	without --sandbox 1 (s)	with --sandbox 1 (s)	without --sandbox 2 (s)	with --sandbox 2 (s)	most processes without 1	most processes with 1	most processes without 2	most processes with 2	peak anonymous memory (MiB) without 2	peak anonymous memory (MiB) with 2
+s01	507	652	514	killed (49)	33	34	33	37	-	-
+s02	856	1708	804	1716	36	35	37	84	-	5654
+d01	1524	1713	1468	1457	42	40	40	75	-	2887
+d02	233	190	191	209	43	45	45	46	-	-
+d03	731	694	1077	889	38	38	39	58	-	-
+d04	676	735	871	832	57	55	61	99	-	3774
+d05	385	380	323	354	51	49	51	91	-	-
+d06	552	402	560	531	40	39	36	34	-	-
+d07	1088	845	884	killed (671)	51	49	50	99	-	6653
+d08	269	267	282	274	53	55	54	93	-	-
+d09	396	410	366	443	35	35	35	34	-	-
+d10	965	927	849	793	41	40	40	80	-	2951
+d11	412	441	386	503	37	36	39	86	-	-
+d12	265	300	321	311	39	42	39	84	-	-
+d13	1239	1216	1213	1306	32	29	64	31	-	3040
+d14	466	465	482	439	44	40	51	46	-	3468
+d15	438	475	468	441	42	44	73	78	-	-
+d16	1136	1762	killed (873)	1845	43	45	74	42	4022	-
+d17	109	111	125	152	35	35	39	36	-	-
+# sum over the 16 slices that finished in all four runs (s): nosb-1 9516, sb-1 10434, nosb-2 9786, sb-2 10650
+# sum over every slice that finished (s): nosb-1 12247, sb-1 13693, nosb-2 11184, sb-2 12495
