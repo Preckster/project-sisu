@@ -30,6 +30,9 @@
 //!   was given under (LO5);
 //! * a page that watches under the system is told what the stand-in answers, and nothing more
 //!   after the setting is changed back;
+//! * a page that watches under the system, and is left for another page of the tab, is no longer
+//!   watching and the service is not asked again for it, however long it is left; with the usual
+//!   value a page that watches does not reach the service either (LS3, LT2);
 //! * the engine's own source, which is armed with a test position, is never reached (LT2).
 //!
 //! On Windows the real service is asked once as well: the runner has no location service that
@@ -47,7 +50,7 @@ use std::time::{Duration, Instant};
 use dpi::PhysicalSize;
 use url::Url;
 
-use crate::engine::{Engine, Held, PageButton};
+use crate::engine::{Engine, Held, PageButton, WATCH_EVERY};
 use crate::permission::location::{Found, Place, Position, Source, StandIn, System, Trouble};
 use crate::permission::{Answer, Kind, Outcome, Permissions, Pressed, Remembered, RowState};
 use crate::settings::profile::Context;
@@ -438,6 +441,32 @@ pub fn run() -> Result<Vec<String>, String> {
     )?;
     said.push("the place: the page is told the place; the system's service is not asked".into());
 
+    // 1b. A page that watches with the usual value (LS3, LT2): told the place, and the system's
+    // service is not asked for a watch either, then or later.
+    w.load(&format!("{host_a}/watch"))?;
+    w.click();
+    w.until("the watch to be told the place", |w| {
+        w.title() == format!("1:{TOLD_TAMPERE}")
+    })?;
+    check("the watch is not kept", w.engine.is_watching())?;
+    w.stays(
+        &format!("1:{TOLD_TAMPERE}"),
+        0,
+        "a page that watches with the place",
+    )?;
+    check(
+        "the system's service was asked for a watch with the usual value",
+        w.asked() == 0,
+    )?;
+    w.load(&format!("{host_a}/ask"))?;
+    w.click();
+    w.page_told(TOLD_TAMPERE)?;
+    said.push(
+        "the place: a page that watches is told the place; the system's service is not asked \
+         for the watch"
+            .into(),
+    );
+
     // 2. The person chooses the system's service (LS1, LS3, LO5): nothing is asked of the system
     // because of that, a site that was allowed under the place is asked again, and the line says
     // who finds the position.
@@ -617,6 +646,37 @@ pub fn run() -> Result<Vec<String>, String> {
     )?;
     said.push("a new document starts with no trouble".into());
 
+    // 7b. A page that watches under the system's service is left (LS3): another page is loaded
+    // in the same tab. Servo keeps the old document in the tab's history and does not say that its
+    // page has gone, so the window ends the watch itself; the system is then asked nothing more,
+    // however long it is left.
+    w.load(&format!("{host_b}/watch"))?;
+    w.click();
+    w.until("the watch to be told", |w| {
+        w.title() == format!("1:{TOLD_STAND_IN}")
+    })?;
+    check("the watch is not kept", w.engine.is_watching())?;
+    let asked = w.asked();
+    w.load(&format!("{host_a}/ask"))?;
+    check(
+        "a page that was left still watches under the system's service",
+        !w.engine.is_watching(),
+    )?;
+    let longer = u64::try_from(WATCH_EVERY.as_millis()).unwrap_or(15_000) + 2_000;
+    w.wait(longer)?;
+    check(
+        &format!(
+            "the system's service was asked {} times more for a page that was left",
+            w.asked() - asked
+        ),
+        w.asked() == asked,
+    )?;
+    said.push(
+        "a page that watches and is left: no watch is kept, and the system's service is not \
+         asked again for it"
+            .into(),
+    );
+
     // 8. On Linux the engine's own source answers for the system (rule LS2: GeoClue, through the
     // window's delegate). GeoClue is not asked: the engine's test position stands in for it, so
     // that what the window does with an answer of the engine's own source is shown, and nothing
@@ -634,6 +694,11 @@ pub fn run() -> Result<Vec<String>, String> {
         w.until("the watch to be told the engine's own test position", |w| {
             w.title().starts_with(&format!("1:told:{ENGINES_OWN},"))
         })?;
+        w.load(&format!("{host_a}/ask"))?;
+        check(
+            "a page that was left still watches through the engine's own source",
+            !w.engine.is_watching(),
+        )?;
         said.push(
             "Linux: what the engine's own source answers is told to the page through the \
              window's delegate"

@@ -55,7 +55,7 @@ use crate::permission::location::{
 
 /// How often a page that watches is told what the system's service says now, in seconds: a
 /// judgement. The service is asked again for each, so it is not asked often.
-const WATCH_EVERY: Duration = Duration::from_secs(15);
+pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(15);
 
 /// The place that the person chose, one for every page and every tab (LP1, LP6), which every
 /// page's delegate reads when it is asked.
@@ -126,6 +126,10 @@ struct SystemWatch {
     told: Option<Told>,
     /// Dropping it ends the thread that asks the system for this watch.
     _stop: Option<mpsc::Sender<()>>,
+    /// On Linux, the engine's own source that watches for it, which is told to stop when the
+    /// watch ends.
+    #[cfg(target_os = "linux")]
+    engines: Option<Rc<DefaultGeolocationDelegate>>,
 }
 
 /// What one page keeps for the location: the watches that its document started, and whether the
@@ -147,10 +151,27 @@ pub(super) struct Tab {
 }
 
 impl Tab {
-    /// A new document has been told nothing yet.
-    pub(super) fn new_document(&self) {
+    /// A new document has been told nothing yet, and the system is asked nothing more for the
+    /// page that was left: a page that watched under the system's service keeps no watch (rule
+    /// LS3). Servo keeps the old document in the history of the tab and says that its page has
+    /// gone only when it is dropped from there, so this cannot wait for that.
+    pub(super) fn new_document(&self, webview: &WebView) {
         self.told_none.set(false);
         self.trouble.set(None);
+        self.end_system_watches(webview);
+    }
+
+    /// Ends every watch under the system's service: no thread asks Windows for it any more, and
+    /// on Linux GeoClue is told to stop.
+    fn end_system_watches(&self, _webview: &WebView) {
+        let ended = self.system_watches.take();
+        #[cfg(target_os = "linux")]
+        for watch in &ended {
+            if let Some(delegate) = &watch.engines {
+                delegate.stop_watch(_webview.clone(), &watch.id);
+            }
+        }
+        drop(ended);
     }
 }
 
@@ -272,6 +293,8 @@ impl LocationGate {
         let inbox = self.shared.location.inbox.clone();
         let wake = self.wake.clone();
         let mut stop = None;
+        #[cfg(target_os = "linux")]
+        let mut engines = None;
         match &*self.backend.borrow() {
             Backend::Service(service) => {
                 let (sender, receiver) = mpsc::channel::<()>();
@@ -301,6 +324,7 @@ impl LocationGate {
                     None
                 });
                 delegate.start_watch(_webview, watch);
+                engines = Some(delegate.clone());
             },
             Backend::Nothing => {
                 self.shared.location.trouble.set(Some(Trouble::Nothing));
@@ -317,6 +341,8 @@ impl LocationGate {
                 latest: None,
                 told: None,
                 _stop: stop,
+                #[cfg(target_os = "linux")]
+                engines,
             });
         self.shared.changed();
     }
@@ -401,14 +427,7 @@ impl Engine {
         for view in &self.views {
             let tab = &view.shared.location;
             tab.watches.replace(Watches::default());
-            let ended = tab.system_watches.take();
-            #[cfg(target_os = "linux")]
-            if let Backend::Engines(delegate) = &*self.backend.borrow() {
-                for watch in &ended {
-                    delegate.stop_watch(view.webview.clone(), &watch.id);
-                }
-            }
-            drop(ended);
+            tab.end_system_watches(&view.webview);
             if let Ok(mut events) = tab.inbox.lock() {
                 events.clear();
             }

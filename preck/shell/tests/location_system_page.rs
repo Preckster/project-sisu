@@ -29,5 +29,5 @@ fn the_systems_service_is_asked_only_after_a_site_is_allowed_under_it_and_a_refu
     for step in &steps {
         eprintln!("ok: {step}");
     }
-    assert!(steps.len() >= 7, "{steps:?}");
+    assert!(steps.len() >= 9, "{steps:?}");
 }

@@ -54,6 +54,8 @@ mod location;
 mod windows_location;
 mod zoom;
 
+pub(crate) use self::location::WATCH_EVERY;
+
 /// Opens the system's own settings at the page of the location, which the person is sent to when
 /// the system does not let this program use it (the button of rule LS4 of
 /// `docs/design/location.md`). Only Windows has such a page and such a button; elsewhere it does
@@ -387,7 +389,7 @@ impl WebViewDelegate for Delegate {
             // A new document replaces the one on screen (the site button's rule SN3).
             self.0.seen.borrow_mut().push(Seen::NewDocument);
             // What the old document was told of the place goes with it (rule LQ3).
-            self.0.location.new_document();
+            self.0.location.new_document(&webview);
         }
         if status == LoadStatus::Complete {
             self.0.loads.set(self.0.loads.get() + 1);
