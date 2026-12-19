@@ -112,6 +112,10 @@ mod unions;
 // `TestSetOfNames` and `DOMTokenList`, in a page whose global the generated `Wrap` of `Window` makes.
 #[cfg(not(feature = "spidermonkey"))]
 mod iterables;
+// JSON and the code units of a string (issue 10 of milestone 4): `serialize_jsval_to_json_utf8` and
+// `js_string_to_code_units` of `str.rs`, whose text is the same under both engines.
+#[cfg(not(feature = "spidermonkey"))]
+mod json_and_code_units;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.
