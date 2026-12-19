@@ -4215,6 +4215,8 @@ where
             self.paint_proxy.clone(),
             webview_hidden,
             load_info.load_data,
+            // An iframe that a page of the process made.
+            true,
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -4319,6 +4321,8 @@ where
             // followup message will arrive to the Constellation to hide it.
             false, /* hidden */
             load_data,
+            // A window that a page opened is the top of its own web view.
+            false,
         );
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
@@ -7011,6 +7015,12 @@ where
             warn!("Not sending embedder control response for unknown pipeline {pipeline_id:?}");
             return;
         };
+
+        // A choice that the user made in a menu of the window may write to the clipboard (copy
+        // the address of a link): the first process counts it as an act of the user.
+        if matches!(response, EmbedderControlResponse::ContextMenu(Some(_))) {
+            pipeline.event_loop.note_user_command(pipeline_id);
+        }
 
         if let Err(error) = pipeline
             .event_loop

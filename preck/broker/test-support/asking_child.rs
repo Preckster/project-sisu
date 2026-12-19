@@ -544,7 +544,7 @@ fn first_part(asks: &Asks) -> Vec<String> {
     );
     say(
         "the clipboard as a page of its own site, without a user action",
-        clipboard(asks, ClipboardReader::Page(document(&own()))),
+        clipboard(asks, ClipboardReader::Page(document(asks, &own()))),
     );
 
     // Barriers: what a gate has answered, it has dealt with everything before. A question that
@@ -564,7 +564,7 @@ fn clipboard(asks: &Asks, reader: ClipboardReader) -> String {
     let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
     asks.script_to_embedder_sender
         .send(EmbedderMsg::GetClipboardText(
-            TEST_WEBVIEW_ID,
+            asks.webview_id,
             reader,
             callback,
         ))
@@ -577,10 +577,11 @@ fn clipboard(asks: &Asks, reader: ClipboardReader) -> String {
 }
 
 /// The document that a process says it is, for the embedder.
-fn document(url: &ServoUrl) -> PermissionSource {
+fn document(asks: &Asks, url: &ServoUrl) -> PermissionSource {
     PermissionSource {
         origin: url.origin().ascii_serialization().into_owned(),
         is_frame: false,
+        pipeline_id: asks.page,
     }
 }
 
@@ -589,7 +590,7 @@ fn permission(asks: &Asks, source: PermissionSource) -> String {
     let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
     asks.script_to_embedder_sender
         .send(EmbedderMsg::RequestPermission(
-            TEST_WEBVIEW_ID,
+            asks.webview_id,
             PermissionFeature::Notifications,
             source,
             callback,
@@ -608,19 +609,19 @@ fn second_part(asks: &Asks) -> Vec<String> {
     );
     say(
         "the clipboard as a page of its own site",
-        clipboard(asks, ClipboardReader::Page(document(&own()))),
+        clipboard(asks, ClipboardReader::Page(document(asks, &own()))),
     );
     say(
         "the clipboard as a page of another site",
-        clipboard(asks, ClipboardReader::Page(document(&other()))),
+        clipboard(asks, ClipboardReader::Page(document(asks, &other()))),
     );
     say(
         "a permission in the name of its own site",
-        permission(asks, document(&own())),
+        permission(asks, document(asks, &own())),
     );
     say(
         "a permission in the name of another site",
-        permission(asks, document(&other())),
+        permission(asks, document(asks, &other())),
     );
     lines
 }

@@ -5,12 +5,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What the first process knows about one content process: which sites it holds, whether it holds
-//! a `file:` page, when its user last did something to it, and which storage bottles it was given.
+//! a `file:` page, what its user last did to each of its pages, and which storage bottles it was
+//! given.
 //!
 //! The constellation fills the record in (`hold_url` when it puts a page into the process, and
-//! `note_user_action` when it forwards an input event to it). The rules read it, on the thread of
-//! the channel that a message came in on, and so there is a lock: the record is shared between the
-//! constellation's thread and the gates of the process.
+//! `note_input` when it forwards an input event to a page of it). The rules read it, on the thread
+//! of the channel that a message came in on, and so there is a lock: the record is shared between
+//! the constellation's thread and the gates of the process.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -31,9 +32,32 @@ use uuid::Uuid;
 
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 
-/// How long after an input event of the user a content process may still read the clipboard. The
-/// HTML standard's "transient activation" is of this order, and so is what the browsers use.
-pub const USER_ACTION_WINDOW: Duration = Duration::from_secs(5);
+/// How long after an input event of the user a page may still write to the clipboard. This is the
+/// HTML standard's "transient activation duration" as the engine sets it
+/// (`dom_transient_activation_duration_ms`, 5 seconds), which is also what the page's own script
+/// holds a write to (`Window::has_transient_activation`): a write is not consumed by use, as the
+/// standard's is not.
+pub const WRITE_WINDOW: Duration = Duration::from_secs(5);
+
+/// How long after an input event of the user a page's read of the clipboard
+/// (`navigator.clipboard.readText()`) may still use it, **and the read consumes it**. The
+/// standard leaves the length of a transient activation to the browser, and a read that a click
+/// causes is made in the click's own handler or a short chain after it, so this is much shorter
+/// than a write's: a page that reads in a timer 4 seconds after a click is refused (F12). The
+/// window of the shell has the same length (`CLIPBOARD_GESTURE_MS` in `preck/shell`).
+pub const READ_WINDOW: Duration = Duration::from_secs(2);
+
+/// How long after a paste command of the user (Ctrl+V or Cmd+V, or the window's paste) the
+/// process may read the clipboard for the person, **once**. The script reads it as the command's
+/// event is handled; the length is for a script thread that is busy for a while first.
+pub const PASTE_WINDOW: Duration = Duration::from_secs(5);
+
+/// The most permission questions of one process that may be open (not answered yet) at once.
+pub const MOST_OPEN_QUESTIONS: usize = 16;
+
+/// How many answers "allow" a record keeps, for the web views of its pages. A page asks once, and
+/// the constellation makes the web views; a process cannot make this many.
+const MOST_ALLOWED_FEATURES: usize = 1024;
 
 /// The most refusals that a process has written to standard error. The count goes on; a process
 /// that asks for what it may not, in a loop, must not fill the log of the first process.
@@ -148,6 +172,10 @@ pub(crate) struct TokenGates {
 /// What the first process knows of a pipeline that it put into a process.
 struct HeldPipeline {
     webview_id: WebViewId,
+    /// Whether it is an iframe of another page, as the constellation made it (a page of its own at
+    /// the top of a web view is not). The process says it too, in a permission request
+    /// (`PermissionSource::is_frame`), and what it says must be this.
+    is_frame: bool,
     /// The address that the constellation put the page at ([`navigation_key`]).
     named_url: String,
     /// The addresses that the network's answers to this pipeline's navigation named: the address
@@ -156,6 +184,63 @@ struct HeldPipeline {
     /// The addresses that the page's own history messages (`PushHistoryState`,
     /// `ReplaceHistoryState`) were passed on for: each is of an origin that the page was at.
     pushed_urls: Vec<String>,
+}
+
+/// When the user last acted on a page, and whether a read has used the act up.
+#[derive(Clone, Copy)]
+struct Stamp {
+    at: Instant,
+    used: bool,
+}
+
+impl Stamp {
+    fn new(at: Instant) -> Stamp {
+        Stamp { at, used: false }
+    }
+
+    /// Whether this is no older than `window` at `now`.
+    fn is_within(&self, window: Duration, now: Instant) -> bool {
+        now.saturating_duration_since(self.at) <= window
+    }
+}
+
+/// What the first process knows of the user's input to one page: the last input event that the
+/// standard calls an activation (a mouse button going down, a key other than Escape and a
+/// modifier going down, a touch ending), the last paste command, and the last command that the
+/// user gave through the window (copy, cut, a choice in a menu).
+#[derive(Default)]
+struct Inputs {
+    activation: Option<Stamp>,
+    paste: Option<Stamp>,
+    command: Option<Instant>,
+}
+
+/// What the constellation says the user did to a page: the kinds of act that one input event is.
+/// One event can be several (Ctrl+V is a key going down and a paste).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct UserInput {
+    /// An activation in the sense of the HTML standard ("activation triggering input event").
+    pub activation: bool,
+    /// A command to paste.
+    pub paste: bool,
+    /// Another command of the user that writes to the clipboard: copy and cut from the window, a
+    /// choice in a context menu.
+    pub command: bool,
+}
+
+impl UserInput {
+    /// Whether the event was no act of the user that any rule reads.
+    pub fn is_nothing(&self) -> bool {
+        *self == UserInput::default()
+    }
+}
+
+/// The permissions whose answer "allow" the first process keeps, because what follows it (a
+/// position, a notification) has no question of its own.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Allowed {
+    Geolocation,
+    Notifications,
 }
 
 /// A page that the constellation put into the process, which the process may fetch once.
@@ -267,8 +352,14 @@ struct Held {
     sites: HashSet<Host>,
     /// Whether one of those pages is a `file:` page.
     file_page: bool,
-    /// When the constellation last forwarded an input event of the user to this process.
-    last_user_action: Option<Instant>,
+    /// When the constellation last forwarded to each of this process's pages an input event of
+    /// the user that the clipboard rules read (check 5, check 28).
+    inputs: HashMap<PipelineId, Inputs>,
+    /// The answers "allow" that the first process saw go to this process's pages, for the web
+    /// views that they were in (check 29).
+    allowed: HashSet<(WebViewId, Allowed)>,
+    /// How many questions of the process the window has not answered yet (check 11).
+    open_questions: usize,
     /// The storage bottles that the first process has handed to this process.
     bottles: HashSet<i64>,
     /// The gate of this process's client-storage channel, kept so that a bottle's handle can be
@@ -496,22 +587,37 @@ impl ProcessRecord {
     /// [`hold_url`](ProcessRecord::hold_url)'s: a page that the process made, an `about:blank`
     /// iframe, is held without naming anything).
     pub fn hold_pipeline(&self, pipeline: PipelineId, webview: WebViewId, url: &ServoUrl) {
+        self.hold_pipeline_as(pipeline, webview, url, false);
+    }
+
+    /// As [`hold_pipeline`](ProcessRecord::hold_pipeline), saying whether the page is an iframe of
+    /// another page (the constellation knows: `parent_info`), which a permission request of the
+    /// page must say too.
+    pub fn hold_pipeline_as(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+        url: &ServoUrl,
+        is_frame: bool,
+    ) {
         let mut held = self.held();
         held.released.retain(|(id, _)| *id != pipeline);
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
                 webview_id: webview,
+                is_frame,
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
                 pushed_urls: Vec::new(),
             });
     }
 
-    /// The constellation closed `pipeline`. The process may still name it for a while (it has
-    /// not heard yet), and then no longer.
+    /// The constellation closed `pipeline`. The process may still name it for a while (it has not
+    /// heard yet), and then no longer.
     pub fn release_pipeline(&self, pipeline: PipelineId) {
         let mut held = self.held();
+        held.inputs.remove(&pipeline);
         // A page that has left the process takes with it the copy of session storage that was
         // allowed for the window that it was the first page of (check 22).
         held.session_copies
@@ -936,22 +1042,162 @@ impl ProcessRecord {
         }
     }
 
-    /// The constellation has forwarded an input event of the user (a key, a mouse button, a touch,
-    /// text from an input method, or a clipboard command) to this process.
-    pub fn note_user_action(&self) {
-        self.note_user_action_at(Instant::now());
+    /// The constellation has forwarded an input event of the user to `pipeline` of this process,
+    /// and `input` says what kind of act it was. Only a page that the constellation put in the
+    /// process (and has not closed) has any: the constellation never forwards to another.
+    pub fn note_input(&self, pipeline: PipelineId, input: UserInput) {
+        self.note_input_at(pipeline, input, Instant::now());
     }
 
-    /// As [`note_user_action`](ProcessRecord::note_user_action), at a time that the caller says.
-    pub fn note_user_action_at(&self, when: Instant) {
-        self.held().last_user_action = Some(when);
+    /// As [`note_input`](ProcessRecord::note_input), at a time that the caller says.
+    pub fn note_input_at(&self, pipeline: PipelineId, input: UserInput, when: Instant) {
+        if input.is_nothing() {
+            return;
+        }
+        let mut held = self.held();
+        if !held.pipelines.contains_key(&pipeline) {
+            return;
+        }
+        let inputs = held.inputs.entry(pipeline).or_default();
+        // A new act is a new activation: one that a read used up is not used up again.
+        if input.activation {
+            inputs.activation = Some(Stamp::new(when));
+        }
+        if input.paste {
+            inputs.paste = Some(Stamp::new(when));
+        }
+        if input.command {
+            inputs.command = Some(when);
+        }
     }
 
-    /// Whether the user did something to this process within `window` before now.
-    pub fn user_acted_within(&self, window: Duration) -> bool {
-        self.held()
-            .last_user_action
-            .is_some_and(|when| when.elapsed() <= window)
+    /// Whether the user did something to a page of `webview` that lets a page write to the
+    /// clipboard within `window` before now: an activation, or a command of the window. A write
+    /// does not use it up (check 28).
+    pub fn user_acted_on_webview(&self, webview: WebViewId, window: Duration) -> bool {
+        let held = self.held();
+        let now = Instant::now();
+        held.pipelines
+            .iter()
+            .filter(|(_, info)| info.webview_id == webview)
+            .filter_map(|(id, _)| held.inputs.get(id))
+            .any(|inputs| {
+                inputs
+                    .activation
+                    .is_some_and(|stamp| stamp.is_within(window, now)) ||
+                    inputs
+                        .command
+                        .is_some_and(|at| now.saturating_duration_since(at) <= window)
+            })
+    }
+
+    /// A page's read of the clipboard: whether `pipeline`, a page of `webview` that the process
+    /// holds, was activated within `window` before now by an act that no read has used yet, and
+    /// then uses that act up (check 5). A pipeline that the process made for an iframe of its own
+    /// is not one that the constellation forwarded any input to, so it has none.
+    pub fn use_activation(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+        window: Duration,
+    ) -> bool {
+        let mut held = self.held();
+        let in_webview = held
+            .pipelines
+            .get(&pipeline)
+            .is_some_and(|info| info.webview_id == webview);
+        if !in_webview {
+            return false;
+        }
+        let now = Instant::now();
+        match held
+            .inputs
+            .get_mut(&pipeline)
+            .and_then(|inputs| inputs.activation.as_mut())
+        {
+            Some(stamp) if !stamp.used && stamp.is_within(window, now) => {
+                stamp.used = true;
+                true
+            },
+            _ => false,
+        }
+    }
+
+    /// The person's read of the clipboard: whether a page of `webview` was given a paste command
+    /// within `window` before now that no read has used yet, and then uses it up (check 5).
+    pub fn use_paste(&self, webview: WebViewId, window: Duration) -> bool {
+        let mut held = self.held();
+        let now = Instant::now();
+        let Held {
+            pipelines, inputs, ..
+        } = &mut *held;
+        // The newest unused paste of the web view is the one that is used.
+        let newest = pipelines
+            .iter()
+            .filter(|(_, info)| info.webview_id == webview)
+            .filter_map(|(id, _)| {
+                let stamp = inputs.get(id)?.paste?;
+                (!stamp.used && stamp.is_within(window, now)).then_some((*id, stamp.at))
+            })
+            .max_by_key(|(_, at)| *at);
+        match newest {
+            Some((id, _)) => {
+                if let Some(stamp) = inputs.get_mut(&id).and_then(|inputs| inputs.paste.as_mut()) {
+                    stamp.used = true;
+                }
+                true
+            },
+            None => false,
+        }
+    }
+
+    /// Whether `pipeline` is an iframe of another page, if the process holds it (as the
+    /// constellation made it), and `None` if it does not hold it, or only made it itself (an
+    /// iframe of its own is a frame by being one).
+    pub fn is_frame(&self, pipeline: PipelineId) -> Option<bool> {
+        let held = self.held();
+        match held.pipelines.get(&pipeline) {
+            Some(info) => Some(info.is_frame),
+            None if Self::made_by_process(&held, pipeline) => Some(true),
+            None => None,
+        }
+    }
+
+    /// The window answered "allow" to a question of this process for a page of `webview`, about
+    /// `what`. A position or a notification for that web view may follow, with no question.
+    pub fn note_allowed(&self, webview: WebViewId, what: Allowed) {
+        let mut held = self.held();
+        if held.allowed.len() < MOST_ALLOWED_FEATURES && Self::knows_webview(&held, webview) {
+            held.allowed.insert((webview, what));
+        }
+    }
+
+    /// Whether the window answered "allow" for `what` to a page of `webview`.
+    pub fn was_allowed(&self, webview: WebViewId, what: Allowed) -> bool {
+        self.held().allowed.contains(&(webview, what))
+    }
+
+    /// Whether the window answered "allow" for `what` to a page of any web view.
+    pub fn was_allowed_anywhere(&self, what: Allowed) -> bool {
+        self.held().allowed.iter().any(|(_, kind)| *kind == what)
+    }
+
+    /// The process asks a question of the window. Whether it may: no more than
+    /// [`MOST_OPEN_QUESTIONS`] are open at once. If it may, one more is open until
+    /// [`close_question`](ProcessRecord::close_question).
+    pub fn open_question(&self) -> bool {
+        let mut held = self.held();
+        if held.open_questions >= MOST_OPEN_QUESTIONS {
+            return false;
+        }
+        held.open_questions += 1;
+        true
+    }
+
+    /// The window answered a question that [`open_question`](ProcessRecord::open_question) let by.
+    pub fn close_question(&self) {
+        let mut held = self.held();
+        held.open_questions = held.open_questions.saturating_sub(1);
     }
 
     /// The storage bottle `bottle_id` was handed to this process.
@@ -1138,6 +1384,7 @@ impl ProcessRecord {
 #[cfg(test)]
 mod tests {
     // The list of public suffixes is read through the resource reader, as in the engine.
+    use servo_base::id::TEST_WEBVIEW_ID;
     use servo_default_resources as _;
 
     use super::*;
@@ -1217,6 +1464,12 @@ mod tests {
             namespace_id: servo_base::id::PipelineNamespaceId(1),
             index: servo_base::id::Index::new(index).expect("an index"),
         }
+    }
+
+    fn another_webview() -> WebViewId {
+        // A web view that none of the tests' records hold a page of.
+        servo_base::id::PipelineNamespace::install(servo_base::id::PipelineNamespaceId(60));
+        WebViewId::new(PainterId::from(webrender_api::IdNamespace(3)))
     }
 
     #[test]
@@ -1346,13 +1599,119 @@ mod tests {
     }
 
     #[test]
-    fn a_user_action_counts_for_a_while() {
+    fn the_acts_of_the_user_are_kept_for_each_page_and_a_read_uses_one_up() {
         let record = ProcessRecord::quiet("test");
-        assert!(!record.user_acted_within(USER_ACTION_WINDOW));
-        record.note_user_action();
-        assert!(record.user_acted_within(USER_ACTION_WINDOW));
-        record.note_user_action_at(Instant::now() - USER_ACTION_WINDOW - Duration::from_secs(1));
-        assert!(!record.user_acted_within(USER_ACTION_WINDOW));
+        let webview = TEST_WEBVIEW_ID;
+        let page = pipeline(1);
+        let other_page = pipeline(2);
+        record.hold_pipeline(page, webview, &url("http://a.example/"));
+        record.hold_pipeline(other_page, webview, &url("http://a.example/"));
+        let click = UserInput {
+            activation: true,
+            ..UserInput::default()
+        };
+        // Nothing yet.
+        assert!(!record.user_acted_on_webview(webview, WRITE_WINDOW));
+        assert!(!record.use_activation(page, webview, READ_WINDOW));
+        assert!(!record.use_paste(webview, PASTE_WINDOW));
+
+        // A click on one page is that page's, not the other's (per document).
+        record.note_input(page, click);
+        assert!(record.user_acted_on_webview(webview, WRITE_WINDOW));
+        assert!(!record.use_activation(other_page, webview, READ_WINDOW));
+        // A read uses it up; a write does not.
+        assert!(record.user_acted_on_webview(webview, WRITE_WINDOW));
+        assert!(record.use_activation(page, webview, READ_WINDOW));
+        assert!(!record.use_activation(page, webview, READ_WINDOW));
+        assert!(record.user_acted_on_webview(webview, WRITE_WINDOW));
+        // A new click is a new activation.
+        record.note_input(page, click);
+        assert!(record.use_activation(page, webview, READ_WINDOW));
+        // The page in another web view is not named by the web view that is asked.
+        record.note_input(page, click);
+        assert!(!record.use_activation(page, another_webview(), READ_WINDOW));
+
+        // An act that is older than the window does not count, and one that is older than a
+        // write's window is not one for a write.
+        let old = Instant::now() - READ_WINDOW - Duration::from_secs(1);
+        record.note_input_at(page, click, old);
+        assert!(!record.use_activation(page, webview, READ_WINDOW));
+        assert!(record.user_acted_on_webview(webview, WRITE_WINDOW));
+        let older = Instant::now() - WRITE_WINDOW - Duration::from_secs(1);
+        record.note_input_at(page, click, older);
+        assert!(!record.user_acted_on_webview(webview, WRITE_WINDOW));
+
+        // A command of the window lets a page write, and is not an activation for a read.
+        record.note_input(
+            page,
+            UserInput {
+                command: true,
+                ..UserInput::default()
+            },
+        );
+        assert!(record.user_acted_on_webview(webview, WRITE_WINDOW));
+        assert!(!record.use_activation(page, webview, READ_WINDOW));
+
+        // A paste is used once, whichever page of the web view it was given to.
+        record.note_input(
+            other_page,
+            UserInput {
+                paste: true,
+                ..UserInput::default()
+            },
+        );
+        assert!(record.use_paste(webview, PASTE_WINDOW));
+        assert!(!record.use_paste(webview, PASTE_WINDOW));
+
+        // A page that the constellation closed has no acts left, and one that it never put in
+        // the process has none to keep.
+        record.note_input(page, click);
+        record.release_pipeline(page);
+        assert!(!record.use_activation(page, webview, READ_WINDOW));
+        let stranger = pipeline(9);
+        record.note_input(stranger, click);
+        assert!(!record.use_activation(stranger, webview, READ_WINDOW));
+    }
+
+    #[test]
+    fn whether_a_page_is_a_frame_is_what_the_constellation_made_it() {
+        let record = ProcessRecord::quiet("test");
+        let top = pipeline(1);
+        let frame = pipeline(2);
+        let unknown = pipeline(3);
+        record.hold_pipeline(top, TEST_WEBVIEW_ID, &url("http://a.example/"));
+        record.hold_pipeline_as(frame, TEST_WEBVIEW_ID, &url("http://a.example/f"), true);
+        assert_eq!(record.is_frame(top), Some(false));
+        assert_eq!(record.is_frame(frame), Some(true));
+        assert_eq!(record.is_frame(unknown), None);
+    }
+
+    #[test]
+    fn at_most_so_many_questions_are_open_and_an_answer_closes_one() {
+        let record = ProcessRecord::quiet("test");
+        for _ in 0..MOST_OPEN_QUESTIONS {
+            assert!(record.open_question());
+        }
+        assert!(!record.open_question());
+        record.close_question();
+        assert!(record.open_question());
+        assert!(!record.open_question());
+    }
+
+    #[test]
+    fn an_allow_is_kept_for_the_web_view_of_a_page_the_process_holds() {
+        let record = ProcessRecord::quiet("test");
+        record.hold_pipeline(pipeline(1), TEST_WEBVIEW_ID, &url("http://a.example/"));
+        assert!(!record.was_allowed(TEST_WEBVIEW_ID, Allowed::Geolocation));
+        record.note_allowed(TEST_WEBVIEW_ID, Allowed::Geolocation);
+        assert!(record.was_allowed(TEST_WEBVIEW_ID, Allowed::Geolocation));
+        assert!(!record.was_allowed(TEST_WEBVIEW_ID, Allowed::Notifications));
+        assert!(record.was_allowed_anywhere(Allowed::Geolocation));
+        assert!(!record.was_allowed_anywhere(Allowed::Notifications));
+        // A web view that the process holds no page of is not one that it can be allowed in.
+        let foreign = another_webview();
+        record.note_allowed(foreign, Allowed::Notifications);
+        assert!(!record.was_allowed(foreign, Allowed::Notifications));
     }
 
     #[test]

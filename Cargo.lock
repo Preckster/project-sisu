@@ -7899,11 +7899,13 @@ dependencies = [
 name = "preck-broker"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "bytes",
  "cookie 0.18.3",
  "crossbeam-channel",
  "http",
  "ipc-channel",
+ "keyboard-types",
  "mime",
  "preck-process",
  "serde",

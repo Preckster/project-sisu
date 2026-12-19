@@ -26,6 +26,13 @@ use crate::strings::permission as words;
 
 /// How long a click or a key press on the page counts, in milliseconds (rule PG2).
 pub const GESTURE_MS: u64 = 5000;
+/// How long a click or a key press on the page counts for a read of the clipboard, in
+/// milliseconds, **and a read uses it up** (rule PG10): the standard's transient activation,
+/// which leaves its length to the browser, per document and consumed by use. A read that a click
+/// causes is made in the click's own handler or soon after it, so this is much less than
+/// [`GESTURE_MS`]: a page that reads in a timer four seconds after a click is refused. The first
+/// process holds a content process to the same length (`preck_broker::READ_WINDOW`).
+pub const CLIPBOARD_GESTURE_MS: u64 = 2000;
 /// How long the two answers that allow wait after the question appears (rule PQ10).
 pub const GUARD_MS: u64 = 500;
 /// How often a question may be closed without an answer before the host may not ask again until
@@ -248,8 +255,9 @@ impl Outcome {
                 "Refused without a question: the page is not from a site".to_owned()
             },
             Outcome::NoGesture => format!(
-                "Refused quietly: no click or key press on the page in the last {} seconds",
-                GESTURE_MS / 1000
+                "Refused quietly: no click or key press on the page in the last {} seconds (for a read of the clipboard: in the last {}, and one that no earlier read used)",
+                GESTURE_MS / 1000,
+                CLIPBOARD_GESTURE_MS / 1000
             ),
             Outcome::Background => "Refused quietly: the tab is not in front".to_owned(),
             Outcome::ClosedHere => {
@@ -266,8 +274,8 @@ impl Outcome {
                 "Refused without a question: a frame of another host".to_owned()
             },
             Outcome::AllowedNoGesture => format!(
-                "Refused this once: a read needs a click or key press in the last {} seconds, also when it is allowed",
-                GESTURE_MS / 1000
+                "Refused this once: a read needs a click or key press in the last {} seconds that no earlier read used, also when it is allowed",
+                CLIPBOARD_GESTURE_MS / 1000
             ),
             Outcome::AllowedBackground => {
                 "Refused this once: a page can start only while its tab is in front".to_owned()
@@ -356,6 +364,9 @@ struct Tab {
     /// The click or key press on the page, as the time `set_now` gave (rule PG5). None until
     /// there has been one in this document.
     gesture_at: Option<u64>,
+    /// Whether a read of the clipboard has used the click or key press up (rule PG10). A new click
+    /// or key press is a new activation.
+    read_used: bool,
     /// The kinds whose question was closed without an answer in this document (rule PG6).
     closed_here: BTreeSet<Kind>,
     /// The kinds whose request was refused quietly, or whose question was closed, in this
@@ -376,6 +387,7 @@ impl Tab {
             page,
             front,
             gesture_at: None,
+            read_used: false,
             closed_here: BTreeSet::new(),
             asked: BTreeSet::new(),
             blocked_label: None,
@@ -389,6 +401,7 @@ impl Tab {
     /// A new document has had no click or key press yet, and nothing has been asked of it.
     fn new_document(&mut self) -> Option<Vec<Kind>> {
         self.gesture_at = None;
+        self.read_used = false;
         self.closed_here.clear();
         self.asked.clear();
         self.blocked_label = None;
@@ -676,6 +689,7 @@ impl World {
         let now = self.now;
         if let Some(tab) = self.tabs.get_mut(&id) {
             tab.gesture_at = Some(now);
+            tab.read_used = false;
             tab.stopped.clear();
         }
     }
@@ -683,6 +697,14 @@ impl World {
     fn has_gesture(&self, tab: &Tab) -> bool {
         tab.gesture_at
             .is_some_and(|at| self.now.saturating_sub(at) < GESTURE_MS)
+    }
+
+    /// Whether the click or key press on the page can be used by a read of the clipboard: it is
+    /// no older than [`CLIPBOARD_GESTURE_MS`] and no read has used it (rule PG10).
+    fn has_read_activation(&self, tab: &Tab) -> bool {
+        !tab.read_used &&
+            tab.gesture_at
+                .is_some_and(|at| self.now.saturating_sub(at) < CLIPBOARD_GESTURE_MS)
     }
 
     fn store(&self, private: bool) -> &BTreeMap<(String, Kind), Entry> {
@@ -736,8 +758,26 @@ impl World {
     }
 
     /// What happens to a request for these kinds, from the page of the tab (a request for the
-    /// camera and the microphone together has both). Rules PQ2, PQ7, PQ8, PG1 to PG7, PA5, PA6.
+    /// camera and the microphone together has both). Rules PQ2, PQ7, PQ8, PG1 to PG7, PG10, PA5,
+    /// PA6.
     pub fn request(&mut self, id: TabId, kinds: &[Kind]) -> Outcome {
+        let outcome = self.decide(id, kinds);
+        // A read of the clipboard that got what the click or key press is for (it is allowed, or
+        // its question was put) uses the click or key press up (rule PG10). A read that was
+        // refused for another reason, or only waits, does not.
+        if kinds.contains(&Kind::Clipboard) &&
+            matches!(
+                outcome,
+                Outcome::Allowed | Outcome::Question(_) | Outcome::Joins | Outcome::Waits
+            ) &&
+            let Some(tab) = self.tabs.get_mut(&id)
+        {
+            tab.read_used = true;
+        }
+        outcome
+    }
+
+    fn decide(&mut self, id: TabId, kinds: &[Kind]) -> Outcome {
         if kinds.is_empty() || kinds.iter().any(|kind| !self.offers(*kind)) {
             return Outcome::NotOffered;
         }
@@ -763,7 +803,14 @@ impl World {
             .iter()
             .map(|kind| self.remembered_in(id, tab, *kind))
             .collect();
-        let has_gesture = self.has_gesture(tab);
+        // A read of the clipboard needs a click or key press that no earlier read used and that is
+        // no older than `CLIPBOARD_GESTURE_MS` (rule PG10); every other kind needs one in the
+        // last `GESTURE_MS` (rule PG2).
+        let has_gesture = if kinds.contains(&Kind::Clipboard) {
+            self.has_read_activation(tab)
+        } else {
+            self.has_gesture(tab)
+        };
         // Rule PA6: one blocked kind refuses the whole request.
         if states.contains(&Some(Remembered::Block)) {
             let blocked: Vec<Kind> = kinds

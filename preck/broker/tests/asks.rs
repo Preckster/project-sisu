@@ -28,7 +28,7 @@ use net_traits::{
     CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg, Metadata, ResourceThreads,
 };
 use paint_api::{CrossProcessPaintApi, PaintMessage};
-use preck_broker::{ProcessRecord, admit_with};
+use preck_broker::{ProcessRecord, UserInput, admit_with};
 use preck_process::{ChildKind, ChildProcess, Confinement, Launcher};
 use servo_base::generic_channel::{SendError, channel};
 use servo_base::id::{
@@ -641,7 +641,16 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
     );
 
     // ---- After the user did something ----------------------------------------------------
-    record.note_user_action();
+    // The user pressed Ctrl+V on its page: a key going down (an activation) that is also a
+    // paste. One read for the person and one for the page may follow, and no more.
+    record.note_input(
+        page,
+        UserInput {
+            activation: true,
+            paste: true,
+            command: false,
+        },
+    );
     go.send(()).expect("the content process is waiting");
     let second = reports
         .try_recv_timeout(Duration::from_secs(60))
@@ -659,16 +668,19 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
     // What reached the embedder: the person's read, the page's own, and the permission of the
     // site that it holds; not what was asked for in another site's name.
     let reached = first.reached();
-    let at_the_embedder: Vec<&String> = reached
+    let at_the_embedder: Vec<String> = reached
         .iter()
         .filter(|line| line.starts_with("embedder: "))
+        .cloned()
         .collect();
     assert_eq!(
         at_the_embedder,
         [
-            r#"embedder: GetClipboardText Page(PermissionSource { origin: "http://www.own.example", is_frame: false })"#,
-            "embedder: GetClipboardText Person",
-            "embedder: RequestPermission http://www.own.example",
+            format!(
+                r#"embedder: GetClipboardText Page(PermissionSource {{ origin: "http://www.own.example", is_frame: false, pipeline_id: {page:?} }})"#
+            ),
+            "embedder: GetClipboardText Person".to_owned(),
+            "embedder: RequestPermission http://www.own.example".to_owned(),
         ]
     );
     // Two more refusals, each naming the site that it asked in the name of and the one it holds.

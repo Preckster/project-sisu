@@ -674,7 +674,6 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     let record = holding_one_site();
     // Whatever the process holds, and whatever it was given.
     record.grant_bottle(41);
-    record.note_user_action();
 
     let storage = storage_arms_of_the_first_process();
     // 4 of web storage, 2 of IndexedDB, 2 of client storage, 1 of the Cache API.

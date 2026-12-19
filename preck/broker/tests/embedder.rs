@@ -1,0 +1,1334 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The embedder: what a content process says to the user's window (issue #398, F3 and F12 of
+//! `docs/design/process-broker.md`; checks 26 to 29, and checks 5 and 11 as they are since #398).
+//!
+//! One test for each check, and in the tests of the messages a table with one row for each
+//! message, made with the same builder (`every`), so that a message that is added to the engine's
+//! `EmbedderMsg` has to be built here (the rule has no wildcard arm, and a test reads section 5.6
+//! of the design note and fails if a message has no row there). Each check was shown to be needed
+//! by making it pass everything, alone (section 4.1c of the design note).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use embedder_traits::{
+    AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
+    Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
+    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, KeyboardEvent, LoadStatus,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Notification,
+    PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PixelFormat,
+    PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest,
+    TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+};
+use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
+use preck_broker::{
+    MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, UserInput, WRITE_WINDOW,
+    embedder,
+};
+use servo_base::Epoch;
+use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, channel};
+use servo_base::id::{
+    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
+};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use servo_url::ServoUrl;
+use webrender_api::IdNamespace;
+use webrender_api::units::DevicePoint;
+
+/// How long a test waits for an answer that must come.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The namespace of the pipelines that the process makes for itself.
+const OWN_NAMESPACE: u32 = 41;
+
+fn url(text: &str) -> ServoUrl {
+    ServoUrl::parse(text).expect("an address")
+}
+
+fn pipeline(namespace: u32, index: u32) -> PipelineId {
+    PipelineId {
+        namespace_id: PipelineNamespaceId(namespace),
+        index: Index::new(index).expect("an index"),
+    }
+}
+
+/// A content process that holds one site, with a page at the top of a window and an iframe of it,
+/// and what is not its own: a window of another process, and a page of it.
+struct World {
+    record: Arc<ProcessRecord>,
+    /// The window of the process's page.
+    webview: WebViewId,
+    /// The page at the top of that window.
+    page: PipelineId,
+    /// An iframe of that page, in the same window.
+    frame: PipelineId,
+    /// A second page at the top of another window of the same process, as a window that the
+    /// page opened is.
+    second_page: PipelineId,
+    second_webview: WebViewId,
+    /// A window of another process and its page.
+    foreign_webview: WebViewId,
+    foreign_page: PipelineId,
+}
+
+fn world() -> World {
+    // The namespace of ids is one for each thread, and each test runs on a thread of its own: the
+    // thread is the content process's, and makes numbers of its own.
+    PipelineNamespace::install(PipelineNamespaceId(OWN_NAMESPACE));
+    let record = ProcessRecord::quiet("test");
+    record.set_own_namespace(PipelineNamespaceId(OWN_NAMESPACE));
+    let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let second_webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let foreign_webview = WebViewId::new(PainterId::from(IdNamespace(4)));
+    let (page, frame, second_page) = (pipeline(1, 1), pipeline(1, 2), pipeline(1, 3));
+    record.hold_url(&url("http://www.own.example/page.html"));
+    record.hold_pipeline(page, webview, &url("http://www.own.example/page.html"));
+    record.hold_pipeline_as(
+        frame,
+        webview,
+        &url("http://www.own.example/frame.html"),
+        true,
+    );
+    record.hold_pipeline(
+        second_page,
+        second_webview,
+        &url("http://www.own.example/other.html"),
+    );
+    World {
+        record,
+        webview,
+        page,
+        frame,
+        second_page,
+        second_webview,
+        foreign_webview,
+        foreign_page: pipeline(1, 500),
+    }
+}
+
+/// The page at `pipeline` in the process, as the web writes its origin.
+fn source(pipeline_id: PipelineId, is_frame: bool) -> PermissionSource {
+    PermissionSource {
+        origin: "http://www.own.example".to_owned(),
+        is_frame,
+        pipeline_id,
+    }
+}
+
+fn control(webview_id: WebViewId, pipeline_id: PipelineId) -> EmbedderControlId {
+    EmbedderControlId {
+        webview_id,
+        pipeline_id,
+        index: Epoch(1),
+    }
+}
+
+fn watch(webview_id: WebViewId, pipeline_id: PipelineId) -> GeolocationWatchId {
+    GeolocationWatchId {
+        webview_id,
+        pipeline_id,
+        index: 1,
+    }
+}
+
+fn callback<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>()
+-> GenericCallback<T> {
+    GenericCallback::new_blocking().expect("a callback").0
+}
+
+fn sender<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>()
+-> GenericSender<T> {
+    channel::<T>().expect("a channel").0
+}
+
+/// What a test reads of the answer that a refused message was given: the receiver that the sender
+/// of the message belongs to is the test's. Waits for it; there must be one.
+fn got<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>(
+    receiver: &servo_base::generic_channel::GenericReceiver<T>,
+) -> T {
+    match receiver.try_recv_timeout(PATIENCE) {
+        Ok(answer) => answer,
+        Err(_) => panic!("no answer in {PATIENCE:?}"),
+    }
+}
+
+fn answered<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>() -> (
+    GenericSender<T>,
+    servo_base::generic_channel::GenericReceiver<T>,
+) {
+    channel::<T>().expect("a channel")
+}
+
+/// One message of the embedder for each kind that the engine builds without the gamepad: the name
+/// that the design note's table gives it, and the message, made for a page `page` of the window
+/// `webview` (the page's own origin and its own web view, and the channels of a process).
+fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg)> {
+    let image = || {
+        Image::new(
+            1,
+            1,
+            Arc::new(GenericSharedMemory::from_bytes(&[0, 0, 0, 0])),
+            0..4,
+            PixelFormat::RGBA8,
+        )
+    };
+    let dialog_id = control(webview, page);
+    vec![
+        ("Status", EmbedderMsg::Status(webview, None)),
+        (
+            "ChangePageTitle",
+            EmbedderMsg::ChangePageTitle(webview, None),
+        ),
+        (
+            "MoveTo",
+            EmbedderMsg::MoveTo(webview, webrender_api::units::DeviceIntPoint::new(0, 0)),
+        ),
+        (
+            "ResizeTo",
+            EmbedderMsg::ResizeTo(webview, webrender_api::units::DeviceIntSize::new(10, 10)),
+        ),
+        (
+            "ShowSimpleDialog",
+            EmbedderMsg::ShowSimpleDialog(
+                webview,
+                SimpleDialogRequest::Alert {
+                    id: dialog_id,
+                    message: "hello".to_owned(),
+                    response_sender: sender::<AlertResponse>(),
+                },
+            ),
+        ),
+        (
+            "AllowProtocolHandlerRequest",
+            EmbedderMsg::AllowProtocolHandlerRequest(
+                webview,
+                ProtocolHandlerUpdateRegistration {
+                    scheme: "web+own".to_owned(),
+                    url: url("http://www.own.example/%s"),
+                    register_or_unregister: RegisterOrUnregister::Register,
+                },
+                sender::<AllowOrDeny>(),
+            ),
+        ),
+        (
+            "AllowUnload",
+            EmbedderMsg::AllowUnload(webview, sender::<AllowOrDeny>()),
+        ),
+        ("ClearClipboard", EmbedderMsg::ClearClipboard(webview)),
+        (
+            "GetClipboardText",
+            EmbedderMsg::GetClipboardText(webview, ClipboardReader::Person, callback()),
+        ),
+        (
+            "SetClipboardText",
+            EmbedderMsg::SetClipboardText(webview, "text".to_owned()),
+        ),
+        (
+            "RegisterCursor",
+            EmbedderMsg::RegisterCursor(
+                webview,
+                servo_base::id::CursorId::new(),
+                image(),
+                CursorMetadata {
+                    url: url("http://www.own.example/cursor.png").into_url(),
+                    hotspot: (0, 0),
+                },
+            ),
+        ),
+        (
+            "SetCursor",
+            EmbedderMsg::SetCursor(webview, Cursor::default()),
+        ),
+        (
+            "SetFavicon",
+            EmbedderMsg::SetFavicon(webview, Some(image())),
+        ),
+        (
+            "ClearCursors",
+            EmbedderMsg::ClearCursors(webview, Vec::new()),
+        ),
+        (
+            "GetWindowRect",
+            EmbedderMsg::GetWindowRect(webview, sender()),
+        ),
+        (
+            "GetScreenMetrics",
+            EmbedderMsg::GetScreenMetrics(webview, sender()),
+        ),
+        (
+            "NotifyFullscreenStateChanged",
+            EmbedderMsg::NotifyFullscreenStateChanged(webview, true),
+        ),
+        (
+            "NotifyLoadStatusChanged",
+            EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started),
+        ),
+        (
+            "GetSelectedBluetoothDevice",
+            EmbedderMsg::GetSelectedBluetoothDevice(webview, Vec::new(), sender()),
+        ),
+        (
+            "RequestPermission",
+            EmbedderMsg::RequestPermission(
+                webview,
+                PermissionFeature::Notifications,
+                source(page, false),
+                callback(),
+            ),
+        ),
+        (
+            "RequestGeolocationPosition",
+            EmbedderMsg::RequestGeolocationPosition(
+                webview,
+                GeolocationRequestOptions {
+                    high_accuracy: false,
+                },
+                callback(),
+            ),
+        ),
+        (
+            "StartGeolocationWatch",
+            EmbedderMsg::StartGeolocationWatch(
+                watch(webview, page),
+                GeolocationRequestOptions {
+                    high_accuracy: false,
+                },
+                callback(),
+            ),
+        ),
+        (
+            "StopGeolocationWatch",
+            EmbedderMsg::StopGeolocationWatch(watch(webview, page)),
+        ),
+        (
+            "OnDevtoolsStarted",
+            EmbedderMsg::OnDevtoolsStarted(Ok(7000), "token".to_owned()),
+        ),
+        (
+            "RequestDevtoolsConnection",
+            EmbedderMsg::RequestDevtoolsConnection(sender::<AllowOrDeny>()),
+        ),
+        (
+            "ShowNotification",
+            EmbedderMsg::ShowNotification(Some(webview), notification()),
+        ),
+        (
+            "ShowConsoleApiMessage",
+            EmbedderMsg::ShowConsoleApiMessage(
+                Some(webview),
+                ConsoleLogLevel::Log,
+                "hello".to_owned(),
+            ),
+        ),
+        (
+            "ShowEmbedderControl",
+            EmbedderMsg::ShowEmbedderControl(
+                control(webview, page),
+                PipelineRect {
+                    rect: Default::default(),
+                    pipeline_id: page,
+                },
+                EmbedderControlRequest::Tooltip(embedder_traits::TooltipRequest {
+                    text: "tip".to_owned(),
+                }),
+            ),
+        ),
+        (
+            "HideEmbedderControl",
+            EmbedderMsg::HideEmbedderControl(control(webview, page)),
+        ),
+        (
+            "InputEventsHandled",
+            EmbedderMsg::InputEventsHandled(webview, Vec::new()),
+        ),
+        (
+            "AccessibilityTreeUpdate",
+            EmbedderMsg::AccessibilityTreeUpdate(
+                webview,
+                accesskit::TreeUpdate {
+                    nodes: Vec::new(),
+                    tree: None,
+                    tree_id: accesskit::TreeId::ROOT,
+                    focus: accesskit::NodeId(0),
+                },
+                Epoch(1),
+            ),
+        ),
+    ]
+}
+
+fn notification() -> Notification {
+    Notification {
+        origin: "http://www.own.example".to_owned(),
+        title: "title".to_owned(),
+        body: "body".to_owned(),
+        tag: String::new(),
+        language: "en".to_owned(),
+        require_interaction: false,
+        silent: None,
+        icon_url: None,
+        icon_resource: None,
+        badge_url: None,
+        badge_resource: None,
+        image_url: None,
+        image_resource: None,
+        actions: Vec::new(),
+    }
+}
+
+/// A message by name, for a page of a window, from the list above.
+fn message(name: &str, webview: WebViewId, page: PipelineId) -> EmbedderMsg {
+    every(webview, page)
+        .into_iter()
+        .find(|(this, _)| *this == name)
+        .unwrap_or_else(|| panic!("no message {name}"))
+        .1
+}
+
+/// What the rule says of `message`: `Ok`, or the reason that it was refused.
+fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
+    embedder::check(record, message).map_err(|refused| {
+        let name: &'static str = message.into();
+        assert_eq!(refused.message, name, "the refusal names the message");
+        refused.reason
+    })
+}
+
+fn click() -> UserInput {
+    UserInput {
+        activation: true,
+        ..UserInput::default()
+    }
+}
+
+fn paste() -> UserInput {
+    UserInput {
+        paste: true,
+        ..UserInput::default()
+    }
+}
+
+/// Which of the messages need nothing but a window that the process holds a page of.
+const WINDOW_ONLY: &[&str] = &[
+    "Status",
+    "ChangePageTitle",
+    "MoveTo",
+    "ResizeTo",
+    "ShowSimpleDialog",
+    "AllowProtocolHandlerRequest",
+    "AllowUnload",
+    "RegisterCursor",
+    "SetCursor",
+    "SetFavicon",
+    "ClearCursors",
+    "GetWindowRect",
+    "GetScreenMetrics",
+    "NotifyFullscreenStateChanged",
+    "NotifyLoadStatusChanged",
+    "StopGeolocationWatch",
+    "ShowConsoleApiMessage",
+    "ShowEmbedderControl",
+    "HideEmbedderControl",
+    "InputEventsHandled",
+    "AccessibilityTreeUpdate",
+];
+
+/// The ones that only the first process sends.
+const FIRST_PROCESS_ONLY: &[&str] = &[
+    "OnDevtoolsStarted",
+    "RequestDevtoolsConnection",
+    "GetSelectedBluetoothDevice",
+];
+
+/// The ones that need more than a window (the clipboard, a permission, what follows an "allow").
+const MORE_THAN_A_WINDOW: &[&str] = &[
+    "ClearClipboard",
+    "GetClipboardText",
+    "SetClipboardText",
+    "RequestPermission",
+    "RequestGeolocationPosition",
+    "StartGeolocationWatch",
+    "ShowNotification",
+];
+
+/// The list is of every kind of message that the engine builds without the gamepad (31 of the 33
+/// of section 5.6), and each kind is in one class of the three above and in no other.
+#[test]
+fn every_message_is_built_here_once_and_is_in_one_class() {
+    let world = world();
+    let all = every(world.webview, world.page);
+    let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
+    let unique: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(names.len(), 31);
+    assert_eq!(unique.len(), 31, "{names:?}");
+    // Each name is the variant's own name (the one that a refusal carries).
+    for (name, message) in &all {
+        let variant: &'static str = message.into();
+        assert_eq!(*name, variant);
+    }
+    let classes = [WINDOW_ONLY, FIRST_PROCESS_ONLY, MORE_THAN_A_WINDOW].concat();
+    let in_classes: BTreeSet<&str> = classes.iter().copied().collect();
+    assert_eq!(
+        classes.len(),
+        in_classes.len(),
+        "a message is in two classes"
+    );
+    assert_eq!(unique, in_classes);
+}
+
+/// Section 5.6 of the design note has a row for each message: the 29 that F3 listed, the two that
+/// were checked, and the two that the list left out (the cursors), 33 in all, and 31 of them
+/// built here (the other two, the gamepad's, only with its feature).
+#[test]
+fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
+    let note = include_str!("../../../docs/design/process-broker.md");
+    let start = note
+        .find("### 5.6 The embedder")
+        .expect("section 5.6 of the design note");
+    let end = note[start..]
+        .find("### 5.7 ")
+        .map(|at| start + at)
+        .expect("section 5.7 after it");
+    let section = &note[start..end];
+    // A row of a table whose first cell is one message in backticks.
+    let rows: Vec<&str> = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    let named = |row: &str| -> String {
+        row.trim_start_matches("| `")
+            .split('`')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let row_names: Vec<String> = rows.iter().map(|row| named(row)).collect();
+    let unique: BTreeSet<&String> = row_names.iter().collect();
+    assert_eq!(
+        row_names.len(),
+        unique.len(),
+        "a message has two rows: {row_names:?}"
+    );
+    assert_eq!(
+        row_names.len(),
+        33,
+        "29 listed by F3, 2 checked, 2 cursors: {row_names:?}"
+    );
+    let world = world();
+    for (name, _) in every(world.webview, world.page) {
+        assert!(
+            unique.contains(&name.to_owned()),
+            "section 5.6 has no row for {name}"
+        );
+    }
+    for name in ["PlayGamepadHapticEffect", "StopGamepadHapticEffect"] {
+        assert!(
+            unique.contains(&name.to_owned()),
+            "section 5.6 has no row for {name}"
+        );
+    }
+    // The table of the 29 that the first version of the note passed on has exactly 29 rows: the
+    // rows between its heading line and the next one.
+    let listed = section
+        .split("**The 29 that F3 listed")
+        .nth(1)
+        .expect("the heading of the 29")
+        .split("**The two that")
+        .next()
+        .expect("what follows it");
+    let listed_rows = listed
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .count();
+    assert_eq!(listed_rows, 29);
+}
+
+/// Check 26, the window that a message is for: `window_held`, `optional_window_held`,
+/// `control_held` and `watch_held` in `src/embedder.rs`.
+#[test]
+fn check_26_a_message_may_speak_only_for_a_window_the_process_holds_a_page_of() {
+    let world = world();
+    // For its own window and page, the messages that need only that go on.
+    for (name, message) in every(world.webview, world.page) {
+        if WINDOW_ONLY.contains(&name) {
+            says(&world.record, &message).unwrap_or_else(|reason| panic!("{name}: {reason}"));
+        }
+    }
+    // For the window of another process, every message that names a window is refused, and the
+    // refusal names the window. (A page of its own named with the foreign window is a pair that
+    // the constellation did not make: refused too.)
+    for (name, message) in every(world.foreign_webview, world.foreign_page) {
+        if FIRST_PROCESS_ONLY.contains(&name) {
+            continue;
+        }
+        let reason = says(&world.record, &message)
+            .expect_err(&format!("{name} for another process's window"));
+        assert!(
+            reason.contains("holds no page") || reason.contains("not a page of its own"),
+            "{name}: {reason}"
+        );
+    }
+    // A window that the process holds, with a page of another window: a control and a watch name
+    // the pair, and the pair is not one that the process holds. The messages that name the window
+    // only are as before.
+    for name in [
+        "ShowEmbedderControl",
+        "HideEmbedderControl",
+        "StartGeolocationWatch",
+        "StopGeolocationWatch",
+        "ShowSimpleDialog",
+    ] {
+        let wrong_pair = message(name, world.webview, world.foreign_page);
+        let reason = says(&world.record, &wrong_pair)
+            .expect_err(&format!("{name} for a page of another window"));
+        assert!(reason.contains("not a page of its own"), "{name}: {reason}");
+    }
+    // A dialog names its window twice, and the two must be one.
+    let mismatched = EmbedderMsg::ShowSimpleDialog(
+        world.webview,
+        SimpleDialogRequest::Confirm {
+            id: control(world.second_webview, world.second_page),
+            message: "hello".to_owned(),
+            response_sender: sender::<ConfirmResponse>(),
+        },
+    );
+    let reason =
+        says(&world.record, &mismatched).expect_err("a dialog for another window's control");
+    assert!(reason.contains("for a control of the window"), "{reason}");
+    // A page that the constellation closed lately is still named for a while (the process has not
+    // heard), and a window of a page that is gone for long is not.
+    world.record.release_pipeline(world.page);
+    world.record.release_pipeline(world.frame);
+    assert!(says(&world.record, &message("Status", world.webview, world.page)).is_ok());
+    // The messages whose window is optional (a worker's console message, a service worker's
+    // notification) go on with none, and are held to the window when they name one.
+    let no_window =
+        EmbedderMsg::ShowConsoleApiMessage(None, ConsoleLogLevel::Log, "hello".to_owned());
+    assert!(says(&world.record, &no_window).is_ok());
+    let foreign = EmbedderMsg::ShowConsoleApiMessage(
+        Some(world.foreign_webview),
+        ConsoleLogLevel::Log,
+        "hello".to_owned(),
+    );
+    assert!(says(&world.record, &foreign).is_err());
+    // The refusal is logged, with the channel, and counted.
+    let before = world.record.refused();
+    let message = message("SetCursor", world.foreign_webview, world.foreign_page);
+    assert!(embedder::rule(&world.record, message).is_none());
+    assert_eq!(world.record.refused(), before + 1);
+    let refusals = world.record.refusals();
+    let last = refusals.last().expect("a refusal");
+    assert_eq!(last.channel, "embedder");
+    assert_eq!(last.message, "SetCursor");
+}
+
+/// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.
+#[test]
+fn check_27_what_only_the_first_process_sends_is_refused_and_answered() {
+    let world = world();
+    for name in FIRST_PROCESS_ONLY {
+        let reason = says(&world.record, &message(name, world.webview, world.page))
+            .expect_err(&format!("{name} from a content process"));
+        assert!(
+            reason.contains("only the first process"),
+            "{name}: {reason}"
+        );
+    }
+    // The two with a channel for the answer are answered: the connection is denied, and no
+    // Bluetooth device is chosen.
+    let (devtools, devtools_answer) = answered::<AllowOrDeny>();
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::RequestDevtoolsConnection(devtools),
+    );
+    assert!(refused.is_none());
+    assert_eq!(got(&devtools_answer), AllowOrDeny::Deny);
+    let (device, device_answer) = answered::<Option<String>>();
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::GetSelectedBluetoothDevice(world.webview, Vec::new(), device),
+    );
+    assert!(refused.is_none());
+    assert_eq!(got(&device_answer), None);
+    // The port and the token of the developer tools are not put in front of the window.
+    let started = EmbedderMsg::OnDevtoolsStarted(Ok(1), "attacker".to_owned());
+    assert!(embedder::rule(&world.record, started).is_none());
+    assert_eq!(world.record.refused(), 3);
+}
+
+/// Check 28, writing to the clipboard: `written` in `src/embedder.rs`.
+#[test]
+fn check_28_the_clipboard_is_written_only_after_the_user_acted_on_the_window() {
+    let world = world();
+    for name in ["SetClipboardText", "ClearClipboard"] {
+        let write = || message(name, world.webview, world.page);
+        let reason = says(&world.record, &write()).expect_err(&format!("{name}, no act yet"));
+        assert!(reason.contains("done nothing"), "{name}: {reason}");
+    }
+    // An act of the user on another window does not count.
+    world.record.note_input(world.second_page, click());
+    assert!(
+        says(
+            &world.record,
+            &message("SetClipboardText", world.webview, world.page)
+        )
+        .is_err()
+    );
+    assert!(
+        says(
+            &world.record,
+            &message("SetClipboardText", world.second_webview, world.second_page)
+        )
+        .is_ok()
+    );
+    // A click on any page of the window counts (a write names the window, not the page), and a
+    // write does not use it up: the page's script holds a write to the same five seconds.
+    world.record.note_input(world.frame, click());
+    for _ in 0..3 {
+        for name in ["SetClipboardText", "ClearClipboard"] {
+            says(&world.record, &message(name, world.webview, world.page))
+                .unwrap_or_else(|reason| panic!("{name}: {reason}"));
+        }
+    }
+    // Seven seconds later it does not.
+    world.record.note_input_at(
+        world.frame,
+        click(),
+        Instant::now() - WRITE_WINDOW - Duration::from_secs(2),
+    );
+    assert!(
+        says(
+            &world.record,
+            &message("SetClipboardText", world.webview, world.page)
+        )
+        .is_err()
+    );
+    // A copy or a cut of the window, and a choice in its menu, let the page write too. A paste
+    // does not.
+    world.record.note_input(world.page, paste());
+    assert!(
+        says(
+            &world.record,
+            &message("ClearClipboard", world.webview, world.page)
+        )
+        .is_err()
+    );
+    world.record.note_input(
+        world.page,
+        UserInput {
+            command: true,
+            ..UserInput::default()
+        },
+    );
+    assert!(
+        says(
+            &world.record,
+            &message("ClearClipboard", world.webview, world.page)
+        )
+        .is_ok()
+    );
+    // A refused write is logged and counted, and has no answer to wait for.
+    let idle = world.record.refused();
+    let write = message(
+        "SetClipboardText",
+        world.foreign_webview,
+        world.foreign_page,
+    );
+    assert!(embedder::rule(&world.record, write).is_none());
+    assert_eq!(world.record.refused(), idle + 1);
+}
+
+/// What the constellation notes of an input event: `input_of` in `src/embedder.rs`.
+#[test]
+fn what_kind_of_act_an_input_event_of_the_user_is() {
+    let point = WebViewPoint::Device(DevicePoint::new(1.0, 1.0));
+    let key = |state, key, modifiers| {
+        InputEvent::Keyboard(KeyboardEvent::new_without_event(
+            state,
+            key,
+            Code::KeyV,
+            Location::Standard,
+            modifiers,
+            false,
+            false,
+        ))
+    };
+    let letter = |text: &str| Key::Character(text.to_owned());
+    let only_activation = UserInput {
+        activation: true,
+        ..UserInput::default()
+    };
+    let both = UserInput {
+        activation: true,
+        paste: true,
+        command: false,
+    };
+    let nothing = UserInput::default();
+
+    // A mouse button goes down: an activation. It goes up: nothing (one press is one act).
+    let mouse = |action| {
+        InputEvent::MouseButton(MouseButtonEvent::new(action, MouseButton::Primary, point))
+    };
+    assert_eq!(
+        embedder::input_of(&mouse(MouseButtonAction::Down)),
+        only_activation
+    );
+    assert_eq!(embedder::input_of(&mouse(MouseButtonAction::Up)), nothing);
+    // A touch ends: an activation; it starts or moves: nothing.
+    let touch = |event_type| {
+        InputEvent::Touch(TouchEvent::new(
+            event_type,
+            TouchId(1),
+            point,
+            TouchPointerType::Touch,
+        ))
+    };
+    assert_eq!(
+        embedder::input_of(&touch(TouchEventType::Up)),
+        only_activation
+    );
+    assert_eq!(embedder::input_of(&touch(TouchEventType::Down)), nothing);
+    assert_eq!(embedder::input_of(&touch(TouchEventType::Move)), nothing);
+    // A key goes down: an activation, unless it is Escape or a modifier. It goes up: nothing.
+    assert_eq!(
+        embedder::input_of(&key(KeyState::Down, letter("a"), Modifiers::empty())),
+        only_activation
+    );
+    assert_eq!(
+        embedder::input_of(&key(KeyState::Up, letter("a"), Modifiers::empty())),
+        nothing
+    );
+    for named in [
+        NamedKey::Escape,
+        NamedKey::Shift,
+        NamedKey::Control,
+        NamedKey::Meta,
+    ] {
+        assert_eq!(
+            embedder::input_of(&key(KeyState::Down, Key::Named(named), Modifiers::empty())),
+            nothing,
+            "{named:?}"
+        );
+    }
+    assert_eq!(
+        embedder::input_of(&key(
+            KeyState::Down,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty()
+        )),
+        only_activation
+    );
+    // Ctrl+V and Cmd+V, in either case: an activation and a paste. V alone and Ctrl+C are not.
+    for modifiers in [
+        Modifiers::CONTROL,
+        Modifiers::META,
+        Modifiers::CONTROL | Modifiers::SHIFT,
+    ] {
+        for text in ["v", "V"] {
+            assert_eq!(
+                embedder::input_of(&key(KeyState::Down, letter(text), modifiers)),
+                both,
+                "{modifiers:?} {text}"
+            );
+        }
+    }
+    assert_eq!(
+        embedder::input_of(&key(KeyState::Down, letter("v"), Modifiers::empty())),
+        only_activation
+    );
+    assert_eq!(
+        embedder::input_of(&key(KeyState::Down, letter("c"), Modifiers::CONTROL)),
+        only_activation
+    );
+    assert_eq!(
+        embedder::input_of(&key(KeyState::Up, letter("v"), Modifiers::CONTROL)),
+        nothing
+    );
+    // The window's own commands: paste is a paste, copy and cut are commands, and none of them is
+    // an activation (a menu is not the page).
+    assert_eq!(
+        embedder::input_of(&InputEvent::EditingAction(ClipboardAction::Paste)),
+        paste()
+    );
+    for action in [ClipboardAction::Copy, ClipboardAction::Cut] {
+        assert_eq!(
+            embedder::input_of(&InputEvent::EditingAction(action)),
+            UserInput {
+                command: true,
+                ..UserInput::default()
+            }
+        );
+    }
+    // A move of the pointer is no act.
+    assert_eq!(
+        embedder::input_of(&InputEvent::MouseMove(MouseMoveEvent::new(point))),
+        nothing
+    );
+}
+
+/// Check 5, the clipboard read for the person: `read_of_the_clipboard` and
+/// `ProcessRecord::use_paste`.
+#[test]
+fn check_5_the_person_reads_only_after_a_paste_and_a_paste_is_one_read() {
+    let world = world();
+    let read = || message("GetClipboardText", world.webview, world.page);
+    // No act at all, and a click: the person does not read (before #398 any act in the last five
+    // seconds was enough, and the first process believed the process that said "the person").
+    let reason = says(&world.record, &read()).expect_err("nothing was done");
+    assert!(reason.contains("no paste command"), "{reason}");
+    world.record.note_input(world.page, click());
+    assert!(says(&world.record, &read()).is_err(), "a click is no paste");
+    // A paste, given to any page of the window, is one read.
+    world.record.note_input(world.frame, paste());
+    assert!(says(&world.record, &read()).is_ok());
+    let reason = says(&world.record, &read()).expect_err("the paste is used up");
+    assert!(reason.contains("no paste command"), "{reason}");
+    // A paste given to a page of another window of the process is not for this window.
+    world.record.note_input(world.second_page, paste());
+    assert!(says(&world.record, &read()).is_err());
+    assert!(
+        says(
+            &world.record,
+            &message("GetClipboardText", world.second_webview, world.second_page)
+        )
+        .is_ok()
+    );
+    // A paste older than the window is not one, and a new one is.
+    world.record.note_input_at(
+        world.page,
+        paste(),
+        Instant::now() - PASTE_WINDOW - Duration::from_secs(1),
+    );
+    assert!(says(&world.record, &read()).is_err());
+    world.record.note_input(world.page, paste());
+    assert!(says(&world.record, &read()).is_ok());
+    // The refusal is answered with an error that says the broker refused it.
+    let (callback, answer) =
+        GenericCallback::<Result<String, String>>::new_blocking().expect("a callback");
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::GetClipboardText(world.webview, ClipboardReader::Person, callback),
+    );
+    assert!(refused.is_none());
+    let error = got(&answer).expect_err("an error");
+    assert!(error.contains("broker"), "{error}");
+}
+
+/// Check 5, the clipboard read for a page: `read_of_the_clipboard` and
+/// `ProcessRecord::use_activation`. The page test of the window has the same cases
+/// (`preck/shell/tests/permission_page.rs`).
+#[test]
+fn check_5_a_page_reads_only_with_its_own_unused_activation_and_not_four_seconds_later() {
+    let world = world();
+    let read = |page: PipelineId, webview: WebViewId, is_frame: bool| {
+        let (callback, _answer) =
+            GenericCallback::<Result<String, String>>::new_blocking().expect("a callback");
+        EmbedderMsg::GetClipboardText(
+            webview,
+            ClipboardReader::Page(source(page, is_frame)),
+            callback,
+        )
+    };
+    let top = || read(world.page, world.webview, false);
+    let reason = says(&world.record, &top()).expect_err("no act yet");
+    assert!(reason.contains("done nothing"), "{reason}");
+
+    // A click on the page: one read, and then the click is used up (consumed by use).
+    world.record.note_input(world.page, click());
+    assert!(says(&world.record, &top()).is_ok());
+    let reason = says(&world.record, &top()).expect_err("the click is used up");
+    assert!(reason.contains("has not used"), "{reason}");
+    // A second click is a second activation.
+    world.record.note_input(world.page, click());
+    assert!(says(&world.record, &top()).is_ok());
+
+    // The activation is the document's: a click on the page does not let its iframe read, nor the
+    // page of another window (per document).
+    world.record.note_input(world.page, click());
+    assert!(says(&world.record, &read(world.frame, world.webview, true)).is_err());
+    assert!(
+        says(
+            &world.record,
+            &read(world.second_page, world.second_webview, false)
+        )
+        .is_err()
+    );
+    // ... and the page of this window cannot be named with another window's number.
+    assert!(
+        says(
+            &world.record,
+            &read(world.page, world.second_webview, false)
+        )
+        .is_err()
+    );
+    assert!(says(&world.record, &top()).is_ok());
+
+    // F12: a read in a timer four seconds after a click is refused; one a second after it is not.
+    world
+        .record
+        .note_input_at(world.page, click(), Instant::now() - Duration::from_secs(4));
+    assert!(READ_WINDOW < Duration::from_secs(4));
+    let reason = says(&world.record, &top()).expect_err("a read four seconds after a click");
+    assert!(reason.contains("has not used"), "{reason}");
+    world
+        .record
+        .note_input_at(world.page, click(), Instant::now() - Duration::from_secs(1));
+    assert!(READ_WINDOW > Duration::from_secs(1));
+    assert!(says(&world.record, &top()).is_ok());
+
+    // A paste is not an activation of the page's own (a paste command from the window), and a
+    // copy is not either.
+    world.record.note_input(
+        world.page,
+        UserInput {
+            paste: true,
+            command: true,
+            ..UserInput::default()
+        },
+    );
+    assert!(says(&world.record, &top()).is_err());
+
+    // The document that reads is held to check 11 first: another site's origin is refused with
+    // the activation unused.
+    world.record.note_input(world.page, click());
+    let other_site = EmbedderMsg::GetClipboardText(
+        world.webview,
+        ClipboardReader::Page(PermissionSource {
+            origin: "https://shop.other.example".to_owned(),
+            is_frame: false,
+            pipeline_id: world.page,
+        }),
+        callback(),
+    );
+    assert!(says(&world.record, &other_site).is_err());
+    assert!(
+        says(&world.record, &top()).is_ok(),
+        "the refusal used nothing up"
+    );
+}
+
+/// Check 11, what a process may say about the document that asks for a permission, besides its
+/// origin: `document_that_asks`, `ProcessRecord::is_frame` and `open_question`.
+#[test]
+fn check_11_the_page_and_the_frame_flag_of_a_permission_request_are_the_constellations() {
+    let world = world();
+    let ask = |webview: WebViewId, page: PipelineId, is_frame: bool| {
+        EmbedderMsg::RequestPermission(
+            webview,
+            PermissionFeature::Camera,
+            source(page, is_frame),
+            callback(),
+        )
+    };
+    // The page at the top of its window, an iframe of it: each as what the constellation made it.
+    assert!(says(&world.record, &ask(world.webview, world.page, false)).is_ok());
+    assert!(says(&world.record, &ask(world.webview, world.frame, true)).is_ok());
+    // A frame that says it is the page, and a page that says it is a frame: the window would word
+    // the question for the wrong document.
+    let reason = says(&world.record, &ask(world.webview, world.frame, false)).expect_err("a frame");
+    assert!(reason.contains("is not a frame"), "{reason}");
+    let reason = says(&world.record, &ask(world.webview, world.page, true)).expect_err("a page");
+    assert!(reason.contains("is a frame"), "{reason}");
+    // A page that it does not hold, and one that is in another of its windows, in the name of
+    // this one: refused.
+    let reason = says(
+        &world.record,
+        &ask(world.webview, world.foreign_page, false),
+    )
+    .expect_err("a page of another process");
+    assert!(reason.contains("not a page of its own"), "{reason}");
+    assert!(says(&world.record, &ask(world.webview, world.second_page, false)).is_err());
+    // The window that it speaks for is the one that it holds (check 26).
+    assert!(
+        says(
+            &world.record,
+            &ask(world.foreign_webview, world.page, false)
+        )
+        .is_err()
+    );
+    // A refused request is answered `NotNow`, so that the document remembers nothing.
+    let (callback, answer) =
+        GenericCallback::<PermissionAnswer>::new_blocking().expect("a callback");
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::RequestPermission(
+            world.webview,
+            PermissionFeature::Camera,
+            source(world.frame, false),
+            callback,
+        ),
+    );
+    assert!(refused.is_none());
+    assert_eq!(got(&answer), PermissionAnswer::NotNow);
+}
+
+/// Check 11, how many questions of a process the window has open at once: `open_question`, and
+/// the answer's way back through the first process (`watch_the_answer`).
+#[test]
+fn check_11_a_process_has_at_most_so_many_questions_open() {
+    let world = world();
+    let ask = || {
+        let (callback, answer) =
+            GenericCallback::<PermissionAnswer>::new_blocking().expect("a callback");
+        (
+            EmbedderMsg::RequestPermission(
+                world.webview,
+                PermissionFeature::Camera,
+                source(world.page, false),
+                callback,
+            ),
+            answer,
+        )
+    };
+    let mut open = Vec::new();
+    for _ in 0..MOST_OPEN_QUESTIONS {
+        let (message, answer) = ask();
+        let Some(EmbedderMsg::RequestPermission(_, _, _, window_side)) =
+            embedder::rule(&world.record, message)
+        else {
+            panic!("a question that is allowed");
+        };
+        open.push((window_side, answer));
+    }
+    // One more is refused, and answered, with no question put to the window.
+    let (message, answer) = ask();
+    assert!(embedder::rule(&world.record, message).is_none());
+    assert_eq!(got(&answer), PermissionAnswer::NotNow);
+    let refusals = world.record.refusals();
+    assert!(
+        refusals
+            .last()
+            .expect("a refusal")
+            .reason
+            .contains("questions open"),
+        "{refusals:#?}"
+    );
+    // The window answers one: the process gets the answer, and may ask again.
+    let (window_side, answer) = open.pop().expect("a question");
+    window_side
+        .send(PermissionAnswer::Deny)
+        .expect("the answer goes back");
+    assert_eq!(got(&answer), PermissionAnswer::Deny);
+    // The count goes down on the router thread of the first process, as the answer passes it:
+    // the process may ask again as soon as it has been answered.
+    let (message, _answer) = ask();
+    assert!(
+        embedder::rule(&world.record, message).is_some(),
+        "a question closes when the window answers it"
+    );
+}
+
+/// Check 29, what follows the person's "allow": `allowed` in `src/embedder.rs` and
+/// `watch_the_answer`.
+#[test]
+fn check_29_a_position_and_a_notification_follow_only_an_allow_that_the_window_gave() {
+    let world = world();
+    let position = || message("RequestGeolocationPosition", world.webview, world.page);
+    let start = || message("StartGeolocationWatch", world.webview, world.page);
+    let notify = || message("ShowNotification", world.webview, world.page);
+    // Nothing was allowed: no position, no watch, no notification. A watch may be stopped.
+    for (name, message) in [
+        ("RequestGeolocationPosition", position()),
+        ("StartGeolocationWatch", start()),
+        ("ShowNotification", notify()),
+    ] {
+        let reason = says(&world.record, &message).expect_err(name);
+        assert!(reason.contains("has not allowed"), "{name}: {reason}");
+    }
+    assert!(
+        says(
+            &world.record,
+            &message("StopGeolocationWatch", world.webview, world.page)
+        )
+        .is_ok()
+    );
+
+    // The window answers a request for the geolocation: "not now" and "deny" change nothing.
+    let ask = |feature| {
+        let (callback, answer) =
+            GenericCallback::<PermissionAnswer>::new_blocking().expect("a callback");
+        let message = EmbedderMsg::RequestPermission(
+            world.webview,
+            feature,
+            source(world.page, false),
+            callback,
+        );
+        let Some(EmbedderMsg::RequestPermission(_, _, _, window_side)) =
+            embedder::rule(&world.record, message)
+        else {
+            panic!("a question that is allowed");
+        };
+        (window_side, answer)
+    };
+    for no in [PermissionAnswer::NotNow, PermissionAnswer::Deny] {
+        let (window_side, answer) = ask(PermissionFeature::Geolocation);
+        window_side.send(no).expect("the answer goes back");
+        assert_eq!(got(&answer), no);
+        assert!(says(&world.record, &position()).is_err(), "{no:?}");
+    }
+    // An "allow" for another feature does not allow it.
+    let (window_side, answer) = ask(PermissionFeature::Camera);
+    window_side
+        .send(PermissionAnswer::Allow)
+        .expect("the answer goes back");
+    assert_eq!(got(&answer), PermissionAnswer::Allow);
+    assert!(says(&world.record, &position()).is_err());
+    // An "allow" for the geolocation allows a position and a watch in that window, not in
+    // another, and not a notification.
+    let (window_side, answer) = ask(PermissionFeature::Geolocation);
+    window_side
+        .send(PermissionAnswer::Allow)
+        .expect("the answer goes back");
+    assert_eq!(got(&answer), PermissionAnswer::Allow);
+    assert!(says(&world.record, &position()).is_ok());
+    assert!(says(&world.record, &start()).is_ok());
+    assert!(says(&world.record, &notify()).is_err());
+    assert!(
+        says(
+            &world.record,
+            &message(
+                "RequestGeolocationPosition",
+                world.second_webview,
+                world.second_page
+            )
+        )
+        .is_err()
+    );
+    // A watch is named by its page and window, which are held (check 26) and which the "allow"
+    // was for.
+    let foreign_watch = message("StartGeolocationWatch", world.webview, world.foreign_page);
+    assert!(says(&world.record, &foreign_watch).is_err());
+    // A notification follows an "allow" for notifications, in that window; one that is for no
+    // window (a service worker's) follows an "allow" of any window of the process.
+    let none_window = || EmbedderMsg::ShowNotification(None, notification());
+    assert!(says(&world.record, &none_window()).is_err());
+    let (window_side, answer) = ask(PermissionFeature::Notifications);
+    window_side
+        .send(PermissionAnswer::Allow)
+        .expect("the answer goes back");
+    assert_eq!(got(&answer), PermissionAnswer::Allow);
+    assert!(says(&world.record, &notify()).is_ok());
+    assert!(says(&world.record, &none_window()).is_ok());
+    let elsewhere = message("ShowNotification", world.second_webview, world.second_page);
+    assert!(says(&world.record, &elsewhere).is_err());
+    // The refusals are answered where the sender waits: a position gets an error.
+    let (callback, answer) =
+        GenericCallback::<embedder_traits::GeolocationResult>::new_blocking().expect("a callback");
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::RequestGeolocationPosition(
+            world.second_webview,
+            GeolocationRequestOptions {
+                high_accuracy: false,
+            },
+            callback,
+        ),
+    );
+    assert!(refused.is_none());
+    let error = got(&answer).err().expect("an error");
+    assert!(error.message.contains("broker"), "{}", error.message);
+}
+
+/// What a refused message is answered, where its sender waits (`answer_refusal`): a process that
+/// is refused is not left waiting, and one that is told no does what a page told no does.
+#[test]
+fn a_refused_message_is_answered_where_its_sender_waits() {
+    let world = world();
+    let foreign = |name: &str| message(name, world.foreign_webview, world.foreign_page);
+
+    let (alert, alert_answer) = answered::<AlertResponse>();
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::ShowSimpleDialog(
+            world.foreign_webview,
+            SimpleDialogRequest::Alert {
+                id: control(world.foreign_webview, world.foreign_page),
+                message: "hello".to_owned(),
+                response_sender: alert,
+            },
+        ),
+    );
+    assert!(refused.is_none());
+    assert!(got(&alert_answer) == AlertResponse::Ok);
+    let (confirm, confirm_answer) = answered::<ConfirmResponse>();
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::ShowSimpleDialog(
+            world.foreign_webview,
+            SimpleDialogRequest::Confirm {
+                id: control(world.foreign_webview, world.foreign_page),
+                message: "hello".to_owned(),
+                response_sender: confirm,
+            },
+        ),
+    );
+    assert!(refused.is_none());
+    assert!(got(&confirm_answer) == ConfirmResponse::Cancel);
+    let (prompt, prompt_answer) = answered::<PromptResponse>();
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::ShowSimpleDialog(
+            world.foreign_webview,
+            SimpleDialogRequest::Prompt {
+                id: control(world.foreign_webview, world.foreign_page),
+                message: "hello".to_owned(),
+                default: String::new(),
+                response_sender: prompt,
+            },
+        ),
+    );
+    assert!(refused.is_none());
+    assert!(got(&prompt_answer) == PromptResponse::Cancel);
+
+    let (unload, unload_answer) = answered::<AllowOrDeny>();
+    assert!(
+        embedder::rule(
+            &world.record,
+            EmbedderMsg::AllowUnload(world.foreign_webview, unload)
+        )
+        .is_none()
+    );
+    assert_eq!(got(&unload_answer), AllowOrDeny::Allow);
+    let (handler, handler_answer) = answered::<AllowOrDeny>();
+    let refused = embedder::rule(
+        &world.record,
+        EmbedderMsg::AllowProtocolHandlerRequest(
+            world.foreign_webview,
+            ProtocolHandlerUpdateRegistration {
+                scheme: "web+own".to_owned(),
+                url: url("http://www.own.example/%s"),
+                register_or_unregister: RegisterOrUnregister::Register,
+            },
+            handler,
+        ),
+    );
+    assert!(refused.is_none());
+    assert_eq!(got(&handler_answer), AllowOrDeny::Deny);
+    let (rect, rect_answer) = answered();
+    assert!(
+        embedder::rule(
+            &world.record,
+            EmbedderMsg::GetWindowRect(world.foreign_webview, rect)
+        )
+        .is_none()
+    );
+    let _ = got(&rect_answer);
+    let (metrics, metrics_answer) = answered();
+    assert!(
+        embedder::rule(
+            &world.record,
+            EmbedderMsg::GetScreenMetrics(world.foreign_webview, metrics)
+        )
+        .is_none()
+    );
+    let _ = got(&metrics_answer);
+    // What is not answered is not waited for.
+    assert!(embedder::rule(&world.record, foreign("Status")).is_none());
+}

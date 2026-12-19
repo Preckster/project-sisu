@@ -359,6 +359,66 @@ fn the_eighteen_requests_of_section_5_2() {
 
 const DISMISSAL_COUNT: u32 = super::world::DISMISSALS;
 
+/// Rule PG10: a read of the clipboard uses the click or key press that it follows up, and that
+/// click or key press is good for two seconds, not five (issue #398: the standard's transient
+/// activation, per document and consumed by use; the first process holds a content process to the
+/// same).
+#[test]
+fn a_read_of_the_clipboard_uses_its_click_up_and_needs_it_within_two_seconds() {
+    let clipboard = &[Kind::Clipboard];
+    let mut w = fresh(Page::https("example.org"));
+    w.click(1);
+    assert!(is_question(&w.request(1, clipboard)));
+    w.answer(1, Answer::Always).expect("a question was open");
+
+    // Allowed, a read a fraction of a second after the click goes through, once: the click is
+    // used up, and a second read in the same click is refused this once.
+    w.click(1);
+    w.wait(300);
+    assert_eq!(w.request(1, clipboard), Outcome::Allowed);
+    assert_eq!(w.request(1, clipboard), Outcome::AllowedNoGesture);
+    // A new click is a new activation.
+    w.click(1);
+    assert_eq!(w.request(1, clipboard), Outcome::Allowed);
+
+    // Four seconds after a click, in a timer: refused, though a click counts for five seconds for
+    // every other kind (a page's question for the notifications is put).
+    w.click(1);
+    w.wait(4000);
+    assert_eq!(w.request(1, clipboard), Outcome::AllowedNoGesture);
+    assert!(is_question(&w.request(1, &[Kind::Notifications])));
+    // The edge: a read just inside two seconds goes through, one at two seconds does not.
+    w.click(1);
+    w.wait(CLIPBOARD_GESTURE_MS - 1);
+    assert_eq!(w.request(1, clipboard), Outcome::Allowed);
+    w.click(1);
+    w.wait(CLIPBOARD_GESTURE_MS);
+    assert_eq!(w.request(1, clipboard), Outcome::AllowedNoGesture);
+
+    // A read that is refused for another reason does not use the click up: a blocked read is
+    // refused with its label, and the click is still there for another kind of request.
+    let mut w = fresh(Page::https("example.net"));
+    w.click(1);
+    assert!(is_question(&w.request(1, clipboard)));
+    w.answer(1, Answer::Block).expect("a question was open");
+    w.click(1);
+    assert!(matches!(w.request(1, clipboard), Outcome::Blocked { .. }));
+    assert!(matches!(w.request(1, clipboard), Outcome::Blocked { .. }));
+    assert!(is_question(&w.request(1, &[Kind::Notifications])));
+
+    // A read that puts its question uses the click up: a second read in the same click is not
+    // put as a question of its own (it has no click left), and the page has to click again.
+    let mut w = fresh(Page::https("example.com"));
+    w.click(1);
+    assert!(is_question(&w.request(1, clipboard)));
+    assert_eq!(w.request(1, clipboard), Outcome::NoGesture);
+    // The activation is the document's: a new document has none.
+    let mut w = fresh(Page::https("example.org"));
+    w.click(1);
+    w.new_document(1);
+    assert_eq!(w.request(1, clipboard), Outcome::NoGesture);
+}
+
 /// Section 6.2: eight cases of taking back, every allowance given on 10 December 2026.
 #[test]
 fn the_eight_cases_of_section_6_2() {

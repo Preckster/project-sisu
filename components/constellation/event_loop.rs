@@ -293,13 +293,14 @@ impl EventLoop {
         pipeline: PipelineId,
         webview_id: WebViewId,
         url: &ServoUrl,
+        is_frame: bool,
     ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.hold_pipeline(pipeline, webview_id, url);
+            record.hold_pipeline_as(pipeline, webview_id, url, is_frame);
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, webview_id, url);
+        let _ = (pipeline, webview_id, url, is_frame);
     }
 
     /// The constellation put `pipeline` into another event loop: if this process made the number
@@ -394,12 +395,38 @@ impl EventLoop {
         true
     }
 
-    /// The constellation forwards an input event of the user to this event loop.
-    pub(crate) fn note_user_action(&self) {
+    /// The constellation forwards an input event of the user to `pipeline`, a page of this event
+    /// loop: the first process notes which kind of act it is, for that page (docs/design/
+    /// process-broker.md, checks 5 and 28).
+    pub(crate) fn note_input_event(
+        &self,
+        pipeline: PipelineId,
+        event: &embedder_traits::InputEvent,
+    ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.note_user_action();
+            record.note_input(pipeline, preck_broker::embedder::input_of(event));
         }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, event);
+    }
+
+    /// The constellation forwards to `pipeline` the user's choice in a menu of the window (for
+    /// instance "copy the address of the link"): a command of the user that writes to the
+    /// clipboard (check 28).
+    pub(crate) fn note_user_command(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.note_input(
+                pipeline,
+                preck_broker::UserInput {
+                    command: true,
+                    ..Default::default()
+                },
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
     }
 
     pub(crate) fn id(&self) -> ScriptEventLoopId {

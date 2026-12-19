@@ -31,6 +31,10 @@ test = false
 # Messages that exist only with WebGPU: `ScriptToConstellationMessage::RequestAdapter` and
 # `GetWebGPUChan`. The rules have no wildcard arm, so they must know of them.
 webgpu = ["servo-constellation-traits/webgpu"]
+# Messages that exist only with gamepads: `EmbedderMsg::PlayGamepadHapticEffect` and
+# `StopGamepadHapticEffect`, and `InputEvent::Gamepad`. The rule for the embedder has no wildcard
+# arm, so it must know of them.
+gamepad = ["embedder_traits/gamepad"]
 
 [dependencies]
 bytes = { workspace = true }
@@ -38,6 +42,7 @@ crossbeam-channel = { workspace = true }
 embedder_traits = { workspace = true }
 http = { workspace = true }
 ipc-channel = { workspace = true }
+keyboard-types = { workspace = true }
 mime = { workspace = true }
 net_traits = { workspace = true }
 paint_api = { workspace = true }
@@ -53,6 +58,7 @@ storage_traits = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+accesskit = { workspace = true }
 cookie = { workspace = true }
 hyper_serde = { workspace = true }
 servo-default-resources = { workspace = true }
