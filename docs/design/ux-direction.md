@@ -280,7 +280,7 @@ Three things have no close match in the browsers studied.
 
 ### 4.4 Who it is for
 
-Assumption: nobody has been interviewed. These four sketches are working guesses, built from the roadmap's phrase "people who put privacy and security first", and they hold until research replaces them ([follow-up 10](#10-proposed-follow-up-issues)).
+Assumption: nobody has been interviewed. These four sketches are working guesses, built from the roadmap's phrase "people who put privacy and security first", and they hold until research replaces them ([follow-up 10](#10-proposed-follow-up-issues)). The plan for that research is [the research plan](research-plan.md) (#81). It has not been carried out yet, so the sketches stand as they were written.
 
 | Sketch | Comes from | Needs first |
 | --- | --- | --- |
