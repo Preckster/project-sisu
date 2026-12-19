@@ -44,6 +44,7 @@ paint_api = { workspace = true }
 preck-process = { workspace = true }
 profile_traits = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+servo-background-hang-monitor-api = { workspace = true }
 # The channels are made as channels between processes only with this feature (`use_ipc`).
 servo-base = { workspace = true, features = ["multiprocess"] }
 servo-config = { workspace = true }

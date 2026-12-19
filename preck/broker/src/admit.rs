@@ -9,18 +9,21 @@
 
 use std::sync::Arc;
 
+use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
-use servo_base::generic_channel::{GenericSend, SendError};
+use profile_traits::{mem, time};
+use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
+use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::ScriptToConstellationSender;
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::gate::gate;
 use crate::record::ProcessRecord;
-use crate::{Refused, constellation, embedder, paint, resource, storage};
+use crate::{Refused, constellation, embedder, paint, profilers, resource, storage};
 
 /// What a content process is given, and what the first process keeps to know it by.
 pub struct Admitted {
@@ -149,6 +152,62 @@ pub fn admit_paint(
 ) -> CrossProcessPaintApi {
     let checked = Arc::clone(record);
     CrossProcessPaintApi::new_checked(sender, waker, move |message| paint::rule(&checked, message))
+}
+
+/// The process's own channel to the memory profiler (check 27): what it sends passes the rules of
+/// [`profilers::check_memory`], and then goes to `target`.
+pub fn admit_memory_profiler(
+    record: &Arc<ProcessRecord>,
+    target: &mem::ProfilerChan,
+) -> mem::ProfilerChan {
+    mem::ProfilerChan(gate(
+        record,
+        profilers::MEMORY_PROFILER,
+        target.0.clone(),
+        profilers::memory_rule,
+    ))
+}
+
+/// The process's own channel to the time profiler (check 27). There is none to gate when the
+/// browser was not started to profile.
+pub fn admit_time_profiler(
+    record: &Arc<ProcessRecord>,
+    target: &time::ProfilerChan,
+) -> time::ProfilerChan {
+    time::ProfilerChan(target.0.as_ref().map(|target| {
+        gate(
+            record,
+            profilers::TIME_PROFILER,
+            target.clone(),
+            profilers::time_rule,
+        )
+    }))
+}
+
+/// The process's own channel for the alerts of its hang monitor to the constellation (check 27).
+pub fn admit_hang_monitor(
+    record: &Arc<ProcessRecord>,
+    target: GenericSender<HangAlert>,
+) -> GenericSender<HangAlert> {
+    gate(
+        record,
+        profilers::HANG_MONITOR,
+        target,
+        profilers::hang_rule,
+    )
+}
+
+/// The process's own channel for its requests for a pipeline namespace (check 27).
+pub fn admit_namespace_requests(
+    record: &Arc<ProcessRecord>,
+    target: GenericSender<PipelineNamespaceRequest>,
+) -> GenericSender<PipelineNamespaceRequest> {
+    gate(
+        record,
+        profilers::NAMESPACE,
+        target,
+        profilers::namespace_rule,
+    )
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process

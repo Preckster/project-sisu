@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use servo_base::generic_channel::GenericSender;
-use servo_base::id::{BrowsingContextId, PainterId, PipelineId, PipelineNamespaceId, WebViewId};
+use servo_base::id::{
+    BrowsingContextId, PainterId, PipelineId, PipelineNamespaceId, ScriptEventLoopId, WebViewId,
+};
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 
@@ -59,6 +61,31 @@ const MOST_PUSHED_PER_PIPELINE: usize = 64;
 /// How many numbers a record remembers that the process made and that the constellation then put
 /// into another process. The constellation makes them, so this is not a way to fill the record.
 const MOST_GIVEN_AWAY_PIPELINES: usize = 4096;
+
+/// How many requests for a storage bottle a process may have that are not answered yet. Each has
+/// a thread of the first process that waits for the answer (check 26). A page asks for the
+/// bottles of its own origin, a few at a time.
+pub const MOST_PENDING_BOTTLE_REQUESTS: usize = 32;
+
+/// How many bottles the first process gives one process, over its life (check 26).
+pub const MOST_BOTTLES: usize = 1024;
+
+/// How many hang alerts a process may send in [`HANG_ALERT_WINDOW`] (check 27). The hang monitor
+/// sends one for each hang that it finds, at most one every few seconds for each thread. The
+/// constellation writes each to the log of the first process.
+pub const MOST_HANG_ALERTS: usize = 60;
+
+/// The time that [`MOST_HANG_ALERTS`] is counted in.
+pub const HANG_ALERT_WINDOW: Duration = Duration::from_secs(60);
+
+/// How many pipeline namespaces a process may ask for, over its life, after the one that it was
+/// started with (check 27). Each thread of a process that makes numbers of its own asks for one
+/// (a worker's thread does), and the constellation has 4,294,967,294 of them to give.
+pub const MOST_NAMESPACES: usize = 16_384;
+
+/// How many memory reporters a process may have registered at once (check 27): its script
+/// thread, the system's, and one for each worker.
+pub const MOST_REPORTERS: usize = 4096;
 
 /// What the first process knows of a pipeline that it put into a process.
 struct HeldPipeline {
@@ -214,6 +241,17 @@ struct Held {
     /// process (an iframe of another site that this process made a number for). They stopped
     /// being the process's to speak for at that moment.
     given_away: VecDeque<PipelineId>,
+    /// How many requests for a bottle have a thread of the first process that waits for the
+    /// answer (check 26).
+    pending_bottle_requests: usize,
+    /// The script event loop that the process runs (check 27).
+    event_loop: Option<ScriptEventLoopId>,
+    /// When the process last sent a hang alert, the oldest first (check 27).
+    hang_alerts: VecDeque<Instant>,
+    /// How many pipeline namespaces the process asked for (check 27).
+    namespaces_requested: usize,
+    /// The names of the memory reporters that the process registered (check 27).
+    reporters: HashSet<String>,
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
@@ -783,6 +821,107 @@ impl ProcessRecord {
 
     pub fn holds_bottle(&self, bottle_id: i64) -> bool {
         self.held().bottles.contains(&bottle_id)
+    }
+
+    /// How many bottles this process was given.
+    pub fn bottles_held(&self) -> usize {
+        self.held().bottles.len()
+    }
+
+    /// **Check 26.** A request for a bottle starts a thread of the first process that waits for
+    /// the answer ([`crate::storage`], `interpose`). Say that one more will start, if the process
+    /// has not asked for more than [`MOST_PENDING_BOTTLE_REQUESTS`] that are still unanswered, and
+    /// has not been given [`MOST_BOTTLES`] already. The caller must call
+    /// [`end_bottle_request`](ProcessRecord::end_bottle_request) when the thread ends.
+    pub(crate) fn begin_bottle_request(&self) -> Result<(), String> {
+        let mut held = self.held();
+        if held.pending_bottle_requests >= MOST_PENDING_BOTTLE_REQUESTS {
+            return Err(format!(
+                "it has {MOST_PENDING_BOTTLE_REQUESTS} requests for a bottle that are not answered yet"
+            ));
+        }
+        if held.bottles.len() >= MOST_BOTTLES {
+            return Err(format!("it was given {MOST_BOTTLES} bottles already"));
+        }
+        held.pending_bottle_requests += 1;
+        Ok(())
+    }
+
+    pub(crate) fn end_bottle_request(&self) {
+        let mut held = self.held();
+        held.pending_bottle_requests = held.pending_bottle_requests.saturating_sub(1);
+    }
+
+    /// How many requests for a bottle are waiting for an answer, and so have a thread.
+    pub fn pending_bottle_requests(&self) -> usize {
+        self.held().pending_bottle_requests
+    }
+
+    /// The constellation tells the record which script event loop the process runs. It is the
+    /// only one that the process may speak for to the hang monitor (check 27).
+    pub fn set_event_loop(&self, event_loop: ScriptEventLoopId) {
+        self.held().event_loop = Some(event_loop);
+    }
+
+    pub fn event_loop(&self) -> Option<ScriptEventLoopId> {
+        self.held().event_loop
+    }
+
+    /// **Check 27.** Say that the process sent a hang alert now, if it has sent fewer than
+    /// [`MOST_HANG_ALERTS`] in the last [`HANG_ALERT_WINDOW`].
+    pub(crate) fn note_hang_alert(&self) -> Result<(), String> {
+        let mut held = self.held();
+        let now = Instant::now();
+        while held
+            .hang_alerts
+            .front()
+            .is_some_and(|when| now.duration_since(*when) > HANG_ALERT_WINDOW)
+        {
+            held.hang_alerts.pop_front();
+        }
+        if held.hang_alerts.len() >= MOST_HANG_ALERTS {
+            return Err(format!(
+                "it sent {MOST_HANG_ALERTS} hang alerts in the last {} seconds",
+                HANG_ALERT_WINDOW.as_secs()
+            ));
+        }
+        held.hang_alerts.push_back(now);
+        Ok(())
+    }
+
+    /// **Check 27.** Say that the process was given a pipeline namespace. The limit is
+    /// [`crate::profilers::check_namespace`]'s, which the rule runs first, on the one thread of the
+    /// process's namespace gate.
+    pub(crate) fn note_namespace_request(&self) {
+        self.held().namespaces_requested += 1;
+    }
+
+    /// How many pipeline namespaces the process asked for, after the one that it was started with.
+    pub fn namespaces_requested(&self) -> usize {
+        self.held().namespaces_requested
+    }
+
+    /// **Check 27.** The memory reporters that this process registered, by name. Whether the name
+    /// may be registered at all is [`crate::profilers`]'s.
+    pub(crate) fn add_reporter(&self, name: &str) -> Result<(), String> {
+        let mut held = self.held();
+        if held.reporters.len() >= MOST_REPORTERS {
+            return Err(format!(
+                "it has registered {MOST_REPORTERS} reporters already"
+            ));
+        }
+        held.reporters.insert(name.to_owned());
+        Ok(())
+    }
+
+    /// Whether this process registered the reporter `name`; take it off the record if it did.
+    pub(crate) fn take_reporter(&self, name: &str) -> bool {
+        self.held().reporters.remove(name)
+    }
+
+    /// Whether this process registered the reporter `name` and has not taken it away.
+    pub fn holds_reporter(&self, name: &str) -> bool {
+        self.held().reporters.contains(name)
     }
 
     /// Keep the sending end of this process's client-storage gate.
