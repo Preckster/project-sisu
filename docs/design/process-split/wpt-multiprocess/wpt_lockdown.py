@@ -6,7 +6,7 @@
 
 """Counts what the Linux lockdown (`--sandbox`) refused in a run of the web platform tests, and in which tests.
 
-Usage: python3 wpt_lockdown.py [--tsv FILE] LOG [LOG ...]
+Usage: python3 wpt_lockdown.py [--tsv FILE] [--dying FILE] LOG [LOG ...]
 
 The logs are the output of `slice_filter.py`, compressed or not, one for each slice of the run. They hold the
 lines that a locked-down content or worker process wrote (`preck-lockdown: content process 4242: openat("/etc/x")
@@ -20,6 +20,12 @@ It prints the figures of the run, then every refused call (the kind and the path
 number left out) with how many times it was refused, in how many tests, and the first three tests. `--tsv FILE`
 writes one line for each test that has a refusal (the test, the number of refusals, the refused calls, each with
 its count). The refusals that no test could be given are only counted.
+
+`--dying FILE` writes, for each test that ended `CRASH`, `TIMEOUT`, `ERROR` or `INTERNAL-ERROR`, what its servoshell
+(with its content processes) wrote: the lines that `slice_filter.py` kept for the test, and with them, in the order
+of their times, the panics and the lockdown's lines of the same servoshell from the end of the test before it to
+five seconds after this one's end. Each line has the milliseconds since the test began in front (negative before it).
+A log made before issue #456 has no such lines, and then the file has only the panics and the lockdown's lines.
 """
 
 import collections
@@ -30,6 +36,9 @@ import sys
 from typing import TextIO
 
 PROCESS = re.compile(r"^preck-lockdown: (content|worker) process \d+: (.*)$")
+# As in `slice_filter.py`.
+DID_NOT_END_WELL = ("CRASH", "TIMEOUT", "ERROR", "INTERNAL-ERROR")
+AFTERWARDS = 5000
 
 
 def open_log(path: str) -> TextIO:
@@ -42,17 +51,48 @@ def refused(call: str) -> bool:
     return call.endswith("was refused (EPERM)")
 
 
-def main(paths: list[str], tsv: str | None) -> int:
+# The end of a test: its start, its end, the test, its status, the servoshell that ran it.
+End = tuple[int, int, str, str, str]
+# A line of a servoshell: its time, the test it is kept for (or None), the text, and for a cut the lines left out.
+Line = tuple[int, str | None, str, int]
+
+
+def write_dying(out: TextIO, ends: list[End], output: dict[str, list[Line]]) -> None:
+    """What the servoshell of each test that did not end well wrote, from the end of the test before it on that
+    servoshell to AFTERWARDS after its own end."""
+    last_end: dict[str, int] = {}
+    for start, end, test, status, process in sorted(ends, key=lambda item: item[1]):
+        since = last_end.get(process, 0)
+        last_end[process] = end
+        if status not in DID_NOT_END_WELL:
+            continue
+        lines = [
+            line for line in output.get(process, []) if since < line[0] <= end + AFTERWARDS and line[1] in (None, test)
+        ]
+        lines.sort(key=lambda line: line[0])
+        written = sum(1 for line in lines if not line[3])
+        left_out = sum(line[3] for line in lines)
+        out.write(f"== {test}: {status} after {end - start} ms (servoshell {process}); {written} lines")
+        out.write(f", {left_out} more left out\n" if left_out else "\n")
+        for time, _, text, cut in lines:
+            out.write(f"    ... {cut} lines left out ...\n" if cut else f"    {time - start:+7d} ms  {text}\n")
+
+
+def main(paths: list[str], tsv: str | None, dying: str | None = None) -> int:
     notes: collections.Counter = collections.Counter()
     calls: collections.Counter = collections.Counter()
     tests_of: dict[str, set[str]] = collections.defaultdict(set)
     per_test: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     unattributed: collections.Counter = collections.Counter()
     other = collections.Counter()
+    dying_out = open(dying, "w", encoding="utf-8") if dying else None
     for path in paths:
         owner: dict[str, str] = {}
         running: dict[str, list[tuple[int, int, str]]] = collections.defaultdict(list)
         lines: list[tuple[int, str, str]] = []
+        # For `--dying`: every test's end, and every line of each servoshell (time, test or None, text, lines cut).
+        ends: list[End] = []
+        output: dict[str, list[Line]] = collections.defaultdict(list)
         with open_log(path) as log:
             for text in log:
                 try:
@@ -63,8 +103,15 @@ def main(paths: list[str], tsv: str | None) -> int:
                 if action == "process_output":
                     if "data" not in entry:
                         owner.setdefault(entry["process"], entry["thread"])
-                    else:
-                        lines.append((entry["time"], entry.get("process", ""), entry["data"]))
+                        continue
+                    process = str(entry.get("process", ""))
+                    output[process].append((entry["time"], entry.get("test"), entry["data"], 0))
+                    # The other lines are kept for a panic or for a test that did not end well.
+                    if "preck-lockdown:" in entry["data"]:
+                        lines.append((entry["time"], process, entry["data"]))
+                elif action == "process_output_cut":
+                    process = str(entry.get("process", ""))
+                    output[process].append((entry["time"], entry.get("test"), "", entry.get("lines", 0)))
                 elif action == "test_start" and "thread" in entry:
                     running[entry["thread"]].append((entry["time"], -1, entry["test"]))
                 elif action == "test_end" and "thread" in entry:
@@ -72,7 +119,12 @@ def main(paths: list[str], tsv: str | None) -> int:
                     for index in range(len(spans) - 1, -1, -1):
                         if spans[index][2] == entry["test"] and spans[index][1] == -1:
                             spans[index] = (spans[index][0], entry["time"], entry["test"])
+                            if "process" in entry:
+                                end = (spans[index][0], entry["time"], entry["test"], entry["status"])
+                                ends.append(end + (entry["process"],))
                             break
+        if dying_out:
+            write_dying(dying_out, ends, output)
         for time, process, data in lines:
             match = PROCESS.match(data)
             if not match:
@@ -120,15 +172,17 @@ def main(paths: list[str], tsv: str | None) -> int:
                     + "; ".join(f"{c} x {k}" for k, c in counter.most_common())
                     + "\n"
                 )
+    if dying_out:
+        dying_out.close()
     return 0
 
 
 if __name__ == "__main__":
     arguments = sys.argv[1:]
-    tsv_file = None
-    if arguments[:1] == ["--tsv"] and len(arguments) > 2:
-        tsv_file = arguments[1]
+    files: dict[str, str] = {}
+    while arguments[:1] in (["--tsv"], ["--dying"]) and len(arguments) > 2:
+        files[arguments[0]] = arguments[1]
         arguments = arguments[2:]
-    if not arguments:
+    if not arguments or arguments[0].startswith("--"):
         sys.exit(__doc__)
-    sys.exit(main(arguments, tsv_file))
+    sys.exit(main(arguments, files.get("--tsv"), files.get("--dying")))
