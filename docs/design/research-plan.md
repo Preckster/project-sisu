@@ -120,7 +120,7 @@ Five of those people also do the usability test. Jakob Nielsen's advice for test
 
 **For an interview at a distance,** the sheet is sent by e-mail and the person's reply is the record. It is printed and kept with the signed sheets.
 
-**Nothing is recorded but notes on paper.** There is no sound recording, no film, no photograph and no recording of the screen. There are three reasons. It needs no tools, which the issue's owner asked for: "No special equipment is needed; you simply sit next to a user and take notes as he or she talks."[2] It leaves less to keep safe: a voice and a face point to a person, and a sheet of notes with a number does not. And people who chose a browser for privacy are asked to trust a project they do not know; the plan assumes, without evidence, that more of them say yes when nothing is recorded. The price is that what was not written down is lost. A second person who only takes notes helps, where the participant agrees.
+**Nothing is recorded but notes on paper.** There is no sound recording, no film, no photograph and no recording of the screen. There are three reasons. It needs no tools: "No special equipment is needed; you simply sit next to a user and take notes as he or she talks."[2] It leaves less to keep safe: a voice and a face point to a person, and a sheet of notes with a number does not. And people who chose a browser for privacy are asked to trust a project they do not know; the plan assumes, without evidence, that more of them say yes when nothing is recorded. The price is that what was not written down is lost. A second person who only takes notes helps, where the participant agrees.
 
 **What is kept, where, and for how long.**
 
