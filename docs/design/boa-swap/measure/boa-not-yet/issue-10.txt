@@ -6,9 +6,3 @@
 
 # Files that do not build on Boa yet and that issue 10 of milestone 4 owns (section 6 of
 # docs/design/boa-swap/milestone-4.md; the rule for editing this list is decision D2).
-components/script/dom/console.rs
-components/script/dom/debugger/debuggerglobalscope.rs
-components/script/dom/encoding/textencoderstream.rs
-components/script/dom/fetch/response.rs
-components/script/dom/html/form_controls/htmlinputelement.rs
-components/script/event_loop/webdriver_handlers.rs

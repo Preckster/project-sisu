@@ -52,7 +52,11 @@ const PAYLOAD_MASK: u64 = (1 << TAG_SHIFT) - 1;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct JSVal {
-    asBits_: u64,
+    /// The bits of the value, by the name that `mozjs` gives the field. Two values with the same bits are the
+    /// same value (the same object, the same string of the engine), which is what `script` reads them for:
+    /// the console and WebDriver keep the objects that they are inside of, to stop at a cycle. A value is
+    /// made by the functions of this module, not from bits.
+    pub asBits_: u64,
 }
 
 /// The same type, under the name that `js::jsapi` gives it.
