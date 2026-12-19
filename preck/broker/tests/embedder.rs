@@ -1488,6 +1488,86 @@ fn check_26_a_page_that_was_closed_is_named_for_ten_seconds_and_no_longer() {
     assert!(!world.record.holds_pipeline_of(world.frame, world.webview));
 }
 
+/// Check 26, one window and not another: a page that the process holds at the top of one window
+/// gives it no say over the title, icon and load status of another window of which it holds only
+/// an iframe (`speaks_for_the_top_of` in `src/record.rs` looks at the window).
+#[test]
+fn check_26_a_top_page_of_one_window_does_not_speak_for_another_window_of_the_process() {
+    let world = world();
+    let (a, b) = (world.webview, world.second_webview);
+    let (page_a, frame_b) = (world.page, pipeline(1, 20));
+    // One process: the active top-level page of window A, and an iframe, only, in window B (an
+    // iframe of another site, in a page that another process holds at the top of B).
+    let record = record_of(a, &[(page_a, false)]);
+    record.hold_pipeline_as(
+        frame_b,
+        b,
+        &url("http://www.own.example/frame-b.html"),
+        true,
+    );
+    record.activate_top_level(page_a, Epoch(1));
+    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+        assert!(
+            says(&record, &message(name, a, page_a)).is_ok(),
+            "{name}: window A, whose page it holds"
+        );
+        let reason = says(&record, &message(name, b, frame_b))
+            .expect_err(&format!("{name}: window B, of which it holds an iframe"));
+        assert!(
+            reason.contains("page there that is the window's page"),
+            "{name}: {reason}"
+        );
+    }
+    // Made active by the constellation, an iframe is still not window B's page.
+    record.activate_top_level(frame_b, Epoch(2));
+    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+        assert!(says(&record, &message(name, b, frame_b)).is_err(), "{name}");
+    }
+}
+
+/// Check 26, a navigation in one window leaves the active pages of the other windows of the same
+/// process alone: `activate_top_level` in `src/record.rs`. (A page that a page opened with
+/// `window.open` is in the process of its opener, in a window of its own.)
+#[test]
+fn check_26_a_navigation_in_one_window_leaves_the_active_pages_of_the_others() {
+    let world = world();
+    let (a, b) = (world.webview, world.second_webview);
+    let (page_a, page_b, next_a) = (world.page, world.second_page, pipeline(1, 30));
+    let record = record_of(a, &[(page_a, false), (next_a, false)]);
+    record.hold_pipeline(page_b, b, &url("http://www.own.example/other.html"));
+    record.activate_top_level(page_a, Epoch(3));
+    record.activate_top_level(page_b, Epoch(7));
+    // Both windows' pages speak for their windows, with the epochs that were set for them.
+    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+        assert!(
+            says(&record, &message(name, a, page_a)).is_ok(),
+            "{name}: A"
+        );
+        assert!(
+            says(&record, &message(name, b, page_b)).is_ok(),
+            "{name}: B"
+        );
+    }
+    assert!(says(&record, &tree_update(a, tree_of(page_a), 3)).is_ok());
+    assert!(says(&record, &tree_update(b, tree_of(page_b), 7)).is_ok());
+
+    // A navigation in window A: its next page is made active, at the next epoch.
+    record.activate_top_level(next_a, Epoch(4));
+    // Window B's page is still the window's page, with its own epoch (and not a higher one).
+    assert!(says(&record, &tree_update(b, tree_of(page_b), 7)).is_ok());
+    assert!(says(&record, &tree_update(b, tree_of(page_b), 8)).is_err());
+    assert!(says(&record, &message("ChangePageTitle", b, page_b)).is_ok());
+    assert!(says(&record, &message("SetFavicon", b, page_b)).is_ok());
+    assert!(says(&record, &message("NotifyLoadStatusChanged", b, page_b)).is_ok());
+    // Window A's old page is left (its tree is refused, the next page's goes on), and the page
+    // that took its place speaks for the window.
+    assert!(says(&record, &tree_update(a, tree_of(page_a), 3)).is_err());
+    assert!(says(&record, &tree_update(a, tree_of(next_a), 4)).is_ok());
+    assert!(says(&record, &message("ChangePageTitle", a, next_a)).is_ok());
+    // A page does not take the place of a page of another window: the page of A is not B's.
+    assert!(says(&record, &tree_update(b, tree_of(page_a), 3)).is_err());
+}
+
 /// Check 29, the notification's origin: `ShowNotification` in `src/embedder.rs`.
 #[test]
 fn check_29_a_notification_names_only_an_origin_of_the_process() {
