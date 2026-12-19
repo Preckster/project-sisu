@@ -591,7 +591,7 @@ fn check_22_a_frame_cannot_replace_the_session_storage_of_its_tab() {
     record.hold_pipeline(pipeline(2), victims_tab, &own());
     record.hold_pipeline(pipeline(3), opened, &own());
     // The constellation made `opened` for a window that a page of `own_tab` opened.
-    record.allow_session_storage_copy(own_tab, opened);
+    record.allow_session_storage_copy(own_tab, opened, pipeline(3));
 
     let clone = |src, dest| {
         let (sender, answer) = channel::<()>().expect("a channel");
@@ -672,6 +672,113 @@ fn check_22_a_frame_cannot_replace_the_session_storage_of_its_tab() {
         storage::check_web_storage(&other_process, &message),
         "a process that opened no window",
     );
+}
+
+/// Check 22, the permission of a copy ends with the first page of the window (found by the second
+/// review, round 2). A process that holds the copy back (or never asks for it, because it opened
+/// the window with no opener) must not be able to use it later, when the window shows a bank.
+#[test]
+fn check_22_a_copy_is_not_allowed_once_the_window_has_left_the_process() {
+    let clone = |src, dest| {
+        let (sender, answer) = channel::<()>().expect("a channel");
+        (WebStorageThreadMsg::Clone { sender, src, dest }, answer)
+    };
+    // The process opens a window: the constellation gives the window a first page in it.
+    let setup = || {
+        let record = holding_one_site();
+        let (own_tab, opened) = (webview(), webview());
+        record.hold_pipeline(pipeline(1), own_tab, &own());
+        record.hold_pipeline(pipeline(3), opened, &own());
+        record.allow_session_storage_copy(own_tab, opened, pipeline(3));
+        (record, own_tab, opened)
+    };
+
+    // Control: with the first page held, the copy passes, once.
+    let (record, own_tab, opened) = setup();
+    let (message, _) = clone(own_tab, opened);
+    storage::check_web_storage(&record, &message).expect("the first page is still held");
+    assert!(storage::web_storage_rule(&record, message).is_some());
+    assert_eq!(record.refused(), 0);
+    let (message, answer) = clone(own_tab, opened);
+    assert!(storage::web_storage_rule(&record, message).is_none());
+    answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
+    assert_eq!(record.refused(), 1);
+
+    // The scenario: the window leaves the process (the constellation closes its first page here)
+    // and a page of another site is shown in it, in a process that gives the pages of the tab to
+    // the second record. The process, which held the copy back, now asks for it.
+    let (record, own_tab, opened) = setup();
+    let another_process = holding_one_site();
+    another_process.hold_pipeline(pipeline(8), opened, &own());
+    record.release_pipeline(pipeline(3));
+    // The permission is gone though the pair is the one that was allowed, and the web view is
+    // still one that the process held a page of a moment ago.
+    let (message, answer) = clone(own_tab, opened);
+    let reason = refused_as_clone(
+        storage::check_web_storage(&record, &message),
+        "the window has left the process",
+    );
+    assert!(reason.contains("not a window"), "{reason}");
+    assert!(storage::web_storage_rule(&record, message).is_none());
+    answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
+    assert_eq!(record.refused(), 1);
+    // The page of the window held again later (a second page of that web view, or the first one
+    // put back) does not bring the permission back.
+    record.hold_pipeline(pipeline(9), opened, &own());
+    record.hold_pipeline(pipeline(3), opened, &own());
+    let (message, answer) = clone(own_tab, opened);
+    refused_as_clone(
+        storage::check_web_storage(&record, &message),
+        "a second page of the window",
+    );
+    assert!(storage::web_storage_rule(&record, message).is_none());
+    answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
+    assert_eq!(record.refused(), 2);
+    // Nor has the process that now shows the window's page any permission to copy into it.
+    let (message, answer) = clone(own_tab, opened);
+    refused_as_clone(
+        storage::check_web_storage(&another_process, &message),
+        "the process that shows the window",
+    );
+    assert!(storage::web_storage_rule(&another_process, message).is_none());
+    answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
+}
+
+/// Check 22, the second end of the permission: the window shows another page than its first one,
+/// though the first stays held (a process that asks for its navigation to be a push keeps the
+/// first page in the session history). The constellation tells the record
+/// (`end_session_storage_copy_into`) when the window's page changes.
+#[test]
+fn check_22_a_copy_is_not_allowed_once_the_window_shows_another_page() {
+    let clone = |src, dest| {
+        let (sender, answer) = channel::<()>().expect("a channel");
+        (WebStorageThreadMsg::Clone { sender, src, dest }, answer)
+    };
+    let record = holding_one_site();
+    let (own_tab, opened, other_window) = (webview(), webview(), webview());
+    record.hold_pipeline(pipeline(1), own_tab, &own());
+    record.hold_pipeline(pipeline(3), opened, &own());
+    record.hold_pipeline(pipeline(4), other_window, &own());
+    record.allow_session_storage_copy(own_tab, opened, pipeline(3));
+    record.allow_session_storage_copy(own_tab, other_window, pipeline(4));
+
+    // The window shows another page: its permission ends, and the first page is still held.
+    record.end_session_storage_copy_into(opened);
+    assert!(record.holds_live_pipeline(pipeline(3)));
+    let (message, answer) = clone(own_tab, opened);
+    refused_as_clone(
+        storage::check_web_storage(&record, &message),
+        "the window shows another page",
+    );
+    assert!(storage::web_storage_rule(&record, message).is_none());
+    answer.try_recv_timeout(PATIENCE).ok().expect("an answer");
+    assert_eq!(record.refused(), 1);
+
+    // Another window of the same page is not affected.
+    let (message, _) = clone(own_tab, other_window);
+    storage::check_web_storage(&record, &message).expect("a window whose page has not changed");
+    assert!(storage::web_storage_rule(&record, message).is_some());
+    assert_eq!(record.refused(), 1);
 }
 
 fn refused_as_clone(result: Result<(), Refused>, row: &str) -> String {

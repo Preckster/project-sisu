@@ -314,9 +314,9 @@ struct Held {
     /// file manager to select the files at the paths that it names (check 25).
     file_selection_for_testing: bool,
     /// The copies of session storage that the constellation has allowed: for each window that a
-    /// page of this process opened, the pair of the opener's web view and the new one, once
-    /// (check 22).
-    session_copies: VecDeque<(WebViewId, WebViewId)>,
+    /// page of this process opened, the opener's web view, the new web view and the first page of
+    /// the new one, once, and only while the process still holds that page (check 22).
+    session_copies: VecDeque<(WebViewId, WebViewId, PipelineId)>,
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
@@ -512,6 +512,10 @@ impl ProcessRecord {
     /// not heard yet), and then no longer.
     pub fn release_pipeline(&self, pipeline: PipelineId) {
         let mut held = self.held();
+        // A page that has left the process takes with it the copy of session storage that was
+        // allowed for the window that it was the first page of (check 22).
+        held.session_copies
+            .retain(|(_, _, first)| *first != pipeline);
         if let Some(gone) = held.pipelines.remove(&pipeline) {
             if held.released.len() >= MOST_RELEASED_PIPELINES {
                 held.released.pop_front();
@@ -577,39 +581,58 @@ impl ProcessRecord {
         }
     }
 
-    /// The constellation made `dest` for a window that a page of `src` opened, in this process:
-    /// the page may ask for the session storage of `src` to be copied into it, once (check 22).
-    pub fn allow_session_storage_copy(&self, src: WebViewId, dest: WebViewId) {
+    /// The constellation made `dest` for a window that a page of `src` opened, and put the first
+    /// page of it, `first`, into this process: the page may ask for the session storage of `src`
+    /// to be copied into `dest`, once, and only while `first` is still a page of the process and
+    /// still the page that `dest` shows (check 22). The permission ends when the process loses
+    /// `first` ([`release_pipeline`](ProcessRecord::release_pipeline)) and when `dest` shows any
+    /// other page
+    /// ([`end_session_storage_copy_into`](ProcessRecord::end_session_storage_copy_into)).
+    pub fn allow_session_storage_copy(&self, src: WebViewId, dest: WebViewId, first: PipelineId) {
         let mut held = self.held();
-        if held.session_copies.contains(&(src, dest)) {
+        if held
+            .session_copies
+            .iter()
+            .any(|(from, to, _)| (*from, *to) == (src, dest))
+        {
             return;
         }
         if held.session_copies.len() >= MOST_SESSION_COPIES {
             held.session_copies.pop_front();
         }
-        held.session_copies.push_back((src, dest));
+        held.session_copies.push_back((src, dest, first));
     }
 
     /// Whether the copy of the session storage of `src` into `dest` is one that the constellation
-    /// allowed and that has not been made.
+    /// allowed, that has not been made, and whose window still shows its first page in this
+    /// process.
     pub fn may_copy_session_storage(&self, src: WebViewId, dest: WebViewId) -> bool {
-        self.held().session_copies.contains(&(src, dest))
+        let held = self.held();
+        held.session_copies.iter().any(|(from, to, first)| {
+            (*from, *to) == (src, dest) && held.pipelines.contains_key(first)
+        })
     }
 
-    /// The copy is made: the permission is used up. Says whether there was one.
+    /// The copy is made: the permission is used up. Says whether there was one that could be.
     pub fn use_up_session_storage_copy(&self, src: WebViewId, dest: WebViewId) -> bool {
         let mut held = self.held();
-        match held
-            .session_copies
-            .iter()
-            .position(|pair| *pair == (src, dest))
-        {
+        let position = held.session_copies.iter().position(|(from, to, first)| {
+            (*from, *to) == (src, dest) && held.pipelines.contains_key(first)
+        });
+        match position {
             Some(index) => {
                 held.session_copies.remove(index);
                 true
             },
             None => false,
         }
+    }
+
+    /// The window `dest` shows another page than its first one: no copy of session storage may
+    /// be made into it any more, however the first page is kept (a navigation that the process
+    /// asks to be a push leaves the first page in the session history, and held).
+    pub fn end_session_storage_copy_into(&self, dest: WebViewId) {
+        self.held().session_copies.retain(|(_, to, _)| *to != dest);
     }
 
     /// Whether the process made the number `context` itself: the process makes one for each
