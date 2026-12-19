@@ -293,7 +293,7 @@ unsafe impl<J> CustomTraceable for Finger<J>
 where
     J: JSTraceable,
 {
-    js::custom_trace!(this, mark, {
+    js::custom_trace!(this, mark, mark_custom: CustomTraceable, {
         // exhaustive match so we don't miss new fields
         let Finger {
             ref metacarpal,

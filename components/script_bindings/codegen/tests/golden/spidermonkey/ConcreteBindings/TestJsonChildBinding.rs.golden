@@ -8,30 +8,6 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestJsonChildBind
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestJsonChildBinding::TestJsonChild_Binding as TestJsonChild_Binding;
 
 
-    impl TestJsonChild {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &TestJson = self.as_parent();
-        }
-    }
-
-
-
-impl IDLInterface for TestJsonChild {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { &crate::dom::bindings::codegen::GenericBindings::TestJsonChildBinding::TestJsonChild_Binding::Class.get().dom_class })
-    }
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestJsonChild;
-
-    const PROTO_FIRST: u16 = 18;
-    const PROTO_LAST: u16 = 18;
-}
-
-
-
 impl DomObjectWrap<crate::DomTypeHolder> for TestJsonChild {
     const WRAP: unsafe fn(
         &mut JSContext,
@@ -41,15 +17,4 @@ impl DomObjectWrap<crate::DomTypeHolder> for TestJsonChild {
     ) -> Root<Dom<Self>> = crate::dom::bindings::codegen::GenericBindings::TestJsonChildBinding::TestJsonChild_Binding::Wrap::<crate::DomTypeHolder>;
 }
 
-
-
-impl Drop for TestJsonChild {
-    fn drop(&mut self) {
-    }
-}
-
-
-pub(crate) use self::TestJsonChild_Binding::TestJsonChildMethods as TestJsonChildMethods;
-
-pub(crate) use self::TestJsonChild_Binding::Wrap;
 

@@ -106,9 +106,13 @@ jobs:
       # The bindings crate on Boa (issue #299, milestone 3 of the Boa plan): `./mach clippy` builds it with
       # SpiderMonkey, so the Boa side (`--features boa`, which the generator and `import.rs` choose by) is
       # never compiled by it. The files that do not compile on Boa yet are left out with the marker
-      # `not yet ported: issue N`, so this is the check that the rest, and the generator's Boa output, do.
+      # `not yet ported: issue N`, so this is the check that the rest, and the generator's Boa output, do. Since
+      # issue 2 of milestone 4 it has every web feature of a real build, so that the generated code of
+      # `SubtleCrypto` (a dictionary with buffer sources) and of `WebXR` (`Finger`'s trace) is compiled too.
       - name: Check of servo-script-bindings on Boa (cargo check)
-        run: cargo check --locked -p servo-script-bindings --no-default-features --features boa
+        run: >
+          cargo check --locked -p servo-script-bindings --no-default-features
+          --features boa,subtlecrypto,webgpu,webgl,webxr,gamepad,devtools
 
       # The scripting crates on Boa (milestone 4 of the Boa plan, decisions D1 to D4 of
       # docs/design/boa-swap/milestone-4.md). `script`, `script_webcrypto` and `script_webgpu` have the features
@@ -117,7 +121,9 @@ jobs:
       # docs/design/boa-swap/measure/boa-not-yet/ and fails for a file that has an error and is on no list, and for a
       # listed file that has none. Cargo does not compile a crate whose dependency failed, even with `--keep-going`,
       # so the first check stops at `script_webcrypto` and `script_webgpu`; the second takes `script_webcrypto` out of
-      # `script` (`manifests`, in this checkout, which is thrown away) so that `script` itself is compiled. The
+      # `script` (`manifests`, in this checkout, which is thrown away) so that `script` itself is compiled. The first
+      # check has every web feature of a real build (issue 2 of milestone 4 added `subtlecrypto` and `webxr`); the
+      # second has them less `subtlecrypto` and `webgpu`, whose crates it takes out. The
       # `--self-test`s run the ratchet and the stub count on made-up input; the stub count is printed for the log.
       - name: Check of servo-script on Boa, and the ratchet (cargo check)
         run: |
@@ -128,13 +134,13 @@ jobs:
           python3 "$measure/stub_count.py" --scripting
           status=0
           cargo check --locked -p servo-script --no-default-features \
-            --features boa,webgpu,webgl,gamepad,devtools \
+            --features boa,subtlecrypto,webgpu,webgl,webxr,gamepad,devtools \
             --keep-going --message-format=json > "$RUNNER_TEMP/boa.json" || status=$?
           echo "the first cargo check ended with status ${status}"
           python3 "$measure/script_on_boa.py" manifests . --without-webcrypto
           status=0
           cargo check -p servo-script --no-default-features \
-            --features boa,webgl,gamepad,devtools \
+            --features boa,webgl,webxr,gamepad,devtools \
             --keep-going --message-format=json > "$RUNNER_TEMP/boa-script.json" || status=$?
           echo "the second cargo check ended with status ${status}"
           python3 "$measure/script_on_boa.py" ratchet . "$RUNNER_TEMP/boa.json" "$RUNNER_TEMP/boa-script.json"

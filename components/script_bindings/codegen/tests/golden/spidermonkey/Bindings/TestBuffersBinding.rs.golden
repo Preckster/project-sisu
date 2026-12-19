@@ -4,6 +4,142 @@
 
 pub(crate) use crate::import::base::*;
 
+#[derive(JSTraceable, Default)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+pub struct TestBufferOptions {
+    pub buffer: Option<typedarray::ArrayBuffer>,
+    pub samples: Option<typedarray::Float32Array>,
+    pub view: Option<typedarray::ArrayBufferView>,
+}
+
+impl TestBufferOptions {
+    pub fn empty() -> RootedTraceableBox<Self> {
+        RootedTraceableBox::new(Self::default())
+    }
+
+    pub fn new(cx: &mut JSContext, val: HandleValue)
+                      -> Result<ConversionResult<RootedTraceableBox<TestBufferOptions>>, ()> {
+            let object = if val.get().is_null_or_undefined() {
+                ptr::null_mut()
+            } else if val.get().is_object() {
+                val.get().to_object()
+            } else {
+                return Ok(ConversionResult::Failure(c"Value is not an object.".into()));
+            };
+            rooted!(&in(cx) let object = object);
+        let dictionary = RootedTraceableBox::new(TestBufferOptions {
+                buffer: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<typedarray::ArrayBuffer> = if get_dictionary_property(cx, object.handle(), c"buffer", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                match typedarray::ArrayBuffer::from(rval.handle().get().to_object()) {
+                                    Ok(val) => val,
+                                    Err(()) => {
+                                        throw_type_error(cx, c"value is not a typed array.");
+                                        return Err(());
+
+                                    }
+                                }
+
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value
+                },
+                samples: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<typedarray::Float32Array> = if get_dictionary_property(cx, object.handle(), c"samples", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                match typedarray::Float32Array::from(rval.handle().get().to_object()) {
+                                    Ok(val) => val,
+                                    Err(()) => {
+                                        throw_type_error(cx, c"value is not a typed array.");
+                                        return Err(());
+
+                                    }
+                                }
+
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value
+                },
+                view: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<typedarray::ArrayBufferView> = if get_dictionary_property(cx, object.handle(), c"view", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                match typedarray::ArrayBufferView::from(rval.handle().get().to_object()) {
+                                    Ok(val) => val,
+                                    Err(()) => {
+                                        throw_type_error(cx, c"value is not a typed array.");
+                                        return Err(());
+
+                                    }
+                                }
+
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value
+                },
+        });
+            Ok(ConversionResult::Success(dictionary))
+        }
+}
+
+impl FromJSValConvertible for RootedTraceableBox<TestBufferOptions> {
+    type Config = ();
+    fn from_jsval(cx: &mut JSContext, value: HandleValue, _option: ())
+                         -> Result<ConversionResult<RootedTraceableBox<TestBufferOptions>>, ()> {
+        TestBufferOptions::new(cx, value)
+    }
+}
+
+impl TestBufferOptions {
+    #[allow(clippy::wrong_self_convention)]
+    pub fn to_jsobject(&self, cx: &mut JSContext, mut obj: MutableHandleObject) {
+        if let Some(ref buffer) = self.buffer {
+            rooted!(&in(cx) let mut buffer_js = UndefinedValue());
+            buffer.to_jsval(cx, buffer_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"buffer", buffer_js.handle()).unwrap();
+        }
+        if let Some(ref samples) = self.samples {
+            rooted!(&in(cx) let mut samples_js = UndefinedValue());
+            samples.to_jsval(cx, samples_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"samples", samples_js.handle()).unwrap();
+        }
+        if let Some(ref view) = self.view {
+            rooted!(&in(cx) let mut view_js = UndefinedValue());
+            view.to_jsval(cx, view_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"view", view_js.handle()).unwrap();
+        }
+    }
+}
+
+impl ToJSValConvertible for TestBufferOptions {
+    fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
+        rooted!(&in(cx) let mut obj = JS_NewObject(cx, None));
+        self.to_jsobject(cx, obj.handle_mut());
+        rval.set(ObjectOrNullValue(obj.get()))
+    }
+}
+
+
 pub use self::TestBuffers_Binding::{Wrap, TestBuffersMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestBuffers_Binding {
 pub(crate) use crate::import::module::*;
