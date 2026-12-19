@@ -50,7 +50,51 @@ use crate::stats::FrameTiming;
 mod clear;
 mod find;
 mod location;
+#[cfg(windows)]
+mod windows_location;
 mod zoom;
+
+pub(crate) use self::location::WATCH_EVERY;
+
+/// Opens the system's own settings at the page of the location, which the person is sent to when
+/// the system does not let this program use it (the button of rule LS4 of
+/// `docs/design/location.md`). Only Windows has such a page and such a button; elsewhere it does
+/// nothing.
+pub fn open_system_location_settings() {
+    #[cfg(windows)]
+    windows_location::open_settings();
+}
+
+/// Asks the system's real location service once and says what it answered, for the check that
+/// runs on Windows' runner (`preck-shell --check-system-location`); `None` on a system that has
+/// no such service to call.
+pub fn ask_the_real_service_once() -> Option<Result<crate::permission::location::Found, String>> {
+    #[cfg(windows)]
+    {
+        // From a thread of its own, as the engine asks it, and with a limit: a call that is
+        // never answered must fail this check and not hang the run.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let found = match windows_location::ask(false) {
+                Ok(found) => found,
+                Err(error) => {
+                    eprintln!("preck-shell: the system's real service failed: {error}");
+                    windows_location::found(Err(error))
+                },
+            };
+            let _ = sender.send(found);
+        });
+        Some(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(90))
+                .map_err(|_| "the system's real service gave no answer in 90 seconds".to_owned()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// A mouse button on the page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -345,7 +389,7 @@ impl WebViewDelegate for Delegate {
             // A new document replaces the one on screen (the site button's rule SN3).
             self.0.seen.borrow_mut().push(Seen::NewDocument);
             // What the old document was told of the place goes with it (rule LQ3).
-            self.0.location.new_document();
+            self.0.location.new_document(&webview);
         }
         if status == LoadStatus::Complete {
             self.0.loads.set(self.0.loads.get() + 1);
@@ -716,6 +760,11 @@ pub struct Engine {
     /// The place that pages that are allowed to know the location are told, for every page
     /// (`engine/location.rs`).
     place: location::SharedPlace,
+    /// Where the position comes from (rule LO1), how the system's service is reached (rule LS3),
+    /// and what a thread calls to have the window look (`engine/location.rs`).
+    source: location::SharedSource,
+    backend: location::SharedBackend,
+    wake: location::Wake,
 }
 
 impl Engine {
@@ -755,8 +804,9 @@ impl Engine {
             EngineError(format!("the rendering context is not usable: {error:?}"))
         })?;
 
+        let wake: location::Wake = Arc::new(wake);
         let servo = ServoBuilder::default()
-            .event_loop_waker(Box::new(Waker(Arc::new(wake))))
+            .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
         // The engine hands the window no request for a permission unless these are on (issue
@@ -781,6 +831,9 @@ impl Engine {
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
             place: Rc::default(),
+            source: Rc::default(),
+            backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
+            wake,
         };
         let first = engine.make_view(url);
         // The first page is the one that is shown.
@@ -803,6 +856,9 @@ impl Engine {
             .geolocation_delegate(Rc::new(location::LocationGate::new(
                 shared.clone(),
                 self.place.clone(),
+                self.source.clone(),
+                self.backend.clone(),
+                self.wake.clone(),
             )))
             .build();
         if (self.zoom.get() - 1.0).abs() > f32::EPSILON {

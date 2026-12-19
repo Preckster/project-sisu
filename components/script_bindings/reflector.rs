@@ -17,10 +17,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use crate::codegen::PrototypeList;
 use crate::conversions::DerivedFrom;
 use crate::interfaces::GlobalScopeHelpers;
-use crate::iterable::Iterable;
-// not yet ported: issue 21
-#[cfg(feature = "spidermonkey")]
-use crate::iterable::IterableIterator;
+use crate::iterable::{Iterable, IterableIterator};
 use crate::realms::enter_auto_realm;
 use crate::root::{Dom, DomRoot, Root};
 use crate::{DomTypes, JSTraceable};
@@ -321,8 +318,6 @@ pub trait WeakReferenceableDomObjectWrap<D: DomTypes>:
 /// A trait to provide a function pointer to wrap function for
 /// DOM iterator interfaces.
 pub trait DomObjectIteratorWrap<D: DomTypes>: DomObjectWrap<D> + JSTraceable + Iterable {
-    // not yet ported: issue 21
-    #[cfg(feature = "spidermonkey")]
     /// Function pointer to the wrap function for `IterableIterator<T>`
     #[expect(clippy::type_complexity)]
     const ITER_WRAP: unsafe fn(

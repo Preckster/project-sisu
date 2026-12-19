@@ -573,7 +573,7 @@ impl ProcessRecord {
     /// process may make numbers in (check 20 and 21): its own, which no other process has. A
     /// record that has no namespace (a worker's manager, whose threads take namespaces of their
     /// own from the constellation) says yes to every one: the numbers of its threads are not
-    /// known to it (follow-up F26 of `docs/design/process-broker.md`).
+    /// known to it (follow-up F27 of `docs/design/process-broker.md`).
     pub fn may_make_numbers_in(&self, namespace: PipelineNamespaceId) -> bool {
         match self.held().own_namespace {
             Some(own) => own == namespace.0,

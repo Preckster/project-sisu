@@ -2,3 +2,12 @@
 
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestJsonChildBinding::TestJsonChild_Binding as TestJsonChild_Binding;
 
+
+    impl<D: DomTypes> Drop for TestJsonChild<D> {
+        fn drop(&mut self) {
+        }
+    }
+
+
+pub(crate) use self::TestJsonChild_Binding::TestJsonChildMethods as TestJsonChildMethods;
+

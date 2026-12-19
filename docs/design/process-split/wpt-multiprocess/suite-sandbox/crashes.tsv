@@ -1,0 +1,208 @@
+test	group	media	without run 1	without run 2	with run 1	with run 2	result without run 1
+/_mozilla/memory/media-does-not-leak-document.https.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/_mozilla/memory/playing_media_no_gc.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/_mozilla/mozilla/video-load-during-pending-seek.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/_webgl/conformance/extensions/angle-instanced-arrays-out-of-bounds.html	2 not passed completely without --sandbox	helper	OK	OK	CRASH	OK	OK, 170 of 177 subtests passed
+/_webgl/conformance/textures/misc/texture-srgb-upload.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR, 1 of 2 subtests passed
+/_webgl/conformance2/uniforms/dependent-buffer-change.html	2 not passed completely without --sandbox	helper	OK	CRASH	CRASH	OK	OK, 9 of 9 subtests passed
+/content-security-policy/media-src/media-src-7_1.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/content-security-policy/media-src/media-src-7_2.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/content-security-policy/media-src/media-src-redir-bug.sub.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 5 of 5 subtests passed
+/css/css-font-loading/fontfaceset-worker-fontface-crash.html	3 in a slice that was killed	none	PASS	-	CRASH	CRASH	PASS
+/css/css-masking/clip-path/clip-path-scaled-video.html	2 not passed completely without --sandbox	source	FAIL	FAIL	CRASH	CRASH	FAIL
+/css/css-sizing/aspect-ratio/replaced-element-003.html	1 fails only with --sandbox	source	PASS	PASS	CRASH	CRASH	PASS
+/custom-elements/reactions/customized-builtins/HTMLMediaElement.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 28 of 28 subtests passed
+/custom-elements/reactions/customized-builtins/HTMLSourceElement.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 10 of 10 subtests passed
+/fetch/metadata/track.https.sub.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 20 of 20 subtests passed
+/fetch/orb/tentative/known-mime-type.sub.any.html	2 not passed completely without --sandbox	helper	ERROR	ERROR	CRASH	CRASH	ERROR, 29 of 39 subtests passed
+/fetch/orb/tentative/nosniff.sub.any.html	2 not passed completely without --sandbox	helper	ERROR	ERROR	CRASH	CRASH	ERROR, 11 of 17 subtests passed
+/fetch/orb/tentative/status.sub.any.html	2 not passed completely without --sandbox	helper	ERROR	ERROR	CRASH	CRASH	ERROR, 7 of 10 subtests passed
+/fetch/range/non-matching-range-response.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 3 subtests passed
+/fetch/security/dangling-markup/media.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 4 subtests passed
+/html/browsers/browsing-the-web/read-media/pageload-video.html	3 in a slice that was killed	source	OK	OK	CRASH	-	OK, 1 of 1 subtests passed
+/html/browsers/origin/inheritance/about-srcdoc.html	3 in a slice that was killed	none	OK	OK	CRASH	-	OK, 1 of 1 subtests passed
+/html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html	3 in a slice that was killed	none	OK	OK	CRASH	-	OK, 1 of 1 subtests passed
+/html/canvas/element/manual/draw-element-image/video.tentative.html	3 in a slice that was killed	source	OK	OK	CRASH	-	OK, 0 of 1 subtests passed
+/html/canvas/element/manual/imagebitmap/canvas-createImageBitmap-video-resize.html	3 in a slice that was killed	source	OK	OK	CRASH	-	OK, 0 of 1 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-colorSpaceConversion.html	3 in a slice that was killed	helper	OK	OK	CRASH	-	OK, 2 of 3 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-drawImage.html	3 in a slice that was killed	helper	OK	OK	CRASH	-	OK, 30 of 55 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-flipY.html	3 in a slice that was killed	helper	OK	OK	CRASH	-	OK, 12 of 22 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-invalid-args.html	3 in a slice that was killed	source	OK	OK	CRASH	-	OK, 76 of 93 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-premultiplyAlpha.html	3 in a slice that was killed	helper	OK	OK	CRASH	-	OK, 12 of 12 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-resolves-in-task.any.html	3 in a slice that was killed	helper	OK	OK	CRASH	-	OK, 27 of 34 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-serializable.html	3 in a slice that was killed	helper	OK	OK	CRASH	-	OK, 9 of 12 subtests passed
+/html/canvas/element/manual/imagebitmap/createImageBitmap-transfer.html	3 in a slice that was killed	helper	OK	OK	CRASH	-	OK, 9 of 12 subtests passed
+/html/canvas/offscreen/manual/draw-element-image/video-worker.tentative.html	3 in a slice that was killed	source	OK	OK	CRASH	-	OK, 0 of 1 subtests passed
+/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-default-object-height-constrained-by-max-width.html	2 not passed completely without --sandbox	source	FAIL	FAIL	CRASH	CRASH	FAIL
+/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-default-object-width-constrained-by-max-height.html	2 not passed completely without --sandbox	source	FAIL	FAIL	CRASH	CRASH	FAIL
+/html/semantics/embedded-content/media-elements/audio_loop_base.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/audio_loop_seek_to_eos.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/autoplay-with-broken-track.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/html/semantics/embedded-content/media-elements/error-codes/error.html	1 fails only with --sandbox	helper	OK	OK	CRASH	CRASH	OK, 6 of 6 subtests passed
+/html/semantics/embedded-content/media-elements/event_canplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_canplay_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_canplaythrough.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_canplaythrough_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_loadeddata.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_loadeddata_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_loadedmetadata.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_loadedmetadata_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_loadstart.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_loadstart_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_order_canplay_canplaythrough.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_order_canplay_playing.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_order_durationchange_resize_loadedmetadata.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_order_loadedmetadata_loadeddata.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_order_loadstart_progress.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_pause.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_pause_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_play.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_play_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_playing.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_playing_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_progress.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_progress_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/event_timeupdate.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/html/semantics/embedded-content/media-elements/event_timeupdate_noautoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/interfaces/TextTrack/activeCues.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 6 of 6 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/autoplay-overrides-preload.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/load-events-networkState.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/load-removes-queued-error-event.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/media-blob-url-revoked.window.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-insert-before.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-moved.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-remove-addEventListener.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-remove-no-listener.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-remove-onerror.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-currentSrc.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-encoding-parse.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-invoke-insert-source-networkState.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-control.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-br.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-source.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-text.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-source-after.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-source.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-text.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-source-media-env-change.html	1 fails only with --sandbox	name	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/location-of-the-media-resource/currentSrc.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 18 of 18 subtests passed
+/html/semantics/embedded-content/media-elements/media_fragment_seek.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/networkState_during_loadstart.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/html/semantics/embedded-content/media-elements/networkState_during_progress.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/offsets-into-the-media-resource/currentTime-move-within-document.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/offsets-into-the-media-resource/currentTime.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/html/semantics/embedded-content/media-elements/paused_false_during_play.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/paused_true_during_pause.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/played-loop.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/fragmented-mp4-end.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/loop-from-ended.tentative.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-move-to-other-document.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-move-within-document.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-remove-from-document-different-load.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-remove-from-document.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/preserves-pitch.html	2 not passed completely without --sandbox	source	TIMEOUT	TIMEOUT	CRASH	CRASH	TIMEOUT, 3 of 9 subtests passed
+/html/semantics/embedded-content/media-elements/ready-states/autoplay-hidden.optional.html	2 not passed completely without --sandbox	source	TIMEOUT	TIMEOUT	CRASH	CRASH	TIMEOUT, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/ready-states/autoplay-with-slow-text-tracks.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/ready-states/autoplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 10 of 10 subtests passed
+/html/semantics/embedded-content/media-elements/readyState_during_canplay.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/readyState_during_canplaythrough.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/readyState_during_loadeddata.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/readyState_during_loadedmetadata.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/readyState_during_playing.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/html/semantics/embedded-content/media-elements/replay.html	2 not passed completely without --sandbox	source	TIMEOUT	TIMEOUT	CRASH	CRASH	TIMEOUT, 4 of 6 subtests passed
+/html/semantics/embedded-content/media-elements/seeking/seek-to-currentTime.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/seeking/seek-to-max-value.htm	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/seeking/seek-to-negative-time.htm	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/src_object_blob.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/no-cuechange-before-play.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-active-cues.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-api-texttracks.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-mutable-fragment.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-negative-duration.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-negative-timestamp-events.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-empty-cue.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-add-new-track.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-cuechange-dynamically-created-track-element.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-cuechange.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-end-time.html	2 not passed completely without --sandbox	source	TIMEOUT	TIMEOUT	CRASH	CRASH	TIMEOUT, 1 of 2 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-enter-exit.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-enter-seeking.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-missed-no-immediate-events.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-missed.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-sorted-before-dispatch.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-default-load-timer-during-parser-block.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-delete-during-setup.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-disabled-addcue.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-disabled.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-insert-after-load.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-mode-disabled.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-mode-not-changed-by-new-track.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-mode-triggers-loading.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-remove-active-cue.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-remove-by-setting-innerHTML.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-remove-insert-ready-state.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-remove-track-inband.html	2 not passed completely without --sandbox	source	TIMEOUT	TIMEOUT	CRASH	CRASH	TIMEOUT, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-selection-metadata.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/media-elements/track/track-element/track-webvtt-non-snap-to-lines.html	1 fails only with --sandbox	source	PASS	PASS	CRASH	CRASH	PASS
+/html/semantics/embedded-content/media-elements/xml-empty-element-loadedmetadata.xhtml	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-autoplay-deferred.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-eager.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-autoplay-when-visible.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-disconnected.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-in-scroller.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-in-viewport.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-not-rendered.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-to-eager.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-window-onload.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-load-deferred.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-load-preload-auto-deferred.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-loading-load-preload-metadata-deferred.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-audio-element/audio-with-replaced-after-pseudo-crash.html	1 fails only with --sandbox	source	PASS	PASS	CRASH	CRASH	PASS
+/html/semantics/embedded-content/the-iframe-element/sandbox_002.htm	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/intrinsic_sizes.htm	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 5 of 5 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-autoplay-deferred.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-eager.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-autoplay-when-visible.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-below-viewport-load-event.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 3 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-disconnected.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-in-scroller.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-in-viewport.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-not-rendered.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-resume-on-loading-attribute-change.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 3 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-to-eager.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-window-onload.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-load-deferred.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-load-preload-auto-deferred.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-load-preload-metadata-deferred.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-loading-poster-deferred.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/html/semantics/embedded-content/the-video-element/video-poster-shown-preload-auto.html	1 fails only with --sandbox	source	PASS	PASS	CRASH	CRASH	PASS
+/html/semantics/embedded-content/the-video-element/video_initially_paused.html	2 not passed completely without --sandbox	source	FAIL	FAIL	CRASH	CRASH	FAIL
+/html/semantics/interactive-elements/the-summary-element/interactive-content.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 26 of 34 subtests passed
+/html/semantics/the-button-element/command-and-commandfor/on-audio-behavior.tentative.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 6 of 14 subtests passed
+/html/semantics/the-button-element/command-and-commandfor/on-audio-invalid-behavior.tentative.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 8 of 8 subtests passed
+/html/semantics/the-button-element/command-and-commandfor/on-video-behavior.tentative.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 6 of 12 subtests passed
+/html/webappapis/dynamic-markup-insertion/document-write/contentType.window.html	1 fails only with --sandbox	helper	OK	OK	CRASH	CRASH	OK, 4 of 4 subtests passed
+/infrastructure/assumptions/allowed-to-play.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/largest-contentful-paint/animated/observe-video.tentative.html	3 in a slice that was killed	source	OK	-	CRASH	CRASH	OK, 1 of 1 subtests passed
+/largest-contentful-paint/video-data-uri.html	3 in a slice that was killed	source	OK	-	CRASH	CRASH	OK, 1 of 1 subtests passed
+/largest-contentful-paint/video-play-after-poster.html	3 in a slice that was killed	source	OK	-	CRASH	CRASH	OK, 1 of 1 subtests passed
+/largest-contentful-paint/video-poster.html	3 in a slice that was killed	source	OK	-	CRASH	CRASH	OK, 0 of 1 subtests passed
+/mediasession/media-session-artwork-fetch.https.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 1 of 4 subtests passed
+/mimesniff/media/media-sniff.window.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 42 of 42 subtests passed
+/mixed-content/gen/top.http-rp/opt-in/video-tag.https.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 6 of 8 subtests passed
+/mixed-content/gen/top.meta/opt-in/video-tag.https.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 5 subtests passed
+/mixed-content/gen/top.meta/unset/video-tag.https.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 6 of 8 subtests passed
+/mixed-content/tentative/autoupgrades/audio-upgrade.https.sub.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/mixed-content/tentative/autoupgrades/mixed-content-cors.https.sub.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 3 of 3 subtests passed
+/mixed-content/tentative/autoupgrades/video-upgrade.https.sub.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 2 of 2 subtests passed
+/navigation-timing/dom-interactive-media-document.html	3 in a slice that was killed	source	OK	-	CRASH	CRASH	OK, 1 of 1 subtests passed
+/preload/single-download-preload.html	3 in a slice that was killed	source	OK	OK	CRASH	-	OK, 1 of 1 subtests passed
+/resource-timing/initiator-type/video.html	1 fails only with --sandbox	source	OK	OK	CRASH	CRASH	OK, 5 of 5 subtests passed
+/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/cors-check.https.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR
+/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSourceToScriptProcessorTest.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 1 subtests passed
+/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSource_volumeChange.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR, 0 of 2 subtests passed
+/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/no-cors.https.html	2 not passed completely without --sandbox	source	ERROR	ERROR	CRASH	CRASH	ERROR
+/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/setSinkId-with-MediaElementAudioSourceNode.https.html	2 not passed completely without --sandbox	source	OK	OK	CRASH	CRASH	OK, 0 of 3 subtests passed
+/webvtt/api/VTTRegion/non-visible-cue-with-region.html	3 in a slice that was killed	source	OK	-	CRASH	CRASH	OK, 1 of 1 subtests passed
+/webvtt/parsing/file-parsing/tests/header-regions.html	3 in a slice that was killed	source	OK	-	CRASH	CRASH	OK, 0 of 1 subtests passed

@@ -200,6 +200,13 @@ impl<D: DomTypes> BindingTables<D> {
             condition: None,
         },
         js::dom::interface::Member {
+            name: "@@iterator",
+            length: 0,
+            function: js::dom::interface::Function::ArrayMethod("values"),
+            attributes: js::dom::interface::Attributes::HIDDEN_OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
             name: "length",
             length: 0,
             function: js::dom::interface::Function::Accessor {

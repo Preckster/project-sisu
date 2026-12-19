@@ -120,8 +120,8 @@ use embedder_traits::{
     JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
     MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
     NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme, ViewportDetails,
-    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverLoadStatus,
-    WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverCookieCommand,
+    WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -201,6 +201,7 @@ use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
 use crate::sharedworker::{SharedWorkerManagerHost, SharedWorkerUnprivilegedContent};
+use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
     load_data: LoadData,
@@ -5922,6 +5923,32 @@ where
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }
 
+    /// Run a WebDriver cookie command for the current pipeline of the browsing context, in the
+    /// constellation itself. The constellation holds the real channels to the network, not the
+    /// ones of a content process, which the first process checks and which refuse WebDriver's
+    /// way of reading and setting `HttpOnly` cookies and of deleting a cookie by name (checks 1
+    /// and 6 of `docs/design/process-broker.md`). The address is the one that the constellation
+    /// holds for the pipeline.
+    fn run_webdriver_cookie_command(
+        &self,
+        browsing_context_id: BrowsingContextId,
+        cmd: WebDriverCookieCommand,
+    ) {
+        let pipeline = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| self.pipelines.get(&browsing_context.pipeline_id));
+        let resource_threads = match pipeline {
+            Some(pipeline) if pipeline.event_loop.is_private() => &self.private_resource_threads,
+            _ => &self.public_resource_threads,
+        };
+        webdriver_cookies::run(
+            resource_threads,
+            pipeline.map(|pipeline| pipeline.url.clone()),
+            cmd,
+        );
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn handle_webdriver_msg(&mut self, msg: WebDriverCommandMsg) {
         // Find the script channel for the given parent pipeline,
@@ -5951,6 +5978,9 @@ where
             // TODO: This should use the ScriptThreadMessage::EvaluateJavaScript command
             WebDriverCommandMsg::ScriptCommand(browsing_context_id, cmd) => {
                 self.dispatch_webdriver_script_command(browsing_context_id, cmd);
+            },
+            WebDriverCommandMsg::CookieCommand(browsing_context_id, cmd) => {
+                self.run_webdriver_cookie_command(browsing_context_id, cmd);
             },
             WebDriverCommandMsg::CloseWebView(..) |
             WebDriverCommandMsg::NewWindow(..) |

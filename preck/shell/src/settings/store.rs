@@ -146,6 +146,9 @@ fn text_of(profile: &Profile) -> String {
             if let Some(day) = &a.last_use {
                 row["last_use"] = json!(day);
             }
+            if let Some(source) = &a.source {
+                row["source"] = json!(source);
+            }
             row
         })
         .collect();
@@ -240,6 +243,7 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
                     .get("last_use")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                source: row.get("source").and_then(Value::as_str).map(str::to_owned),
             });
         }
     }

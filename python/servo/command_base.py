@@ -42,6 +42,11 @@ from servo.util import get_default_cache_dir
 ASAN_LEAK_SUPPRESSION_FILE = "support/suppressed_leaks_for_asan.txt"
 
 
+def feature_names(features: list[str]) -> set[str]:
+    """The names in a `--features` list, which Cargo also takes separated by commas: `boa,webgl`."""
+    return {name for item in features for name in item.replace(",", " ").split()}
+
+
 @dataclass
 class BuildType:
     class Kind(Enum):
@@ -765,6 +770,22 @@ class CommandBase(object):
 
         features = []
 
+        use_boa = "boa" in feature_names(self.features)
+        if use_boa:
+            # The Boa build (docs/design/boa-swap/milestone-4.md, D1) is the default build with the engine swapped,
+            # so the two engines never meet in one build, and the tools that belong to SpiderMonkey are not run.
+            for name, reason in (
+                ("js_jit", "`js_jit` lifts the ban on new machine code, which the Boa build keeps"),
+                ("spidermonkey", "with both engines on, the build is SpiderMonkey's only"),
+                ("crown", "`crown` lints SpiderMonkey's garbage collection and is not run on Boa"),
+            ):
+                if name in feature_names(self.features):
+                    print(f"Error: `--features boa` cannot be combined with `--features {name}`: {reason}.")
+                    sys.exit(1)
+            if use_crown:
+                print("Error: `--use-crown` cannot be combined with `--features boa`: `crown` is not run on Boa.")
+                sys.exit(1)
+
         if use_crown:
             if "CARGO_BUILD_RUSTC" in env:
                 current_rustc = env["CARGO_BUILD_RUSTC"]
@@ -785,7 +806,22 @@ class CommandBase(object):
         if "-p" not in cargo_args:  # We're building specific package, that may not have features
             features += list(self.features)
 
-            if not self.enable_media:
+            if use_boa:
+                # Like `--media-stack dummy` below: `--no-default-features` and the default features without the
+                # engine's (`js_jit` and `spidermonkey`, which servoshell's `default_base` holds). `boa` itself
+                # is in `self.features` already.
+                if "--no-default-features" not in cargo_args:
+                    cargo_args.insert(0, "--no-default-features")
+                    features.append("default_engine")
+                    if self.enable_media:
+                        features.append("media-gstreamer")
+                else:
+                    print(
+                        "Info: Explicit `--no-default-features` passed in a `--features boa` build."
+                        " Skipping `mach` override of default features. If you are not sure what"
+                        " you are doing, consider removing `--no-default-features` from your invocation."
+                    )
+            elif not self.enable_media:
                 if "--no-default-features" not in cargo_args:
                     cargo_args.insert(0, "--no-default-features")
                     features.append("default_base")

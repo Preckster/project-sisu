@@ -28,11 +28,15 @@ pub(crate) mod base {
     pub(crate) use js::panic::maybe_resume_unwind;
     #[allow(unused_imports)]
     pub(crate) use js::realm::{AutoRealm, CurrentRealm};
+    // Taken by the files that glob this module; a build with none of the web features that use them has no user,
+    // and would warn.
+    #[allow(unused_imports)]
+    pub(crate) use js::rust::CustomTrace;
     pub(crate) use js::rust::wrappers2::{Call, GetArrayLength, JS_GetElement, JS_SetElement};
     pub(crate) use js::rust::{
-        CustomTrace, HandleObject, HandleValue, MutableHandle, MutableHandleObject,
-        MutableHandleValue,
+        HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue,
     };
+    #[allow(unused_imports)]
     pub(crate) use js::typedarray;
     pub(crate) use js::typedarray::{
         HeapArrayBuffer, HeapArrayBufferView, HeapFloat32Array, HeapFloat64Array, HeapUint8Array,
@@ -222,10 +226,7 @@ pub(crate) mod module {
         define_legacy_window_aliases, define_unscopables, get_per_interface_object_handle,
         is_exposed_in, set_global_prototype,
     };
-    // not yet ported: issue 21
-    #[cfg(feature = "spidermonkey")]
-    pub(crate) use crate::iterable::IterableIterator;
-    pub(crate) use crate::iterable::{Iterable, IteratorType};
+    pub(crate) use crate::iterable::{Iterable, IterableIterator, IteratorType};
     pub(crate) use crate::like::{Maplike, Setlike};
     pub(crate) use crate::mem::{
         malloc_size_of_including_raw_self, malloc_size_of_including_raw_self_in_rc,

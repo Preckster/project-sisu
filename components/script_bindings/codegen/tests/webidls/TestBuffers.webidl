@@ -5,6 +5,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 // Buffer sources: https://webidl.spec.whatwg.org/#idl-buffer-source-types
+
+// Buffer sources as members of a dictionary (`EncapsulatedBits` of SubtleCrypto has two): the dictionary keeps them.
+dictionary TestBufferOptions {
+  ArrayBuffer buffer;
+  ArrayBufferView view;
+  Float32Array samples;
+};
+
 [Exposed=Window]
 interface TestBuffers {
   // A copy of the bytes, in the reverse order, in a new buffer.

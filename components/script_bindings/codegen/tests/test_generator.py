@@ -72,6 +72,8 @@ class GoldenTests(unittest.TestCase):
             ("a static operation", "fn CanParse("),
             ("an enum", "pub enum TestDirection"),
             ("a dictionary", "pub struct TestOptions"),
+            ("a dictionary with a buffer source", "pub struct TestBufferOptions"),
+            ("an interface of a sub-crate", "impl<D: DomTypes> IDLInterface for TestJsonChild<D>"),
             ("a union", "pub enum NodeOrString"),
             ("a record", "Record<"),
             ("a callback function", "TestCallback"),
@@ -127,6 +129,21 @@ class EngineIndependentHalfTests(unittest.TestCase):
         ):
             with self.subTest(item=key):
                 self.assertTrue(key in half, f"{key!r} is not found")
+
+    def test_only_the_form_of_a_buffer_member_may_differ_in_a_dictionary(self) -> None:
+        """The Boa back end holds a buffer-source member as the `Heap...` form of its type (`boa.py`,
+        `heap_buffer_members`); the comparison allows that and nothing else, and a different member is noticed."""
+        files = dict(generate_small_set(ENGINES[0]))
+        path = "Bindings/TestBuffersBinding.rs"
+        key = "dictionary TestBufferOptions"
+        original = shared_half(files)[key]
+        self.assertIn("Option<typedarray::ArrayBuffer>", original)
+
+        files[path] = files[path].replace("Option<typedarray::ArrayBuffer>", "Option<typedarray::HeapArrayBuffer>")
+        self.assertEqual(original, shared_half(files)[key])
+
+        files[path] = files[path].replace("pub buffer:", "pub other:")
+        self.assertNotEqual(original, shared_half(files)[key])
 
     def test_a_change_to_a_trait_is_noticed(self) -> None:
         """A comparison that cannot fail proves nothing: change one argument of one trait and see that the

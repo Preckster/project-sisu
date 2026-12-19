@@ -25,6 +25,7 @@ mod screenshot_readiness_request;
 mod serviceworker;
 mod session_history;
 mod sharedworker;
+mod webdriver_cookies;
 
 pub use crate::constellation::{Constellation, InitialConstellationState};
 pub use crate::embedder::ConstellationToEmbedderMsg;

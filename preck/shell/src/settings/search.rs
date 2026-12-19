@@ -330,12 +330,14 @@ mod tests {
                 what: "Use your camera".to_owned(),
                 state: "always allowed".to_owned(),
                 last_use: None,
+                source: None,
             },
             Answer {
                 host: "news.example.org".to_owned(),
                 what: "Show notifications".to_owned(),
                 state: "blocked".to_owned(),
                 last_use: None,
+                source: None,
             },
         ];
         profile
@@ -633,10 +635,10 @@ mod tests {
     }
 
     #[test]
-    fn eighteen_things_can_send_something_and_the_button_shows_them() {
+    fn nineteen_things_can_send_something_and_the_button_shows_them() {
         let context = Context::model();
         let profile = Profile::new(&context);
-        assert_eq!(can_leave(&context, &profile).len(), 18);
+        assert_eq!(can_leave(&context, &profile).len(), 19);
     }
 
     #[test]

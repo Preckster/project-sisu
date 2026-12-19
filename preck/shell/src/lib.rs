@@ -127,6 +127,8 @@ pub mod bridge;
 #[cfg(feature = "window")]
 pub mod check_location;
 #[cfg(feature = "window")]
+pub mod check_system_location;
+#[cfg(feature = "window")]
 pub mod download_manager;
 #[cfg(feature = "window")]
 pub mod download_view;

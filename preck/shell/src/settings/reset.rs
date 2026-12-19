@@ -90,6 +90,11 @@ pub fn plan(context: &Context, profile: &Profile, box_ticked: bool) -> Plan {
         if entry.id == "startup.open" && to == "last_tabs" {
             warnings.push(words::RESET_WARN_TABS.to_owned());
         }
+        // Rule LO5 of `docs/design/location.md`: what a site was allowed under the system's
+        // service is asked again once the position comes from the place.
+        if entry.id == "location.source" && from == "system" {
+            warnings.push(words::RESET_WARN_SOURCE.to_owned());
+        }
         if let Some(last) = warnings.last() &&
             !under.iter().any(|(_, warning)| warning == last)
         {
@@ -165,12 +170,14 @@ mod tests {
                 what: "Use your camera".to_owned(),
                 state: "always allowed".to_owned(),
                 last_use: None,
+                source: None,
             },
             crate::settings::profile::Answer {
                 host: "news.example.org".to_owned(),
                 what: "Show notifications".to_owned(),
                 state: "blocked".to_owned(),
                 last_use: None,
+                source: None,
             },
         ]
     }

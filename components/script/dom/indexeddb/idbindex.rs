@@ -166,6 +166,8 @@ impl IDBIndex {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
                     key_range: range,
+                    // An index can have many records for one key: it is given the whole range.
+                    limit: None,
                 })
             },
             None,

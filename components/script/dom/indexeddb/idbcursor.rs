@@ -15,7 +15,7 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use storage_traits::indexeddb::{
     AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, IndexedDBKeyRange,
-    IndexedDBKeyType, IndexedDBRecord,
+    IndexedDBKeyType, IndexedDBRecord, IterationLimit,
 };
 
 use crate::dom::bindings::codegen::Bindings::IDBCursorBinding::{
@@ -41,6 +41,61 @@ use crate::dom::indexeddb::key::{
 pub(crate) enum ObjectStoreOrIndex {
     ObjectStore(Dom<IDBObjectStore>),
     Index(Dom<IDBIndex>),
+}
+
+/// What the storage thread has to send for one step of a cursor: the cursor's key range cut down to
+/// the part that lies beyond `position` (and from `key`, when `continue` was given one), and how many
+/// records of it the step can use, `count` at most, from the end of the range that the cursor is
+/// moving away from.
+///
+/// The steps to iterate a cursor look for the next record only, so sending every record of the range
+/// at each step costs more the further the cursor is: 1,000 records walked one by one move half a
+/// million records, and when the storage thread is in another process, each of them is serialised and
+/// sent. An object store has one record for each key, so `count` records beyond the position are all
+/// that `count` steps can reach. An index can have many records for one key, so an index is given the
+/// whole range, as before.
+pub(crate) fn object_store_iteration_window(
+    direction: IDBCursorDirection,
+    range: &IndexedDBKeyRange,
+    position: Option<&IndexedDBKeyType>,
+    key: Option<&IndexedDBKeyType>,
+    count: u32,
+) -> (IndexedDBKeyRange, Option<IterationLimit>) {
+    let mut range = range.clone();
+    match direction {
+        IDBCursorDirection::Next | IDBCursorDirection::Nextunique => {
+            // The record's key is greater than or equal to key, and greater than position.
+            if let Some(key) = key {
+                range = range.with_lower_bound_at_least(key, false);
+            }
+            if let Some(position) = position {
+                range = range.with_lower_bound_at_least(position, true);
+            }
+            (
+                range,
+                Some(IterationLimit {
+                    count,
+                    from_end: false,
+                }),
+            )
+        },
+        IDBCursorDirection::Prev | IDBCursorDirection::Prevunique => {
+            // The record's key is less than or equal to key, and less than position.
+            if let Some(key) = key {
+                range = range.with_upper_bound_at_most(key, false);
+            }
+            if let Some(position) = position {
+                range = range.with_upper_bound_at_most(position, true);
+            }
+            (
+                range,
+                Some(IterationLimit {
+                    count,
+                    from_end: true,
+                }),
+            )
+        },
+    }
 }
 
 #[dom_struct]
@@ -133,6 +188,25 @@ impl IDBCursor {
             )),
             global,
         )
+    }
+
+    /// What the storage thread has to send for the next `count` steps of this cursor, see
+    /// [`object_store_iteration_window`]. An index is given the whole range, as before.
+    fn iteration_window(
+        &self,
+        key: Option<&IndexedDBKeyType>,
+        count: u32,
+    ) -> (IndexedDBKeyRange, Option<IterationLimit>) {
+        match self.source {
+            ObjectStoreOrIndex::ObjectStore(_) => object_store_iteration_window(
+                self.direction,
+                &self.range,
+                self.position.borrow().as_ref(),
+                key,
+                count,
+            ),
+            ObjectStoreOrIndex::Index(_) => (self.range.clone(), None),
+        }
     }
 
     fn set_position(&self, position: Option<IndexedDBKeyType>) {
@@ -328,7 +402,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
             count: Some(count),
         };
 
-        let range = self.range.clone();
+        let (range, limit) = self.iteration_window(None, count);
         // NOTE: According to the spec, execute_async should take the cursor's source
         // (which may be an index). Using effective_object_store here is a temporary
         // workaround until execute_async supports ObjectStoreOrIndex as source.
@@ -339,6 +413,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
                     key_range: range,
+                    limit,
                 })
             },
             Some(request),
@@ -415,6 +490,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
         // Step 9: Run the steps to asynchronously execute a request with the cursor's source as
         // source, the steps to iterate a cursor as operation and request, using the current Realm
         // as targetRealm, this cursor and key (if given).
+        let (range, limit) = self.iteration_window(key.as_ref(), 1);
         let iteration_param = IterationParam {
             cursor: Trusted::new(self),
             key,
@@ -422,7 +498,6 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
             count: None,
         };
 
-        let range = self.range.clone();
         // NOTE: According to the spec, execute_async should take the cursor's source
         // (which may be an index). Using effective_object_store here is a temporary
         // workaround until execute_async supports ObjectStoreOrIndex as source.
@@ -433,6 +508,7 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
                     key_range: range,
+                    limit,
                 })
             },
             Some(request),
@@ -579,6 +655,8 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
                     key_range: range,
+                    // Only a cursor of an index can get here, and it is given the whole range.
+                    limit: None,
                 })
             },
             Some(request),

@@ -2452,15 +2452,6 @@ impl ScriptThread {
     ) {
         let documents = self.documents.borrow();
         match msg {
-            WebDriverScriptCommand::AddCookie(params, reply) => {
-                webdriver_handlers::handle_add_cookie(&documents, pipeline_id, params, reply)
-            },
-            WebDriverScriptCommand::DeleteCookies(reply) => {
-                webdriver_handlers::handle_delete_cookies(&documents, pipeline_id, reply)
-            },
-            WebDriverScriptCommand::DeleteCookie(name, reply) => {
-                webdriver_handlers::handle_delete_cookie(&documents, pipeline_id, name, reply)
-            },
             WebDriverScriptCommand::ElementClear(element_id, reply) => {
                 webdriver_handlers::handle_element_clear(
                     cx,
@@ -2665,12 +2656,6 @@ impl ScriptThread {
             },
             WebDriverScriptCommand::GetPageSource(reply) => {
                 webdriver_handlers::handle_get_page_source(cx, &documents, pipeline_id, reply)
-            },
-            WebDriverScriptCommand::GetCookies(reply) => {
-                webdriver_handlers::handle_get_cookies(&documents, pipeline_id, reply)
-            },
-            WebDriverScriptCommand::GetCookie(name, reply) => {
-                webdriver_handlers::handle_get_cookie(&documents, pipeline_id, name, reply)
             },
             WebDriverScriptCommand::GetElementTagName(node_id, reply) => {
                 webdriver_handlers::handle_get_name(&documents, pipeline_id, node_id, reply)

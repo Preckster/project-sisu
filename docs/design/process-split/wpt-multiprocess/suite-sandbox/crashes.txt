@@ -1,0 +1,10 @@
+tests that crash in run 1 with --sandbox and not without it: 207; the other way: 4
+group                                          tests  media in source / through a helper / in the name only / none
+1 fails only with --sandbox                      118  115 / 2 / 1 / 0
+2 not passed completely without --sandbox         66  61 / 5 / 0 / 0
+3 in a slice that was killed                      23  13 / 7 / 0 / 3
+
+tests with no media marker and no other explanation, with the status in without run 1, without run 2, with run 1, with run 2:
+  /css/css-font-loading/fontfaceset-worker-fontface-crash.html  PASS, -, CRASH, CRASH  (3 in a slice that was killed)
+  /html/browsers/origin/inheritance/about-srcdoc.html  OK, OK, CRASH, -  (3 in a slice that was killed)
+  /html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html  OK, OK, CRASH, -  (3 in a slice that was killed)

@@ -30,7 +30,7 @@ for path in (
 ):
     sys.path.insert(0, path)
 
-from boa import BoaPerSignatureCall, load_missing_names, stub_conversions  # noqa: E402
+from boa import BoaPerSignatureCall, heap_buffer_members, load_missing_names, stub_conversions  # noqa: E402
 
 STUB_COUNT = os.path.join(SCRIPT_BINDINGS, "..", "..", "docs", "design", "boa-swap", "measure", "stub_count.py")
 # The directories of the crate's own Rust code that `stub_count.py` reads: the crate's files, `boa/`, and the test
@@ -168,7 +168,7 @@ class SmallSetTests(unittest.TestCase):
         # What is left in the small set is what waits for a later milestone, if anything: the glue of every interface
         # of it is written, the wrapper of the global since issue 22.
         self.assertGreaterEqual(stubs, 0)
-        self.assertGreater(notes, 10)
+        self.assertEqual(notes, 0)
         printed = run_stub_count(boa)
         self.assertIn(f"stubs (js::boa_stub!): {stubs}\n", printed)
         self.assertIn(f"glue not yet written (// boa: not yet written): {notes}\n", printed)
@@ -1355,10 +1355,14 @@ class RealSetTests(unittest.TestCase):
             with self.subTest(file=path):
                 self.assertEqual(spidermonkey[path], boa[path])
         # `DomTypes.rs` has, for each type of an interface that has an identity, the three traits of `js::dom` that
-        # the generated entry points need of it (issue 9), and is SpiderMonkey's text otherwise.
+        # the generated entry points need of it (issue 9), and has no `IteratorDerives` for an interface that has an
+        # iterator interface (issue 21: Boa tells its iterators by prototype id); it is SpiderMonkey's text otherwise.
         added = " + js::dom::DomObject + js::dom::HasPrototype + js::dom::PrototypeInitializer"
+        derives = " + crate::iterable::IteratorDerives"
         self.assertGreater(boa["DomTypes.rs"].count(added), 500)
-        self.assertEqual(spidermonkey["DomTypes.rs"], boa["DomTypes.rs"].replace(added, ""))
+        self.assertGreater(spidermonkey["DomTypes.rs"].count(derives), 5)
+        self.assertNotIn(derives, boa["DomTypes.rs"])
+        self.assertEqual(spidermonkey["DomTypes.rs"].replace(derives, ""), boa["DomTypes.rs"].replace(added, ""))
         # `PrototypeList.rs` is SpiderMonkey's, with the table of ancestors after it (issue 8).
         self.assertTrue(boa["PrototypeList.rs"].startswith(spidermonkey["PrototypeList.rs"]))
 
@@ -1376,6 +1380,33 @@ class RealSetTests(unittest.TestCase):
         self.assertRegex(printed, r"stubs \(js::boa_stub!\): [1-9]\d*\n")
         self.assertRegex(printed, r"glue not yet written \(// boa: not yet written\): [1-9]\d*\n")
 
+    def test_the_milestone_ends_with_the_markers_of_later_milestones_only(self) -> None:
+        """Milestone 3's check (issue 23): the stub count is zero except the markers `6a` and `6e`. The stubs and the
+        notes of the real set, and the markers of the crate's own files, name no issue of milestone 3 any more."""
+        printed = run_stub_count(generate_real_set("boa"), SCRIPT_BINDINGS)
+        # The lines under each heading of the printout are `<count>  <issue or marker>`.
+        waiting_for = set(re.findall(r"^ +\d+  (\S.*)$", printed, re.MULTILINE))
+        self.assertTrue(waiting_for, printed)
+        self.assertEqual(set(), waiting_for - {"6a", "6e"}, printed)
+        total = re.search(r"^total: (\d+)$", printed, re.MULTILINE)
+        assert total is not None, printed
+        self.assertGreater(int(total.group(1)), 0)
+
+    def test_the_stand_in_has_one_stub_and_it_waits_for_milestone_6a(self) -> None:
+        """`stub_count.py` reads the crate and the generator's output, not `preck/js`; the stand-in has its own stubs,
+        and the milestone's check lists them (`milestone-3-check.md`, section 3)."""
+        source = os.path.join(SCRIPT_BINDINGS, "..", "..", "preck", "js", "src")
+        stubs = []
+        for directory, _, names in os.walk(source):
+            for name in names:
+                if name.endswith(".rs"):
+                    with open(os.path.join(directory, name), encoding="utf-8") as file:
+                        for number, line in enumerate(file, 1):
+                            if "boa_stub!(" in line and not line.lstrip().startswith("//"):
+                                stubs.append((os.path.relpath(os.path.join(directory, name), source), number, line))
+        self.assertEqual(["boa/buffers.rs"], [path for path, _, _ in stubs], stubs)
+        self.assertIn('"6a")', stubs[0][2])
+
 
 def interface_ranges(files: dict[str, str], directory: str) -> dict[str, tuple[int, int]]:
     """`(PROTO_FIRST, PROTO_LAST)` of each `impl IDLInterface for X` in the files under `directory`."""
@@ -1386,6 +1417,22 @@ def interface_ranges(files: dict[str, str], directory: str) -> dict[str, tuple[i
     ranges = {}
     for path, text in files.items():
         if path.startswith(directory):
+            for name, first, last in pattern.findall(text):
+                ranges[name] = (int(first), int(last))
+    return ranges
+
+
+def generic_interface_ranges(files: dict[str, str], where: str) -> dict[str, tuple[int, int]]:
+    """`(PROTO_FIRST, PROTO_LAST)` of each `impl<D: DomTypes> IDLInterface for X<D>` (a sub-crate's) in the files whose
+    path starts with `where`."""
+    pattern = re.compile(
+        r"^\s*impl<D: DomTypes> IDLInterface for (\w+)<D> \{.*?"
+        r"const PROTO_FIRST: u16 = (\d+);\s*const PROTO_LAST: u16 = (\d+);",
+        re.MULTILINE | re.DOTALL,
+    )
+    ranges = {}
+    for path, text in files.items():
+        if path.startswith(where):
             for name, first, last in pattern.findall(text):
                 ranges[name] = (int(first), int(last))
     return ranges
@@ -1413,11 +1460,52 @@ class IdentityTests(unittest.TestCase):
         )
         self.assertGreater(spidermonkey_asserts, 400)
         self.assertEqual(spidermonkey_asserts, self.inherit_types.count("fn __assert_parent_type"))
-        # The sub-crates' files keep what they have: what they import is theirs.
-        for directory in ("WebCryptoConcreteBindings/", "WebGPUConcreteBindings/"):
+        # The sub-crates' files move the identity too (milestone 4, issue 2): what SpiderMonkey's have of it, the check
+        # of the parent (`__assert_parent_type`) and `IDLInterface` over the interface's `Class`, is in the sub-crate's
+        # own `ConcreteInheritTypes.rs`, over the interface chain and with the same ranges. What is left in the
+        # files is the same as SpiderMonkey's, less the `IteratorDerives` of an iterator interface, which Boa does not
+        # write (issue 21): an iterator is told by the prototype id of its interface there
+        # (`PrototypeList::iterator_id`), not by the address of a `DOMClass`.
+        derives = re.compile(
+            r"\n    impl<D: DomTypes> crate::dom::bindings::iterable::IteratorDerives for \w+<D> \{\n.*?\n    \}\n",
+            re.DOTALL,
+        )
+        assert_parent = re.compile(
+            r"\n    impl<D: Equivalence> \w+<D> \{\n        fn __assert_parent_type.*?\n    \}\n", re.DOTALL
+        )
+        interface = re.compile(r"\n    impl<D: DomTypes> IDLInterface for \w+<D> \{\n.*?\n    \}\n", re.DOTALL)
+
+        def squashed(text: str) -> str:
+            return re.sub(r"\n\s*\n+", "\n\n", text)
+
+        for directory, inherit_types in (
+            ("WebCryptoConcreteBindings/", "WebCryptoConcreteInheritTypes.rs"),
+            ("WebGPUConcreteBindings/", "WebGPUConcreteInheritTypes.rs"),
+        ):
             for path in self.boa:
                 if path.startswith(directory) and path.endswith("Binding.rs"):
-                    self.assertEqual(self.spidermonkey[path], self.boa[path], path)
+                    self.assertNotIn("IteratorDerives", self.boa[path], path)
+                    self.assertNotIn("IDLInterface", self.boa[path], path)
+                    self.assertNotIn("__assert_parent_type", self.boa[path], path)
+                    self.assertNotIn("_Binding::Class", self.boa[path], path)
+                    without_identity = interface.sub(
+                        "", assert_parent.sub("", derives.sub("", self.spidermonkey[path]))
+                    )
+                    self.assertEqual(squashed(without_identity), squashed(self.boa[path]), path)
+            self.assertEqual(
+                generic_interface_ranges(self.spidermonkey, directory),
+                generic_interface_ranges(self.boa, inherit_types),
+                inherit_types,
+            )
+            self.assertEqual(
+                sum(
+                    text.count("fn __assert_parent_type")
+                    for path, text in self.spidermonkey.items()
+                    if path.startswith(directory)
+                ),
+                self.boa[inherit_types].count("fn __assert_parent_type"),
+                inherit_types,
+            )
 
     def test_every_interface_has_the_traits_of_js_dom_and_a_derives_over_its_range(self) -> None:
         ranges = interface_ranges(self.boa, "ConcreteInheritTypes.rs")
@@ -1481,6 +1569,146 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(0, self.inherit_types.count("js::boa_stub!"))
         self.assertGreater(self.inherit_types.count("pub(crate) fn type_id(&self) -> &'static"), 3)
         self.assertNotIn("get_dom_class", self.inherit_types)
+
+
+class DictionaryBufferTests(unittest.TestCase):
+    """A member of a dictionary that is a buffer source keeps its buffer alive on Boa (milestone 4, issue 2): it is
+    held as the `Heap...` form of its type, which the dictionary's trace reports to the collector, and not as a
+    pointer for the stack, which has no `Trace`. The test of the glue under `gc-stress` is
+    `tests/generator_tests/buffers.rs` (a dictionary kept by a DOM object and read after collections)."""
+
+    BUFFERS = (
+        "ArrayBuffer",
+        "ArrayBufferView",
+        "Float32Array",
+        "Uint8Array",
+        "Float64Array",
+        "Uint8ClampedArray",
+    )
+
+    def test_the_text_of_a_member_is_changed_where_the_type_is_written_and_where_it_is_made(self) -> None:
+        text = (
+            "pub ciphertext: Option<typedarray::ArrayBuffer>,\n"
+            "match typedarray::ArrayBuffer::from(rval.handle().get().to_object()) {\n"
+            "pub other: Option<typedarray::HeapUint8Array>,\n"
+            "let js_typedarray = 1; // not typedarray::lower\n"
+        )
+        changed = heap_buffer_members(text)
+        self.assertIn("pub ciphertext: Option<typedarray::HeapArrayBuffer>,", changed)
+        self.assertIn("match typedarray::HeapArrayBuffer::from(", changed)
+        # What is a `Heap` form already stays one, and a name that is not a buffer source is not touched.
+        self.assertIn("pub other: Option<typedarray::HeapUint8Array>,", changed)
+        self.assertNotIn("HeapHeap", changed)
+        self.assertIn("let js_typedarray = 1; // not typedarray::lower", changed)
+        self.assertEqual(changed, heap_buffer_members(changed))
+
+    def test_a_dictionary_of_the_small_set_holds_its_buffers_as_heap_forms_on_boa_only(self) -> None:
+        boa = generate_small_set("boa")["Bindings/TestBuffersBinding.rs"]
+        spidermonkey = generate_small_set("spidermonkey")["Bindings/TestBuffersBinding.rs"]
+        for member, kind in (
+            ("buffer", "ArrayBuffer"),
+            ("view", "ArrayBufferView"),
+            ("samples", "Float32Array"),
+        ):
+            with self.subTest(member=member):
+                self.assertIn(f"pub {member}: Option<typedarray::Heap{kind}>,", boa)
+                self.assertIn(f"match typedarray::Heap{kind}::from(", boa)
+                self.assertIn(f"pub {member}: Option<typedarray::{kind}>,", spidermonkey)
+                self.assertNotIn(f"Option<typedarray::{kind}>", boa)
+        # The dictionary is traced and made as the others are: its conversions are the shared text, not stubs.
+        self.assertIn("pub struct TestBufferOptions {", boa)
+        self.assertNotIn('boa_stub!("dictionary TestBufferOptions', boa)
+        # An argument of a method is not a member of a dictionary: it stays the pointer for the stack.
+        self.assertIn("typedarray::ArrayBuffer::from(args.get(0).get().to_object())", boa)
+
+    def test_no_dictionary_of_the_real_set_holds_a_buffer_as_a_pointer_for_the_stack(self) -> None:
+        boa = generate_real_set("boa")
+        spidermonkey = generate_real_set("spidermonkey")
+        path = "Bindings/SubtleCryptoBinding.rs"
+        found = 0
+        for text, held in ((boa[path], True), (spidermonkey[path], False)):
+            structs = re.findall(r"^pub struct \w+(?:<D: DomTypes>)? \{\n(.*?)^\}", text, re.MULTILINE | re.DOTALL)
+            for body in structs:
+                for kind in self.BUFFERS:
+                    form = f"Option<typedarray::{'Heap' if held else ''}{kind}>"
+                    wrong = f"Option<typedarray::{'' if held else 'Heap'}{kind}>"
+                    self.assertNotIn(wrong, body)
+                    found += body.count(form)
+        # `EncapsulatedKey` has one member of the kind and `EncapsulatedBits` two, on each engine.
+        self.assertEqual(6, found)
+        for path, text in boa.items():
+            if path.startswith("Bindings/") and path.endswith("Binding.rs"):
+                for body in re.findall(
+                    r"^pub struct \w+(?:<D: DomTypes>)? \{\n(.*?)^\}", text, re.MULTILINE | re.DOTALL
+                ):
+                    self.assertIsNone(re.search(r"typedarray::(?!Heap)[A-Z]", body), path)
+
+
+class SubCrateTests(unittest.TestCase):
+    """The concrete bindings and `ConcreteInheritTypes.rs` that the Boa back end writes for `script_webcrypto` and
+    `script_webgpu` (milestone 4, issue 2). Each is a text that the crate includes in a module of its own
+    (`lib.rs`), which already has some names; the files here are checked against the real set, and what the crates
+    compile is the ratchet of `clippy.yml`."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.small = generate_small_set("boa")
+        cls.boa = generate_real_set("boa")
+
+    def test_the_small_set_has_interfaces_in_both_sub_crates(self) -> None:
+        webcrypto = self.small["WebCryptoConcreteInheritTypes.rs"]
+        webgpu = self.small["WebGPUConcreteInheritTypes.rs"]
+        self.assertIn("impl<D: DomTypes> IDLInterface for TestJsonChild<D> {", webcrypto)
+        self.assertIn(
+            "impl<D: DomTypes> js::dom::Inherits<D::TestJson> for TestJsonChild<D>", webcrypto.replace("unsafe ", "")
+        )
+        self.assertIn("pub(crate) fn type_id(&self) -> &'static TestJsonTypeId {", webcrypto)
+        self.assertIn("impl<D: DomTypes> IDLInterface for TestMemberExtras<D> {", webgpu)
+        # And the interfaces are not in the crate's own.
+        self.assertNotIn("TestJson", self.small["ConcreteInheritTypes.rs"])
+        self.assertNotIn("TestMemberExtras", self.small["ConcreteInheritTypes.rs"])
+
+    def test_the_identity_is_the_chain_of_the_class_and_not_the_class(self) -> None:
+        for path in ("WebCryptoConcreteInheritTypes.rs", "WebGPUConcreteInheritTypes.rs"):
+            text = self.boa[path]
+            self.assertGreater(text.count("impl<D: DomTypes> IDLInterface for"), 0, path)
+            self.assertNotIn("Class.get()", text, path)
+            self.assertEqual(
+                text.count("impl<D: DomTypes> IDLInterface for"),
+                text.count("class.interface_chain["),
+                path,
+            )
+        # The bindings keep the sub-crate's interface objects out of reach of `Class`: no file names it.
+        for path, text in self.boa.items():
+            if path.startswith(("WebCryptoConcreteBindings/", "WebGPUConcreteBindings/")):
+                self.assertNotIn("_Binding::Class", text, path)
+
+    def test_a_free_item_does_not_name_the_type_parameter_that_only_an_impl_has(self) -> None:
+        # The check that `#[dom_struct]`'s id is the generated one cannot be a `const _` for a generic type: `D` is
+        # not in scope there. It is made in `set_proto_id`, which every object that is made calls.
+        for path in ("WebCryptoConcreteInheritTypes.rs", "WebGPUConcreteInheritTypes.rs"):
+            text = self.boa[path]
+            self.assertNotIn("const _: () = assert!(", text, path)
+            self.assertEqual(
+                text.count("impl<D: DomTypes> js::dom::PrototypeInitializer for"),
+                text.count("const { assert!(<"),
+                path,
+            )
+        self.assertIn("const _: () = assert!(", self.boa["ConcreteInheritTypes.rs"])
+
+    def test_the_file_takes_only_the_names_that_the_crate_does_not_have(self) -> None:
+        # `script_webgpu/lib.rs` includes the file in the module that has `IDLInterface`, `PrototypeList`,
+        # `Reflector` and `DOMClass`: a second `use` of one is E0252.
+        for path in ("WebCryptoConcreteInheritTypes.rs", "WebGPUConcreteInheritTypes.rs"):
+            text = self.boa[path]
+            uses = re.findall(r"^use (.*);$", text, re.MULTILINE)
+            for name in ("IDLInterface", "PrototypeList", "Reflector", "DOMClass"):
+                for line in uses:
+                    self.assertNotRegex(line, rf"\b{name}\b", path)
+            self.assertIn("crate::dom::bindings::conversions::DerivedFrom", uses, path)
+            self.assertIn("crate::dom::bindings::inheritance::Castable", uses, path)
+        # The crate's own file is as it was.
+        self.assertIn("use script_bindings::codegen::PrototypeList;", self.boa["ConcreteInheritTypes.rs"])
 
 
 def enclosing_item_is_left_out(lines: list[str], number: int) -> bool:

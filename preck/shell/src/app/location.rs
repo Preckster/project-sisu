@@ -19,6 +19,20 @@ use crate::permission::Feature;
 use crate::settings::place;
 
 impl App {
+    /// Tells the permission rules and the engine where a position comes from (the setting
+    /// `location.source`, rule LO1 of `docs/design/location.md`). Called at the start and when a
+    /// setting changes. It asks the system for nothing (rule LS3). A change makes every site
+    /// that was allowed under the other source be asked again (rule LO5), and a page that
+    /// watches is told nothing more.
+    pub(super) fn apply_source(&mut self) {
+        let source = settings_window::source(&self.loaded.profile, &self.context);
+        self.permissions
+            .set_source(source, crate::permission::location::System::this());
+        if let Some(engine) = &self.engine {
+            engine.set_source(source);
+        }
+    }
+
     /// Tells the engine the place that the profile holds (the setting `location.place`), or that
     /// there is none. A page that watches is told when it is on screen (LP3), so a place that is
     /// chosen in Settings reaches it when Back shows the page again.
