@@ -27,10 +27,12 @@
 
 mod admit;
 mod gate;
+mod ids;
 mod record;
 
 pub mod constellation;
 pub mod embedder;
+pub mod files;
 pub mod orb;
 pub mod paint;
 pub mod profilers;
@@ -45,8 +47,9 @@ pub use crate::admit::{
 };
 pub use crate::gate::gate;
 pub use crate::record::{
-    HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_HANG_ALERTS, MOST_NAMESPACES,
-    MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS, ProcessRecord, Refusal,
+    HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_HANG_ALERTS, MOST_NAMESPACES,
+    MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS, MOST_REQUESTS, ProcessRecord,
+    Refusal,
     USER_ACTION_WINDOW,
 };
 

@@ -206,7 +206,8 @@ python3 $M/wpt_window_counts.py $M/window-remeasure/win-ids.txt $OUT/logs   # or
 | File | What it is |
 | --- | --- |
 | [`run_slice.sh`](run_slice.sh) | one slice of a run: the tests (in a private `/dev/shm`), the sampler of content processes, the time limit, the cut-down compressed log |
-| [`slice_filter.py`](slice_filter.py) | cuts a raw log down to the test results and the panics |
+| [`slice_filter.py`](slice_filter.py) | cuts a raw log down to the test results, the panics, the lockdown's lines and what the servoshell of a test that did not end well wrote |
+| [`test_log_tools.py`](test_log_tools.py) | the test of `slice_filter.py`, `wpt_digest.py`, `wpt_lockdown.py` and the panic count of `wpt_mode_diff.py` on a small raw log (needs nothing built) |
 | [`wpt_digest.py`](wpt_digest.py) | cuts the logs of a run's slices down to one line per test (and its panics), 600 KB for the suite |
 | [`wpt_mode_diff.py`](wpt_mode_diff.py) | four runs against each other: directories, tests that differ in both pairs, noise, panics |
 | [`investigate.sh`](investigate.sh) | the question of whether `--multiprocess` starts content processes |

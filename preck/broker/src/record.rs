@@ -17,13 +17,19 @@ use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
+use net_traits::request::RequestId;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
-    BrowsingContextId, PainterId, PipelineId, PipelineNamespaceId, ScriptEventLoopId, WebViewId,
+    BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
+    ScriptEventLoopId, WebViewId,
 };
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
+use uuid::Uuid;
+
+use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 
 /// How long after an input event of the user a content process may still read the clipboard. The
 /// HTML standard's "transient activation" is of this order, and so is what the browsers use.
@@ -51,6 +57,12 @@ const MOST_UNFOLLOWED_ANSWERS: usize = 256;
 /// pipeline that the constellation has just closed (the process has not heard yet): that is not
 /// speaking for another's page, and must not be refused. The oldest is forgotten first.
 const MOST_RELEASED_PIPELINES: usize = 1024;
+
+/// How many allowed copies of session storage a record remembers (check 22). A window that a page
+/// opens is allowed one, and the page asks for it at once, unless it opens the window without an
+/// opener, which asks for none: those stay until newer ones push them out. The constellation
+/// makes them, so this is not a way to fill the record.
+const MOST_SESSION_COPIES: usize = 1024;
 
 /// How many addresses of answers a record remembers for one pipeline.
 const MOST_ANSWERED_PER_PIPELINE: usize = 64;
@@ -86,6 +98,77 @@ pub const MOST_NAMESPACES: usize = 16_384;
 /// How many memory reporters a process may have registered at once (check 27): its script
 /// thread, the system's, and one for each worker.
 pub const MOST_REPORTERS: usize = 4096;
+
+/// How many requests a record remembers that the process made: the identifiers that `Cancel` and
+/// `SetResponseBackpressure` may name. A request is remembered when it is passed on; the oldest is
+/// forgotten first, so a request that was made before that many others cannot be cancelled any
+/// more (a page that makes this many requests in the life of a process has them in flight for
+/// a short time each).
+pub const MOST_REQUESTS: usize = 65_536;
+
+/// How many file tokens a record remembers that the process was given. A token that is never
+/// revoked (the one that a transfer disowns) is forgotten when this many newer ones were given.
+pub const MOST_FILE_TOKENS: usize = 65_536;
+
+/// The file tokens that the first process gave a process, as pairs of the blob and the token.
+/// The oldest is forgotten first.
+#[derive(Default)]
+struct FileTokens {
+    order: VecDeque<(Uuid, Uuid)>,
+    by_blob: HashMap<Uuid, HashSet<Uuid>>,
+    count: usize,
+}
+
+impl FileTokens {
+    fn insert(&mut self, blob: Uuid, token: Uuid) {
+        if self.by_blob.entry(blob).or_default().insert(token) {
+            self.count += 1;
+            self.order.push_back((blob, token));
+        }
+        // A token that was revoked leaves its place in `order` behind: a long run of tokens that
+        // are given and revoked must not make the list grow.
+        if self.order.len() > 2 * MOST_FILE_TOKENS {
+            let by_blob = &self.by_blob;
+            self.order
+                .retain(|(blob, token)| by_blob.get(blob).is_some_and(|set| set.contains(token)));
+        }
+        while self.count > MOST_FILE_TOKENS {
+            let Some((blob, token)) = self.order.pop_front() else {
+                break;
+            };
+            self.remove(blob, token);
+        }
+    }
+
+    fn remove(&mut self, blob: Uuid, token: Uuid) {
+        if let Some(set) = self.by_blob.get_mut(&blob) &&
+            set.remove(&token)
+        {
+            self.count -= 1;
+            if set.is_empty() {
+                self.by_blob.remove(&blob);
+            }
+        }
+    }
+
+    fn contains(&self, blob: Uuid, token: Uuid) -> bool {
+        self.by_blob
+            .get(&blob)
+            .is_some_and(|set| set.contains(&token))
+    }
+
+    fn holds_any_of(&self, blob: Uuid) -> bool {
+        self.by_blob.contains_key(&blob)
+    }
+}
+
+/// The two channels that a content process is given for revoking and refreshing the tokens of
+/// files (check 24): the first process's own gates, in place of the network's.
+#[derive(Clone)]
+pub(crate) struct TokenGates {
+    pub(crate) revoke: GenericSender<CoreResourceMsg>,
+    pub(crate) refresh: GenericSender<CoreResourceMsg>,
+}
 
 /// What the first process knows of a pipeline that it put into a process.
 struct HeldPipeline {
@@ -216,6 +299,9 @@ struct Held {
     /// The gate of this process's client-storage channel, kept so that a bottle's handle can be
     /// swapped for it. Taken away by [`ProcessRecord::close`], so that the gate can end.
     client_storage_gate: Option<GenericSender<ClientStorageThreadMessage>>,
+    /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
+    /// may still send what it does while it ends.
+    closed: bool,
     refusals: Vec<Refusal>,
     refused: usize,
     /// The pages that the constellation has put into this process and that the process has not
@@ -255,13 +341,28 @@ struct Held {
     /// The number that the system gave the process (its `pid`), which the constellation learns
     /// when it starts the process (check 27).
     process_id: Option<u32>,
-    /// Whether the constellation has let go of the record (the process is lost or collected).
-    closed: bool,
+    /// The requests that the process made and the first process passed on, the oldest first
+    /// (check 19).
+    requests: VecDeque<RequestId>,
+    request_set: HashSet<RequestId>,
+    /// The tokens of files that the first process gave the process (check 24).
+    file_tokens: FileTokens,
+    /// The gates for the tokens of this process, made when the first one is given.
+    token_gates: Option<TokenGates>,
+    /// Whether the first process runs a test or WebDriver session, in which a page may ask the
+    /// file manager to select the files at the paths that it names (check 25).
+    file_selection_for_testing: bool,
+    /// The copies of session storage that the constellation has allowed: for each window that a
+    /// page of this process opened, the opener's web view, the new web view and the first page of
+    /// the new one, once, and only while the process still holds that page (check 22).
+    session_copies: VecDeque<(WebViewId, WebViewId, PipelineId)>,
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
 pub struct ProcessRecord {
     label: String,
+    /// Which record this is, for the numbers that are counters (`crate::ids`).
+    owner: Owner,
     held: Mutex<Held>,
     /// Woken when the process's number is set or the record is closed.
     process_id_known: Condvar,
@@ -275,6 +376,7 @@ impl ProcessRecord {
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
         Arc::new(ProcessRecord {
             label: label.into(),
+            owner: Owner::next(),
             held: Mutex::default(),
             process_id_known: Condvar::new(),
             log: true,
@@ -285,6 +387,7 @@ impl ProcessRecord {
     pub fn quiet(label: impl Into<String>) -> Arc<ProcessRecord> {
         Arc::new(ProcessRecord {
             label: label.into(),
+            owner: Owner::next(),
             held: Mutex::default(),
             process_id_known: Condvar::new(),
             log: false,
@@ -452,6 +555,10 @@ impl ProcessRecord {
     /// not heard yet), and then no longer.
     pub fn release_pipeline(&self, pipeline: PipelineId) {
         let mut held = self.held();
+        // A page that has left the process takes with it the copy of session storage that was
+        // allowed for the window that it was the first page of (check 22).
+        held.session_copies
+            .retain(|(_, _, first)| *first != pipeline);
         if let Some(gone) = held.pipelines.remove(&pipeline) {
             if held.released.len() >= MOST_RELEASED_PIPELINES {
                 held.released.pop_front();
@@ -505,7 +612,74 @@ impl ProcessRecord {
         Self::made_by_process(&self.held(), pipeline)
     }
 
-    /// The same for a browsing context: the process makes one for each iframe of its pages.
+    /// Whether a number of a counter (a cookie store, a history state) is in a namespace that the
+    /// process may make numbers in (check 20 and 21): its own, which no other process has. A
+    /// record that has no namespace (a worker's manager, whose threads take namespaces of their
+    /// own from the constellation) says yes to every one: the numbers of its threads are not
+    /// known to it (follow-up F27 of `docs/design/process-broker.md`).
+    pub fn may_make_numbers_in(&self, namespace: PipelineNamespaceId) -> bool {
+        match self.held().own_namespace {
+            Some(own) => own == namespace.0,
+            None => true,
+        }
+    }
+
+    /// The constellation made `dest` for a window that a page of `src` opened, and put the first
+    /// page of it, `first`, into this process: the page may ask for the session storage of `src`
+    /// to be copied into `dest`, once, and only while `first` is still a page of the process and
+    /// still the page that `dest` shows (check 22). The permission ends when the process loses
+    /// `first` ([`release_pipeline`](ProcessRecord::release_pipeline)) and when `dest` shows any
+    /// other page
+    /// ([`end_session_storage_copy_into`](ProcessRecord::end_session_storage_copy_into)).
+    pub fn allow_session_storage_copy(&self, src: WebViewId, dest: WebViewId, first: PipelineId) {
+        let mut held = self.held();
+        if held
+            .session_copies
+            .iter()
+            .any(|(from, to, _)| (*from, *to) == (src, dest))
+        {
+            return;
+        }
+        if held.session_copies.len() >= MOST_SESSION_COPIES {
+            held.session_copies.pop_front();
+        }
+        held.session_copies.push_back((src, dest, first));
+    }
+
+    /// Whether the copy of the session storage of `src` into `dest` is one that the constellation
+    /// allowed, that has not been made, and whose window still shows its first page in this
+    /// process.
+    pub fn may_copy_session_storage(&self, src: WebViewId, dest: WebViewId) -> bool {
+        let held = self.held();
+        held.session_copies.iter().any(|(from, to, first)| {
+            (*from, *to) == (src, dest) && held.pipelines.contains_key(first)
+        })
+    }
+
+    /// The copy is made: the permission is used up. Says whether there was one that could be.
+    pub fn use_up_session_storage_copy(&self, src: WebViewId, dest: WebViewId) -> bool {
+        let mut held = self.held();
+        let position = held.session_copies.iter().position(|(from, to, first)| {
+            (*from, *to) == (src, dest) && held.pipelines.contains_key(first)
+        });
+        match position {
+            Some(index) => {
+                held.session_copies.remove(index);
+                true
+            },
+            None => false,
+        }
+    }
+
+    /// The window `dest` shows another page than its first one: no copy of session storage may
+    /// be made into it any more, however the first page is kept (a navigation that the process
+    /// asks to be a push leaves the first page in the session history, and held).
+    pub fn end_session_storage_copy_into(&self, dest: WebViewId) {
+        self.held().session_copies.retain(|(_, to, _)| *to != dest);
+    }
+
+    /// Whether the process made the number `context` itself: the process makes one for each
+    /// iframe of its pages.
     pub fn made_browsing_context(&self, context: BrowsingContextId) -> bool {
         self.held().own_namespace == Some(context.namespace_id.0)
     }
@@ -978,14 +1152,126 @@ impl ProcessRecord {
         self.held().client_storage_gate.clone()
     }
 
-    /// The process is gone, or going: let go of what keeps its gates alive.
+    /// The process is gone, or going: let go of what keeps its gates alive, and of the cookie
+    /// listeners that it registered (they went with it).
     pub fn close(&self) {
         {
             let mut held = self.held();
-            held.client_storage_gate = None;
             held.closed = true;
+            held.client_storage_gate = None;
+            held.token_gates = None;
         }
         self.process_id_known.notify_all();
+        COOKIE_LISTENERS.release_all(self.owner);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // What the process made or was given by a number: requests, listeners, history states, file
+    // tokens (checks 19 to 21 and 24 of `docs/design/process-broker.md`).
+
+    /// The process made the request `id`, and the first process passed it on (`Fetch`,
+    /// `FetchRedirect`). It may cancel it, and set its backpressure, and no other request.
+    pub fn note_request(&self, id: RequestId) {
+        let mut held = self.held();
+        if !held.request_set.insert(id) {
+            return;
+        }
+        held.requests.push_back(id);
+        if held.requests.len() > MOST_REQUESTS &&
+            let Some(oldest) = held.requests.pop_front()
+        {
+            held.request_set.remove(&oldest);
+        }
+    }
+
+    /// Whether the process made the request `id` (and it is not forgotten yet).
+    pub fn made_request(&self, id: &RequestId) -> bool {
+        self.held().request_set.contains(id)
+    }
+
+    /// The process registers the cookie listener `id`. Says whether it is the process's: it is not
+    /// if another process registered it first.
+    pub fn claim_cookie_listener(&self, id: CookieStoreId) -> bool {
+        COOKIE_LISTENERS.claim(id, self.owner)
+    }
+
+    /// Whether another process has registered the cookie listener `id`.
+    pub fn cookie_listener_is_taken(&self, id: &CookieStoreId) -> bool {
+        COOKIE_LISTENERS.taken_by_another(id, self.owner)
+    }
+
+    /// Whether the process registered the cookie listener `id`.
+    pub fn owns_cookie_listener(&self, id: &CookieStoreId) -> bool {
+        COOKIE_LISTENERS.owns(id, self.owner)
+    }
+
+    /// Whether [`close`](ProcessRecord::close) was called. The process may still send its last
+    /// messages: it ends after the constellation has let go of it.
+    pub fn is_closed(&self) -> bool {
+        self.held().closed
+    }
+
+    /// The process removes the cookie listener `id`.
+    pub fn release_cookie_listener(&self, id: &CookieStoreId) {
+        COOKIE_LISTENERS.release(id, self.owner);
+    }
+
+    /// The process sets the history state `id`. Says whether it is the process's: it is not if
+    /// another process set it first.
+    pub fn claim_history_state(&self, id: HistoryStateId) -> bool {
+        HISTORY_STATES.claim(id, self.owner)
+    }
+
+    /// Whether another process has set the history state `id`.
+    pub fn history_state_is_taken(&self, id: &HistoryStateId) -> bool {
+        HISTORY_STATES.taken_by_another(id, self.owner)
+    }
+
+    /// Whether the process set the history state `id`.
+    pub fn owns_history_state(&self, id: &HistoryStateId) -> bool {
+        HISTORY_STATES.owns(id, self.owner)
+    }
+
+    /// The process removes the history state `id`.
+    pub fn release_history_state(&self, id: &HistoryStateId) {
+        HISTORY_STATES.release(id, self.owner);
+    }
+
+    /// The first process gave the process a token for the file or blob `blob`.
+    pub fn grant_token(&self, blob: Uuid, token: Uuid) {
+        self.held().file_tokens.insert(blob, token);
+    }
+
+    /// Whether the process was given `token` for `blob`, and has not revoked it.
+    pub fn holds_token(&self, blob: Uuid, token: Uuid) -> bool {
+        self.held().file_tokens.contains(blob, token)
+    }
+
+    /// Whether the process holds any token for `blob`.
+    pub fn holds_a_token_of(&self, blob: Uuid) -> bool {
+        self.held().file_tokens.holds_any_of(blob)
+    }
+
+    /// The process revokes `token` for `blob`.
+    pub fn drop_token(&self, blob: Uuid, token: Uuid) {
+        self.held().file_tokens.remove(blob, token);
+    }
+
+    /// The gates for this process's tokens: the ones that were made, or the ones that `make`
+    /// makes now (the lock is held, so that two answers at once make one pair).
+    pub(crate) fn token_gates_or_make(&self, make: impl FnOnce() -> TokenGates) -> TokenGates {
+        self.held().token_gates.get_or_insert_with(make).clone()
+    }
+
+    /// Whether this is a test or WebDriver session, in which the file manager selects the files
+    /// at the paths that a page names (the page's `accept_current_paths_for_testing`). Off unless
+    /// the first process says so.
+    pub fn allow_file_selection_for_testing(&self, allowed: bool) {
+        self.held().file_selection_for_testing = allowed;
+    }
+
+    pub fn may_select_files_for_testing(&self) -> bool {
+        self.held().file_selection_for_testing
     }
 
     /// Say that a message was not passed on: keep it, count it, and write it to the log.
