@@ -18,9 +18,9 @@ use js::context::JSContext;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{JS_GetFunctionObject, SupportUnscopables};
 use js::jsval::JSVal;
+use js::rust::HandleObject;
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::CompileFunction;
-use js::rust::HandleObject;
 #[cfg(feature = "spidermonkey")]
 use js::rust::{CompileOptionsWrapper, transform_u16_to_source_text};
 #[cfg(feature = "spidermonkey")]
@@ -30,9 +30,9 @@ use script_bindings::callback::{HasCallbackHolder, OwnerWindow, RootedCallback, 
 use script_bindings::cell::DomRefCell;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::cformat;
-use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 #[cfg(feature = "spidermonkey")]
 use script_bindings::reflector::DomObject;
+use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 use script_bindings::trace::RootedTraceableBox;
 use servo_constellation_traits::ConstellationInterest;
 use servo_url::ServoUrl;
@@ -62,9 +62,9 @@ use crate::dom::bindings::codegen::GenericBindings::DocumentBinding::Document_Bi
 use crate::dom::bindings::codegen::UnionTypes::{
     AddEventListenerOptionsOrBoolean, EventListenerOptionsOrBoolean, EventOrString,
 };
-use crate::dom::bindings::error::{Error, Fallible};
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::report_pending_exception;
+use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};

@@ -11,12 +11,12 @@ use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use js::context::JSContext;
 #[cfg(feature = "spidermonkey")]
 use js::gc::Handle;
+use js::jsapi::Heap;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     ExceptionStackBehavior, HadFrontendErrors, JSObject, JSScript, ModuleErrorBehaviour,
     SetScriptPrivate,
 };
-use js::jsapi::Heap;
 use js::jsval::JSVal;
 #[cfg(feature = "spidermonkey")]
 use js::jsval::{PrivateValue, UndefinedValue};
@@ -24,6 +24,7 @@ use js::jsval::{PrivateValue, UndefinedValue};
 use js::offthread::CompilationResult;
 #[cfg(feature = "spidermonkey")]
 use js::panic::maybe_resume_unwind;
+use js::rust::MutableHandleValue;
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     Compile1, ConvertFrontendErrorsToRuntimeErrors, InstantiateGlobalStencil,
@@ -32,7 +33,6 @@ use js::rust::wrappers2::{
 };
 #[cfg(feature = "spidermonkey")]
 use js::rust::{CompileOptionsWrapper, HandleValue, transform_str_to_source_text};
-use js::rust::MutableHandleValue;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::cformat;
 #[cfg(feature = "spidermonkey")]
@@ -45,9 +45,9 @@ use servo_url::ServoUrl;
 #[cfg(feature = "spidermonkey")]
 use crate::DomTypeHolder;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::error::ErrorResult;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{Error, ErrorInfo, report_pending_exception};
-use crate::dom::bindings::error::ErrorResult;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
@@ -56,9 +56,9 @@ use crate::realms::enter_auto_realm;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::fetching_options::BaseScript;
 use crate::scripting::fetching_options::ScriptFetchOptions;
+use crate::scripting::script_module::ModuleTree;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_module::RethrowError;
-use crate::scripting::script_module::ModuleTree;
 #[cfg(feature = "spidermonkey")]
 use crate::unminify::{ScriptSource, unminify_js};
 

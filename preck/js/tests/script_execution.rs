@@ -66,7 +66,10 @@ fn a_module_type_is_a_key_and_has_the_variants_and_values_of_mozjs() {
     let mut map = HashMap::new();
     map.insert(("https://example.org/a.js", ModuleType::JavaScript), 1);
     map.insert(("https://example.org/a.js", ModuleType::JSON), 2);
-    assert_eq!(map[&("https://example.org/a.js", ModuleType::JavaScript)], 1);
+    assert_eq!(
+        map[&("https://example.org/a.js", ModuleType::JavaScript)],
+        1
+    );
     assert_eq!(map[&("https://example.org/a.js", ModuleType::JSON)], 2);
     assert_ne!(ModuleType::Text, ModuleType::Bytes);
 

@@ -33,20 +33,20 @@ use js::jsapi::{
     Value,
 };
 use js::jsapi::{Heap, JSObject, ModuleType};
+use js::jsval::{JSVal, UndefinedValue};
 #[cfg(feature = "spidermonkey")]
 use js::jsval::{ObjectValue, PrivateValue};
-use js::jsval::{JSVal, UndefinedValue};
 use js::realm::CurrentRealm;
-use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException};
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     CompileJsonModule1, CompileModule1, CreateDefaultExportSyntheticModule,
-    DefineFunctionWithReserved, GetModuleRequestSpecifier, JS_DefineProperty4,
-    JS_GetModulePrivate, JS_NewStringCopyN,
+    DefineFunctionWithReserved, GetModuleRequestSpecifier, JS_DefineProperty4, JS_GetModulePrivate,
+    JS_NewStringCopyN,
 };
+use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException};
+use js::rust::{Handle, HandleValue};
 #[cfg(feature = "spidermonkey")]
 use js::rust::{ToString, transform_str_to_source_text};
-use js::rust::{Handle, HandleValue};
 use mime::Mime;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::mime_classifier::MimeClassifier;

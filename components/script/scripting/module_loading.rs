@@ -15,12 +15,12 @@ use js::context::JSContext;
 use js::context::RawJSContext;
 #[cfg(feature = "spidermonkey")]
 use js::error::throw_type_error;
+use js::jsapi::JSObject;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     CallArgs, GetFunctionNativeReserved, Heap, JS_GetFunctionObject, JS_GetGlobalFromScript,
     JSScript, ModuleType, SetFunctionNativeReserved,
 };
-use js::jsapi::JSObject;
 #[cfg(feature = "spidermonkey")]
 use js::jsval::{JSVal, ObjectValue, PrivateValue, UndefinedValue};
 use js::realm::CurrentRealm;
@@ -34,9 +34,9 @@ use js::rust::wrappers2::{
 };
 #[cfg(feature = "spidermonkey")]
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Destination, RequestClient};
 #[cfg(feature = "spidermonkey")]
 use net_traits::request::Referrer;
+use net_traits::request::{Destination, RequestClient};
 use script_bindings::cell::DomRefCell;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::inheritance::Castable;
@@ -67,12 +67,12 @@ use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::fetching_options::ScriptFetchOptions;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::import_map::{ImportMap, ReferringScript};
+use crate::scripting::script_module::ModuleTree;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_module::{
     ModuleHandler, ModuleObject, RethrowError, fetch_a_single_module_script,
     module_script_from_reference_private,
 };
-use crate::scripting::script_module::ModuleTree;
 #[cfg(feature = "spidermonkey")]
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
