@@ -9,37 +9,57 @@ use std::rc::Rc;
 use bitflags::bitflags;
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
 use js::gc::Handle;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
-    ExceptionStackBehavior, HadFrontendErrors, Heap, JSObject, JSScript, ModuleErrorBehaviour,
+    ExceptionStackBehavior, HadFrontendErrors, JSObject, JSScript, ModuleErrorBehaviour,
     SetScriptPrivate,
 };
-use js::jsval::{JSVal, PrivateValue, UndefinedValue};
+use js::jsapi::Heap;
+use js::jsval::JSVal;
+#[cfg(feature = "spidermonkey")]
+use js::jsval::{PrivateValue, UndefinedValue};
+#[cfg(feature = "spidermonkey")]
 use js::offthread::CompilationResult;
+#[cfg(feature = "spidermonkey")]
 use js::panic::maybe_resume_unwind;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     Compile1, ConvertFrontendErrorsToRuntimeErrors, InstantiateGlobalStencil,
     JS_ClearPendingException, JS_ExecuteScript, JS_GetScriptPrivate, ModuleEvaluate,
     ThrowOnModuleEvaluationFailure,
 };
-use js::rust::{
-    CompileOptionsWrapper, HandleValue, MutableHandleValue, transform_str_to_source_text,
-};
+#[cfg(feature = "spidermonkey")]
+use js::rust::{CompileOptionsWrapper, HandleValue, transform_str_to_source_text};
+use js::rust::MutableHandleValue;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::cformat;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::js::{JS_IsExceptionPending, JS_SetPendingException};
+#[cfg(feature = "spidermonkey")]
 use script_bindings::settings_stack::run_a_script;
 use script_bindings::trace::RootedTraceableBox;
 use servo_url::ServoUrl;
 
+#[cfg(feature = "spidermonkey")]
 use crate::DomTypeHolder;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
-use crate::dom::bindings::error::{Error, ErrorInfo, ErrorResult, report_pending_exception};
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::error::{Error, ErrorInfo, report_pending_exception};
+use crate::dom::bindings::error::ErrorResult;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
+#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
-use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
-use crate::scripting::script_module::{ModuleTree, RethrowError};
+#[cfg(feature = "spidermonkey")]
+use crate::scripting::fetching_options::BaseScript;
+use crate::scripting::fetching_options::ScriptFetchOptions;
+#[cfg(feature = "spidermonkey")]
+use crate::scripting::script_module::RethrowError;
+use crate::scripting::script_module::ModuleTree;
+#[cfg(feature = "spidermonkey")]
 use crate::unminify::{ScriptSource, unminify_js};
 
 /// Options that were used when creating a script.
@@ -61,6 +81,7 @@ bitflags! {
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct ClassicScript {
+    #[cfg(feature = "spidermonkey")]
     #[ignore_malloc_size_of = "mozjs"]
     /// <https://html.spec.whatwg.org/multipage/#concept-script-record>
     record: Option<Heap<*mut JSScript>>,
@@ -73,6 +94,7 @@ pub(crate) struct ClassicScript {
 }
 
 impl ClassicScript {
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     fn record<'a>(&'a self) -> Option<Handle<'a, *mut JSScript>> {
         self.record
@@ -80,6 +102,7 @@ impl ClassicScript {
             .map(|value| unsafe { Handle::from_raw(value.handle()) })
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     fn error_to_rethrow<'a>(&'a self) -> Option<HandleValue<'a>> {
         self.error_to_rethrow
@@ -91,6 +114,7 @@ impl ClassicScript {
         self.error_to_rethrow.is_some()
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn from_stencil(
         cx: &mut JSContext,
@@ -156,6 +180,7 @@ pub(crate) enum RethrowErrors {
 
 impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#creating-a-classic-script>
+    #[cfg(feature = "spidermonkey")]
     #[expect(clippy::too_many_arguments)]
     #[expect(unsafe_code)]
     pub(crate) fn create_a_classic_script(
@@ -230,6 +255,7 @@ impl GlobalScope {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#run-a-classic-script>
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn run_a_classic_script(
         &self,
@@ -332,6 +358,7 @@ impl GlobalScope {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#run-a-module-script>
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn run_a_module_script(
         &self,
@@ -418,6 +445,48 @@ impl GlobalScope {
     }
 }
 
+/// On Boa a classic script and a module script are stubs: creating and running one is milestone 5's (an event
+/// handler or a classic script) and 6c's (a module). A page with no script reaches none of them.
+#[cfg(not(feature = "spidermonkey"))]
+impl GlobalScope {
+    /// <https://html.spec.whatwg.org/multipage/#creating-a-classic-script>
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_a_classic_script(
+        &self,
+        _cx: &mut JSContext,
+        _source: Cow<'_, str>,
+        _url: ServoUrl,
+        _options: ScriptOptions,
+        _fetch_options: ScriptFetchOptions,
+        _introduction_type: Option<&'static CStr>,
+        _line_number: u32,
+    ) -> RootedTraceableBox<ClassicScript> {
+        js::boa_stub!("creating a classic script", "5")
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#run-a-classic-script>
+    pub(crate) fn run_a_classic_script(
+        &self,
+        _cx: &mut JSContext,
+        _script: RootedTraceableBox<ClassicScript>,
+        _rethrow_errors: RethrowErrors,
+        _return_value: Option<MutableHandleValue>,
+    ) -> ErrorResult {
+        js::boa_stub!("running a classic script", "5")
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#run-a-module-script>
+    pub(crate) fn run_a_module_script(
+        &self,
+        _cx: &mut JSContext,
+        _module_tree: RootedTraceableBox<Rc<ModuleTree>>,
+        _rethrow_errors: bool,
+    ) {
+        js::boa_stub!("running a module script", "6c")
+    }
+}
+
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn fill_compile_options(
     cx: &mut JSContext,
     filename: &str,
@@ -442,6 +511,7 @@ pub(crate) fn fill_compile_options(
     options
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 pub(crate) fn maybe_associate_with_script(
     cx: &JSContext,

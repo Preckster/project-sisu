@@ -2,59 +2,91 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-#![expect(unsafe_code)]
+#![cfg_attr(feature = "spidermonkey", expect(unsafe_code))]
 
+#[cfg(feature = "spidermonkey")]
 use std::ffi::c_void;
+#[cfg(feature = "spidermonkey")]
 use std::ptr;
 use std::rc::Rc;
 
-use js::context::{JSContext, RawJSContext};
+use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
+use js::context::RawJSContext;
+#[cfg(feature = "spidermonkey")]
 use js::error::throw_type_error;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     CallArgs, GetFunctionNativeReserved, Heap, JS_GetFunctionObject, JS_GetGlobalFromScript,
-    JSObject, JSScript, ModuleType, SetFunctionNativeReserved,
+    JSScript, ModuleType, SetFunctionNativeReserved,
 };
+use js::jsapi::JSObject;
+#[cfg(feature = "spidermonkey")]
 use js::jsval::{JSVal, ObjectValue, PrivateValue, UndefinedValue};
 use js::realm::CurrentRealm;
 use js::rust::Handle;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     AddPromiseReactions, FinishLoadingDynamicImportedModule, FinishLoadingImportedModule,
     FinishLoadingImportedModuleFailed, FinishLoadingImportedModuleFailedWithPendingException,
     GetModuleNamespace, GetModuleRequestType, IsPromiseObject, JS_GetScriptPrivate,
     LoadRequestedModules1, ModuleEvaluate, ModuleLink, NewFunctionWithReserved,
 };
+#[cfg(feature = "spidermonkey")]
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Destination, Referrer, RequestClient};
+use net_traits::request::{Destination, RequestClient};
+#[cfg(feature = "spidermonkey")]
+use net_traits::request::Referrer;
 use script_bindings::cell::DomRefCell;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::inheritance::Castable;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::settings_stack::run_a_callback;
 
+#[cfg(feature = "spidermonkey")]
 use crate::DomTypeHolder;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::throw_dom_exception;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::root::DomRoot;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::trace::RootedTraceableBox;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::globalscope::GlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::promise::promisenativehandler::{Callback, PromiseNativeHandler};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
+#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
+#[cfg(feature = "spidermonkey")]
 use crate::runtime::script_runtime::IntroductionType;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::fetching_options::ScriptFetchOptions;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::import_map::{ImportMap, ReferringScript};
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::script_module::{
-    ModuleHandler, ModuleObject, ModuleTree, RethrowError, fetch_a_single_module_script,
+    ModuleHandler, ModuleObject, RethrowError, fetch_a_single_module_script,
     module_script_from_reference_private,
 };
+use crate::scripting::script_module::ModuleTree;
+#[cfg(feature = "spidermonkey")]
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
+#[cfg(feature = "spidermonkey")]
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct OnRejectedHandler {
     promise: TracedPromise,
 }
 
+#[cfg(feature = "spidermonkey")]
 impl js::gc::Rootable for OnRejectedHandler {}
 
+#[cfg(feature = "spidermonkey")]
 impl Callback for OnRejectedHandler {
     fn callback(&self, cx: &mut CurrentRealm, v: Handle<JSVal>) {
         // a. Perform ! Call(promiseCapability.[[Reject]], undefined, « reason »).
@@ -77,8 +109,10 @@ pub(crate) struct LoadState {
         DomRefCell<Option<Box<dyn FnOnce(&mut JSContext, Option<Rc<ModuleTree>>)>>>,
 }
 
+#[cfg(feature = "spidermonkey")]
 const LOAD_REACTION_HOST_DEFINED_SLOT: usize = 0;
 
+#[cfg(feature = "spidermonkey")]
 fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Box<LoadState> {
     rooted!(&in(cx) let host_defined = unsafe { *GetFunctionNativeReserved(args.callee(), LOAD_REACTION_HOST_DEFINED_SLOT) });
     unsafe {
@@ -92,6 +126,7 @@ fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Box<Loa
     unsafe { Box::from_raw((*host_defined).to_private() as *mut LoadState) }
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn on_load_requested_modules_resolved(
     cx: *mut RawJSContext,
     argc: u32,
@@ -129,6 +164,7 @@ unsafe extern "C" fn on_load_requested_modules_resolved(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn on_load_requested_modules_rejected(
     cx: *mut RawJSContext,
     argc: u32,
@@ -164,12 +200,14 @@ unsafe extern "C" fn on_load_requested_modules_rejected(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 struct ImportRequest {
     referrer: RootedTraceableBox<Heap<*mut JSScript>>,
     module_request: RootedTraceableBox<Heap<*mut JSObject>>,
     payload: RootedTraceableBox<Heap<JSVal>>,
 }
 
+#[cfg(feature = "spidermonkey")]
 fn load_state_from_handle_value<'a>(reference_private: Handle<'a, JSVal>) -> Option<&'a LoadState> {
     if reference_private.get().is_undefined() {
         return None;
@@ -177,6 +215,18 @@ fn load_state_from_handle_value<'a>(reference_private: Handle<'a, JSVal>) -> Opt
     unsafe { (reference_private.get().to_private() as *const LoadState).as_ref() }
 }
 
+/// On Boa, loading the modules that a module requests is a stub: module loading is milestone 6c's, and a page with
+/// no script has no module to load.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) fn load_requested_modules(
+    _cx: &mut CurrentRealm,
+    _module: Handle<*mut JSObject>,
+    _load_state: Box<LoadState>,
+) {
+    js::boa_stub!("loading the modules that a module requests", "6c")
+}
+
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn load_requested_modules(
     cx: &mut CurrentRealm,
     module: Handle<*mut JSObject>,
@@ -232,6 +282,7 @@ pub(crate) fn load_requested_modules(
 }
 
 /// <https://tc39.es/ecma262/#sec-FinishLoadingImportedModule>
+#[cfg(feature = "spidermonkey")]
 fn finish_loading_imported_module(
     cx: &mut CurrentRealm,
     referrer: Handle<*mut JSScript>,
@@ -256,6 +307,7 @@ fn finish_loading_imported_module(
 }
 
 /// <https://tc39.es/ecma262/#sec-ContinueDynamicImport>
+#[cfg(feature = "spidermonkey")]
 fn continue_dynamic_import(realm: &mut CurrentRealm, promise: RootedPromise, module: ModuleObject) {
     // Step 1. If moduleCompletion is an abrupt completion, then
     // a. Perform ! Call(promiseCapability.[[Reject]], undefined, « moduleCompletion.[[Value]] »).
@@ -371,6 +423,7 @@ fn continue_dynamic_import(realm: &mut CurrentRealm, promise: RootedPromise, mod
 }
 
 /// <https://html.spec.whatwg.org/multipage/#hostloadimportedmodule>
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn host_load_imported_module(
     cx: &mut CurrentRealm,
     referrer: Handle<*mut JSScript>,
@@ -575,6 +628,7 @@ pub(crate) fn host_load_imported_module(
 }
 
 /// <https://html.spec.whatwg.org/multipage/#module-type-allowed>
+#[cfg(feature = "spidermonkey")]
 fn module_type_allowed(global: &GlobalScope, module_type: ModuleType) -> bool {
     match module_type {
         // Step 1. If moduleType is not "javascript-or-wasm", "css", "json", or "text", then return
@@ -589,6 +643,7 @@ fn module_type_allowed(global: &GlobalScope, module_type: ModuleType) -> bool {
 }
 
 /// <https://html.spec.whatwg.org/multipage/#fetch-a-single-imported-module-script>
+#[cfg(feature = "spidermonkey")]
 #[expect(clippy::too_many_arguments)]
 fn fetch_a_single_imported_module_script(
     cx: &mut JSContext,
