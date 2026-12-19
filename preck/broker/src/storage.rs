@@ -301,44 +301,87 @@ pub fn check_client_storage(
     }
 }
 
+/// One request for a bottle that has a thread of the first process (check 26). The record counts
+/// it from the moment the thread is made until the thread ends, whichever way it ends.
+struct PendingBottleRequest {
+    record: Arc<ProcessRecord>,
+}
+
+impl PendingBottleRequest {
+    fn begin(record: &Arc<ProcessRecord>) -> Result<PendingBottleRequest, String> {
+        record.begin_bottle_request()?;
+        Ok(PendingBottleRequest {
+            record: Arc::clone(record),
+        })
+    }
+}
+
+impl Drop for PendingBottleRequest {
+    fn drop(&mut self) {
+        self.record.end_bottle_request();
+    }
+}
+
 /// Make the reply to a request for a bottle go through the first process once more, so that what
 /// the client-storage thread answers is made safe to hand over. The answer holds a sender to the
 /// client-storage thread itself, which the process would then use without any gate (and so ask for
 /// the bottle of any origin); it is swapped for the sender of this process's gate. And the bottle
 /// is the one that the process may name from now on.
+///
+/// **Check 26: each of these is a thread of the first process**, which waits for the answer. A
+/// process may have [`MOST_PENDING_BOTTLE_REQUESTS`] of them at a time and be given
+/// [`MOST_BOTTLES`] bottles; a request past that is refused, and the sender in it is dropped, so
+/// that what waits for the answer sees the channel close.
 fn interpose(
     record: &Arc<ProcessRecord>,
     reply: GenericSender<Result<StorageProxyMap, String>>,
-) -> GenericSender<Result<StorageProxyMap, String>> {
+) -> Result<GenericSender<Result<StorageProxyMap, String>>, Refused> {
+    let pending = PendingBottleRequest::begin(record).map_err(|reason| {
+        Refused::new(
+            "ObtainBottleMap",
+            format!("it asked for another bottle, and {reason}"),
+        )
+    })?;
     let (sender, receiver) = generic_channel::channel::<Result<StorageProxyMap, String>>()
         .expect("a channel for the answer about a bottle");
     let record = Arc::clone(record);
-    thread::Builder::new()
+    let spawned = thread::Builder::new()
         .name("Gate:bottle".to_owned())
-        .spawn(move || match receiver.recv() {
-            Ok(Ok(mut map)) => {
-                // The process is gone: nothing is handed over.
-                let Some(gate) = record.client_storage_gate() else {
-                    return;
-                };
-                record.grant_bottle(map.bottle_id);
-                map.handle = ClientStorageThreadHandle::new(gate);
-                let _ = reply.send(Ok(map));
-            },
-            Ok(Err(error)) => {
-                let _ = reply.send(Err(error));
-            },
-            Err(_) => {},
-        })
-        .expect("a thread for the answer about a bottle");
-    sender
+        .spawn(move || {
+            // Counted until this thread ends.
+            let _pending = pending;
+            match receiver.recv() {
+                Ok(Ok(mut map)) => {
+                    // The process is gone: nothing is handed over.
+                    let Some(gate) = record.client_storage_gate() else {
+                        return;
+                    };
+                    record.grant_bottle(map.bottle_id);
+                    map.handle = ClientStorageThreadHandle::new(gate);
+                    let _ = reply.send(Ok(map));
+                },
+                Ok(Err(error)) => {
+                    let _ = reply.send(Err(error));
+                },
+                Err(_) => {},
+            }
+        });
+    match spawned {
+        Ok(_) => Ok(sender),
+        // The system would not give the first process another thread. The request is refused
+        // and the first process goes on (`pending` went with the closure).
+        Err(error) => Err(Refused::new(
+            "ObtainBottleMap",
+            format!("the first process could not start a thread for it: {error}"),
+        )),
+    }
 }
 
 pub fn client_storage_rule(
     record: &Arc<ProcessRecord>,
     message: ClientStorageThreadMessage,
 ) -> Option<ClientStorageThreadMessage> {
-    match check_client_storage(record, &message) {
+    let refused = match check_client_storage(record, &message) {
         Ok(()) => match message {
             ClientStorageThreadMessage::ObtainBottleMap {
                 storage_type,
@@ -346,20 +389,24 @@ pub fn client_storage_rule(
                 storage_identifier,
                 origin,
                 sender,
-            } => Some(ClientStorageThreadMessage::ObtainBottleMap {
-                storage_type,
-                webview,
-                storage_identifier,
-                origin,
-                sender: interpose(record, sender),
-            }),
-            message => Some(message),
+            } => match interpose(record, sender) {
+                Ok(sender) => {
+                    return Some(ClientStorageThreadMessage::ObtainBottleMap {
+                        storage_type,
+                        webview,
+                        storage_identifier,
+                        origin,
+                        sender,
+                    });
+                },
+                Err(refused) => refused,
+            },
+            message => return Some(message),
         },
-        Err(refused) => {
-            record.refuse(CLIENT_STORAGE, refused.message, refused.reason);
-            None
-        },
-    }
+        Err(refused) => refused,
+    };
+    record.refuse(CLIENT_STORAGE, refused.message, refused.reason);
+    None
 }
 
 // ---------------------------------------------------------------------------------------------
