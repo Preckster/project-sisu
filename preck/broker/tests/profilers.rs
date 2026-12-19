@@ -47,12 +47,29 @@ fn own() -> ServoUrl {
     ServoUrl::parse("http://www.own.example/page.html").expect("an address")
 }
 
-/// A process that holds one site, and runs the script event loop `event_loop`.
+/// A process that holds one site, and runs the script event loop `event_loop`, and has a number
+/// of its own from the system.
 fn running(event_loop: ScriptEventLoopId) -> Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("test");
     record.hold_url(&own());
     record.set_event_loop(event_loop);
+    record.set_process_id(unique_process_id());
     record
+}
+
+/// A number that no other test's process has: the names of the memory profiler are for the whole
+/// first process.
+fn unique_process_id() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1_000_000);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The name of the system reporter that `record`'s process makes.
+fn system_name(record: &ProcessRecord) -> String {
+    format!(
+        "system-content-{}",
+        record.process_id().expect("the process has a number")
+    )
 }
 
 /// A name that no other test uses: the names of the memory profiler are for the whole first
@@ -299,7 +316,7 @@ fn check_27_the_memory_profiler_takes_a_content_process_reporters_and_nothing_el
 
     // A reporter of a content process, by the name that it is made with.
     let own_script = format!("script-reporter-{loop_id:?}");
-    let system = unique_name("system-content-");
+    let system = system_name(&record);
     let dedicated = unique_name("dedicated-worker-reporter-");
     for name in [&own_script, &system, &dedicated] {
         assert!(
@@ -340,7 +357,7 @@ fn check_27_the_memory_profiler_takes_a_content_process_reporters_and_nothing_el
 fn check_27_a_reporter_is_registered_once_and_unregistered_only_by_the_process_that_made_it() {
     let record = running(ScriptEventLoopId::new());
     let other = running(ScriptEventLoopId::new());
-    let name = unique_name("system-content-");
+    let name = unique_name("dedicated-worker-reporter-");
 
     // `UnregisterReporter` takes any reporter away by its name: not one that it did not register.
     assert!(check_memory(&record, &unregister(&name)).is_err());
@@ -375,6 +392,112 @@ fn mem_rule(record: &Arc<ProcessRecord>, message: mem::ProfilerMsg) -> Option<me
     preck_broker::profilers::memory_rule(record, message)
 }
 
+/// A process registers the system reporter of its own number, and no other: a process that took
+/// the name of one that is not started yet would leave that one without.
+#[test]
+fn check_27_a_process_registers_the_system_reporter_of_its_own_number_and_no_other() {
+    let record = running(ScriptEventLoopId::new());
+    let own = record.process_id().expect("a number");
+    let neighbour_number = unique_process_id();
+
+    for number in [
+        format!("{}", own + 1),
+        format!("{}", own - 1),
+        "0".to_owned(),
+        "1".to_owned(),
+        format!("0{own}"),
+        neighbour_number.to_string(),
+    ] {
+        let name = format!("system-content-{number}");
+        let refused = check_memory(&record, &register(&name)).expect_err(&format!(
+            "{name} is not the system reporter of this process"
+        ));
+        assert_eq!(refused.message, "RegisterReporter");
+        assert!(
+            refused.reason.contains("not the system reporter"),
+            "{}",
+            refused.reason
+        );
+        assert!(mem_rule(&record, register(&name)).is_none(), "{name}");
+        assert!(!record.holds_reporter(&name));
+    }
+
+    // The process that has that number is not left without by the attempts above.
+    let neighbour = ProcessRecord::quiet("neighbour");
+    neighbour.set_process_id(neighbour_number);
+    let neighbours = format!("system-content-{neighbour_number}");
+    assert!(mem_rule(&neighbour, register(&neighbours)).is_some());
+    assert_eq!(neighbour.refused(), 0);
+
+    assert!(mem_rule(&record, register(&system_name(&record))).is_some());
+}
+
+/// The process may send before the constellation has returned from starting it and told the
+/// record its number: the gate waits for the number, and refuses when there will be none.
+#[test]
+fn check_27_the_system_reporter_waits_for_the_number_of_the_process_and_is_refused_without_one() {
+    let starting = ProcessRecord::quiet("starting");
+    starting.hold_url(&own());
+    let (profiler, port) = channel::<mem::ProfilerMsg>().expect("a channel");
+    let gated = admit_memory_profiler(&starting, &mem::ProfilerChan(profiler));
+    let number = unique_process_id();
+    let name = format!("system-content-{number}");
+
+    gated.send(register(&name));
+    assert!(
+        port.try_recv_timeout(Duration::from_millis(300)).is_err(),
+        "nothing passes before the record has the number"
+    );
+    starting.set_process_id(number);
+    let passed = port
+        .try_recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "nothing arrived")
+        .expect("the registration, once the number is known");
+    assert!(matches!(passed, mem::ProfilerMsg::RegisterReporter(ref n, _) if *n == name));
+    assert_eq!(starting.refused(), 0);
+
+    // A record that was closed without a number (the process was never started): at once.
+    let lost = ProcessRecord::quiet("lost");
+    lost.close();
+    let began = Instant::now();
+    let refused = check_memory(&lost, &register(&format!("system-content-{}", number + 1)))
+        .expect_err("a process that has no number has no system reporter");
+    assert!(
+        refused.reason.contains("does not know"),
+        "{}",
+        refused.reason
+    );
+    assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+/// The number of a process that was collected goes to a later process: its name is let go.
+#[test]
+fn check_27_the_system_reporter_name_is_let_go_when_the_process_is_collected() {
+    let number = unique_process_id();
+    let name = format!("system-content-{number}");
+    let first = ProcessRecord::quiet("first");
+    first.set_process_id(number);
+    assert!(mem_rule(&first, register(&name)).is_some());
+
+    // The system gives the number again.
+    let second = ProcessRecord::quiet("second");
+    second.set_process_id(number);
+    assert!(mem_rule(&second, register(&name)).is_none());
+    assert!(
+        second
+            .refusals()
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains("registered already")),
+        "{:?}",
+        second.refusals()
+    );
+
+    // The constellation collects the first process: it takes the reporter out of the profiler and
+    // lets the name go.
+    preck_broker::profilers::release_reporter_name(&name);
+    assert!(mem_rule(&second, register(&name)).is_some());
+}
+
 #[test]
 fn check_27_a_process_registers_a_bounded_number_of_reporters() {
     let record = running(ScriptEventLoopId::new());
@@ -404,7 +527,7 @@ fn check_27_the_memory_profiler_of_the_first_process_reads_only_what_the_gate_pa
     let record = running(loop_id);
     let (profiler, port) = channel::<mem::ProfilerMsg>().expect("a channel");
     let gated = admit_memory_profiler(&record, &mem::ProfilerChan(profiler));
-    let name = unique_name("system-content-");
+    let name = system_name(&record);
 
     gated.send(mem::ProfilerMsg::Exit);
     gated.send(report());

@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
@@ -252,12 +252,19 @@ struct Held {
     namespaces_requested: usize,
     /// The names of the memory reporters that the process registered (check 27).
     reporters: HashSet<String>,
+    /// The number that the system gave the process (its `pid`), which the constellation learns
+    /// when it starts the process (check 27).
+    process_id: Option<u32>,
+    /// Whether the constellation has let go of the record (the process is lost or collected).
+    closed: bool,
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
 pub struct ProcessRecord {
     label: String,
     held: Mutex<Held>,
+    /// Woken when the process's number is set or the record is closed.
+    process_id_known: Condvar,
     /// Whether refusals are written to standard error. Tests that refuse on purpose in a
     /// program that is also run by hand may turn it off.
     log: bool,
@@ -269,6 +276,7 @@ impl ProcessRecord {
         Arc::new(ProcessRecord {
             label: label.into(),
             held: Mutex::default(),
+            process_id_known: Condvar::new(),
             log: true,
         })
     }
@@ -278,6 +286,7 @@ impl ProcessRecord {
         Arc::new(ProcessRecord {
             label: label.into(),
             held: Mutex::default(),
+            process_id_known: Condvar::new(),
             log: false,
         })
     }
@@ -867,6 +876,42 @@ impl ProcessRecord {
         self.held().event_loop
     }
 
+    /// The constellation tells the record the number that the system gave the process, as soon
+    /// as the process is started. The memory profiler's gate judges the process's reporter
+    /// `system-content-<number>` by it (check 27).
+    pub fn set_process_id(&self, process_id: u32) {
+        self.held().process_id = Some(process_id);
+        self.process_id_known.notify_all();
+    }
+
+    /// The number that the system gave the process, if the constellation has told the record.
+    pub fn process_id(&self) -> Option<u32> {
+        self.held().process_id
+    }
+
+    /// The number that the system gave the process. The process may send its first message
+    /// before the constellation has returned from starting it and told the record, so this waits
+    /// for it, for at most `timeout`; it returns `None` if the record is closed or the time is
+    /// out (a process that was not started has none).
+    pub(crate) fn wait_for_process_id(&self, timeout: Duration) -> Option<u32> {
+        let deadline = Instant::now() + timeout;
+        let mut held = self.held();
+        loop {
+            if let Some(process_id) = held.process_id {
+                return Some(process_id);
+            }
+            if held.closed {
+                return None;
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            held = self
+                .process_id_known
+                .wait_timeout(held, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
     /// **Check 27.** Say that the process sent a hang alert now, if it has sent fewer than
     /// [`MOST_HANG_ALERTS`] in the last [`HANG_ALERT_WINDOW`].
     pub(crate) fn note_hang_alert(&self) -> Result<(), String> {
@@ -935,7 +980,12 @@ impl ProcessRecord {
 
     /// The process is gone, or going: let go of what keeps its gates alive.
     pub fn close(&self) {
-        self.held().client_storage_gate = None;
+        {
+            let mut held = self.held();
+            held.client_storage_gate = None;
+            held.closed = true;
+        }
+        self.process_id_known.notify_all();
     }
 
     /// Say that a message was not passed on: keep it, count it, and write it to the log.

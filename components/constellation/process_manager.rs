@@ -66,6 +66,12 @@ impl ProcessManager {
                 "system-content-{}",
                 process.pid()
             )));
+        // The first process's gates keep the name taken until now (check 27); the system gives
+        // the number to a later process, which must be let register its own.
+        preck_broker::profilers::release_reporter_name(&format!(
+            "system-content-{}",
+            process.pid()
+        ));
         process.wait();
     }
 }
