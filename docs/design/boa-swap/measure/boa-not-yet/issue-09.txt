@@ -16,7 +16,6 @@ components/script/dom/execcommand/commands/outdent.rs
 components/script/dom/execcommand/contenteditable/node.rs
 components/script/dom/execcommand/contenteditable/selection.rs
 components/script/dom/gamepad/gamepad.rs
-components/script/dom/html/htmlslotelement.rs
 components/script/dom/node/node.rs
 components/script/dom/webxr/xrinputsourcearray.rs
 components/script/dom/webxr/xrinputsourceschangeevent.rs

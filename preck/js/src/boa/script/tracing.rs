@@ -9,16 +9,26 @@
 //! glob, by the module of `js` of the same name (decision D4), so a name added here is found at the path that
 //! `mozjs` gives it.
 //!
-//! # What is not here: `Traceable` for `Rc<T>`
+//! # `Traceable` for `Rc<T>` and the other types of `std`
 //!
 //! `mozjs` has `Traceable for Rc<T>` (and for `RefCell<T>`, `Duration`, `Instant` and other types of `std`), and
 //! `script` relies on it: in `RootedTraceableBox<Rc<..>>` and in the fields of structs that derive
 //! `JSTraceable`. On Boa the trait is `boa_gc::Trace`, and neither the trait nor `Rc` is this crate's, so Rust's
-//! orphan rule does not let the stand-in write the impl (Boa's own `boa_gc` has one for `Rc<str>` only). It has
-//! to be written in `boa_gc`, a change to Boa; the pull request of issue 3 gives the types that need it. The
-//! rule for it, which the milestone-2 check (section 3, item 5) gives, is that a handle must be reached by one
-//! traced path only: an `Rc<T>` is a shared owner, so its `Trace` must report `T` when the `Rc` is the only
-//! owner (`Rc::strong_count` is 1), and nothing when it is shared.
+//! orphan rule does not let the stand-in write the impl. They are in `boa_gc` itself, in the topic `gc-std-types`
+//! of the fork (`core/gc/src/std_types.rs`): `Rc<T>`, `Arc<T>`, `RefCell<T>`, `Duration`, `Range<u64>`,
+//! `JoinHandle<()>`, `Cell<T>` without `T: Default`, and, behind the feature `crossbeam-channel` of `boa_gc` (turned
+//! on in the root `Cargo.toml`), crossbeam's `Sender<T>`. The rule for a shared owner, from the milestone-2 check
+//! (section 3, item 5): a handle must be reached by one traced path only, so an `Rc<T>` or an `Arc<T>` reports its
+//! contents when it is the only owner (`strong_count` is 1) and nothing when it is shared. A shared owner's handles
+//! then count as held from outside and stay alive; `script_tracing.rs` tests it, with `gc-stress`.
+//!
+//! What this module adds on top of the fork is `Rootable for VecDeque<T>`, a trait of the stand-in.
+
+use std::collections::VecDeque;
+
+/// A `VecDeque` of traceable values can sit in a rooting slot, as a `Vec` can (`ReadRequest`s and
+/// `ReadIntoRequest`s of the streams are held in one).
+impl<T: crate::boa::gc::Traceable> crate::boa::gc::Rootable for VecDeque<T> {}
 
 /// Re-exported by `js::jsapi`.
 pub mod jsapi {}
