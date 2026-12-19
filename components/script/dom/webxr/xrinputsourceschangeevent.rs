@@ -111,8 +111,8 @@ impl XRInputSourcesChangeEventMethods<crate::DomTypeHolder> for XRInputSourcesCh
             init.parent.bubbles,
             init.parent.cancelable,
             &init.session,
-            init.added.as_ref_slice(),
-            init.removed.as_ref_slice(),
+            &init.added.as_ref_slice(),
+            &init.removed.as_ref_slice(),
         )
     }
 

@@ -130,7 +130,7 @@ impl Gamepad {
                 true,
                 0.,
                 mapping_type,
-                buttons.as_ref_slice(),
+                &buttons.as_ref_slice(),
                 None,
                 GamepadHand::_empty,
                 axis_bounds,
