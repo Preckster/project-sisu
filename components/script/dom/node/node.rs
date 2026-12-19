@@ -2923,12 +2923,14 @@ impl Node {
 
         // Step 1. Let nodes be node’s children, if node is a DocumentFragment node; otherwise « node ».
         rooted_vec!(let mut new_nodes);
-        let new_nodes = if let NodeTypeId::DocumentFragment(_) = node.type_id() {
+        let new_nodes_refs;
+        let new_nodes: &[&Node] = if let NodeTypeId::DocumentFragment(_) = node.type_id() {
             new_nodes.extend(
                 node.children_unrooted(cx.no_gc())
                     .map(|node| Dom::from_ref(&**node)),
             );
-            new_nodes.as_ref_slice()
+            new_nodes_refs = new_nodes.as_ref_slice();
+            &new_nodes_refs
         } else {
             from_ref(&node)
         };
@@ -3187,10 +3189,12 @@ impl Node {
         // Step 3. If node is a DocumentFragment node, then set addedNodes to node’s children.
         // Step 4. Otherwise, if node is non-null, set addedNodes to « node ».
         rooted_vec!(let mut added_nodes);
-        let added_nodes = if let Some(node) = node.as_ref() {
+        let added_nodes_refs;
+        let added_nodes: &[&Node] = if let Some(node) = node.as_ref() {
             if let NodeTypeId::DocumentFragment(_) = node.type_id() {
                 added_nodes.extend(node.children().map(|child| Dom::from_ref(&*child)));
-                added_nodes.as_ref_slice()
+                added_nodes_refs = added_nodes.as_ref_slice();
+                &added_nodes_refs
             } else {
                 from_ref(node)
             }
@@ -3213,9 +3217,10 @@ impl Node {
         // Step 7. If either addedNodes or removedNodes is not empty, then queue a tree mutation record
         // for parent with addedNodes, removedNodes, null, and null.
         if !removed_nodes.is_empty() || !added_nodes.is_empty() {
+            let removed_nodes_refs = removed_nodes.as_ref_slice();
             let mutation = LazyCell::new(|| Mutation::ChildList {
                 added: Some(added_nodes),
-                removed: Some(removed_nodes.as_ref_slice()),
+                removed: Some(&removed_nodes_refs),
                 prev: None,
                 next: None,
             });
@@ -4176,12 +4181,14 @@ impl NodeMethods<crate::DomTypeHolder> for Node {
 
         // Step 8. Let nodes be node’s children if node is a DocumentFragment node; otherwise « node ».
         rooted_vec!(let mut nodes);
-        let nodes = if node.type_id() ==
+        let nodes_refs;
+        let nodes: &[&Node] = if node.type_id() ==
             NodeTypeId::DocumentFragment(DocumentFragmentTypeId::DocumentFragment) ||
             node.type_id() == NodeTypeId::DocumentFragment(DocumentFragmentTypeId::ShadowRoot)
         {
             nodes.extend(node.children().map(|node| Dom::from_ref(&*node)));
-            nodes.as_ref_slice()
+            nodes_refs = nodes.as_ref_slice();
+            &nodes_refs
         } else {
             from_ref(&node)
         };
