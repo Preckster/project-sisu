@@ -47,9 +47,9 @@ pub use crate::admit::{
 };
 pub use crate::gate::gate;
 pub use crate::record::{
-    HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_HANG_ALERTS, MOST_NAMESPACES,
+    HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_HANG_ALERTS,
     MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS, MOST_REQUESTS,
-    ProcessRecord, Refusal, USER_ACTION_WINDOW,
+    NAMESPACE_RATE, NamespaceRate, ProcessRecord, Refusal, USER_ACTION_WINDOW,
 };
 
 /// A message that a rule did not allow: its name and why, in a sentence that names what was asked

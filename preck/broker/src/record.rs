@@ -90,14 +90,29 @@ pub const MOST_HANG_ALERTS: usize = 60;
 /// The time that [`MOST_HANG_ALERTS`] is counted in.
 pub const HANG_ALERT_WINDOW: Duration = Duration::from_secs(60);
 
-/// How many pipeline namespaces a process may ask for, over its life, after the one that it was
-/// started with (check 27). Each thread of a process that makes numbers of its own asks for one
-/// (a worker's thread does), and the constellation has 4,294,967,294 of them to give.
-pub const MOST_NAMESPACES: usize = 16_384;
+/// How fast a process is given pipeline namespaces (check 27): at most `most` in `window`. Each
+/// thread of a process that makes numbers of its own asks for one (a worker's thread does), and
+/// the constellation has 4,294,967,294 of them to give for all the processes. A request over the
+/// rate is **held** until the window allows it, never dropped: a page that starts a worker for
+/// each task is slowed, and is not left waiting for an answer that does not come.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamespaceRate {
+    pub most: usize,
+    pub window: Duration,
+}
+
+/// The rate that the gate of a content process holds to: 1,000 a minute. At that rate one process
+/// needs about eight years to use up the counter of 32 bits.
+pub const NAMESPACE_RATE: NamespaceRate = NamespaceRate {
+    most: 1000,
+    window: Duration::from_secs(60),
+};
 
 /// How many memory reporters a process may have registered at once (check 27): its script
-/// thread, the system's, and one for each worker.
-pub const MOST_REPORTERS: usize = 4096;
+/// thread, the system's, and one for each live worker. Each reporter that is registered is a
+/// sender that the first process's profiler keeps, which is a descriptor of the first process:
+/// the limit is what a page needs, not what the first process could bear.
+pub const MOST_REPORTERS: usize = 64;
 
 /// How many requests a record remembers that the process made: the identifiers that `Cancel` and
 /// `SetResponseBackpressure` may name. A request is remembered when it is passed on; the oldest is
@@ -334,8 +349,9 @@ struct Held {
     event_loop: Option<ScriptEventLoopId>,
     /// When the process last sent a hang alert, the oldest first (check 27).
     hang_alerts: VecDeque<Instant>,
-    /// How many pipeline namespaces the process asked for (check 27).
-    namespaces_requested: usize,
+    /// When the process was last given a pipeline namespace, the oldest first; only those within
+    /// the rate's window are kept (check 27).
+    namespaces_given: VecDeque<Instant>,
     /// The names of the memory reporters that the process registered (check 27).
     reporters: HashSet<String>,
     /// The number that the system gave the process (its `pid`), which the constellation learns
@@ -1108,22 +1124,41 @@ impl ProcessRecord {
         Ok(())
     }
 
-    /// **Check 27.** Say that the process was given a pipeline namespace. The limit is
-    /// [`crate::profilers::check_namespace`]'s, which the rule runs first, on the one thread of the
-    /// process's namespace gate.
-    pub(crate) fn note_namespace_request(&self) {
-        self.held().namespaces_requested += 1;
+    /// **Check 27.** Whether the process may be given a pipeline namespace now, at `rate`. With
+    /// `take`, it is counted as given when it may. `Err` says how long until it may.
+    pub(crate) fn namespace_wait(&self, rate: NamespaceRate, take: bool) -> Result<(), Duration> {
+        let mut held = self.held();
+        let now = Instant::now();
+        while held
+            .namespaces_given
+            .front()
+            .is_some_and(|when| now.duration_since(*when) >= rate.window)
+        {
+            held.namespaces_given.pop_front();
+        }
+        if held.namespaces_given.len() >= rate.most.max(1) {
+            // The oldest of those within the window leaves it at its time plus the window.
+            let oldest = held.namespaces_given.front().copied().unwrap_or(now);
+            return Err((oldest + rate.window).saturating_duration_since(now));
+        }
+        if take {
+            held.namespaces_given.push_back(now);
+        }
+        Ok(())
     }
 
-    /// How many pipeline namespaces the process asked for, after the one that it was started with.
-    pub fn namespaces_requested(&self) -> usize {
-        self.held().namespaces_requested
+    /// Whether the process is gone, or going ([`ProcessRecord::close`] was called).
+    pub fn is_closed(&self) -> bool {
+        self.held().closed
     }
 
     /// **Check 27.** The memory reporters that this process registered, by name. Whether the name
     /// may be registered at all is [`crate::profilers`]'s.
     pub(crate) fn add_reporter(&self, name: &str) -> Result<(), String> {
         let mut held = self.held();
+        if held.closed {
+            return Err("the process has been collected".to_owned());
+        }
         if held.reporters.len() >= MOST_REPORTERS {
             return Err(format!(
                 "it has registered {MOST_REPORTERS} reporters already"
@@ -1131,6 +1166,12 @@ impl ProcessRecord {
         }
         held.reporters.insert(name.to_owned());
         Ok(())
+    }
+
+    /// Take every reporter off the record and return the names. After [`ProcessRecord::close`]
+    /// none is added again, so what this returns is all that the process had in the profiler.
+    pub(crate) fn take_reporters(&self) -> Vec<String> {
+        self.held().reporters.drain().collect()
     }
 
     /// Whether this process registered the reporter `name`; take it off the record if it did.

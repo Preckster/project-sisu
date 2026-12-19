@@ -89,7 +89,12 @@ impl EventLoop {
         };
 
         let event_loop_id = ScriptEventLoopId::new();
-        let pipeline_namespace_id = constellation.next_pipeline_namespace_id();
+        let pipeline_namespace_id = constellation
+            .next_pipeline_namespace_id()
+            .ok_or_else(|| {
+                error!("All the pipeline namespace numbers are used; no script thread is started");
+                SendError::Disconnected
+            })?;
 
         // A content process of its own gets channels of its own, which the first process
         // checks (docs/design/process-broker.md, issue #95). A thread of the first process
@@ -299,6 +304,7 @@ impl EventLoop {
             crossbeam_receiver,
             process,
             ProcessOwner::ScriptEventLoop(id),
+            process_record.clone(),
         );
 
         Ok(Self {

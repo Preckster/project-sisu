@@ -8,8 +8,9 @@ use std::borrow::ToOwned;
 use std::collections::HashMap;
 use std::fs::File;
 use std::thread;
+use std::time::{Duration, Instant};
 
-use log::debug;
+use log::{debug, warn};
 use profile_traits::mem::{
     MemoryReport, MemoryReportResult, ProfilerChan, ProfilerMsg, Report, Reporter, ReporterRequest,
     ReportsChan,
@@ -19,6 +20,11 @@ use servo_base::generic_channel::{self, GenericCallback, GenericReceiver};
 use crate::system_reporter;
 
 const LOG_FILE_VAR: &str = "UNTRACKED_LOG_FILE";
+
+/// How long, in all, the profiler waits for the reporters to answer a request for a report. A
+/// reporter that belongs to a content process that is stuck, or taken over, would otherwise stop
+/// every report of the browser, for good. A reporter answers within milliseconds when it is well.
+const REPORT_DEADLINE: Duration = Duration::from_secs(5);
 
 pub struct Profiler {
     /// The port through which messages are received.
@@ -137,19 +143,46 @@ impl Profiler {
         }
     }
 
-    /// Returns a map of pid -> reports
-    fn collect_reports(&self) -> HashMap<u32, Vec<Report>> {
+    /// Returns a map of pid -> reports.
+    ///
+    /// A reporter may belong to a content process, which can have ended, or can have stopped
+    /// answering: neither stops the profiler. A reporter that cannot be sent to is taken out. The
+    /// others are asked all at once, and each gets what is left of one deadline for its answer;
+    /// one that does not answer is left out of this report.
+    fn collect_reports(&mut self) -> HashMap<u32, Vec<Report>> {
         let mut result = HashMap::new();
 
-        for reporter in self.reporters.values() {
-            let (chan, port) = generic_channel::channel().unwrap();
-            reporter.collect_reports(ReportsChan(chan));
-            if let Ok(mut reports) = port.recv() {
-                result
-                    .entry(reports.pid)
-                    .or_insert(vec![])
-                    .append(&mut reports.reports);
+        let mut waiting = Vec::with_capacity(self.reporters.len());
+        let mut gone = Vec::new();
+        for (name, reporter) in &self.reporters {
+            let Ok((chan, port)) = generic_channel::channel() else {
+                warn!("No channel to ask the memory reporter '{name}' on");
+                continue;
+            };
+            if reporter.collect_reports(ReportsChan(chan)) {
+                waiting.push((name.as_str(), port));
+            } else {
+                gone.push(name.clone());
             }
+        }
+
+        let deadline = Instant::now() + REPORT_DEADLINE;
+        for (name, port) in waiting {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match port.try_recv_timeout(left) {
+                Ok(mut reports) => {
+                    result
+                        .entry(reports.pid)
+                        .or_insert(vec![])
+                        .append(&mut reports.reports);
+                },
+                Err(_) => warn!("The memory reporter '{name}' did not answer"),
+            }
+        }
+
+        for name in gone {
+            warn!("The memory reporter '{name}' is gone; taking it out");
+            self.reporters.remove(&name);
         }
         result
     }

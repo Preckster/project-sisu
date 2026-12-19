@@ -896,12 +896,14 @@ where
         true
     }
 
-    /// Generate a new pipeline id namespace.
-    pub(crate) fn next_pipeline_namespace_id(&self) -> PipelineNamespaceId {
+    /// Generate a new pipeline id namespace. `None` when the 32-bit counter is used up: a number
+    /// is never given twice, and none is given then (check 27 holds a process to a rate at which
+    /// this takes years; it is the second guard).
+    pub(crate) fn next_pipeline_namespace_id(&self) -> Option<PipelineNamespaceId> {
         let pipeline_namespace_id = self.next_pipeline_namespace_id.get();
-        self.next_pipeline_namespace_id
-            .set(PipelineNamespaceId(pipeline_namespace_id.0 + 1));
-        pipeline_namespace_id
+        let next = pipeline_namespace_id.0.checked_add(1)?;
+        self.next_pipeline_namespace_id.set(PipelineNamespaceId(next));
+        Some(pipeline_namespace_id)
     }
 
     fn browsing_context_group_for_webview_id(
@@ -1328,7 +1330,7 @@ where
                         },
                         #[cfg(feature = "multiprocess")]
                         SharedWorkerManagerHost::Process(process) => {
-                            self.process_manager.reap(process)
+                            self.process_manager.reap(process, None)
                         },
                     }
                 }
@@ -1367,7 +1369,12 @@ where
     #[servo_tracing::instrument(skip_all)]
     fn handle_request_for_pipeline_namespace(&mut self, request: PipelineNamespaceRequest) {
         let PipelineNamespaceRequest(sender) = request;
-        let _ = sender.send(self.next_pipeline_namespace_id());
+        match self.next_pipeline_namespace_id() {
+            Some(namespace_id) => {
+                let _ = sender.send(namespace_id);
+            },
+            None => error!("All the pipeline namespace numbers are used; a request is not answered"),
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -3027,6 +3034,7 @@ where
                             crossbeam_receiver,
                             process,
                             crate::process_manager::ProcessOwner::ServiceWorkerManager,
+                            None,
                         );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
