@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What a content process may say to the profilers, to the hang monitor's receiver and to the
-//! constellation's namespace counter (check 27, F8 of `docs/design/process-broker.md`).
+//! constellation's namespace counter (check 31, F8 of `docs/design/process-broker.md`).
 //!
 //! Each of these is a channel that every content process was given a copy of, and that the first
 //! process read without asking who sent. Each rule has no wildcard arm.
@@ -46,7 +46,7 @@ pub const TIME_PROFILER: &str = "time-profiler";
 pub const HANG_MONITOR: &str = "hang-monitor";
 pub const NAMESPACE: &str = "namespace";
 
-/// **Check 27, what is not a content process's to send.**
+/// **Check 31, what is not a content process's to send.**
 fn first_process_only(message: &'static str) -> Result<(), Refused> {
     Err(Refused::new(
         message,
@@ -108,7 +108,7 @@ fn plain(rest: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '(' | ')'))
 }
 
-/// **Check 27, the name of a reporter.** A content process makes these reporters, by these names,
+/// **Check 31, the name of a reporter.** A content process makes these reporters, by these names,
 /// and no other (`components/servo/servo.rs`, `script_thread.rs` and the worker globals):
 ///
 /// * `system-content-<its process number>`: the number that the system gave **this** process,
@@ -313,7 +313,7 @@ pub fn hang_rule(record: &Arc<ProcessRecord>, alert: HangAlert) -> Option<HangAl
 // ---------------------------------------------------------------------------------------------
 // The namespace request.
 
-/// **Check 27, whether a pipeline namespace may be given now.** `Err` says how long until it may:
+/// **Check 31, whether a pipeline namespace may be given now.** `Err` says how long until it may:
 /// the process has been given `rate.most` in the last `rate.window`. It uses nothing up.
 pub fn check_namespace(record: &ProcessRecord, rate: NamespaceRate) -> Result<(), Duration> {
     record.namespace_wait(rate, false)
@@ -330,7 +330,7 @@ pub fn namespace_rule(
     namespace_rule_at(NAMESPACE_RATE, record, request)
 }
 
-/// **Check 27, the rate of the namespace request.** A request over `rate` is **held** on the
+/// **Check 31, the rate of the namespace request.** A request over `rate` is **held** on the
 /// gate's thread (the process's own, so no other process waits for it) until the window allows
 /// it, and then passed on. It is not dropped: the requester, a thread of the content process that
 /// holds the process-wide installer's lock, waits for the answer on a channel that does not

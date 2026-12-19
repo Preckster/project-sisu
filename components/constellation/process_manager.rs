@@ -43,7 +43,7 @@ impl ProcessManager {
 
     /// `record` is what the first process knows of the process, if it checks what the process
     /// sends: when the process is collected, the reporters that it registered with the memory
-    /// profiler are taken out of it (check 27).
+    /// profiler are taken out of it (check 31).
     pub fn add(
         &mut self,
         receiver: ProcessReceiver,
@@ -81,7 +81,7 @@ impl ProcessManager {
         // Take what this process registered with the memory profiler out of it. A process that
         // the first process checks has a record that knows every reporter it registered (its
         // system reporter, its script thread's, its workers'); the names are let go with them,
-        // which the system's number needs, since it gives it again to a later process (check 27).
+        // which the system's number needs, since it gives it again to a later process (check 31).
         // This is after the process ended, so that the number is not given again before the name
         // is free, and a reporter that is left in the profiler by a registration that was still
         // on its way is one of a process that is gone: the profiler drops it at its next report.

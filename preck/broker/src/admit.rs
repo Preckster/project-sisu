@@ -159,7 +159,7 @@ pub fn admit_paint(
     CrossProcessPaintApi::new_checked(sender, waker, move |message| paint::rule(&checked, message))
 }
 
-/// The process's own channel to the memory profiler (check 27): what it sends passes the rules of
+/// The process's own channel to the memory profiler (check 31): what it sends passes the rules of
 /// [`profilers::check_memory`], and then goes to `target`.
 pub fn admit_memory_profiler(
     record: &Arc<ProcessRecord>,
@@ -173,7 +173,7 @@ pub fn admit_memory_profiler(
     ))
 }
 
-/// The process's own channel to the time profiler (check 27). There is none to gate when the
+/// The process's own channel to the time profiler (check 31). There is none to gate when the
 /// browser was not started to profile.
 pub fn admit_time_profiler(
     record: &Arc<ProcessRecord>,
@@ -189,7 +189,7 @@ pub fn admit_time_profiler(
     }))
 }
 
-/// The process's own channel for the alerts of its hang monitor to the constellation (check 27).
+/// The process's own channel for the alerts of its hang monitor to the constellation (check 31).
 pub fn admit_hang_monitor(
     record: &Arc<ProcessRecord>,
     target: GenericSender<HangAlert>,
@@ -202,7 +202,7 @@ pub fn admit_hang_monitor(
     )
 }
 
-/// The process's own channel for its requests for a pipeline namespace (check 27).
+/// The process's own channel for its requests for a pipeline namespace (check 31).
 pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
     target: GenericSender<PipelineNamespaceRequest>,

@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Check 27 against the **real** memory profiler of the first process (`profile::mem::Profiler`),
+//! Check 31 against the **real** memory profiler of the first process (`profile::mem::Profiler`),
 //! through channels between processes: a reporter that a content process registered may be dead
 //! (its process ended, or crashed) or silent (the process is stuck, or was taken over and keeps
 //! the channel for the answer without using it). Neither may stop the profiler: when it did, no

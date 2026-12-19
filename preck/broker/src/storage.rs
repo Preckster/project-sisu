@@ -301,7 +301,7 @@ pub fn check_client_storage(
     }
 }
 
-/// One request for a bottle that has a thread of the first process (check 26). The record counts
+/// One request for a bottle that has a thread of the first process (check 30). The record counts
 /// it from the moment the thread is made until the thread ends, whichever way it ends.
 struct PendingBottleRequest {
     record: Arc<ProcessRecord>,
@@ -328,7 +328,7 @@ impl Drop for PendingBottleRequest {
 /// the bottle of any origin); it is swapped for the sender of this process's gate. And the bottle
 /// is the one that the process may name from now on.
 ///
-/// **Check 26: each of these is a thread of the first process**, which waits for the answer. A
+/// **Check 30: each of these is a thread of the first process**, which waits for the answer. A
 /// process may have [`MOST_PENDING_BOTTLE_REQUESTS`] of them at a time and be given
 /// [`MOST_BOTTLES`] bottles; a request past that is refused, and the sender in it is dropped, so
 /// that what waits for the answer sees the channel close.

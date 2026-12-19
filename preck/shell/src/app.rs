@@ -89,7 +89,7 @@ use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, Row as Suggested};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
-use crate::tab_row::{Drag, Row as TabRow};
+use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
     appearance, bookmarks, bookmarks_view, check_tabs, download_view, history, history_view,
@@ -496,7 +496,8 @@ enum Message {
     TabsPressed,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
-    /// The left button was let go, wherever the pointer is: a drag of a tab ends.
+    /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
+    /// so in the order of the press): a drag of a tab ends.
     PointerReleased,
     /// The row of tabs scrolled, this far.
     TabsScrolled(f32),
@@ -667,8 +668,8 @@ struct App {
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
     /// middle click and a drag).
     tabs_pointer: Option<f32>,
-    /// A tab that is pressed, and perhaps being dragged.
-    drag: Option<Drag>,
+    /// The left button, and the tab it holds while it is down: perhaps being dragged.
+    hand: Hand,
     /// How far the row of tabs is scrolled.
     tab_scroll: f32,
     /// The addresses of the tabs of last time that are not opened yet, after the first (rule
@@ -843,7 +844,7 @@ impl App {
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsMiddle => self.tabs_middle(),
             Message::PointerReleased => {
-                self.drag = None;
+                self.hand.release();
                 Task::none()
             },
             Message::TabsScrolled(offset) => {

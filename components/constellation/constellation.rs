@@ -897,7 +897,7 @@ where
     }
 
     /// Generate a new pipeline id namespace. `None` when the 32-bit counter is used up: a number
-    /// is never given twice, and none is given then (check 27 holds a process to a rate at which
+    /// is never given twice, and none is given then (check 31 holds a process to a rate at which
     /// this takes years; it is the second guard).
     pub(crate) fn next_pipeline_namespace_id(&self) -> Option<PipelineNamespaceId> {
         let pipeline_namespace_id = self.next_pipeline_namespace_id.get();
@@ -4226,6 +4226,8 @@ where
             self.paint_proxy.clone(),
             webview_hidden,
             load_info.load_data,
+            // An iframe that a page of the process made.
+            true,
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -4330,6 +4332,8 @@ where
             // followup message will arrive to the Constellation to hide it.
             false, /* hidden */
             load_data,
+            // A window that a page opened is the top of its own web view.
+            false,
         );
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
@@ -6934,6 +6938,18 @@ where
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
 
+        // The first process hears of the change before the script thread does: the page that
+        // is the web view's now may set its title, icon and load status and send the updates of
+        // its accessibility tree (with this epoch); the one that was may not
+        // (docs/design/process-broker.md, check 26).
+        if let Some(old_pipeline) = old_pipeline_id.and_then(|id| self.pipelines.get(&id)) {
+            old_pipeline.event_loop.top_level_left(old_pipeline.id);
+        }
+        if let Some(new_pipeline) = self.pipelines.get(&new_pipeline_id) {
+            new_pipeline
+                .event_loop
+                .top_level_activated(new_pipeline_id, new_epoch);
+        }
         // Deactivate accessibility in the now-inactive top-level document in the WebView.
         // This ensures that the document stops sending tree updates, since they will be
         // discarded in libservo anyway, and also ensures that when accessibility is
@@ -7022,6 +7038,12 @@ where
             warn!("Not sending embedder control response for unknown pipeline {pipeline_id:?}");
             return;
         };
+
+        // A choice that the user made in a menu of the window may write to the clipboard (copy
+        // the address of a link): the first process counts it as an act of the user.
+        if matches!(response, EmbedderControlResponse::ContextMenu(Some(_))) {
+            pipeline.event_loop.note_user_command(pipeline_id);
+        }
 
         if let Err(error) = pipeline
             .event_loop

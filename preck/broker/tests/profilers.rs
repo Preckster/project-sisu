@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Checks 26 and 27, the profilers, the hang monitor, the namespace request and the threads of
+//! Checks 30 and 31, the profilers, the hang monitor, the namespace request and the threads of
 //! the client-storage gate (issue #400, F8 of `docs/design/process-broker.md`).
 //!
 //! Each test says what a content process that holds one site may send and may not, for every
@@ -96,7 +96,7 @@ fn report() -> mem::ProfilerMsg {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Check 26: the threads of the first process that a request for a bottle starts.
+// Check 30: the threads of the first process that a request for a bottle starts.
 
 /// The tests that start threads of the gate and count them take turns.
 static BOTTLE_THREADS: Mutex<()> = Mutex::new(());
@@ -157,13 +157,13 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Check 26, through the gate that the process is given: `ObtainBottleMap` starts a thread of the
+/// Check 30, through the gate that the process is given: `ObtainBottleMap` starts a thread of the
 /// first process that waits for the answer, and a process may have only
 /// `MOST_PENDING_BOTTLE_REQUESTS` of them at a time. The client-storage thread of this test never
 /// answers, which is the worst case: the threads would then wait for ever.
 #[test]
 #[cfg(target_os = "linux")]
-fn check_26_obtain_bottle_map_cannot_start_unbounded_threads_of_the_first_process() {
+fn check_30_obtain_bottle_map_cannot_start_unbounded_threads_of_the_first_process() {
     use std::sync::mpsc;
 
     use preck_broker::{MOST_PENDING_BOTTLE_REQUESTS, admit_storage_threads};
@@ -279,9 +279,9 @@ fn check_26_obtain_bottle_map_cannot_start_unbounded_threads_of_the_first_proces
     });
 }
 
-/// Check 26, the bottles that a process was given: not more than `MOST_BOTTLES`.
+/// Check 30, the bottles that a process was given: not more than `MOST_BOTTLES`.
 #[test]
-fn check_26_a_process_is_given_a_bounded_number_of_bottles() {
+fn check_30_a_process_is_given_a_bounded_number_of_bottles() {
     let _alone = BOTTLE_THREADS.lock().unwrap_or_else(|e| e.into_inner());
     let record = running(ScriptEventLoopId::new());
     let (message, _receiver) = obtain_bottle();
@@ -307,11 +307,11 @@ fn check_26_a_process_is_given_a_bounded_number_of_bottles() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Check 27: the memory profiler.
+// Check 31: the memory profiler.
 
 /// Every message of the memory profiler, one by one (4 of 4).
 #[test]
-fn check_27_the_memory_profiler_takes_a_content_process_reporters_and_nothing_else() {
+fn check_31_the_memory_profiler_takes_a_content_process_reporters_and_nothing_else() {
     let loop_id = ScriptEventLoopId::new();
     let record = running(loop_id);
 
@@ -362,7 +362,7 @@ fn check_27_the_memory_profiler_takes_a_content_process_reporters_and_nothing_el
 }
 
 #[test]
-fn check_27_a_reporter_is_registered_once_and_unregistered_only_by_the_process_that_made_it() {
+fn check_31_a_reporter_is_registered_once_and_unregistered_only_by_the_process_that_made_it() {
     let record = running(ScriptEventLoopId::new());
     let other = running(ScriptEventLoopId::new());
     let name = unique_name("dedicated-worker-reporter-");
@@ -403,7 +403,7 @@ fn mem_rule(record: &Arc<ProcessRecord>, message: mem::ProfilerMsg) -> Option<me
 /// A process registers the system reporter of its own number, and no other: a process that took
 /// the name of one that is not started yet would leave that one without.
 #[test]
-fn check_27_a_process_registers_the_system_reporter_of_its_own_number_and_no_other() {
+fn check_31_a_process_registers_the_system_reporter_of_its_own_number_and_no_other() {
     let record = running(ScriptEventLoopId::new());
     let own = record.process_id().expect("a number");
     let neighbour_number = unique_process_id();
@@ -443,7 +443,7 @@ fn check_27_a_process_registers_the_system_reporter_of_its_own_number_and_no_oth
 /// The process may send before the constellation has returned from starting it and told the
 /// record its number: the gate waits for the number, and refuses when there will be none.
 #[test]
-fn check_27_the_system_reporter_waits_for_the_number_of_the_process_and_is_refused_without_one() {
+fn check_31_the_system_reporter_waits_for_the_number_of_the_process_and_is_refused_without_one() {
     let starting = ProcessRecord::quiet("starting");
     starting.hold_url(&own());
     let (profiler, port) = channel::<mem::ProfilerMsg>().expect("a channel");
@@ -480,7 +480,7 @@ fn check_27_the_system_reporter_waits_for_the_number_of_the_process_and_is_refus
 
 /// The number of a process that was collected goes to a later process: its name is let go.
 #[test]
-fn check_27_the_system_reporter_name_is_let_go_when_the_process_is_collected() {
+fn check_31_the_system_reporter_name_is_let_go_when_the_process_is_collected() {
     let number = unique_process_id();
     let name = format!("system-content-{number}");
     let first = ProcessRecord::quiet("first");
@@ -507,7 +507,7 @@ fn check_27_the_system_reporter_name_is_let_go_when_the_process_is_collected() {
 }
 
 #[test]
-fn check_27_a_process_registers_a_bounded_number_of_reporters() {
+fn check_31_a_process_registers_a_bounded_number_of_reporters() {
     let record = running(ScriptEventLoopId::new());
     // A page needs a system reporter, a script reporter and one for each live worker.
     const { assert!(preck_broker::MOST_REPORTERS <= 64) };
@@ -534,7 +534,7 @@ fn check_27_a_process_registers_a_bounded_number_of_reporters() {
 /// profiler (each is a descriptor of the first process), and the names go, so that a later
 /// process may have them; and nothing is registered for it afterwards.
 #[test]
-fn check_27_the_reporters_of_a_collected_process_are_all_unregistered() {
+fn check_31_the_reporters_of_a_collected_process_are_all_unregistered() {
     let record = running(ScriptEventLoopId::new());
     let worker = unique_name("dedicated-worker-reporter-collected");
     let mut names = vec![
@@ -588,7 +588,7 @@ fn check_27_the_reporters_of_a_collected_process_are_all_unregistered() {
 /// `close` wakes a gate that waits for the number of the process: the process was never started,
 /// and nothing will tell the record. Without the wake the gate waits its whole time.
 #[test]
-fn check_27_closing_the_record_ends_the_wait_for_the_number_of_the_process() {
+fn check_31_closing_the_record_ends_the_wait_for_the_number_of_the_process() {
     let starting = ProcessRecord::quiet("starting");
     starting.hold_url(&own());
     let (profiler, _port) = channel::<mem::ProfilerMsg>().expect("a channel");
@@ -609,10 +609,10 @@ fn check_27_closing_the_record_ends_the_wait_for_the_number_of_the_process() {
     );
 }
 
-/// Check 27 through the gate: the profiler thread of the first process, a stand-in, reads only
+/// Check 31 through the gate: the profiler thread of the first process, a stand-in, reads only
 /// what the rule passed on.
 #[test]
-fn check_27_the_memory_profiler_of_the_first_process_reads_only_what_the_gate_passes() {
+fn check_31_the_memory_profiler_of_the_first_process_reads_only_what_the_gate_passes() {
     let loop_id = ScriptEventLoopId::new();
     let record = running(loop_id);
     let (profiler, port) = channel::<mem::ProfilerMsg>().expect("a channel");
@@ -641,7 +641,7 @@ fn check_27_the_memory_profiler_of_the_first_process_reads_only_what_the_gate_pa
 }
 
 // ---------------------------------------------------------------------------------------------
-// Check 27: the time profiler.
+// Check 31: the time profiler.
 
 fn time_message() -> time::ProfilerMsg {
     time::ProfilerMsg::Time(
@@ -652,7 +652,7 @@ fn time_message() -> time::ProfilerMsg {
 
 /// Every message of the time profiler, one by one (5 of 5).
 #[test]
-fn check_27_the_time_profiler_takes_what_a_content_process_times_and_nothing_else() {
+fn check_31_the_time_profiler_takes_what_a_content_process_times_and_nothing_else() {
     let record = running(ScriptEventLoopId::new());
     assert!(check_time(&record, &time_message()).is_ok());
     assert!(check_time(&record, &time::ProfilerMsg::BlockedLayoutQuery("a".into())).is_ok());
@@ -674,7 +674,7 @@ fn check_27_the_time_profiler_takes_what_a_content_process_times_and_nothing_els
 }
 
 #[test]
-fn check_27_the_time_profiler_of_the_first_process_reads_only_what_the_gate_passes() {
+fn check_31_the_time_profiler_of_the_first_process_reads_only_what_the_gate_passes() {
     let record = running(ScriptEventLoopId::new());
     let (profiler, port) = channel::<time::ProfilerMsg>().expect("a channel");
     let gated = admit_time_profiler(&record, &time::ProfilerChan(Some(profiler)));
@@ -698,7 +698,7 @@ fn check_27_the_time_profiler_of_the_first_process_reads_only_what_the_gate_pass
 }
 
 // ---------------------------------------------------------------------------------------------
-// Check 27: the hang monitor.
+// Check 31: the hang monitor.
 
 fn alert(event_loop: ScriptEventLoopId, permanent: bool) -> HangAlert {
     let component = MonitoredComponentId(event_loop, MonitoredComponentType::Script);
@@ -712,7 +712,7 @@ fn alert(event_loop: ScriptEventLoopId, permanent: bool) -> HangAlert {
 
 /// Both alerts (2 of 2): a process speaks for its own script event loop.
 #[test]
-fn check_27_a_hang_alert_names_the_script_event_loop_of_the_process_that_sent_it() {
+fn check_31_a_hang_alert_names_the_script_event_loop_of_the_process_that_sent_it() {
     let own = ScriptEventLoopId::new();
     let record = running(own);
     for permanent in [false, true] {
@@ -732,7 +732,7 @@ fn check_27_a_hang_alert_names_the_script_event_loop_of_the_process_that_sent_it
 }
 
 #[test]
-fn check_27_hang_alerts_are_few_and_reach_the_constellation_through_the_gate() {
+fn check_31_hang_alerts_are_few_and_reach_the_constellation_through_the_gate() {
     let own = ScriptEventLoopId::new();
     let record = running(own);
     let (constellation, port) = channel::<HangAlert>().expect("a channel");
@@ -756,7 +756,7 @@ fn check_27_hang_alerts_are_few_and_reach_the_constellation_through_the_gate() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Check 27: the request for a pipeline namespace.
+// Check 31: the request for a pipeline namespace.
 
 /// The rate, at the pace of a test: three in a window of 700 ms.
 const SLOW: NamespaceRate = NamespaceRate {
@@ -775,7 +775,7 @@ fn namespace_request() -> (
 /// A request over the rate is held until the window allows it, and then passed on: not dropped,
 /// not refused, and not counted as refused.
 #[test]
-fn check_27_a_request_over_the_rate_is_held_until_the_window_allows_it() {
+fn check_31_a_request_over_the_rate_is_held_until_the_window_allows_it() {
     let record = running(ScriptEventLoopId::new());
     assert!(check_namespace(&record, SLOW).is_ok());
     let began = Instant::now();
@@ -811,7 +811,7 @@ fn check_27_a_request_over_the_rate_is_held_until_the_window_allows_it() {
 /// A request that is held for a process that is gone is dropped, and does not keep the gate's
 /// thread for ever.
 #[test]
-fn check_27_a_held_request_of_a_process_that_is_gone_is_dropped() {
+fn check_31_a_held_request_of_a_process_that_is_gone_is_dropped() {
     let record = running(ScriptEventLoopId::new());
     let slowest = NamespaceRate {
         most: 1,
@@ -856,7 +856,7 @@ fn constellation_of_numbers() -> (GenericSender<PipelineNamespaceRequest>, Arc<A
 }
 
 #[test]
-fn check_27_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
+fn check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
     let record = running(ScriptEventLoopId::new());
     let (constellation, given) = constellation_of_numbers();
     let gated: GenericSender<PipelineNamespaceRequest> =
@@ -882,7 +882,7 @@ fn check_27_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
 
 /// A burst over the rate is answered after the window, all of it.
 #[test]
-fn check_27_a_burst_over_the_rate_is_answered_after_the_window() {
+fn check_31_a_burst_over_the_rate_is_answered_after_the_window() {
     let record = running(ScriptEventLoopId::new());
     let (constellation, given) = constellation_of_numbers();
     let gated = gate(&record, NAMESPACE, constellation, |record, request| {
@@ -928,7 +928,7 @@ fn check_27_a_burst_over_the_rate_is_answered_after_the_window() {
 /// installer of a content process (which keeps a sender of its own, so that the channel it waits
 /// on never closes) waited for ever, holding its lock. At a rate, the 16,385th install returns.
 #[test]
-fn check_27_the_16385th_install_through_the_gate_returns() {
+fn check_31_the_16385th_install_through_the_gate_returns() {
     let record = running(ScriptEventLoopId::new());
     let (constellation, given) = constellation_of_numbers();
     let fast = NamespaceRate {
