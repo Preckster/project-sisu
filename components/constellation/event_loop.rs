@@ -287,6 +287,12 @@ impl EventLoop {
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;
+        // The process may speak for its own system memory reporter, by the number that the system
+        // gave it, and no other (check 27). Its gate waits for this, so the process may send at
+        // once.
+        if let Some(record) = &process_record {
+            record.set_process_id(process.pid());
+        }
 
         let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
         constellation.process_manager.add(

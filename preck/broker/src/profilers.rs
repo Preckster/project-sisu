@@ -29,6 +29,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use background_hang_monitor_api::{HangAlert, MonitoredComponentId, MonitoredComponentType};
 use profile_traits::{mem, time};
@@ -65,6 +66,19 @@ fn reporter_names() -> std::sync::MutexGuard<'static, HashSet<String>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How long the gate waits for the constellation to tell the record the process's number, when the
+/// process registers its system reporter before the constellation has returned from starting it.
+const PROCESS_ID_WAIT: Duration = Duration::from_secs(10);
+
+/// Let go of a reporter name that a process held, when the constellation has collected the process
+/// and taken the reporter out of the profiler itself (`system-content-<number>`): the name is the
+/// number that the system gave the process, and the system gives it again to a later process.
+/// Call it after the profiler was told, so that a registration of the name that follows reaches
+/// the profiler after the removal.
+pub fn release_reporter_name(name: &str) {
+    reporter_names().remove(name);
+}
+
 /// The longest name of a reporter that a process may register.
 const LONGEST_REPORTER_NAME: usize = 128;
 
@@ -80,7 +94,9 @@ fn plain(rest: &str) -> bool {
 /// **Check 27, the name of a reporter.** A content process makes these reporters, by these names,
 /// and no other (`components/servo/servo.rs`, `script_thread.rs` and the worker globals):
 ///
-/// * `system-content-<its process number>`, with only digits after it;
+/// * `system-content-<its process number>`: the number that the system gave **this** process,
+///   which the constellation told the record when it started it (no other number, and none while
+///   the record has not got it);
 /// * `script-reporter-<its script event loop>`, which is the one the first process started it
 ///   for (so that it cannot be the name of another process's script thread);
 /// * `dedicated-worker-reporter-<the worker>`, `shared-worker-reporter-<the worker>` and
@@ -90,10 +106,21 @@ fn plain(rest: &str) -> bool {
 /// storage's) is the first process's.
 fn name_may_be_made_by(record: &ProcessRecord, name: &str) -> Result<(), String> {
     if let Some(rest) = name.strip_prefix("system-content-") {
-        if !rest.is_empty() && rest.len() <= 10 && rest.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok(());
+        if rest.is_empty() || rest.len() > 10 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("{name:?} is not a number after `system-content-`"));
         }
-        return Err(format!("{name:?} is not a number after `system-content-`"));
+        // The number is the process's own, as the system gave it: a process that registered
+        // the name of a process that is not started yet would take it from that process, whose
+        // own registration would then be refused.
+        return match record.wait_for_process_id(PROCESS_ID_WAIT) {
+            Some(own) if rest == own.to_string() => Ok(()),
+            Some(own) => Err(format!(
+                "{name:?} is not the system reporter of the process, which is number {own}"
+            )),
+            None => Err(format!(
+                "{name:?}: the first process does not know the process's number"
+            )),
+        };
     }
     if let Some(rest) = name.strip_prefix("script-reporter-") {
         return match record.event_loop() {
@@ -124,8 +151,8 @@ fn name_may_be_made_by(record: &ProcessRecord, name: &str) -> Result<(), String>
 
 /// What the rule would do with `message`, with nothing used up: [`memory_rule`] is what passes it
 /// on. A name stays taken after the process that registered it is lost, because its reporter
-/// stays in the profiler (the constellation takes `system-content-…` out when it collects the
-/// process); nothing may register it again.
+/// stays in the profiler, until the constellation takes `system-content-…` out when it collects
+/// the process and lets the name go ([`release_reporter_name`]).
 pub fn check_memory(record: &ProcessRecord, message: &mem::ProfilerMsg) -> Result<(), Refused> {
     match message {
         mem::ProfilerMsg::RegisterReporter(name, _) => {
