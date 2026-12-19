@@ -389,10 +389,7 @@ impl std::fmt::Debug for DOMStringType {
 #[repr(transparent)]
 #[derive(Clone, Debug, Default, MallocSizeOf, JSTraceable)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
-pub struct TracedDOMString(
-    // On Boa a string holds no JavaScript string, so there is nothing in it for the collector.
-    #[cfg_attr(not(feature = "spidermonkey"), no_trace)] RefCell<DOMStringType>,
-);
+pub struct TracedDOMString(RefCell<DOMStringType>);
 
 /// The storage of a [`DOMString`]. Only a string that holds a JS string needs to be rooted, so the
 /// others aren't registered as traceables.
