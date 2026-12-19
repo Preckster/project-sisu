@@ -559,6 +559,7 @@ unsafe impl JSTraceable for WorkletThread {
         mark(&this.global_scopes);
     });
 }
+js::impl_finalize!(WorkletThread);
 
 impl WorkletThread {
     #[allow(unsafe_code)]
