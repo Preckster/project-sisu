@@ -12,7 +12,7 @@
 //! channel of the process's own, a stand-in for what reads on the far side).
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,26 +21,21 @@ use background_hang_monitor_api::{
 };
 use preck_broker::profilers::{check_hang, check_memory, check_namespace, check_time};
 use preck_broker::{
-    MOST_BOTTLES, MOST_HANG_ALERTS, MOST_NAMESPACES, MOST_PENDING_BOTTLE_REQUESTS, ProcessRecord,
-    admit_hang_monitor, admit_memory_profiler, admit_namespace_requests, admit_storage_threads,
-    admit_time_profiler, storage,
+    MOST_BOTTLES, MOST_HANG_ALERTS, MOST_NAMESPACES, ProcessRecord, admit_hang_monitor,
+    admit_memory_profiler, admit_namespace_requests, admit_time_profiler, storage,
 };
 use profile_traits::mem::{self, Reporter};
 use profile_traits::time::{self, ProfilerCategory};
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_base::generic_channel::{
-    GenericCallback, GenericReceiver, GenericSend, GenericSender, channel,
-};
+use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, channel};
 use servo_base::id::{
     PipelineNamespaceId, PipelineNamespaceRequest, ScriptEventLoopId, TEST_SCRIPT_EVENT_LOOP_ID,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
-use storage_traits::StorageThreads;
 use storage_traits::client_storage::{
-    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap,
-    StorageType,
+    ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap, StorageType,
 };
 
 fn own() -> ServoUrl {
@@ -136,6 +131,7 @@ fn threads_named(name: &str) -> usize {
 /// Wait until `threads_named("Gate:bottle") - before` is `expected`. A thread is counted as a
 /// request a moment before it ends, and its name is set a moment after it starts, so the figure
 /// is steady only after a short wait.
+#[cfg(target_os = "linux")]
 fn wait_for_bottle_threads(before: usize, expected: usize, what: &str) {
     wait_until(what, || {
         threads_named("Gate:bottle").saturating_sub(before) == expected
@@ -145,6 +141,7 @@ fn wait_for_bottle_threads(before: usize, expected: usize, what: &str) {
     assert_eq!(threads_named("Gate:bottle") - before, expected, "{what}");
 }
 
+#[cfg(target_os = "linux")]
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -163,6 +160,13 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 #[cfg(target_os = "linux")]
 fn check_26_obtain_bottle_map_cannot_start_unbounded_threads_of_the_first_process() {
+    use std::sync::mpsc;
+
+    use preck_broker::{MOST_PENDING_BOTTLE_REQUESTS, admit_storage_threads};
+    use servo_base::generic_channel::GenericSend;
+    use storage_traits::StorageThreads;
+    use storage_traits::client_storage::ClientStorageThreadHandle;
+
     let _alone = BOTTLE_THREADS.lock().unwrap_or_else(|e| e.into_inner());
     let record = running(ScriptEventLoopId::new());
     let (client_storage, client_storage_port) =
