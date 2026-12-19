@@ -27,10 +27,12 @@ impl App {
         subscriptions.push(event::listen_with(page_ime_of));
         subscriptions.push(event::listen_with(ctrl_of));
         subscriptions.push(window::open_events().map(Message::Opened));
-        if self.drag.is_some() {
-            // The button may be let go anywhere: the drag of a tab ends where it is.
-            subscriptions.push(event::listen_with(left_release));
-        }
+        // The button may be let go anywhere: the drag of a tab ends where it is. This is listened
+        // for at all times, not only while a tab is held: a subscription that is added when the
+        // press arrives comes too late for a release that follows within a few thousandths of a
+        // second (a scripted pointer, a touchpad tap), the drag then never ends, and the next
+        // move of the pointer carries the tab along (issue #471).
+        subscriptions.push(event::listen_with(left_release));
         if self.load != Load::Idle {
             subscriptions.push(Subscription::run(load_steps));
         }

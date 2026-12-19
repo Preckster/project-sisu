@@ -18,6 +18,10 @@ STEPS is a text file with one step to a line:
     key KEYS...           press keys, as xdotool names them: Tab, Return, ctrl+t, ctrl+comma
     type TEXT             type the rest of the line
     click X Y             move the pointer there and press the left button
+    wobble X Y            as click, but the pointer moves 2 pixels to the right while the button is
+                          down, and the whole is done within a few thousandths of a second
+    drag X Y X2 Y2        press the left button there, move the pointer in steps to the second
+                          place, and let go
     scroll X Y N          move the pointer there and turn the wheel N notches down (up if N < 0)
     wait SECONDS          do nothing for that long
     stop                  close the window (also done at the end)
@@ -116,6 +120,23 @@ class Walk:
             run("xdotool", "mousemove", x, y)
             time.sleep(0.2)
             run("xdotool", "click", "1")
+        elif word == "wobble":
+            x, y = rest.split()
+            run("xdotool", "mousemove", x, y)
+            time.sleep(0.2)
+            # One call of xdotool: the press, a small move and the release follow one another at once.
+            run("xdotool", "mousedown", "1", "mousemove_relative", "--", "2", "0", "mouseup", "1")
+        elif word == "drag":
+            x, y, x2, y2 = (int(n) for n in rest.split())
+            run("xdotool", "mousemove", str(x), str(y))
+            time.sleep(0.2)
+            run("xdotool", "mousedown", "1")
+            time.sleep(0.2)
+            for i in range(1, 11):
+                run("xdotool", "mousemove", str(x + (x2 - x) * i // 10), str(y + (y2 - y) * i // 10))
+                time.sleep(0.05)
+            time.sleep(0.2)
+            run("xdotool", "mouseup", "1")
         elif word == "scroll":
             x, y, n = rest.split()
             run("xdotool", "mousemove", x, y)
