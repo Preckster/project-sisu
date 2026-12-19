@@ -354,7 +354,14 @@ pub fn namespace_gate(
 ///   request that waits in the queue keeps a descriptor of the first process (its reply sender),
 ///   so a process that sent thousands while one was held would use up the first process's
 ///   descriptors, and the thread of the IPC router would panic (found by the second review of
-///   #400, round 2). The queue never has more than the request that the thread is looking at.
+///   #400, round 2).
+/// * The gate reads the process's channel **itself**, not through the IPC router (which reads
+///   every request at once into a queue of its own, and so turns each into a descriptor of the
+///   first process before the gate can refuse it; found in round 5: 500 requests peaked at +500,
+///   and 9,000 at the engine's limit of 8,192 panicked the router). Read directly, a request that
+///   the gate has not read yet is bytes in the kernel's buffer of the channel, which cost the
+///   first process nothing; the gate takes one at a time, so the descriptors it has are the ones
+///   it holds (at most `most_held`) and the one it is looking at.
 /// * If the process is gone while requests are held, they are dropped: nobody waits.
 pub fn namespace_gate_at(
     rate: NamespaceRate,
@@ -364,7 +371,6 @@ pub fn namespace_gate_at(
 ) -> GenericSender<PipelineNamespaceRequest> {
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own namespace gate");
-    let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);
     thread::Builder::new()
         .name(format!("Gate:{NAMESPACE}"))
@@ -391,14 +397,18 @@ pub fn namespace_gate_at(
                     },
                 };
                 let received = match look {
-                    None => match routed.recv() {
-                        Ok(received) => received,
-                        Err(_) => return,
+                    None => match receiver.recv() {
+                        Ok(received) => Ok(received),
+                        Err(generic_channel::ReceiveError::Disconnected) => return,
+                        Err(error) => Err(error),
                     },
-                    Some(look) => match routed.recv_timeout(look) {
-                        Ok(received) => received,
-                        Err(error) if error.is_timeout() => continue,
-                        Err(_) => return,
+                    Some(look) => match receiver.try_recv_timeout(look) {
+                        Ok(received) => Ok(received),
+                        Err(generic_channel::TryReceiveError::Empty) => continue,
+                        Err(generic_channel::TryReceiveError::ReceiveError(
+                            generic_channel::ReceiveError::Disconnected,
+                        )) => return,
+                        Err(generic_channel::TryReceiveError::ReceiveError(error)) => Err(error),
                     },
                 };
                 match received {
