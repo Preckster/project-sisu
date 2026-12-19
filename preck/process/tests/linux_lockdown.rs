@@ -226,8 +226,10 @@ fn a_call_that_is_refused_again_is_in_the_log_once_for_the_process() {
             format!("{line} error PermissionDenied (os error 1)")
         );
     }
-    let written =
-        |log: &str| log.matches("openat(\"/etc/passwd\") was refused (EPERM)").count();
+    let written = |log: &str| {
+        log.matches("openat(\"/etc/passwd\") was refused (EPERM)")
+            .count()
+    };
     assert_eq!(
         written(&run.log),
         1,

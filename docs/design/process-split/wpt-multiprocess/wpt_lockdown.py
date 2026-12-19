@@ -67,9 +67,7 @@ def write_dying(out: TextIO, ends: list[End], output: dict[str, list[Line]]) -> 
         if status not in DID_NOT_END_WELL:
             continue
         lines = [
-            line
-            for line in output.get(process, [])
-            if since < line[0] <= end + AFTERWARDS and line[1] in (None, test)
+            line for line in output.get(process, []) if since < line[0] <= end + AFTERWARDS and line[1] in (None, test)
         ]
         lines.sort(key=lambda line: line[0])
         written = sum(1 for line in lines if not line[3])

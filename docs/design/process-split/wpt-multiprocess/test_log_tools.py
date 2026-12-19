@@ -167,7 +167,9 @@ class LogTools(unittest.TestCase):
             ],
         )
         self.assertIn("    +10 ms  before the panic\n", crashed)
-        self.assertTrue(timed_out.startswith(": TIMEOUT after 10000 ms (servoshell 200); 500 lines, 100 more left out\n"))
+        self.assertTrue(
+            timed_out.startswith(": TIMEOUT after 10000 ms (servoshell 200); 500 lines, 100 more left out\n")
+        )
         self.assertIn("    ... 100 lines left out ...\n", timed_out)
 
 

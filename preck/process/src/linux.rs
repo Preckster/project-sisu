@@ -848,7 +848,9 @@ mod tests {
     #[test]
     fn with_every_place_taken_a_new_call_is_written_each_time() {
         let written = [const { AtomicU64::new(0) }; 4];
-        let texts: Vec<String> = (0..4).map(|number| format!("openat(\"/{number}\")")).collect();
+        let texts: Vec<String> = (0..4)
+            .map(|number| format!("openat(\"/{number}\")"))
+            .collect();
         for text in &texts {
             assert!(first_time(&written, text.as_bytes()));
         }
