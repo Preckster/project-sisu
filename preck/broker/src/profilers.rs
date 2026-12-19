@@ -14,7 +14,9 @@
 //!   asks for the report of the whole browser; `RegisterReporter` with a name that is taken
 //!   **panics the profiler's thread**, which ends all memory reporting; and `UnregisterReporter`
 //!   takes any reporter away by its name. A process may register the reporters that a content
-//!   process makes (by the names that it makes them with, each once) and unregister those.
+//!   process makes (by the names that it makes them with, each once, and not many) and unregister
+//!   those. The reporters of a process that the constellation collects are all unregistered
+//!   ([`unregister_reporters`]).
 //! * **The time profiler** ([`check_time`]). `Exit`, `Print` and `Get` are the first process's own.
 //!   `Time` and `BlockedLayoutQuery` pass: they are what a content process sends it, and the
 //!   profiler exists only when the browser is started to profile.
@@ -22,13 +24,14 @@
 //!   names a script event loop, and a process may speak only for its own; and not more than
 //!   [`MOST_HANG_ALERTS`] a minute.
 //! * **The namespace request** ([`check_namespace`]). The constellation gives a number from a
-//!   counter of 32 bits to each request. A process may have [`MOST_NAMESPACES`].
+//!   counter of 32 bits to each request. A process is given [`NAMESPACE_RATE`] of them, and a
+//!   request over the rate waits until the window allows it.
 //!
 //! [`MOST_HANG_ALERTS`]: crate::record::MOST_HANG_ALERTS
-//! [`MOST_NAMESPACES`]: crate::record::MOST_NAMESPACES
 
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use background_hang_monitor_api::{HangAlert, MonitoredComponentId, MonitoredComponentType};
@@ -36,7 +39,7 @@ use profile_traits::{mem, time};
 use servo_base::id::PipelineNamespaceRequest;
 
 use crate::Refused;
-use crate::record::ProcessRecord;
+use crate::record::{NAMESPACE_RATE, NamespaceRate, ProcessRecord};
 
 pub const MEMORY_PROFILER: &str = "memory-profiler";
 pub const TIME_PROFILER: &str = "time-profiler";
@@ -77,6 +80,20 @@ const PROCESS_ID_WAIT: Duration = Duration::from_secs(10);
 /// the profiler after the removal.
 pub fn release_reporter_name(name: &str) {
     reporter_names().remove(name);
+}
+
+/// The constellation has collected the process that `record` stands for: take every reporter that
+/// the process registered out of the profiler, and let their names go. The record is closed
+/// first, so that a registration still on its way through the gate is refused and none is left
+/// behind. The names are let go after the profiler was told, so that a registration of the same
+/// name that follows reaches the profiler after the removal. A reporter of a process that is
+/// gone answers nobody, and the profiler keeps its sender (a descriptor) until it is removed.
+pub fn unregister_reporters(record: &ProcessRecord, profiler: &mem::ProfilerChan) {
+    record.close();
+    for name in record.take_reporters() {
+        profiler.send(mem::ProfilerMsg::UnregisterReporter(name.clone()));
+        release_reporter_name(&name);
+    }
 }
 
 /// The longest name of a reporter that a process may register.
@@ -296,35 +313,43 @@ pub fn hang_rule(record: &Arc<ProcessRecord>, alert: HangAlert) -> Option<HangAl
 // ---------------------------------------------------------------------------------------------
 // The namespace request.
 
-pub fn check_namespace(
-    record: &ProcessRecord,
-    _request: &PipelineNamespaceRequest,
-) -> Result<(), Refused> {
-    if record.namespaces_requested() < crate::record::MOST_NAMESPACES {
-        return Ok(());
-    }
-    Err(Refused::new(
-        "PipelineNamespaceRequest",
-        format!(
-            "it was given {} pipeline namespaces already",
-            crate::record::MOST_NAMESPACES
-        ),
-    ))
+/// **Check 27, whether a pipeline namespace may be given now.** `Err` says how long until it may:
+/// the process has been given `rate.most` in the last `rate.window`. It uses nothing up.
+pub fn check_namespace(record: &ProcessRecord, rate: NamespaceRate) -> Result<(), Duration> {
+    record.namespace_wait(rate, false)
 }
 
+/// The longest that the gate sleeps before it looks again whether the process is gone.
+const NAMESPACE_LOOK: Duration = Duration::from_millis(200);
+
+/// The rule of the process's namespace gate, at the rate [`NAMESPACE_RATE`].
 pub fn namespace_rule(
     record: &Arc<ProcessRecord>,
     request: PipelineNamespaceRequest,
 ) -> Option<PipelineNamespaceRequest> {
-    let refused = match check_namespace(record, &request) {
-        Ok(()) => {
-            record.note_namespace_request();
-            return Some(request);
-        },
-        Err(refused) => refused,
-    };
-    // The request is dropped, and the reply channel in it with it: what waits for the number
-    // sees the channel close.
-    record.refuse(NAMESPACE, refused.message, refused.reason);
-    None
+    namespace_rule_at(NAMESPACE_RATE, record, request)
+}
+
+/// **Check 27, the rate of the namespace request.** A request over `rate` is **held** on the
+/// gate's thread (the process's own, so no other process waits for it) until the window allows
+/// it, and then passed on. It is not dropped: the requester, a thread of the content process that
+/// holds the process-wide installer's lock, waits for the answer on a channel that does not
+/// close when the gate drops the request (the installer keeps a sender of its own), so a dropped
+/// request would leave every later worker of the process without a start, silently. Requests
+/// behind it on the gate wait behind it, in order. If the process is gone while its request is
+/// held, the request is dropped: nobody waits.
+pub fn namespace_rule_at(
+    rate: NamespaceRate,
+    record: &Arc<ProcessRecord>,
+    request: PipelineNamespaceRequest,
+) -> Option<PipelineNamespaceRequest> {
+    loop {
+        if record.is_closed() {
+            return None;
+        }
+        match record.namespace_wait(rate, true) {
+            Ok(()) => return Some(request),
+            Err(wait) => thread::sleep(wait.min(NAMESPACE_LOOK)),
+        }
+    }
 }

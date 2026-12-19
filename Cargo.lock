@@ -7916,6 +7916,7 @@ dependencies = [
  "servo-hyper-serde",
  "servo-net-traits",
  "servo-paint-api",
+ "servo-profile",
  "servo-profile-traits",
  "servo-storage-traits",
  "servo-url",

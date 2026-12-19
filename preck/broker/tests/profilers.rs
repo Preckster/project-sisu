@@ -12,24 +12,28 @@
 //! channel of the process's own, a stand-in for what reads on the far side).
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use background_hang_monitor_api::{
     HangAlert, HangAnnotation, MonitoredComponentId, MonitoredComponentType, ScriptHangAnnotation,
 };
-use preck_broker::profilers::{check_hang, check_memory, check_namespace, check_time};
+use preck_broker::profilers::{
+    NAMESPACE, check_hang, check_memory, check_namespace, check_time, namespace_rule_at,
+};
 use preck_broker::{
-    MOST_BOTTLES, MOST_HANG_ALERTS, MOST_NAMESPACES, ProcessRecord, admit_hang_monitor,
-    admit_memory_profiler, admit_namespace_requests, admit_time_profiler, storage,
+    MOST_BOTTLES, MOST_HANG_ALERTS, NAMESPACE_RATE, NamespaceRate, ProcessRecord,
+    admit_hang_monitor, admit_memory_profiler, admit_namespace_requests, admit_time_profiler, gate,
+    storage,
 };
 use profile_traits::mem::{self, Reporter};
 use profile_traits::time::{self, ProfilerCategory};
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, channel};
 use servo_base::id::{
-    PipelineNamespaceId, PipelineNamespaceRequest, ScriptEventLoopId, TEST_SCRIPT_EVENT_LOOP_ID,
+    PipelineNamespaceId, PipelineNamespaceInstaller, PipelineNamespaceRequest, ScriptEventLoopId,
+    TEST_SCRIPT_EVENT_LOOP_ID,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -505,6 +509,8 @@ fn check_27_the_system_reporter_name_is_let_go_when_the_process_is_collected() {
 #[test]
 fn check_27_a_process_registers_a_bounded_number_of_reporters() {
     let record = running(ScriptEventLoopId::new());
+    // A page needs a system reporter, a script reporter and one for each live worker.
+    assert!(preck_broker::MOST_REPORTERS <= 64);
     let prefix = unique_name("dedicated-worker-reporter-w");
     for index in 0..preck_broker::MOST_REPORTERS {
         assert!(
@@ -513,13 +519,90 @@ fn check_27_a_process_registers_a_bounded_number_of_reporters() {
         );
     }
     assert!(mem_rule(&record, register(&format!("{prefix}-more"))).is_none());
+    let limit = format!("registered {} reporters", preck_broker::MOST_REPORTERS);
     assert!(
         record
             .refusals()
             .last()
-            .is_some_and(|refusal| refusal.reason.contains("registered 4096 reporters")),
+            .is_some_and(|refusal| refusal.reason.contains(&limit)),
         "{:?}",
         record.refusals()
+    );
+}
+
+/// The constellation collects a process: every reporter it registered is taken out of the
+/// profiler (each is a descriptor of the first process), and the names go, so that a later
+/// process may have them; and nothing is registered for it afterwards.
+#[test]
+fn check_27_the_reporters_of_a_collected_process_are_all_unregistered() {
+    let record = running(ScriptEventLoopId::new());
+    let worker = unique_name("dedicated-worker-reporter-collected");
+    let mut names = vec![
+        system_name(&record),
+        format!("script-reporter-{:?}", record.event_loop().expect("a loop")),
+        worker.clone(),
+        unique_name("shared-worker-reporter-collected"),
+    ];
+    for name in &names {
+        assert!(mem_rule(&record, register(name)).is_some(), "{name}");
+    }
+
+    let (profiler, port) = channel::<mem::ProfilerMsg>().expect("a channel");
+    preck_broker::profilers::unregister_reporters(&record, &mem::ProfilerChan(profiler));
+
+    let mut told = Vec::new();
+    while let Ok(message) = port.try_recv_timeout(Duration::from_millis(300)) {
+        match message {
+            mem::ProfilerMsg::UnregisterReporter(name) => told.push(name),
+            other => panic!("only unregistrations are sent: {other:?}"),
+        }
+    }
+    told.sort();
+    names.sort();
+    assert_eq!(told, names, "the profiler is told of every reporter");
+    for name in &names {
+        assert!(!record.holds_reporter(name), "{name}");
+    }
+
+    // The names are free: another process may register them.
+    let other = running(ScriptEventLoopId::new());
+    assert!(mem_rule(&other, register(&worker)).is_some());
+    // And nothing more is registered for the collected process, which cannot answer.
+    assert!(mem_rule(&record, register(&unique_name("dedicated-worker-reporter-late"))).is_none());
+    assert!(
+        record
+            .refusals()
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains("collected")),
+        "{:?}",
+        record.refusals()
+    );
+}
+
+/// `close` wakes a gate that waits for the number of the process: the process was never started,
+/// and nothing will tell the record. Without the wake the gate waits its whole time.
+#[test]
+fn check_27_closing_the_record_ends_the_wait_for_the_number_of_the_process() {
+    let starting = ProcessRecord::quiet("starting");
+    starting.hold_url(&own());
+    let (profiler, _port) = channel::<mem::ProfilerMsg>().expect("a channel");
+    let gated = admit_memory_profiler(&starting, &mem::ProfilerChan(profiler));
+    gated.send(register(&format!(
+        "system-content-{}",
+        unique_process_id()
+    )));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(starting.refused(), 0, "the gate waits for the number");
+
+    starting.close();
+    let began = Instant::now();
+    while starting.refused() == 0 && began.elapsed() < Duration::from_secs(4) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        starting.refused(),
+        1,
+        "refused at once when the record is closed, not after the wait of the gate"
     );
 }
 
@@ -672,31 +755,90 @@ fn check_27_hang_alerts_are_few_and_reach_the_constellation_through_the_gate() {
 // ---------------------------------------------------------------------------------------------
 // Check 27: the request for a pipeline namespace.
 
+/// The rate, at the pace of a test: three in a window of 700 ms.
+const SLOW: NamespaceRate = NamespaceRate {
+    most: 3,
+    window: Duration::from_millis(700),
+};
+
+fn namespace_request() -> (
+    PipelineNamespaceRequest,
+    GenericReceiver<PipelineNamespaceId>,
+) {
+    let (reply, port) = channel::<PipelineNamespaceId>().expect("a channel");
+    (PipelineNamespaceRequest(reply), port)
+}
+
+/// A request over the rate is held until the window allows it, and then passed on: not dropped,
+/// not refused, and not counted as refused.
 #[test]
-fn check_27_a_process_is_given_a_bounded_number_of_pipeline_namespaces() {
+fn check_27_a_request_over_the_rate_is_held_until_the_window_allows_it() {
     let record = running(ScriptEventLoopId::new());
-    let (reply, _port) = channel::<PipelineNamespaceId>().expect("a channel");
-    let request = || PipelineNamespaceRequest(reply.clone());
-    for index in 0..MOST_NAMESPACES {
+    assert!(check_namespace(&record, SLOW).is_ok());
+    let began = Instant::now();
+    for index in 0..SLOW.most {
+        let (request, _port) = namespace_request();
         assert!(
-            preck_broker::profilers::namespace_rule(&record, request()).is_some(),
+            namespace_rule_at(SLOW, &record, request).is_some(),
             "request {index}"
         );
     }
-    assert_eq!(record.namespaces_requested(), MOST_NAMESPACES);
-    let refused = check_namespace(&record, &request()).expect_err("past the limit");
-    assert_eq!(refused.message, "PipelineNamespaceRequest");
-    assert!(preck_broker::profilers::namespace_rule(&record, request()).is_none());
-    // Not counted: a refused request does not use another number.
-    assert_eq!(record.namespaces_requested(), MOST_NAMESPACES);
-    assert_eq!(record.refused(), 1);
+    assert!(
+        began.elapsed() < SLOW.window / 2,
+        "the first {} are not held",
+        SLOW.most
+    );
+
+    // Looking uses nothing up, and says how long.
+    let wait = check_namespace(&record, SLOW).expect_err("over the rate");
+    assert!(wait > Duration::ZERO && wait <= SLOW.window, "{wait:?}");
+    assert!(check_namespace(&record, SLOW).is_err());
+
+    // The next is held until the oldest one has left the window, and then passed on.
+    let (request, _port) = namespace_request();
+    assert!(namespace_rule_at(SLOW, &record, request).is_some());
+    assert!(
+        began.elapsed() >= SLOW.window,
+        "held for the window: {:?}",
+        began.elapsed()
+    );
+    assert_eq!(record.refused(), 0);
 }
 
+/// A request that is held for a process that is gone is dropped, and does not keep the gate's
+/// thread for ever.
 #[test]
-fn check_27_the_constellation_gives_numbers_only_to_the_requests_the_gate_passes() {
+fn check_27_a_held_request_of_a_process_that_is_gone_is_dropped() {
     let record = running(ScriptEventLoopId::new());
+    let slowest = NamespaceRate {
+        most: 1,
+        window: Duration::from_secs(600),
+    };
+    let (first, _first_port) = namespace_request();
+    assert!(namespace_rule_at(slowest, &record, first).is_some());
+
+    let (done, finished) = std::sync::mpsc::channel();
+    let waiting = Arc::clone(&record);
+    thread::spawn(move || {
+        let (request, _port) = namespace_request();
+        let _ = done.send(namespace_rule_at(slowest, &waiting, request).is_none());
+    });
+    assert!(
+        finished.recv_timeout(Duration::from_millis(400)).is_err(),
+        "held while the process is there"
+    );
+    record.close();
+    assert_eq!(
+        finished.recv_timeout(Duration::from_secs(5)),
+        Ok(true),
+        "dropped once the process is gone"
+    );
+}
+
+/// The constellation, a stand-in: it gives the next number to each request it reads. It counts
+/// how many it gave.
+fn constellation_of_numbers() -> (GenericSender<PipelineNamespaceRequest>, Arc<AtomicU32>) {
     let (constellation, port) = channel::<PipelineNamespaceRequest>().expect("a channel");
-    // The constellation, which gives the next number to each request it reads.
     let given = Arc::new(AtomicU32::new(0));
     {
         let given = Arc::clone(&given);
@@ -707,10 +849,18 @@ fn check_27_the_constellation_gives_numbers_only_to_the_requests_the_gate_passes
             }
         });
     }
+    (constellation, given)
+}
+
+#[test]
+fn check_27_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
+    let record = running(ScriptEventLoopId::new());
+    let (constellation, given) = constellation_of_numbers();
     let gated: GenericSender<PipelineNamespaceRequest> =
         admit_namespace_requests(&record, constellation);
     let (reply, answers) = channel::<PipelineNamespaceId>().expect("a channel");
-    for _ in 0..MOST_NAMESPACES + 50 {
+    let most = NAMESPACE_RATE.most;
+    for _ in 0..most + 50 {
         gated
             .send(PipelineNamespaceRequest(reply.clone()))
             .expect("the gate takes it");
@@ -719,7 +869,94 @@ fn check_27_the_constellation_gives_numbers_only_to_the_requests_the_gate_passes
     while answers.try_recv_timeout(Duration::from_millis(500)).is_ok() {
         numbers += 1;
     }
-    assert_eq!(numbers, MOST_NAMESPACES);
-    assert_eq!(given.load(Ordering::Relaxed) as usize, MOST_NAMESPACES);
-    assert_eq!(record.refused(), 50);
+    // The rate's worth, at once; the rest are held, not refused.
+    assert_eq!(numbers, most);
+    assert_eq!(given.load(Ordering::Relaxed) as usize, most);
+    assert_eq!(record.refused(), 0);
+    // The process goes: what is still held ends with it.
+    record.close();
+}
+
+/// A burst over the rate is answered after the window, all of it.
+#[test]
+fn check_27_a_burst_over_the_rate_is_answered_after_the_window() {
+    let record = running(ScriptEventLoopId::new());
+    let (constellation, given) = constellation_of_numbers();
+    let gated = gate(&record, NAMESPACE, constellation, |record, request| {
+        namespace_rule_at(SLOW, record, request)
+    });
+    let (reply, answers) = channel::<PipelineNamespaceId>().expect("a channel");
+    let began = Instant::now();
+    let burst = SLOW.most * 3 + 1;
+    for _ in 0..burst {
+        gated
+            .send(PipelineNamespaceRequest(reply.clone()))
+            .expect("the gate takes it");
+    }
+    for index in 0..SLOW.most {
+        answers
+            .try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("answer {index} of the first window"));
+    }
+    assert!(
+        began.elapsed() < SLOW.window,
+        "the first window's worth comes at once"
+    );
+    for index in SLOW.most..burst {
+        answers
+            .try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("answer {index}, after the window"));
+    }
+    assert!(
+        began.elapsed() >= SLOW.window * 3,
+        "three windows for the ten: {:?}",
+        began.elapsed()
+    );
+    assert!(answers.try_recv_timeout(Duration::from_millis(300)).is_err());
+    assert_eq!(given.load(Ordering::Relaxed) as usize, burst);
+    assert_eq!(record.refused(), 0);
+}
+
+/// What the Senior's probe showed: past the old lifetime limit of 16,384 numbers, the real
+/// installer of a content process (which keeps a sender of its own, so that the channel it waits
+/// on never closes) waited for ever, holding its lock. At a rate, the 16,385th install returns.
+#[test]
+fn check_27_the_16385th_install_through_the_gate_returns() {
+    let record = running(ScriptEventLoopId::new());
+    let (constellation, given) = constellation_of_numbers();
+    let fast = NamespaceRate {
+        most: 1_000_000,
+        window: Duration::from_secs(60),
+    };
+    let gated = gate(&record, NAMESPACE, constellation, move |record, request| {
+        namespace_rule_at(fast, record, request)
+    });
+    let mut installer = PipelineNamespaceInstaller::default();
+    installer.set_sender(gated);
+    let installer = Arc::new(Mutex::new(installer));
+
+    let (done, finished) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..16_385 {
+            // Each install is for a thread of its own, as in the engine: a thread has one
+            // namespace.
+            let installer = Arc::clone(&installer);
+            thread::spawn(move || {
+                installer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .install_namespace();
+            })
+            .join()
+            .expect("an install");
+        }
+        let _ = done.send(());
+    });
+    assert_eq!(
+        finished.recv_timeout(Duration::from_secs(120)),
+        Ok(()),
+        "16,385 installs return"
+    );
+    assert_eq!(given.load(Ordering::Relaxed), 16_385);
+    assert_eq!(record.refused(), 0);
 }
