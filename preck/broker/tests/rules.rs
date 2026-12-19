@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cookie::Cookie;
 use embedder_traits::{
@@ -32,7 +32,7 @@ use net_traits::{
     FilteredMetadata, Metadata, NetworkError, ResourceThreads,
 };
 use preck_broker::{
-    ProcessRecord, USER_ACTION_WINDOW, admit_worker, embedder, may_start_worker, resource, storage,
+    ProcessRecord, UserInput, admit_worker, embedder, may_start_worker, resource, storage,
     worker_origin,
 };
 use servo_base::generic_channel::{GenericCallback, channel};
@@ -564,39 +564,6 @@ fn check_4_a_file_request_from_a_page_that_is_not_a_file_page_is_refused() {
     // A process that holds a file: page may ask for file: resources.
     record.hold_url(&url("file:///home/user/page.html"));
     assert!(resource::check(&record, &fetch("file:///home/user/picture.png")).is_ok());
-}
-
-/// Check 5, the clipboard: `clipboard_read` in `src/embedder.rs`.
-#[test]
-fn check_5_the_clipboard_is_read_only_after_a_user_action() {
-    let record = holding_one_site();
-    let read = || {
-        let (callback, _r) = GenericCallback::new_blocking().expect("a callback");
-        EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, ClipboardReader::Person, callback)
-    };
-    let refused = embedder::check(&record, &read()).expect_err("no user action yet");
-    assert_eq!(refused.message, "GetClipboardText");
-    assert!(
-        refused.reason.contains("done nothing"),
-        "{}",
-        refused.reason
-    );
-
-    record.note_user_action();
-    assert!(embedder::check(&record, &read()).is_ok());
-
-    // A user action that is older than the window does not count.
-    record.note_user_action_at(Instant::now() - USER_ACTION_WINDOW - Duration::from_secs(1));
-    assert!(embedder::check(&record, &read()).is_err());
-
-    // The clipboard can be written and cleared as before (not checked: see the table).
-    assert!(
-        embedder::check(
-            &record,
-            &EmbedderMsg::SetClipboardText(TEST_WEBVIEW_ID, "x".to_owned())
-        )
-        .is_ok()
-    );
 }
 
 /// Check 7, on whose behalf a request is made: `made_for_a_held_origin` in `src/resource.rs`.
@@ -2125,11 +2092,31 @@ fn check_10_a_shared_worker_of_an_origin_that_the_requester_does_not_hold_is_not
 #[test]
 fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permission() {
     let record = holding_one_site();
-    // The user did something, so that check 5 is not what refuses.
-    record.note_user_action();
+    // The page that the constellation put into the process, in the window that the messages
+    // speak for: its documents are the ones that ask.
+    let page = PipelineId {
+        namespace_id: PipelineNamespaceId(1),
+        index: servo_base::id::Index::new(1).expect("an index"),
+    };
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
+    // The user did something to the page (a click, and a paste), so that check 5 is not what
+    // refuses. A read of the clipboard uses an act up, so it is given again before each read that
+    // is let by.
+    let act = || {
+        record.note_input(
+            page,
+            UserInput {
+                activation: true,
+                paste: true,
+                command: false,
+            },
+        )
+    };
+    act();
     let source = |origin: &str| PermissionSource {
         origin: origin.to_owned(),
         is_frame: false,
+        pipeline_id: page,
     };
     let read = |reader: ClipboardReader| {
         let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
@@ -2158,12 +2145,14 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
         "https://shop.own.example:8443",
         "null",
     ] {
+        act();
         let (message, _r) = read(ClipboardReader::Page(source(origin)));
         assert!(embedder::check(&record, &message).is_ok(), "{origin}");
         let (message, _r) = ask(origin);
         assert!(embedder::check(&record, &message).is_ok(), "{origin}");
     }
-    // The person reads: believed (F3), so any process that has had a user action is allowed.
+    // The person reads, as a paste says (check 5): a process that has been given a paste may.
+    act();
     let (message, _r) = read(ClipboardReader::Person);
     assert!(embedder::check(&record, &message).is_ok());
 
@@ -2216,6 +2205,7 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
     // With no user action, a page of the process's own site is still refused the clipboard
     // (check 5), and may still ask for a permission, which has no window of time.
     let idle = holding_one_site();
+    idle.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     let (message, _r) = read(ClipboardReader::Page(source("http://www.own.example")));
     assert!(embedder::check(&idle, &message).is_err());
     let (message, _r) = ask("http://www.own.example");
@@ -2224,9 +2214,18 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
 
 /// What is not checked is passed on: the table lists it, and a test that it is not refused by
 /// mistake keeps the checks from growing past what the table says. (The identifiers and the file
-/// manager were here until #397: `tests/identifiers.rs` has them now.)
+/// manager were here until #397: `tests/identifiers.rs` has them now, and the embedder's messages
+/// since #398: `tests/embedder.rs`.) A message for a window that the process holds goes on.
 #[test]
 fn what_the_table_says_is_not_checked_is_passed_on() {
     let record = holding_one_site();
+    record.hold_pipeline(
+        PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        },
+        TEST_WEBVIEW_ID,
+        &own(),
+    );
     assert!(embedder::check(&record, &EmbedderMsg::Status(TEST_WEBVIEW_ID, None)).is_ok());
 }

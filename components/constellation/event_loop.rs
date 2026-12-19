@@ -293,13 +293,14 @@ impl EventLoop {
         pipeline: PipelineId,
         webview_id: WebViewId,
         url: &ServoUrl,
+        is_frame: bool,
     ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.hold_pipeline(pipeline, webview_id, url);
+            record.hold_pipeline_as(pipeline, webview_id, url, is_frame);
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, webview_id, url);
+        let _ = (pipeline, webview_id, url, is_frame);
     }
 
     /// The constellation put `pipeline` into another event loop: if this process made the number
@@ -318,6 +319,30 @@ impl EventLoop {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
             record.release_pipeline(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// The constellation made `pipeline`, a page of this event loop at the top of its web view,
+    /// the web view's page (`active_top_level_pipeline_id`), with the epoch of that change: the
+    /// first process lets the page set the tab's title, icon and load status, and send the updates
+    /// of its accessibility tree (docs/design/process-broker.md, check 26).
+    pub(crate) fn top_level_activated(&self, pipeline: PipelineId, epoch: servo_base::Epoch) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.activate_top_level(pipeline, epoch);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, epoch);
+    }
+
+    /// The constellation made another page the web view's page, and `pipeline`, of this event
+    /// loop, which was, is no longer.
+    pub(crate) fn top_level_left(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.leave_top_level(pipeline);
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = pipeline;
@@ -394,12 +419,38 @@ impl EventLoop {
         true
     }
 
-    /// The constellation forwards an input event of the user to this event loop.
-    pub(crate) fn note_user_action(&self) {
+    /// The constellation forwards an input event of the user to `pipeline`, a page of this event
+    /// loop: the first process notes which kind of act it is, for that page (docs/design/
+    /// process-broker.md, checks 5 and 28).
+    pub(crate) fn note_input_event(
+        &self,
+        pipeline: PipelineId,
+        event: &embedder_traits::InputEvent,
+    ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.note_user_action();
+            record.note_input(pipeline, preck_broker::embedder::input_of(event));
         }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, event);
+    }
+
+    /// The constellation forwards to `pipeline` the user's choice in a menu of the window (for
+    /// instance "copy the address of the link"): a command of the user that writes to the
+    /// clipboard (check 28).
+    pub(crate) fn note_user_command(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.note_input(
+                pipeline,
+                preck_broker::UserInput {
+                    command: true,
+                    ..Default::default()
+                },
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
     }
 
     pub(crate) fn id(&self) -> ScriptEventLoopId {

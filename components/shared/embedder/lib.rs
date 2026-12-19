@@ -708,11 +708,14 @@ pub enum PermissionFeature {
 
 /// The document that asks for a permission: the origin it runs in, as the web serialises it
 /// (scheme, host and port, or `null` for an opaque origin), and whether it is a frame of the page
-/// in the view (an `iframe`) or the page itself.
+/// in the view (an `iframe`) or the page itself. It names the document too (its pipeline), so that
+/// the first process, which sees the user's input events by pipeline, can tell whether this
+/// document was the one that the user acted on (`docs/design/process-broker.md`, check 5).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PermissionSource {
     pub origin: String,
     pub is_frame: bool,
+    pub pipeline_id: PipelineId,
 }
 
 /// Who reads the system clipboard: the person, by pasting (in a field, or by a paste event that
