@@ -11,4 +11,3 @@ components/script/dom/node/customelementregistry.rs
 components/script/dom/promise/promise.rs
 components/script/dom/stream/bytelengthqueuingstrategy.rs
 components/script/dom/stream/countqueuingstrategy.rs
-components/script/dom/stream/writablestream.rs
