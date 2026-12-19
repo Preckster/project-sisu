@@ -7907,6 +7907,7 @@ dependencies = [
  "mime",
  "preck-process",
  "serde",
+ "servo-background-hang-monitor-api",
  "servo-base",
  "servo-config",
  "servo-constellation-traits",

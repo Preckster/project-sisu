@@ -114,6 +114,7 @@ impl EventLoop {
             // (docs/design/process-broker.md, issue #396): it may speak only for the pages that
             // the constellation puts into it, and for the pipeline numbers of its own namespace.
             admitted.record.set_own_namespace(pipeline_namespace_id);
+            admitted.record.set_event_loop(event_loop_id);
             let script_to_constellation_sender = preck_broker::admit_script_to_constellation(
                 &admitted.record,
                 constellation.script_sender.clone(),
@@ -148,11 +149,38 @@ impl EventLoop {
             constellation.paint_proxy.cross_process_paint_api.clone(),
         );
 
+        // The profilers, the hang monitor's alerts and the requests for a pipeline namespace are
+        // channels that every process shared a copy of. Each content process gets one of its own,
+        // which the first process checks (docs/design/process-broker.md, check 27, F8).
+        #[cfg(feature = "multiprocess")]
+        let (time_profiler_sender, memory_profiler_sender, namespace_request_sender) =
+            match &process_record {
+                Some(record) => (
+                    preck_broker::admit_time_profiler(record, &constellation.time_profiler_chan),
+                    preck_broker::admit_memory_profiler(record, &constellation.mem_profiler_chan),
+                    preck_broker::admit_namespace_requests(
+                        record,
+                        constellation.namespace_ipc_sender.clone(),
+                    ),
+                ),
+                None => (
+                    constellation.time_profiler_chan.clone(),
+                    constellation.mem_profiler_chan.clone(),
+                    constellation.namespace_ipc_sender.clone(),
+                ),
+            };
+        #[cfg(not(feature = "multiprocess"))]
+        let (time_profiler_sender, memory_profiler_sender, namespace_request_sender) = (
+            constellation.time_profiler_chan.clone(),
+            constellation.mem_profiler_chan.clone(),
+            constellation.namespace_ipc_sender.clone(),
+        );
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             script_to_constellation_sender,
             script_to_embedder_sender,
-            namespace_request_sender: constellation.namespace_ipc_sender.clone(),
+            namespace_request_sender,
             #[cfg(feature = "devtools")]
             devtools_server_sender: constellation.script_to_devtools_callback(),
             #[cfg(feature = "bluetooth")]
@@ -160,8 +188,8 @@ impl EventLoop {
             system_font_service: constellation.system_font_service.to_sender(),
             resource_threads,
             storage_threads,
-            time_profiler_sender: constellation.time_profiler_chan.clone(),
-            memory_profiler_sender: constellation.mem_profiler_chan.clone(),
+            time_profiler_sender,
+            memory_profiler_sender,
             constellation_to_script_sender: script_chan,
             constellation_to_script_receiver: script_port,
             pipeline_namespace_id,
@@ -246,7 +274,13 @@ impl EventLoop {
             crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
                 initial_script_state,
                 constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
+                bhm_to_constellation_sender: match &process_record {
+                    Some(record) => preck_broker::admit_hang_monitor(
+                        record,
+                        constellation.background_hang_monitor_sender.clone(),
+                    ),
+                    None => constellation.background_hang_monitor_sender.clone(),
+                },
                 lifeline_sender,
                 opts: opts::get().for_content_process(),
                 prefs: Box::new(prefs::get().for_content_process()),

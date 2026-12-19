@@ -1,0 +1,598 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Checks 26 and 27, the profilers, the hang monitor, the namespace request and the threads of
+//! the client-storage gate (issue #400, F8 of `docs/design/process-broker.md`).
+//!
+//! Each test says what a content process that holds one site may send and may not, for every
+//! message of its channel, and some go through the real gate (a thread of the first process, a
+//! channel of the process's own, a stand-in for what reads on the far side).
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use background_hang_monitor_api::{
+    HangAlert, HangAnnotation, MonitoredComponentId, MonitoredComponentType, ScriptHangAnnotation,
+};
+use preck_broker::profilers::{check_hang, check_memory, check_namespace, check_time};
+use preck_broker::{
+    MOST_BOTTLES, MOST_HANG_ALERTS, MOST_NAMESPACES, MOST_PENDING_BOTTLE_REQUESTS, ProcessRecord,
+    admit_hang_monitor, admit_memory_profiler, admit_namespace_requests, admit_storage_threads,
+    admit_time_profiler, storage,
+};
+use profile_traits::mem::{self, Reporter};
+use profile_traits::time::{self, ProfilerCategory};
+use servo_base::cross_process_instant::CrossProcessInstant;
+use servo_base::generic_channel::{
+    GenericCallback, GenericReceiver, GenericSend, GenericSender, channel,
+};
+use servo_base::id::{
+    PipelineNamespaceId, PipelineNamespaceRequest, ScriptEventLoopId, TEST_SCRIPT_EVENT_LOOP_ID,
+};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
+use storage_traits::client_storage::{
+    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap,
+    StorageType,
+};
+
+fn own() -> ServoUrl {
+    ServoUrl::parse("http://www.own.example/page.html").expect("an address")
+}
+
+/// A process that holds one site, and runs the script event loop `event_loop`.
+fn running(event_loop: ScriptEventLoopId) -> Arc<ProcessRecord> {
+    let record = ProcessRecord::quiet("test");
+    record.hold_url(&own());
+    record.set_event_loop(event_loop);
+    record
+}
+
+/// A name that no other test uses: the names of the memory profiler are for the whole first
+/// process.
+fn unique_name(prefix: &str) -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    format!("{prefix}{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+fn reporter() -> Reporter {
+    Reporter(GenericCallback::new(|_| {}).expect("a callback"))
+}
+
+fn register(name: &str) -> mem::ProfilerMsg {
+    mem::ProfilerMsg::RegisterReporter(name.to_owned(), reporter())
+}
+
+fn unregister(name: &str) -> mem::ProfilerMsg {
+    mem::ProfilerMsg::UnregisterReporter(name.to_owned())
+}
+
+fn report() -> mem::ProfilerMsg {
+    let (callback, _port) = GenericCallback::new_blocking().expect("a callback");
+    mem::ProfilerMsg::Report(callback)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 26: the threads of the first process that a request for a bottle starts.
+
+/// The tests that start threads of the gate and count them take turns.
+static BOTTLE_THREADS: Mutex<()> = Mutex::new(());
+
+fn obtain_bottle() -> (
+    ClientStorageThreadMessage,
+    GenericReceiver<Result<StorageProxyMap, String>>,
+) {
+    let (sender, receiver) = channel().expect("a channel");
+    (
+        ClientStorageThreadMessage::ObtainBottleMap {
+            storage_type: StorageType::Local,
+            webview: None,
+            storage_identifier: StorageIdentifier::LocalStorage,
+            origin: own().origin(),
+            sender,
+        },
+        receiver,
+    )
+}
+
+/// How many threads of this program are named `name` (Linux: each thread's name is in
+/// `/proc/self/task/<id>/comm`).
+#[cfg(target_os = "linux")]
+fn threads_named(name: &str) -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .expect("the threads of this program")
+        .filter_map(Result::ok)
+        .filter(|task| {
+            std::fs::read_to_string(task.path().join("comm"))
+                .is_ok_and(|comm| comm.trim_end() == name)
+        })
+        .count()
+}
+
+/// Wait until `threads_named("Gate:bottle") - before` is `expected`. A thread is counted as a
+/// request a moment before it ends, and its name is set a moment after it starts, so the figure
+/// is steady only after a short wait.
+fn wait_for_bottle_threads(before: usize, expected: usize, what: &str) {
+    wait_until(what, || {
+        threads_named("Gate:bottle").saturating_sub(before) == expected
+    });
+    // And it stays so: a thread past the limit would show here.
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(threads_named("Gate:bottle") - before, expected, "{what}");
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "waited for {what} for 10 seconds"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Check 26, through the gate that the process is given: `ObtainBottleMap` starts a thread of the
+/// first process that waits for the answer, and a process may have only
+/// `MOST_PENDING_BOTTLE_REQUESTS` of them at a time. The client-storage thread of this test never
+/// answers, which is the worst case: the threads would then wait for ever.
+#[test]
+#[cfg(target_os = "linux")]
+fn check_26_obtain_bottle_map_cannot_start_unbounded_threads_of_the_first_process() {
+    let _alone = BOTTLE_THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    let record = running(ScriptEventLoopId::new());
+    let (client_storage, client_storage_port) =
+        channel::<ClientStorageThreadMessage>().expect("a channel");
+    // The other three channels are not used.
+    let (idb, _a) = channel().expect("a channel");
+    let (web, _b) = channel().expect("a channel");
+    let (cache, _c) = channel().expect("a channel");
+    let threads = admit_storage_threads(
+        &record,
+        &StorageThreads::new(client_storage, idb, web, cache),
+    );
+
+    let to_gate: GenericSender<ClientStorageThreadMessage> = GenericSend::sender(&threads);
+
+    // What reaches the client-storage thread is kept, with the senders of the answers: the
+    // thread of the stand-in does not answer.
+    let (kept, kept_port) = mpsc::channel();
+    let _stand_in = thread::spawn(move || {
+        while let Ok(message) = client_storage_port.recv() {
+            let _ = kept.send(message);
+        }
+    });
+
+    // Threads of an earlier test (they are counted by name, and a thread ends a moment after its
+    // request does).
+    wait_until("the threads of earlier tests to end", || {
+        threads_named("Gate:bottle") == 0
+    });
+    let before = threads_named("Gate:bottle");
+    let asked = MOST_PENDING_BOTTLE_REQUESTS * 8;
+    let mut receivers = Vec::new();
+    for _ in 0..asked {
+        let (message, receiver) = obtain_bottle();
+        receivers.push(receiver);
+        to_gate.send(message).expect("the gate takes the message");
+    }
+
+    // Everything past the limit is refused at the gate.
+    wait_until("the gate to have read every request", || {
+        record.refused() == asked - MOST_PENDING_BOTTLE_REQUESTS
+    });
+    assert_eq!(
+        record.pending_bottle_requests(),
+        MOST_PENDING_BOTTLE_REQUESTS
+    );
+    wait_for_bottle_threads(
+        before,
+        MOST_PENDING_BOTTLE_REQUESTS,
+        "one thread for each request that was passed on, and none for the others",
+    );
+    let mut passed = Vec::new();
+    for _ in 0..MOST_PENDING_BOTTLE_REQUESTS {
+        passed.push(
+            kept_port
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a passed request"),
+        );
+    }
+    assert!(kept_port.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(
+        record
+            .refusals()
+            .iter()
+            .all(|refusal| refusal.message == "ObtainBottleMap" &&
+                refusal.channel == "client-storage"),
+        "{:?}",
+        record.refusals()
+    );
+
+    drop(receivers);
+
+    // When the client-storage thread answers, the thread of the gate ends and the process may ask
+    // again.
+    for message in passed.drain(..MOST_PENDING_BOTTLE_REQUESTS / 2) {
+        let ClientStorageThreadMessage::ObtainBottleMap { sender, .. } = message else {
+            panic!("a request for a bottle");
+        };
+        let (handle, _port) = channel().expect("a channel");
+        sender
+            .send(Ok(StorageProxyMap {
+                bottle_id: 1,
+                handle: ClientStorageThreadHandle::new(handle),
+            }))
+            .expect("the answer is taken");
+    }
+    wait_until("the answered threads to end", || {
+        record.pending_bottle_requests() == MOST_PENDING_BOTTLE_REQUESTS / 2
+    });
+    wait_for_bottle_threads(
+        before,
+        MOST_PENDING_BOTTLE_REQUESTS / 2,
+        "the threads of the answered requests ended, and no others",
+    );
+    let (message, _receiver) = obtain_bottle();
+    to_gate.send(message).expect("the gate takes it");
+    assert!(
+        kept_port.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "a request after the others were answered is passed on"
+    );
+
+    // A client-storage thread that goes away ends the threads that wait for it.
+    drop(passed);
+    wait_until("the threads of dropped requests to end", || {
+        record.pending_bottle_requests() <= 1
+    });
+}
+
+/// Check 26, the bottles that a process was given: not more than `MOST_BOTTLES`.
+#[test]
+fn check_26_a_process_is_given_a_bounded_number_of_bottles() {
+    let _alone = BOTTLE_THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    let record = running(ScriptEventLoopId::new());
+    let (message, _receiver) = obtain_bottle();
+    assert!(
+        storage::client_storage_rule(&record, message).is_some(),
+        "the first is passed on"
+    );
+    for bottle in 0..MOST_BOTTLES as i64 {
+        record.grant_bottle(bottle);
+    }
+    assert_eq!(record.bottles_held(), MOST_BOTTLES);
+    let (message, receiver) = obtain_bottle();
+    assert!(storage::client_storage_rule(&record, message).is_none());
+    assert!(
+        record
+            .refusals()
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains(&format!("{MOST_BOTTLES} bottles"))),
+        "{:?}",
+        record.refusals()
+    );
+    assert!(receiver.try_recv_timeout(Duration::from_millis(1)).is_err());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 27: the memory profiler.
+
+/// Every message of the memory profiler, one by one (4 of 4).
+#[test]
+fn check_27_the_memory_profiler_takes_a_content_process_reporters_and_nothing_else() {
+    let loop_id = ScriptEventLoopId::new();
+    let record = running(loop_id);
+
+    // `Exit` and `Report` are the first process's own.
+    for (name, message) in [("Exit", mem::ProfilerMsg::Exit), ("Report", report())] {
+        let refused = check_memory(&record, &message).expect_err("the first process's own");
+        assert_eq!(refused.message, name);
+        assert!(refused.reason.contains("only the first process"));
+    }
+
+    // A reporter of a content process, by the name that it is made with.
+    let own_script = format!("script-reporter-{loop_id:?}");
+    let system = unique_name("system-content-");
+    let dedicated = unique_name("dedicated-worker-reporter-");
+    for name in [&own_script, &system, &dedicated] {
+        assert!(
+            check_memory(&record, &register(name)).is_ok(),
+            "{name} is a reporter of a content process"
+        );
+    }
+
+    // Names that are not: the first process's own reporters, a number that is not one, the
+    // script thread of another process, a name with a path in it, a name that is too long.
+    let other_loop = ScriptEventLoopId::new();
+    for name in [
+        "system-main".to_owned(),
+        "system-fonts".to_owned(),
+        "paint".to_owned(),
+        "canvas".to_owned(),
+        String::new(),
+        "system-content-".to_owned(),
+        "system-content-12ab".to_owned(),
+        format!("system-content-{}", "1".repeat(11)),
+        format!("script-reporter-{other_loop:?}"),
+        "script-reporter-".to_owned(),
+        "dedicated-worker-reporter-".to_owned(),
+        "dedicated-worker-reporter-a/b".to_owned(),
+        format!("dedicated-worker-reporter-{}", "a".repeat(200)),
+        "web-storage-1".to_owned(),
+    ] {
+        let refused = check_memory(&record, &register(&name))
+            .expect_err(&format!("{name:?} is not a name of a content process"));
+        assert_eq!(refused.message, "RegisterReporter", "{name:?}");
+    }
+    // A process that runs no script event loop has no script reporter.
+    let worker_manager = ProcessRecord::quiet("manager");
+    assert!(check_memory(&worker_manager, &register(&own_script)).is_err());
+}
+
+#[test]
+fn check_27_a_reporter_is_registered_once_and_unregistered_only_by_the_process_that_made_it() {
+    let record = running(ScriptEventLoopId::new());
+    let other = running(ScriptEventLoopId::new());
+    let name = unique_name("system-content-");
+
+    // `UnregisterReporter` takes any reporter away by its name: not one that it did not register.
+    assert!(check_memory(&record, &unregister(&name)).is_err());
+    assert!(check_memory(&record, &unregister("system-main")).is_err());
+    assert!(mem_rule(&record, unregister("system-main")).is_none());
+
+    assert!(mem_rule(&record, register(&name)).is_some());
+    assert!(record.holds_reporter(&name));
+    // The memory profiler panics at a second registration of a name, and ends all reporting. The
+    // same name from the same process or from another is refused here.
+    assert!(check_memory(&record, &register(&name)).is_err());
+    assert!(mem_rule(&record, register(&name)).is_none());
+    assert!(mem_rule(&other, register(&name)).is_none());
+    assert!(
+        other
+            .refusals()
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains("registered already")),
+        "{:?}",
+        other.refusals()
+    );
+    // The other process may not take it away.
+    assert!(mem_rule(&other, unregister(&name)).is_none());
+    assert!(record.holds_reporter(&name));
+    // Its own process may, and the name is free again.
+    assert!(mem_rule(&record, unregister(&name)).is_some());
+    assert!(!record.holds_reporter(&name));
+    assert!(mem_rule(&other, register(&name)).is_some());
+}
+
+fn mem_rule(record: &Arc<ProcessRecord>, message: mem::ProfilerMsg) -> Option<mem::ProfilerMsg> {
+    preck_broker::profilers::memory_rule(record, message)
+}
+
+#[test]
+fn check_27_a_process_registers_a_bounded_number_of_reporters() {
+    let record = running(ScriptEventLoopId::new());
+    let prefix = unique_name("dedicated-worker-reporter-w");
+    for index in 0..preck_broker::MOST_REPORTERS {
+        assert!(
+            mem_rule(&record, register(&format!("{prefix}-{index}"))).is_some(),
+            "reporter {index}"
+        );
+    }
+    assert!(mem_rule(&record, register(&format!("{prefix}-more"))).is_none());
+    assert!(
+        record
+            .refusals()
+            .last()
+            .is_some_and(|refusal| refusal.reason.contains("registered 4096 reporters")),
+        "{:?}",
+        record.refusals()
+    );
+}
+
+/// Check 27 through the gate: the profiler thread of the first process, a stand-in, reads only
+/// what the rule passed on.
+#[test]
+fn check_27_the_memory_profiler_of_the_first_process_reads_only_what_the_gate_passes() {
+    let loop_id = ScriptEventLoopId::new();
+    let record = running(loop_id);
+    let (profiler, port) = channel::<mem::ProfilerMsg>().expect("a channel");
+    let gated = admit_memory_profiler(&record, &mem::ProfilerChan(profiler));
+    let name = unique_name("system-content-");
+
+    gated.send(mem::ProfilerMsg::Exit);
+    gated.send(report());
+    gated.send(register("system-main"));
+    gated.send(unregister("system-main"));
+    gated.send(register(&name));
+    gated.send(unregister(&name));
+    // The order of the gate's messages is the order sent: what passed is the last two.
+    let first = port
+        .try_recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "nothing arrived")
+        .expect("a message");
+    assert!(matches!(first, mem::ProfilerMsg::RegisterReporter(ref n, _) if *n == name));
+    let second = port
+        .try_recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "nothing arrived")
+        .expect("a message");
+    assert!(matches!(second, mem::ProfilerMsg::UnregisterReporter(ref n) if *n == name));
+    assert!(port.try_recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(record.refused(), 4);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 27: the time profiler.
+
+fn time_message() -> time::ProfilerMsg {
+    time::ProfilerMsg::Time(
+        (ProfilerCategory::Painting, None),
+        (CrossProcessInstant::now(), CrossProcessInstant::now()),
+    )
+}
+
+/// Every message of the time profiler, one by one (5 of 5).
+#[test]
+fn check_27_the_time_profiler_takes_what_a_content_process_times_and_nothing_else() {
+    let record = running(ScriptEventLoopId::new());
+    assert!(check_time(&record, &time_message()).is_ok());
+    assert!(check_time(&record, &time::ProfilerMsg::BlockedLayoutQuery("a".into())).is_ok());
+
+    let (data, _data_port) = channel().expect("a channel");
+    let (exit, _exit_port) = channel().expect("a channel");
+    for (name, message) in [
+        (
+            "Get",
+            time::ProfilerMsg::Get((ProfilerCategory::Painting, None), data),
+        ),
+        ("Print", time::ProfilerMsg::Print),
+        ("Exit", time::ProfilerMsg::Exit(exit)),
+    ] {
+        let refused = check_time(&record, &message).expect_err("the first process's own");
+        assert_eq!(refused.message, name);
+        assert!(refused.reason.contains("only the first process"));
+    }
+}
+
+#[test]
+fn check_27_the_time_profiler_of_the_first_process_reads_only_what_the_gate_passes() {
+    let record = running(ScriptEventLoopId::new());
+    let (profiler, port) = channel::<time::ProfilerMsg>().expect("a channel");
+    let gated = admit_time_profiler(&record, &time::ProfilerChan(Some(profiler)));
+    let (exit, _exit_port) = channel().expect("a channel");
+    gated.send(time::ProfilerMsg::Exit(exit));
+    gated.send(time::ProfilerMsg::Print);
+    gated.send(time_message());
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(10)),
+        Ok(time::ProfilerMsg::Time(..))
+    ));
+    assert!(port.try_recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(record.refused(), 2);
+
+    // A browser that was not started to profile has no time profiler: nothing to gate.
+    assert!(
+        admit_time_profiler(&record, &time::ProfilerChan(None))
+            .0
+            .is_none()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 27: the hang monitor.
+
+fn alert(event_loop: ScriptEventLoopId, permanent: bool) -> HangAlert {
+    let component = MonitoredComponentId(event_loop, MonitoredComponentType::Script);
+    let annotation = HangAnnotation::Script(ScriptHangAnnotation::Functional);
+    if permanent {
+        HangAlert::Permanent(component, annotation, None)
+    } else {
+        HangAlert::Transient(component, annotation)
+    }
+}
+
+/// Both alerts (2 of 2): a process speaks for its own script event loop.
+#[test]
+fn check_27_a_hang_alert_names_the_script_event_loop_of_the_process_that_sent_it() {
+    let own = ScriptEventLoopId::new();
+    let record = running(own);
+    for permanent in [false, true] {
+        assert!(check_hang(&record, &alert(own, permanent)).is_ok());
+        let refused = check_hang(&record, &alert(TEST_SCRIPT_EVENT_LOOP_ID, permanent))
+            .expect_err("the hang of another process's page");
+        assert_eq!(
+            refused.message,
+            if permanent { "Permanent" } else { "Transient" }
+        );
+        assert!(refused.reason.contains("it runs"), "{}", refused.reason);
+    }
+    // A process that runs no script event loop has none to report.
+    let manager = ProcessRecord::quiet("manager");
+    assert!(check_hang(&manager, &alert(own, false)).is_err());
+    assert!(check_hang(&manager, &alert(own, true)).is_err());
+}
+
+#[test]
+fn check_27_hang_alerts_are_few_and_reach_the_constellation_through_the_gate() {
+    let own = ScriptEventLoopId::new();
+    let record = running(own);
+    let (constellation, port) = channel::<HangAlert>().expect("a channel");
+    let gated = admit_hang_monitor(&record, constellation);
+
+    gated
+        .send(alert(TEST_SCRIPT_EVENT_LOOP_ID, true))
+        .expect("sent");
+    for _ in 0..MOST_HANG_ALERTS + 10 {
+        gated.send(alert(own, false)).expect("sent");
+    }
+    for _ in 0..MOST_HANG_ALERTS {
+        assert!(matches!(
+            port.try_recv_timeout(Duration::from_secs(10)),
+            Ok(HangAlert::Transient(..))
+        ));
+    }
+    assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
+    // One for another process's page and ten past the limit.
+    assert_eq!(record.refused(), 11);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 27: the request for a pipeline namespace.
+
+#[test]
+fn check_27_a_process_is_given_a_bounded_number_of_pipeline_namespaces() {
+    let record = running(ScriptEventLoopId::new());
+    let (reply, _port) = channel::<PipelineNamespaceId>().expect("a channel");
+    let request = || PipelineNamespaceRequest(reply.clone());
+    for index in 0..MOST_NAMESPACES {
+        assert!(
+            preck_broker::profilers::namespace_rule(&record, request()).is_some(),
+            "request {index}"
+        );
+    }
+    assert_eq!(record.namespaces_requested(), MOST_NAMESPACES);
+    let refused = check_namespace(&record, &request()).expect_err("past the limit");
+    assert_eq!(refused.message, "PipelineNamespaceRequest");
+    assert!(preck_broker::profilers::namespace_rule(&record, request()).is_none());
+    // Not counted: a refused request does not use another number.
+    assert_eq!(record.namespaces_requested(), MOST_NAMESPACES);
+    assert_eq!(record.refused(), 1);
+}
+
+#[test]
+fn check_27_the_constellation_gives_numbers_only_to_the_requests_the_gate_passes() {
+    let record = running(ScriptEventLoopId::new());
+    let (constellation, port) = channel::<PipelineNamespaceRequest>().expect("a channel");
+    // The constellation, which gives the next number to each request it reads.
+    let given = Arc::new(AtomicU32::new(0));
+    {
+        let given = Arc::clone(&given);
+        thread::spawn(move || {
+            while let Ok(PipelineNamespaceRequest(reply)) = port.recv() {
+                let number = given.fetch_add(1, Ordering::Relaxed) + 2;
+                let _ = reply.send(PipelineNamespaceId(number));
+            }
+        });
+    }
+    let gated: GenericSender<PipelineNamespaceRequest> =
+        admit_namespace_requests(&record, constellation);
+    let (reply, answers) = channel::<PipelineNamespaceId>().expect("a channel");
+    for _ in 0..MOST_NAMESPACES + 50 {
+        gated
+            .send(PipelineNamespaceRequest(reply.clone()))
+            .expect("the gate takes it");
+    }
+    let mut numbers = 0;
+    while answers.try_recv_timeout(Duration::from_millis(500)).is_ok() {
+        numbers += 1;
+    }
+    assert_eq!(numbers, MOST_NAMESPACES);
+    assert_eq!(given.load(Ordering::Relaxed) as usize, MOST_NAMESPACES);
+    assert_eq!(record.refused(), 50);
+}
