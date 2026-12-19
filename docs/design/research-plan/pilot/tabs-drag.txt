@@ -1,0 +1,39 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Issue #471, after W10 of the plan was mended: a press and release on a tab, even with a wobble of
+# two pixels, is a click that moves no tab; a drag past the threshold still moves it. The first tab
+# shows a page of the web and the second the settings. Expected titles, in order of the lines that
+# begin with wobble or drag or click: Example Domain, Settings, Example Domain, then Example Domain
+# (the first tab dragged to the second place, in front), Settings (a click on the first place: the
+# tab that was second), Example Domain.
+
+start --profile $TMP/t https://example.org/
+wait 6
+click 1074 27
+wait 1
+type about:settings
+key Return
+wait 2
+wobble 100 27
+wait 1
+shot drag-0-wobbled-first
+wobble 340 27
+wait 1
+shot drag-1-wobbled-second
+wobble 100 27
+wait 1
+shot drag-2-wobbled-first
+drag 100 27 340 27
+wait 1
+shot drag-3-dragged-first-to-second-place
+click 100 27
+wait 1
+shot drag-4-clicked-first-place
+click 340 27
+wait 1
+shot drag-5-clicked-second-place
+stop

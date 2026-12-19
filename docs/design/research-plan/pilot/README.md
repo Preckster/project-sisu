@@ -17,7 +17,10 @@ It is not a usability test. It shows that a way through each task exists, and wh
 | `walk.py` | Starts the window, carries out the steps of a steps file one by one, and prints each step with the title the window had after it. It can keep pictures of the screen. |
 | `round-1.txt` | The steps for the seven tasks of the first round, in the way that works. |
 | `tabs.txt` | Four clicks on two tabs, for W10 of the plan. |
-| `results/tabs.log` | What `walk.py` printed for `tabs.txt`. The titles after the four clicks should be Example Domain, Settings, Example Domain, Settings. They were Example Domain, Example Domain, Settings, Settings. |
+| `tabs-drag.txt` | Three clicks with a wobble of two pixels, a drag of the first tab to the second place, and two clicks that show the order the tabs are in then. It shows that the mending of W10 (issue #471) took nothing from the drag. |
+| `results/tabs.log` | What `walk.py` printed for `tabs.txt` after issue #471 was mended, on 19 December 2026. The titles after the four clicks are Example Domain, Settings, Example Domain, Settings, as they should be. |
+| `results/tabs-before-fix.log` | What it printed before: the record of W10. The titles were Example Domain, Example Domain, Settings, Settings. |
+| `results/tabs-drag.log` | What `walk.py` printed for `tabs-drag.txt`, after the same mending. The titles of the last four steps are Example Domain (the first tab, dragged to the second place and in front), Settings, Example Domain. |
 | `results/round-1.log` | What `walk.py` printed for `round-1.txt` on 19 December 2026, at commit `5a52e5988c`: the record. |
 | `results/round-1-first-run.log` | What it printed for the first form of the steps, at commit `5f42eca16e`, which went wrong in two places (see below). |
 | `results/*.png` | Eight pictures of the screen from the walks, named in the table below. The screen is larger than the window, so each has a black margin. |
@@ -36,7 +39,7 @@ ls "$out"        # the pictures, one for each "shot" step
 
 The walk ends the window itself, after `WALK_SECONDS` seconds at the latest (240 if it is not set). This walk took a little under four minutes when it was recorded, so the line above gives it seven. It uses a profile in a temporary folder and removes it.
 
-`tabs.txt` is run in the same way and takes half a minute.
+`tabs.txt` and `tabs-drag.txt` are run in the same way and take half a minute each. Two steps of `walk.py` are for them: `wobble X Y` (as `click`, but the pointer moves two pixels while the button is down, all within a few thousandths of a second) and `drag X Y X2 Y2` (press there, move to the second place in ten steps, let go).
 
 **What to compare.** The printed lines, against `results/round-1.log`. A line is a step and, in square brackets, the title of the window after it, which is the title of the page that is shown. The titles of the window's own pages must be the same. The titles of the four sites are theirs and may change. One title may differ without anything being wrong with the steps: the page for the site that fails, near the end, was not the same in every walk (W4 of the plan). A title in the line straight after Enter was pressed can also differ: it is what the window showed in passing. The last line of the record, "walk exit 0", was added by the command that ran the walk.
 
@@ -66,7 +69,7 @@ The eighth picture in `results/`, **`w4-other-page`**, is from another walk on t
 
 The first form of `round-1.txt` went from tab to tab by three clicks, and emptied the settings' search field with Ctrl+A and Backspace. `results/round-1-first-run.log` is its record. Two things went wrong:
 
-- **The tabs changed places.** After `click 340 27`, a click on the second tab, the title is still Wikipedia's, and after the next click on the first tab it is the map's. The picture taken then showed the map's tab in the first place. This is W10 of the plan. The steps now use a click for the first change of tab and keys for the next two.
+- **The tabs changed places** (W10, mended by issue #471; see `results/tabs.log`). After `click 340 27`, a click on the second tab, the title is still Wikipedia's, and after the next click on the first tab it is the map's. The picture taken then showed the map's tab in the first place. This is W10 of the plan. The steps now use a click for the first change of tab and keys for the next two.
 - **The mode was not switched.** Ctrl+A did not select the text of the search field, so Backspace took one letter away and the page stayed a list of matches, in which the two modes stand lower. The click meant for "Privacy first" fell between them. This was a mistake of the steps. They now press Backspace six times. That Ctrl+A did not select the text was seen this once and has not been looked into.
 
 ## When the window has changed

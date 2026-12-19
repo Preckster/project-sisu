@@ -101,7 +101,7 @@ impl App {
             page_told: true,
             parked: HashMap::new(),
             tabs_pointer: None,
-            drag: None,
+            hand: Hand::default(),
             tab_scroll: 0.0,
             restore: Vec::new(),
             remembered: Vec::new(),
