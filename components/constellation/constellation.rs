@@ -902,7 +902,8 @@ where
     pub(crate) fn next_pipeline_namespace_id(&self) -> Option<PipelineNamespaceId> {
         let pipeline_namespace_id = self.next_pipeline_namespace_id.get();
         let next = pipeline_namespace_id.0.checked_add(1)?;
-        self.next_pipeline_namespace_id.set(PipelineNamespaceId(next));
+        self.next_pipeline_namespace_id
+            .set(PipelineNamespaceId(next));
         Some(pipeline_namespace_id)
     }
 
@@ -1373,7 +1374,9 @@ where
             Some(namespace_id) => {
                 let _ = sender.send(namespace_id);
             },
-            None => error!("All the pipeline namespace numbers are used; a request is not answered"),
+            None => {
+                error!("All the pipeline namespace numbers are used; a request is not answered")
+            },
         }
     }
 
