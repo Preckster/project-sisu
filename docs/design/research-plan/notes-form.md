@@ -85,7 +85,7 @@ Time the question appeared: ______   Time the page's button was green, or the ta
 | In the settings: found the row for the place at once / after scrolling / not | |
 | What they expected the browser to do about the place | |
 | Where the location came from in the end: a place they chose / the computer's location service | |
-| What they typed as the place; was the town in the list? | |
+| What they typed as the place; was the town in the list? (If it was a place of their own and not the card's town, write only what kind: a street, a postcode, another town.) | |
 | Could tell that the place had been taken? yes / no, because: | |
 | How they got back to the page | |
 | "What does the site know now?" | |

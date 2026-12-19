@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# W10 of the plan: three clicks on two tabs. The first tab shows a page of the web and the second
+# W10 of the plan: four clicks on two tabs. The first tab shows a page of the web and the second
 # the settings, so the title in the log says which tab is in front after each click. Expected:
 # Example Domain, Settings, Example Domain, Settings.
 

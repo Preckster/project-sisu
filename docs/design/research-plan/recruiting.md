@@ -32,7 +32,7 @@ Ask them by e-mail or telephone, before a time is agreed. They decide who is inv
 | 2 | Have you ever changed browser, or changed a browser's settings or added a blocker, for that reason? Roughly when? | Invited if yes, and within about the last three years, so that the event is remembered. |
 | 3 | Which system is on the computer you use most: Windows, macOS, Linux? | At least six of ten use Windows, the browser's first system. |
 | 4 | Do you work with computers, security, law, journalism or another field in which you handle other people's secrets? | At least two who do, at least three who do not. Write "yes" or "no", not the employer. |
-| 5 | Do you mostly use the keyboard in the browser, or a screen reader, a magnifier, large text or a high-contrast setting? | At least two keyboard users. People who use assistive tools are invited to the interview; the test with a screen reader is a later round ([section 9 of the plan](../research-plan.md#9-after-the-first-round)). |
+| 5 | Do you mostly use the keyboard in the browser, or a screen reader, a magnifier, large text or a high-contrast setting? | At least two keyboard users. People who use assistive tools are invited to the interview; the test with a screen reader is a later round ([section 9 of the plan](../research-plan.md#9-after-the-first-round)). Write "keyboard" or "pointer", and "interview only" where that follows, not the tool: a tool can say something about a person's health, and the list has their name on it. |
 | 6 | How do you know me, or how did you hear of this? | At most two of ten are friends or family of the person who runs the sessions, and nobody who works on the browser takes part. |
 
 Also check, without asking for more than a yes: the person is 18 or older, and reads English on a screen without help.
@@ -56,4 +56,4 @@ One sheet of paper, kept as [the consent sheet's notes](consent-sheet.md#for-the
 
 ## A person who is not invited
 
-Thank them, and say why in one honest sentence: "This time I am looking for people who changed their browser because of privacy; thank you for offering." Delete their message when the round is over. Do not keep a list of people who were turned away.
+Thank them, and say why in one honest sentence: "This time I am looking for people who changed their browser because of privacy; thank you for offering." Delete their message, and the entry of a call, when the round is over. Do not keep a list of people who were turned away.
