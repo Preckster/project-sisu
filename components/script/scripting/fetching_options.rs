@@ -3,7 +3,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
 use js::jsval::UndefinedValue;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::JS_GetScriptedCallerPrivate;
 use net_traits::ReferrerPolicy;
 use net_traits::request::{CredentialsMode, ParserMetadata};
@@ -11,6 +13,7 @@ use script_bindings::str::DOMString;
 use servo_url::ServoUrl;
 
 use crate::dom::globalscope::GlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::script_module::module_script_from_reference_private;
 
 #[derive(Clone, Debug, Default, MallocSizeOf)]
@@ -124,6 +127,18 @@ impl BaseScript {
     }
 }
 
+/// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
+///
+/// On Boa there is no running script to ask yet: a timer is set by script, which is milestone 5.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) fn active_script_fetch_info(_cx: &mut JSContext) -> Option<BaseScript> {
+    js::boa_stub!(
+        "the script that is running, for a timer's fetch options",
+        "5"
+    )
+}
+
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
 pub(crate) fn active_script_fetch_info(cx: &mut JSContext) -> Option<BaseScript> {

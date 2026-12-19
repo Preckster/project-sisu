@@ -15,6 +15,7 @@ use dom_struct::dom_struct;
 use encoding_rs::Encoding;
 use html5ever::{LocalName, Prefix, local_name};
 use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
 use js::offthread::compile_to_stencil_offthread;
 use js::rust::HandleObject;
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -69,9 +70,9 @@ use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTiming
 use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::import_map::{ImportMap, parse_an_import_map_string, register_import_map};
-use crate::scripting::script_execution::{
-    ClassicScript, RethrowErrors, ScriptOptions, fill_compile_options,
-};
+#[cfg(feature = "spidermonkey")]
+use crate::scripting::script_execution::fill_compile_options;
+use crate::scripting::script_execution::{ClassicScript, RethrowErrors, ScriptOptions};
 use crate::scripting::script_module::{
     ModuleTree, fetch_an_external_module_script, fetch_inline_module_script,
 };
@@ -422,6 +423,7 @@ impl FetchResponseListener for ClassicContext {
 
         let fetch_options = self.fetch_options.clone();
 
+        #[cfg(feature = "spidermonkey")]
         if pref!(dom_script_asynch) {
             let options = fill_compile_options(
                 cx,
@@ -461,6 +463,13 @@ impl FetchResponseListener for ClassicContext {
             });
 
             return;
+        }
+
+        // Compiling off the script thread is SpiderMonkey's (a stencil); on Boa a script is compiled on the script
+        // thread, which is milestone 5's.
+        #[cfg(not(feature = "spidermonkey"))]
+        if pref!(dom_script_asynch) {
+            js::boa_stub!("compiling a classic script off the script thread", "5");
         }
 
         // Step 5.7. Let script be the result of creating a classic script given
