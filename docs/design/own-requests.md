@@ -915,7 +915,7 @@ When this document was merged none had been filed. Since then the orchestrator h
 9. **The engine's user agent** ends in `Firefox/153.0` (section 13). The roadmap's commitment to an honest name needs its own piece of work.
 10. **The stand-in host and the watcher** that UT2, UT3, UT5, UT7 and UT8 share with test FT2 of the first-run screen and test T1 of the address field, with a clock that a test can move.
 11. **For #177, crash reports:** a report is asked for, and is not an own request. It should never ride on a check, and it should not go through the door.
-12. **A relay** between the browser and the host, so that the makers do not see addresses at all (section 8.2).
+12. **A relay** between the browser and the host, so that the makers do not see addresses at all (section 8.2). (Looked into in #223: [the research note on a relay](relay.md) compares five options and recommends one. Nothing is built, and no rule of this document has changed.)
 13. **For #81, the usability test:** what people take "sends nothing about you to its makers" to mean; whether they find the two switches; whether "the internet address" is understood.
 14. **The host:** the list of UT10, and what is agreed with a hosting company. (Changed after the legal review: the list is longer, UL1 is a rule, and the hosting agreement goes to a qualified lawyer when a hosting company is chosen.)
 15. **A proxy setting** for the browser, which the door follows (UC7).
