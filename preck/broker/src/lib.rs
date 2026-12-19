@@ -46,7 +46,7 @@ pub use crate::admit::{
 pub use crate::gate::gate;
 pub use crate::record::{
     Allowed, MOST_FILE_TOKENS, MOST_OPEN_QUESTIONS, MOST_REFUSALS_LOGGED, MOST_REQUESTS,
-    PASTE_WINDOW, ProcessRecord, READ_WINDOW, Refusal, UserInput, WRITE_WINDOW,
+    PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
 };
 
 /// A message that a rule did not allow: its name and why, in a sentence that names what was asked

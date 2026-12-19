@@ -37,6 +37,7 @@ webgpu = ["servo-constellation-traits/webgpu"]
 gamepad = ["embedder_traits/gamepad"]
 
 [dependencies]
+accesskit = { workspace = true }
 bytes = { workspace = true }
 crossbeam-channel = { workspace = true }
 embedder_traits = { workspace = true }
@@ -58,7 +59,6 @@ storage_traits = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-accesskit = { workspace = true }
 cookie = { workspace = true }
 hyper_serde = { workspace = true }
 servo-default-resources = { workspace = true }

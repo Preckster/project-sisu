@@ -324,6 +324,30 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// The constellation made `pipeline`, a page of this event loop at the top of its web view,
+    /// the web view's page (`active_top_level_pipeline_id`), with the epoch of that change: the
+    /// first process lets the page set the tab's title, icon and load status, and send the updates
+    /// of its accessibility tree (docs/design/process-broker.md, check 26).
+    pub(crate) fn top_level_activated(&self, pipeline: PipelineId, epoch: servo_base::Epoch) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.activate_top_level(pipeline, epoch);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, epoch);
+    }
+
+    /// The constellation made another page the web view's page, and `pipeline`, of this event
+    /// loop, which was, is no longer.
+    pub(crate) fn top_level_left(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.leave_top_level(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
     /// A page of this event loop's process in `opener` opens a window, `opened`, whose first page,
     /// `first`, the constellation puts into the same process: the page may ask for the session
     /// storage of `opener` to be copied into `opened`, once, while `first` is still its page and

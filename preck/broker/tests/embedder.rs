@@ -28,8 +28,8 @@ use embedder_traits::{
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use preck_broker::{
-    MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, UserInput, WRITE_WINDOW,
-    embedder,
+    Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
+    UserInput, WRITE_WINDOW, embedder,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, channel};
@@ -437,7 +437,6 @@ const WINDOW_ONLY: &[&str] = &[
     "ShowEmbedderControl",
     "HideEmbedderControl",
     "InputEventsHandled",
-    "AccessibilityTreeUpdate",
 ];
 
 /// The ones that only the first process sends.
@@ -447,7 +446,8 @@ const FIRST_PROCESS_ONLY: &[&str] = &[
     "GetSelectedBluetoothDevice",
 ];
 
-/// The ones that need more than a window (the clipboard, a permission, what follows an "allow").
+/// The ones that need more than a window (the clipboard, a permission, what follows an "allow", and
+/// the accessibility tree, which is the active top-level page's own).
 const MORE_THAN_A_WINDOW: &[&str] = &[
     "ClearClipboard",
     "GetClipboardText",
@@ -456,6 +456,7 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "RequestGeolocationPosition",
     "StartGeolocationWatch",
     "ShowNotification",
+    "AccessibilityTreeUpdate",
 ];
 
 /// The list is of every kind of message that the engine builds without the gamepad (31 of the 33
@@ -1088,16 +1089,18 @@ fn check_11_a_process_has_at_most_so_many_questions_open() {
         )
     };
     let mut open = Vec::new();
-    for _ in 0..MOST_OPEN_QUESTIONS {
+    // The number is sixteen, written out: a question 16 is let by, and a question 17 is refused.
+    assert_eq!(MOST_OPEN_QUESTIONS, 16);
+    for number in 1..=16 {
         let (message, answer) = ask();
         let Some(EmbedderMsg::RequestPermission(_, _, _, window_side)) =
             embedder::rule(&world.record, message)
         else {
-            panic!("a question that is allowed");
+            panic!("question {number} is allowed");
         };
         open.push((window_side, answer));
     }
-    // One more is refused, and answered, with no question put to the window.
+    // The seventeenth is refused, and answered, with no question put to the window.
     let (message, answer) = ask();
     assert!(embedder::rule(&world.record, message).is_none());
     assert_eq!(got(&answer), PermissionAnswer::NotNow);
@@ -1234,6 +1237,306 @@ fn check_29_a_position_and_a_notification_follow_only_an_allow_that_the_window_g
     assert!(refused.is_none());
     let error = got(&answer).err().expect("an error");
     assert!(error.message.contains("broker"), "{}", error.message);
+}
+
+/// The tree of the page `page`, as the window's accessibility tree is grafted: its number is made
+/// from the page's number.
+fn tree_of(page: PipelineId) -> accesskit::TreeId {
+    accesskit::TreeId::from(page)
+}
+
+/// An update of the accessibility tree `tree_id` for `webview`, with the epoch `epoch`.
+fn tree_update(webview: WebViewId, tree_id: accesskit::TreeId, epoch: u32) -> EmbedderMsg {
+    EmbedderMsg::AccessibilityTreeUpdate(
+        webview,
+        accesskit::TreeUpdate {
+            nodes: Vec::new(),
+            tree: None,
+            tree_id,
+            focus: accesskit::NodeId(0),
+        },
+        Epoch(epoch),
+    )
+}
+
+/// A record of a process that holds `pages` (a page, and whether it is an iframe), all in
+/// `webview`, and nothing else.
+fn record_of(webview: WebViewId, pages: &[(PipelineId, bool)]) -> Arc<ProcessRecord> {
+    let record = ProcessRecord::quiet("test");
+    record.set_own_namespace(PipelineNamespaceId(OWN_NAMESPACE));
+    record.hold_url(&url("http://www.own.example/page.html"));
+    for (page, is_frame) in pages {
+        record.hold_pipeline_as(
+            *page,
+            webview,
+            &url("http://www.own.example/page.html"),
+            *is_frame,
+        );
+    }
+    record
+}
+
+/// Check 26, the accessibility tree: `accessibility_of_the_active_page` in `src/embedder.rs`, and
+/// what the constellation tells the record (`ProcessRecord::activate_top_level` and
+/// `leave_top_level`, from `set_frame_tree_for_webview`).
+#[test]
+fn check_26_only_the_active_top_level_page_updates_the_accessibility_tree() {
+    let world = world();
+    let (webview, page, record) = (world.webview, world.page, &world.record);
+    // The page is at the top of its window, and the constellation has not made it the window's
+    // page: it has no tree to send yet.
+    let reason = says(record, &tree_update(webview, tree_of(page), 1)).expect_err("not active");
+    assert!(reason.contains("no active top-level page"), "{reason}");
+
+    // Made the window's page, at epoch 3: its own tree goes on, with that epoch, or an older one
+    // (sent before the change; the window discards it), and not with a higher one, which the
+    // constellation never made.
+    record.activate_top_level(page, Epoch(3));
+    assert!(says(record, &tree_update(webview, tree_of(page), 3)).is_ok());
+    assert!(says(record, &tree_update(webview, tree_of(page), 2)).is_ok());
+    assert!(says(record, &tree_update(webview, tree_of(page), 4)).is_err());
+    // It is that page's tree and no other: not an iframe's, not another window's page's, not a
+    // page that the process does not hold, not the root's.
+    for (what, wrong) in [
+        ("an iframe's", tree_of(world.frame)),
+        ("another window's", tree_of(world.second_page)),
+        ("a page of another process's", tree_of(world.foreign_page)),
+        ("the root's", accesskit::TreeId::ROOT),
+    ] {
+        let reason = says(record, &tree_update(webview, wrong, 3))
+            .expect_err(&format!("{what} tree for this window"));
+        assert!(
+            reason.contains("no active top-level page"),
+            "{what}: {reason}"
+        );
+    }
+    // Not for a window that the process holds no page of.
+    assert!(
+        says(
+            record,
+            &tree_update(world.foreign_webview, tree_of(page), 3)
+        )
+        .is_err()
+    );
+    // An iframe is never made the window's page, whatever the constellation says of it.
+    record.activate_top_level(world.frame, Epoch(5));
+    assert!(says(record, &tree_update(webview, tree_of(world.frame), 5)).is_err());
+    assert!(says(record, &tree_update(webview, tree_of(page), 5)).is_err());
+    assert!(says(record, &tree_update(webview, tree_of(page), 3)).is_ok());
+
+    // A navigation: the next page is put into the process (waiting: no tree yet), and made the
+    // window's page; the one that was is a page of the session history, still held, and has no
+    // tree to send.
+    let next = pipeline(1, 10);
+    record.hold_pipeline(next, webview, &url("http://www.own.example/next.html"));
+    assert!(says(record, &tree_update(webview, tree_of(next), 4)).is_err());
+    record.activate_top_level(next, Epoch(4));
+    assert!(record.holds_pipeline_of(page, webview), "still held");
+    assert!(says(record, &tree_update(webview, tree_of(page), 3)).is_err());
+    assert!(says(record, &tree_update(webview, tree_of(next), 4)).is_ok());
+    assert!(says(record, &tree_update(webview, tree_of(next), 5)).is_err());
+    // Back in the history: the first page is the window's again, with the new epoch.
+    record.leave_top_level(next);
+    record.activate_top_level(page, Epoch(5));
+    assert!(says(record, &tree_update(webview, tree_of(next), 4)).is_err());
+    assert!(says(record, &tree_update(webview, tree_of(page), 5)).is_ok());
+    // No page is the window's after the constellation says that it left.
+    record.leave_top_level(page);
+    assert!(says(record, &tree_update(webview, tree_of(page), 5)).is_err());
+    // A page that was closed is not the window's page, in its grace or after.
+    record.activate_top_level(next, Epoch(6));
+    assert!(says(record, &tree_update(webview, tree_of(next), 6)).is_ok());
+    record.release_pipeline(next);
+    assert!(says(record, &tree_update(webview, tree_of(next), 6)).is_err());
+
+    // A process that holds only an iframe of the window has no tree to send for it.
+    let frame_only = record_of(webview, &[(world.frame, true)]);
+    frame_only.activate_top_level(world.frame, Epoch(1));
+    assert!(says(&frame_only, &tree_update(webview, tree_of(world.frame), 1)).is_err());
+    // A refusal is logged with the channel and the message, like any other.
+    let before = frame_only.refused();
+    assert!(embedder::rule(&frame_only, tree_update(webview, tree_of(world.frame), 1)).is_none());
+    assert_eq!(frame_only.refused(), before + 1);
+    assert_eq!(
+        frame_only.refusals().last().expect("a refusal").message,
+        "AccessibilityTreeUpdate"
+    );
+}
+
+/// Check 26, the tab's own things: `top_page_held` in `src/embedder.rs`.
+#[test]
+fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_load_state() {
+    let world = world();
+    let (webview, page, frame) = (world.webview, world.page, world.frame);
+    let (next, third) = (pipeline(1, 10), pipeline(1, 11));
+    let top = |record: &ProcessRecord, name: &str| says(record, &message(name, webview, page));
+    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+        // A page at the top whose navigation has started and that is not yet the window's page
+        // (the load status `Started` comes before that), and one that is.
+        let waiting = record_of(webview, &[(page, false)]);
+        assert!(top(&waiting, name).is_ok(), "{name}: loading");
+        waiting.activate_top_level(page, Epoch(1));
+        assert!(top(&waiting, name).is_ok(), "{name}: active");
+
+        // A process that holds only an iframe of the window: it does not.
+        let frame_only = record_of(webview, &[(frame, true)]);
+        let reason = top(&frame_only, name).expect_err(&format!("{name}: an iframe"));
+        assert!(
+            reason.contains("page there that is the window's page"),
+            "{reason}"
+        );
+        frame_only.activate_top_level(frame, Epoch(1));
+        assert!(
+            top(&frame_only, name).is_err(),
+            "{name}: an iframe, made active"
+        );
+        // An iframe next to a page that was left is no better.
+        let history = record_of(webview, &[(page, false), (frame, true), (next, false)]);
+        history.activate_top_level(page, Epoch(1));
+        assert!(top(&history, name).is_ok(), "{name}: the page is active");
+        history.activate_top_level(next, Epoch(2));
+        assert!(
+            top(&history, name).is_ok(),
+            "{name}: the next page is active"
+        );
+        // The next page is closed: what is left is a page of the history and an iframe.
+        history.release_pipeline(next);
+        let reason = top(&history, name).expect_err(&format!("{name}: a page in the history"));
+        assert!(
+            reason.contains("page there that is the window's page"),
+            "{reason}"
+        );
+
+        // A page that the constellation closed, in its grace and after it, and a page that it
+        // says it left.
+        let closed = record_of(webview, &[(page, false)]);
+        closed.activate_top_level(page, Epoch(1));
+        closed.release_pipeline(page);
+        assert!(top(&closed, name).is_err(), "{name}: closed, in the grace");
+        let closed_long_ago = record_of(webview, &[(page, false)]);
+        closed_long_ago.activate_top_level(page, Epoch(1));
+        closed_long_ago.release_pipeline_at(page, Instant::now() - Duration::from_secs(11));
+        let reason = top(&closed_long_ago, name).expect_err(&format!("{name}: closed long ago"));
+        assert!(reason.contains("holds no page"), "{reason}");
+        let left = record_of(webview, &[(page, false), (third, false)]);
+        left.activate_top_level(page, Epoch(1));
+        left.leave_top_level(page);
+        assert!(
+            top(&left, name).is_ok(),
+            "{name}: the third page is still loading"
+        );
+        left.release_pipeline(third);
+        assert!(top(&left, name).is_err(), "{name}: left");
+
+        // A window that the process holds no page of is refused first, as before.
+        let elsewhere = says(
+            &waiting,
+            &message(name, world.foreign_webview, world.foreign_page),
+        )
+        .expect_err(&format!("{name}: another window"));
+        assert!(elsewhere.contains("holds no page"), "{elsewhere}");
+    }
+}
+
+/// Check 26, the time that a closed page is named for: `RELEASED_GRACE`, and the readers of
+/// `ProcessRecord` that look at the pages that were closed.
+#[test]
+fn check_26_a_page_that_was_closed_is_named_for_ten_seconds_and_no_longer() {
+    assert_eq!(RELEASED_GRACE, Duration::from_secs(10));
+    let world = world();
+    let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+    let (webview, page) = (world.second_webview, world.second_page);
+    // The page that was closed was the only page of its window in the process.
+    let closed = |seconds: u64| {
+        let record = record_of(webview, &[(page, false)]);
+        record.release_pipeline_at(page, ago(seconds));
+        record
+    };
+    let named = |record: &ProcessRecord| {
+        [
+            "Status",
+            "ShowSimpleDialog",
+            "ShowEmbedderControl",
+            "RequestPermission",
+        ]
+        .map(|name| (name, says(record, &message(name, webview, page))))
+    };
+
+    // Closed a moment ago, and nine seconds ago: the process has not heard yet, and is not refused.
+    for seconds in [0, 9] {
+        for (name, said) in named(&closed(seconds)) {
+            assert!(said.is_ok(), "{name}, closed {seconds} s ago: {said:?}");
+        }
+    }
+    // Closed eleven seconds ago: it is not a page that the process holds, and the window that it
+    // was the only page of is not one that the process holds a page of. The control is not the
+    // process's, the question is not asked by a page of its own.
+    for (name, said) in named(&closed(11)) {
+        let reason = said.expect_err(&format!("{name}, closed 11 s ago"));
+        assert!(
+            reason.contains("holds no page") || reason.contains("not a page of its own"),
+            "{name}: {reason}"
+        );
+    }
+    // The window's other pages are not affected: a window that the process still holds a page of is
+    // still its own.
+    world.record.release_pipeline_at(world.frame, ago(11));
+    assert!(says(&world.record, &message("Status", world.webview, world.page)).is_ok());
+    // What is closed longer ago than the grace is forgotten when the next page is closed.
+    world.record.release_pipeline(world.page);
+    assert!(says(&world.record, &message("Status", world.webview, world.page)).is_ok());
+    assert!(!world.record.holds_pipeline_of(world.frame, world.webview));
+}
+
+/// Check 29, the notification's origin: `ShowNotification` in `src/embedder.rs`.
+#[test]
+fn check_29_a_notification_names_only_an_origin_of_the_process() {
+    let world = world();
+    // The window allowed notifications, so that only the origin is in question.
+    world
+        .record
+        .note_allowed(world.webview, Allowed::Notifications);
+    let from = |webview: Option<WebViewId>, origin: &str| {
+        EmbedderMsg::ShowNotification(
+            webview,
+            Notification {
+                origin: origin.to_owned(),
+                ..notification()
+            },
+        )
+    };
+    for webview in [Some(world.webview), None] {
+        // The process's own site, in any host and port of it, goes on.
+        for own in [
+            "http://www.own.example",
+            "https://x.own.example:8443",
+            "null",
+        ] {
+            assert!(
+                says(&world.record, &from(webview, own)).is_ok(),
+                "{own} in {webview:?}"
+            );
+        }
+        // Another site's, and text that is not an origin as the web writes it, is refused.
+        for other in [
+            "http://bank.example",
+            "https://bank.example:8443",
+            "http://own.example.bank.example",
+            "http://www.own.example/path",
+            "HTTP://WWW.OWN.EXAMPLE",
+            "www.own.example",
+            "",
+        ] {
+            let reason = says(&world.record, &from(webview, other))
+                .expect_err(&format!("{other:?} in {webview:?}"));
+            assert!(reason.contains("whose site it does not hold"), "{reason}");
+        }
+    }
+    // The origin is checked besides the allow, not instead of it: an own origin with no allow in
+    // the window is refused as before.
+    let elsewhere = from(Some(world.second_webview), "http://www.own.example");
+    let reason = says(&world.record, &elsewhere).expect_err("no allow in that window");
+    assert!(reason.contains("has not allowed"), "{reason}");
 }
 
 /// What a refused message is answered, where its sender waits (`answer_refusal`): a process that

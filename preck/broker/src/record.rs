@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::RequestId;
+use servo_base::Epoch;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
     BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
@@ -79,8 +80,16 @@ const MOST_UNFOLLOWED_ANSWERS: usize = 256;
 
 /// How many closed pipelines a record still remembers. A message of a process can name a
 /// pipeline that the constellation has just closed (the process has not heard yet): that is not
-/// speaking for another's page, and must not be refused. The oldest is forgotten first.
+/// speaking for another's page, and must not be refused. The oldest is forgotten first. This
+/// bounds the memory; [`RELEASED_GRACE`] bounds the time.
 const MOST_RELEASED_PIPELINES: usize = 1024;
+
+/// How long after the constellation has closed a page the process may still name it (and speak
+/// for its window through it). The process hears of the closing through a message that it is in
+/// the middle of reading, so a message that was sent a moment before is not refused; but a page
+/// that was closed long ago is not a page that the process holds, and the web view that it was in
+/// is not one that the process may speak for because it once held a page of it.
+pub const RELEASED_GRACE: Duration = Duration::from_secs(10);
 
 /// How many allowed copies of session storage a record remembers (check 22). A window that a page
 /// opens is allowed one, and the page asks for it at once, unless it opens the window without an
@@ -169,6 +178,21 @@ pub(crate) struct TokenGates {
     pub(crate) refresh: GenericSender<CoreResourceMsg>,
 }
 
+/// Where a page stands in its web view, as the constellation tells the first process. A page at
+/// the top of a web view is put into a process **waiting** (its navigation has started, and the
+/// constellation has not made it the web view's page yet), becomes **active** when the
+/// constellation sets it as the web view's top-level page (with the epoch that goes with that
+/// change: the one that its accessibility tree's updates carry), and is **left** when another page
+/// takes the place (it stays in the session history, held, and may become active again).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Standing {
+    /// An iframe: it has no say in the web view's title, icon or load status.
+    Frame,
+    Waiting,
+    Active(Epoch),
+    Left,
+}
+
 /// What the first process knows of a pipeline that it put into a process.
 struct HeldPipeline {
     webview_id: WebViewId,
@@ -176,6 +200,8 @@ struct HeldPipeline {
     /// the top of a web view is not). The process says it too, in a permission request
     /// (`PermissionSource::is_frame`), and what it says must be this.
     is_frame: bool,
+    /// Where the page stands in its web view (check 26): `Frame` for an iframe.
+    standing: Standing,
     /// The address that the constellation put the page at ([`navigation_key`]).
     named_url: String,
     /// The addresses that the network's answers to this pipeline's navigation named: the address
@@ -384,8 +410,9 @@ struct Held {
     answers: VecDeque<Answer>,
     /// The pipelines that the constellation has put into this process and has not closed.
     pipelines: HashMap<PipelineId, HeldPipeline>,
-    /// The ones that it closed lately, with their web views, the oldest first.
-    released: VecDeque<(PipelineId, WebViewId)>,
+    /// The ones that it closed lately, with their web views and when, the oldest first. One that
+    /// was closed longer than [`RELEASED_GRACE`] ago is not one any more.
+    released: VecDeque<(PipelineId, WebViewId, Instant)>,
     /// The namespace of the pipeline and browsing context numbers that the process makes for
     /// itself, for the iframes of its own pages. No other process has it.
     own_namespace: Option<u32>,
@@ -601,12 +628,17 @@ impl ProcessRecord {
         is_frame: bool,
     ) {
         let mut held = self.held();
-        held.released.retain(|(id, _)| *id != pipeline);
+        held.released.retain(|(id, ..)| *id != pipeline);
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
                 webview_id: webview,
                 is_frame,
+                standing: if is_frame {
+                    Standing::Frame
+                } else {
+                    Standing::Waiting
+                },
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
                 pushed_urls: Vec::new(),
@@ -616,6 +648,11 @@ impl ProcessRecord {
     /// The constellation closed `pipeline`. The process may still name it for a while (it has not
     /// heard yet), and then no longer.
     pub fn release_pipeline(&self, pipeline: PipelineId) {
+        self.release_pipeline_at(pipeline, Instant::now());
+    }
+
+    /// As [`release_pipeline`](ProcessRecord::release_pipeline), at a time that the caller says.
+    pub fn release_pipeline_at(&self, pipeline: PipelineId, when: Instant) {
         let mut held = self.held();
         held.inputs.remove(&pipeline);
         // A page that has left the process takes with it the copy of session storage that was
@@ -623,11 +660,90 @@ impl ProcessRecord {
         held.session_copies
             .retain(|(_, _, first)| *first != pipeline);
         if let Some(gone) = held.pipelines.remove(&pipeline) {
+            // What was closed longer ago than the grace is forgotten here, and is not seen by the
+            // readers either.
+            let now = Instant::now();
+            held.released
+                .retain(|(.., at)| now.saturating_duration_since(*at) <= RELEASED_GRACE);
             if held.released.len() >= MOST_RELEASED_PIPELINES {
                 held.released.pop_front();
             }
-            held.released.push_back((pipeline, gone.webview_id));
+            held.released.push_back((pipeline, gone.webview_id, when));
         }
+    }
+
+    /// The pipelines of `held` that were closed within [`RELEASED_GRACE`] before now.
+    fn recently_released(held: &Held) -> impl Iterator<Item = (PipelineId, WebViewId)> + '_ {
+        let now = Instant::now();
+        held.released.iter().filter_map(move |(id, view, at)| {
+            (now.saturating_duration_since(*at) <= RELEASED_GRACE).then_some((*id, *view))
+        })
+    }
+
+    /// The constellation made `pipeline`, a page at the top of its web view, the web view's page
+    /// (`active_top_level_pipeline_id`), with the epoch that it set for that change. From now on
+    /// the page may set the web view's title, icon and load status, and send the updates of its
+    /// accessibility tree with that epoch (check 26). Any other page of the same web view that was
+    /// active is left. An iframe, and a page that the process does not hold, are not made active.
+    pub fn activate_top_level(&self, pipeline: PipelineId, epoch: Epoch) {
+        let mut held = self.held();
+        let Some(webview) = held
+            .pipelines
+            .get(&pipeline)
+            .filter(|info| !info.is_frame)
+            .map(|info| info.webview_id)
+        else {
+            return;
+        };
+        for (id, info) in held.pipelines.iter_mut() {
+            if info.webview_id == webview && matches!(info.standing, Standing::Active(_)) {
+                info.standing = Standing::Left;
+            }
+            if *id == pipeline {
+                info.standing = Standing::Active(epoch);
+            }
+        }
+    }
+
+    /// The constellation made another page the web view's page: `pipeline`, which was, is left. A
+    /// page that is only waiting stays waiting: the constellation closes it if it is not wanted.
+    pub fn leave_top_level(&self, pipeline: PipelineId) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
+            matches!(info.standing, Standing::Active(_))
+        {
+            info.standing = Standing::Left;
+        }
+    }
+
+    /// Whether the process holds a page at the top of `webview` that is the web view's page now,
+    /// or whose navigation the constellation has started and not yet made the web view's page: a
+    /// page whose title, icon and load status are the web view's (check 26). An iframe is not one,
+    /// nor is a page that another page took the place of (it is in the session history), nor one
+    /// that the constellation closed.
+    pub fn speaks_for_the_top_of(&self, webview: WebViewId) -> bool {
+        self.held().pipelines.values().any(|info| {
+            info.webview_id == webview &&
+                matches!(info.standing, Standing::Waiting | Standing::Active(_))
+        })
+    }
+
+    /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the
+    /// epoch `epoch`, is one that the process's page may send: the process holds the page that is
+    /// the web view's top-level page now, the tree is that page's own (a `TreeId` is made from the
+    /// page's number), and the epoch is not above the one that the constellation set when it made
+    /// the page active. (A lower one was sent before that change, and the window discards it; a
+    /// higher one is a number that the constellation never made.)
+    pub fn may_update_accessibility_tree(
+        &self,
+        webview: WebViewId,
+        tree_id: accesskit::TreeId,
+        epoch: Epoch,
+    ) -> bool {
+        self.held().pipelines.iter().any(|(id, info)| {
+            info.webview_id == webview &&
+                matches!(info.standing, Standing::Active(current) if epoch <= current) &&
+                accesskit::TreeId::from(*id) == tree_id
+        })
     }
 
     /// The process makes its own pipeline and browsing context numbers in `namespace`: the
@@ -751,7 +867,7 @@ impl ProcessRecord {
         held.pipelines
             .values()
             .any(|info| info.webview_id == webview) ||
-            held.released.iter().any(|(_, view)| *view == webview)
+            Self::recently_released(held).any(|(_, view)| view == webview)
     }
 
     /// Whether `pipeline`, of `webview`, is one that the constellation put into this process (and
@@ -762,9 +878,7 @@ impl ProcessRecord {
         match held.pipelines.get(&pipeline) {
             Some(info) => info.webview_id == webview,
             None => {
-                held.released
-                    .iter()
-                    .any(|(id, view)| *id == pipeline && *view == webview) ||
+                Self::recently_released(&held).any(|(id, view)| id == pipeline && view == webview) ||
                     (Self::made_by_process(&held, pipeline) &&
                         Self::knows_webview(&held, webview))
             },
@@ -785,9 +899,8 @@ impl ProcessRecord {
         held.pipelines
             .iter()
             .any(|(id, info)| u64::from(*id) == number && info.webview_id == webview) ||
-            held.released
-                .iter()
-                .any(|(id, view)| u64::from(*id) == number && *view == webview) ||
+            Self::recently_released(&held)
+                .any(|(id, view)| u64::from(id) == number && view == webview) ||
             (held.own_namespace == Some(namespace) &&
                 !held.given_away.iter().any(|id| u64::from(*id) == number) &&
                 Self::knows_webview(&held, webview))
@@ -826,7 +939,7 @@ impl ProcessRecord {
     pub fn holds_pipeline(&self, pipeline: PipelineId) -> bool {
         let held = self.held();
         held.pipelines.contains_key(&pipeline) ||
-            held.released.iter().any(|(id, _)| *id == pipeline) ||
+            Self::recently_released(&held).any(|(id, _)| id == pipeline) ||
             Self::made_by_process(&held, pipeline)
     }
 
@@ -842,9 +955,7 @@ impl ProcessRecord {
         held.pipelines
             .values()
             .any(|info| PainterId::from(info.webview_id) == painter) ||
-            held.released
-                .iter()
-                .any(|(_, view)| PainterId::from(*view) == painter)
+            Self::recently_released(&held).any(|(_, view)| PainterId::from(view) == painter)
     }
 
     /// The network's answer to a navigation of the process for `pipeline` names `url`. It is the
@@ -1714,13 +1825,90 @@ mod tests {
     #[test]
     fn at_most_so_many_questions_are_open_and_an_answer_closes_one() {
         let record = ProcessRecord::quiet("test");
-        for _ in 0..MOST_OPEN_QUESTIONS {
+        // Sixteen, written out: the seventeenth is refused.
+        assert_eq!(MOST_OPEN_QUESTIONS, 16);
+        for _ in 0..16 {
             assert!(record.open_question());
         }
         assert!(!record.open_question());
         record.close_question();
         assert!(record.open_question());
         assert!(!record.open_question());
+    }
+
+    #[test]
+    fn a_page_at_the_top_waits_is_active_or_is_left_and_an_iframe_is_none_of_them() {
+        let record = ProcessRecord::quiet("test");
+        let webview = TEST_WEBVIEW_ID;
+        let (first, second, frame) = (pipeline(1), pipeline(2), pipeline(3));
+        let tree = |page: PipelineId| accesskit::TreeId::from(page);
+        let nothing = || record.speaks_for_the_top_of(webview);
+        assert!(!nothing());
+        // An iframe has no say, however the constellation names it.
+        record.hold_pipeline_as(frame, webview, &url("http://a.example/f"), true);
+        record.activate_top_level(frame, Epoch(1));
+        assert!(!nothing());
+        assert!(!record.may_update_accessibility_tree(webview, tree(frame), Epoch(1)));
+        // A page whose navigation has started speaks for the title, but has no tree.
+        record.hold_pipeline(first, webview, &url("http://a.example/"));
+        assert!(nothing());
+        assert!(!record.may_update_accessibility_tree(webview, tree(first), Epoch(0)));
+        // Made the window's page at epoch 2: its tree, with that epoch and an older one.
+        record.activate_top_level(first, Epoch(2));
+        assert!(record.may_update_accessibility_tree(webview, tree(first), Epoch(2)));
+        assert!(record.may_update_accessibility_tree(webview, tree(first), Epoch(1)));
+        assert!(!record.may_update_accessibility_tree(webview, tree(first), Epoch(3)));
+        assert!(!record.may_update_accessibility_tree(webview, tree(second), Epoch(2)));
+        assert!(!record.may_update_accessibility_tree(another_webview(), tree(first), Epoch(2)));
+        // The next page takes its place: the first is left, and speaks for nothing.
+        record.hold_pipeline(second, webview, &url("http://a.example/2"));
+        record.activate_top_level(second, Epoch(3));
+        assert!(!record.may_update_accessibility_tree(webview, tree(first), Epoch(2)));
+        assert!(record.may_update_accessibility_tree(webview, tree(second), Epoch(3)));
+        record.release_pipeline(second);
+        assert!(!nothing(), "only an iframe and a page that was left");
+        // A page that is only waiting is not left by the constellation's leaving another.
+        record.hold_pipeline(second, webview, &url("http://a.example/2"));
+        record.leave_top_level(first);
+        assert!(nothing());
+        record.leave_top_level(second);
+        assert!(nothing(), "a waiting page stays waiting");
+    }
+
+    #[test]
+    fn a_closed_page_is_named_for_ten_seconds_and_not_longer() {
+        assert_eq!(RELEASED_GRACE, Duration::from_secs(10));
+        let webview = TEST_WEBVIEW_ID;
+        let number = |page: PipelineId| u64::from(page);
+        let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+        for (seconds, named) in [(0, true), (9, true), (11, false)] {
+            let record = ProcessRecord::quiet("test");
+            let page = pipeline(1);
+            record.hold_pipeline(page, webview, &url("http://a.example/"));
+            record.release_pipeline_at(page, ago(seconds));
+            let said = format!("closed {seconds} s ago");
+            assert_eq!(record.holds_pipeline_of(page, webview), named, "{said}");
+            assert_eq!(record.holds_pipeline(page), named, "{said}");
+            assert_eq!(record.holds_webview(webview), named, "{said}");
+            assert_eq!(
+                record.holds_painter(PainterId::from(webview)),
+                named,
+                "{said}"
+            );
+            let (namespace, index) = ((number(page) >> 32) as u32, number(page) as u32);
+            assert_eq!(
+                record.holds_numbered_pipeline_of(namespace, index, webview),
+                named,
+                "{said}"
+            );
+        }
+        // A page that is held again is not a closed one.
+        let record = ProcessRecord::quiet("test");
+        let page = pipeline(1);
+        record.hold_pipeline(page, webview, &url("http://a.example/"));
+        record.release_pipeline_at(page, ago(0));
+        record.hold_pipeline(page, webview, &url("http://a.example/"));
+        assert!(record.holds_live_pipeline(page));
     }
 
     #[test]

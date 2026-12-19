@@ -27,6 +27,7 @@ use embedder_traits::{
     SimpleDialogRequest, TouchEventType,
 };
 use keyboard_types::{Key, KeyState, Modifiers, NamedKey};
+use servo_base::Epoch;
 use servo_base::generic_channel::GenericCallback;
 use servo_base::id::WebViewId;
 
@@ -177,6 +178,56 @@ fn first_process_only(message: &'static str) -> Result<(), Refused> {
     Err(Refused::new(
         message,
         "only the first process sends it".to_owned(),
+    ))
+}
+
+/// **Check 26, the page that sets the tab's own things.** The title, the icon and the load status
+/// of a window are those of the page at the top of it, and a message that sets one names only the
+/// window. It is passed on only from a process that holds a page at the top of the window that
+/// **is the window's page now, or is loading and has not been made it yet** (the constellation
+/// says which: `ProcessRecord::activate_top_level`). An iframe has no say in them (a frame of
+/// another site, in a process of its own, would set the tab's title), nor has a page that another
+/// page took the place of (it is in the session history, and a taken-over process would keep the
+/// old tab's name on screen), nor one that was closed (the window rule names it for a few seconds
+/// after it was closed, `RELEASED_GRACE`; this one not at all).
+fn top_page_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+) -> Result<(), Refused> {
+    if record.speaks_for_the_top_of(webview) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it spoke for the top of the window {webview:?}, and it holds no page there that is the window's page now or is loading (an iframe, a page that was left, or one that was closed)"
+        ),
+    ))
+}
+
+/// **Check 26, the accessibility tree.** An update is the tree of the window's page: it is passed
+/// on only from the process that holds the web view's **active top-level page**, for **that
+/// page's own tree** (the tree's number is made from the page's), and with an epoch that the
+/// constellation set (not above the current one). The window grafts the tree that it is sent
+/// into the tab's own, so a process that sent a tree of its own choosing, for a window of which it
+/// holds only an iframe, or a page that was left, would be read out to the person as the tab.
+fn accessibility_of_the_active_page(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+    tree_id: accesskit::TreeId,
+    epoch: Epoch,
+) -> Result<(), Refused> {
+    if record.may_update_accessibility_tree(webview, tree_id, epoch) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it sent the accessibility tree {tree_id:?}, epoch {}, for the window {webview:?}, and it holds no active top-level page there with that tree and an epoch that the constellation set",
+            epoch.0
+        ),
     ))
 }
 
@@ -349,21 +400,30 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refuse
         // The window is the process's own, and nothing more is checked: what these say is what a
         // page may say by the standard, and what the window does with it is the window's.
         EmbedderMsg::Status(webview, _) |
-        EmbedderMsg::ChangePageTitle(webview, _) |
         EmbedderMsg::MoveTo(webview, _) |
         EmbedderMsg::ResizeTo(webview, _) |
         EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
         EmbedderMsg::AllowUnload(webview, _) |
         EmbedderMsg::RegisterCursor(webview, ..) |
         EmbedderMsg::SetCursor(webview, _) |
-        EmbedderMsg::SetFavicon(webview, _) |
         EmbedderMsg::ClearCursors(webview, _) |
         EmbedderMsg::GetWindowRect(webview, _) |
         EmbedderMsg::GetScreenMetrics(webview, _) |
         EmbedderMsg::NotifyFullscreenStateChanged(webview, _) |
-        EmbedderMsg::NotifyLoadStatusChanged(webview, _) |
-        EmbedderMsg::InputEventsHandled(webview, _) |
-        EmbedderMsg::AccessibilityTreeUpdate(webview, ..) => window_held(record, name, *webview),
+        EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview),
+        // What is the window's own, not an iframe's or a history page's: the title, the icon and
+        // the load status of the tab (check 26).
+        EmbedderMsg::ChangePageTitle(webview, _) |
+        EmbedderMsg::SetFavicon(webview, _) |
+        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => {
+            window_held(record, name, *webview)?;
+            top_page_held(record, name, *webview)
+        },
+        // The accessibility tree of the window is the active top-level page's (check 26).
+        EmbedderMsg::AccessibilityTreeUpdate(webview, update, epoch) => {
+            window_held(record, name, *webview)?;
+            accessibility_of_the_active_page(record, name, *webview, update.tree_id, *epoch)
+        },
         #[cfg(feature = "gamepad")]
         EmbedderMsg::PlayGamepadHapticEffect(webview, ..) |
         EmbedderMsg::StopGamepadHapticEffect(webview, ..) => window_held(record, name, *webview),
@@ -434,8 +494,20 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refuse
             )
         },
         EmbedderMsg::StopGeolocationWatch(watch) => watch_held(record, name, watch),
-        EmbedderMsg::ShowNotification(webview, _) => {
+        EmbedderMsg::ShowNotification(webview, notification) => {
             optional_window_held(record, name, *webview)?;
+            // The origin that the window shows with the notification is the process's to say, so
+            // it must be one of a site that the process holds (the same rule as a request for a
+            // permission, check 11), with a window and with none.
+            if !record.holds_site_of_serialised_origin(&notification.origin) {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it showed a notification in the name of {:?}, whose site it does not hold",
+                        notification.origin
+                    ),
+                ));
+            }
             let allowed_here = match webview {
                 Some(webview) => record.was_allowed(*webview, Allowed::Notifications),
                 None => record.was_allowed_anywhere(Allowed::Notifications),

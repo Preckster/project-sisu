@@ -6927,6 +6927,18 @@ where
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
 
+        // The first process hears of the change before the script thread does: the page that
+        // is the web view's now may set its title, icon and load status and send the updates of
+        // its accessibility tree (with this epoch); the one that was may not
+        // (docs/design/process-broker.md, check 26).
+        if let Some(old_pipeline) = old_pipeline_id.and_then(|id| self.pipelines.get(&id)) {
+            old_pipeline.event_loop.top_level_left(old_pipeline.id);
+        }
+        if let Some(new_pipeline) = self.pipelines.get(&new_pipeline_id) {
+            new_pipeline
+                .event_loop
+                .top_level_activated(new_pipeline_id, new_epoch);
+        }
         // Deactivate accessibility in the now-inactive top-level document in the WebView.
         // This ensures that the document stops sending tree updates, since they will be
         // discarded in libservo anyway, and also ensures that when accessibility is
