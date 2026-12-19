@@ -4300,6 +4300,13 @@ where
                 },
             };
         let new_pipeline_id = PipelineId::new();
+        // The page that opened the window may copy its tab's session storage into it, once
+        // (docs/design/process-broker.md, check 22); the copy is what the page asks for next.
+        script_sender.allow_session_storage_copy(
+            opener_webview_id,
+            new_webview_id,
+            new_pipeline_id,
+        );
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
@@ -6162,6 +6169,16 @@ where
             };
 
         if let Some(old_pipeline_id) = old_pipeline_id {
+            // A window shows another page than its first one: nothing may be copied into its
+            // session storage on the strength of the first (docs/design/process-broker.md,
+            // check 22).
+            if change.browsing_context_id == BrowsingContextId::from(change.webview_id) &&
+                let Some(old_pipeline) = self.pipelines.get(&old_pipeline_id)
+            {
+                old_pipeline
+                    .event_loop
+                    .end_session_storage_copy_into(change.webview_id);
+            }
             self.unload_document(old_pipeline_id);
         }
 

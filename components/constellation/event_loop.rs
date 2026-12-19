@@ -323,6 +323,36 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// A page of this event loop's process in `opener` opens a window, `opened`, whose first page,
+    /// `first`, the constellation puts into the same process: the page may ask for the session
+    /// storage of `opener` to be copied into `opened`, once, while `first` is still its page and
+    /// the page that `opened` shows, and no other copy is allowed it
+    /// (docs/design/process-broker.md, check 22). This must happen before the page is answered.
+    pub(crate) fn allow_session_storage_copy(
+        &self,
+        opener: WebViewId,
+        opened: WebViewId,
+        first: PipelineId,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.allow_session_storage_copy(opener, opened, first);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (opener, opened, first);
+    }
+
+    /// The web view `webview` shows another page than the one it showed: no copy of session
+    /// storage may be made into it any more (docs/design/process-broker.md, check 22).
+    pub(crate) fn end_session_storage_copy_into(&self, webview: WebViewId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.end_session_storage_copy_into(webview);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = webview;
+    }
+
     /// The record of the process of this event loop, if it runs in a process of its own.
     #[cfg(feature = "multiprocess")]
     pub(crate) fn process_record(&self) -> Option<&Arc<preck_broker::ProcessRecord>> {
