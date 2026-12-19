@@ -100,6 +100,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             let snapshot = snapshot.clone();
             self.draw_shadow(
                 &dest_rect,
+                None,
                 &shadow_options,
                 composition_options,
                 transform,
@@ -137,6 +138,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         if shadow_options.need_to_draw_shadow() {
             self.draw_shadow(
                 &text_ink_bounds(&text_runs),
+                Some((&fill_or_stroke_style, &text_bounds)),
                 &shadow_options,
                 composition_options,
                 transform,
@@ -176,6 +178,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         if shadow_options.need_to_draw_shadow() {
             self.draw_shadow(
                 &stroke_bounds(&text_ink_bounds(&text_runs), &line_options),
+                Some((&fill_or_stroke_style, &text_bounds)),
                 &shadow_options,
                 composition_options,
                 transform,
@@ -222,6 +225,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         if shadow_options.need_to_draw_shadow() {
             self.draw_shadow(
                 &rect.cast(),
+                Some((&style, &rect.cast())),
                 &shadow_options,
                 composition_options,
                 transform,
@@ -263,6 +267,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         if shadow_options.need_to_draw_shadow() {
             self.draw_shadow(
                 &stroke_bounds(&rect.cast(), &line_options),
+                Some((&style, &rect.cast())),
                 &shadow_options,
                 composition_options,
                 transform,
@@ -310,6 +315,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         if shadow_options.need_to_draw_shadow() {
             self.draw_shadow(
                 &path.bounding_box(),
+                Some((&style, &path.bounding_box())),
                 &shadow_options,
                 composition_options,
                 transform,
@@ -353,6 +359,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
         if shadow_options.need_to_draw_shadow() {
             self.draw_shadow(
                 &stroke_bounds(&path.bounding_box(), &line_options),
+                Some((&style, &path.bounding_box())),
                 &shadow_options,
                 composition_options,
                 transform,
@@ -439,7 +446,10 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
     /// `bounds` are the bounds of the shape, in the coordinates that `transform` takes to the
     /// canvas's. `draw_source` draws the shape on a surface of its own, as it is asked to by
     /// the arguments it gets: with the composition options (`source-over` with the alpha) and
-    /// the transform that put it where the shadow's source is wanted. The surface only holds
+    /// the transform that put it where the shadow's source is wanted. `pattern_bound` is the style
+    /// of the shape and the bounds of the shape that the style's non-repeating bound is taken
+    /// from (see [`Self::maybe_bound_shape_with_pattern`]), when the shape is drawn with one;
+    /// the source is clipped to it as the shape is. The surface only holds
     /// the part of the shape that its shadow can carry onto the canvas (see
     /// [`shadow_source_rect`]), so its size depends on the canvas and not on the shape.
     ///
@@ -447,6 +457,7 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
     fn draw_shadow<F>(
         &mut self,
         bounds: &Rect<f64>,
+        pattern_bound: Option<(&FillOrStrokeStyle, &Rect<f64>)>,
         shadow_options: &ShadowOptions,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
@@ -488,13 +499,50 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
             fraction.x - source.origin.x,
             fraction.y - source.origin.y,
         ));
+        // A pattern that does not repeat limits the shape, and so its shadow, to the pattern.
+        let pattern_clip = pattern_bound.and_then(|(style, path_bound_box)| {
+            Self::pattern_bound_rect(style, composition_options, path_bound_box, transform)
+        });
+        if let Some(rect) = &pattern_clip {
+            shadow_source.push_clip_rect(&rect.cast());
+        }
         draw_source(&mut shadow_source, source_options, transform);
+        if pattern_clip.is_some() {
+            shadow_source.pop_clip();
+        }
         self.draw_target.draw_shadow_of_surface(
             shadow_source.surface(),
             (source.origin + whole_offset).to_i32(),
             shadow_options,
             composition_options,
         );
+    }
+
+    /// The rectangle, in the coordinates that `transform` takes to the canvas's, that the
+    /// non-repeating bound (either x, y, or both) of the given pattern limits the drawing of a
+    /// shape to. `None` when nothing limits it.
+    fn pattern_bound_rect(
+        style: &FillOrStrokeStyle,
+        composition_options: CompositionOptions,
+        path_bound_box: &Rect<f64>,
+        transform: Transform2D<f64>,
+    ) -> Option<Rect<f64>> {
+        let x_bound = style.x_bound();
+        let y_bound = style.y_bound();
+        // Clear operations are also unbounded.
+        if matches!(
+            composition_options.composition_operation,
+            CompositionOrBlending::Composition(CompositionStyle::Clear)
+        ) || (x_bound.is_none() && y_bound.is_none())
+        {
+            return None;
+        }
+        let rect = Rect::from_size(Size2D::new(
+            x_bound.unwrap_or(path_bound_box.size.width.ceil() as u32),
+            y_bound.unwrap_or(path_bound_box.size.height.ceil() as u32),
+        ))
+        .cast();
+        Some(transform.outer_transformed_rect(&rect))
     }
 
     /// Push a clip to the draw target to respect the non-repeating bound (either x, y, or both)
@@ -509,23 +557,12 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
     ) where
         F: FnOnce(&mut Self, FillOrStrokeStyle),
     {
-        let x_bound = style.x_bound();
-        let y_bound = style.y_bound();
-        // Clear operations are also unbounded.
-        if matches!(
-            composition_options.composition_operation,
-            CompositionOrBlending::Composition(CompositionStyle::Clear)
-        ) || (x_bound.is_none() && y_bound.is_none())
-        {
+        let Some(rect) =
+            Self::pattern_bound_rect(&style, composition_options, path_bound_box, transform)
+        else {
             draw_shape(self, style);
             return;
-        }
-        let rect = Rect::from_size(Size2D::new(
-            x_bound.unwrap_or(path_bound_box.size.width.ceil() as u32),
-            y_bound.unwrap_or(path_bound_box.size.height.ceil() as u32),
-        ))
-        .cast();
-        let rect = transform.outer_transformed_rect(&rect);
+        };
         self.draw_target.push_clip_rect(&rect.cast());
         draw_shape(self, style);
         self.draw_target.pop_clip();
