@@ -25,10 +25,15 @@ line of the logs that reports a panic, so that `wpt_mode_diff.py` can count them
 
 import json
 import lzma
+import re
 import sys
 from typing import TextIO
 
 PANIC_MARKS = ("panicked at", "internal error")
+# What servoshell's panic hook writes: the message, then the thread and the place (`... (thread Script#4, at
+# components/script/dom/node.rs:123)`). A message that has neither of the words above is found by this alone
+# (issue #456). The same expression is in `slice_filter.py` and `wpt_mode_diff.py`.
+HOOK_PANIC = re.compile(r"\(thread .+, at [^\s()]+:\d+\)\s*$")
 
 
 def open_log(path: str) -> TextIO:
@@ -72,7 +77,9 @@ def main(paths: list[str]) -> None:
                             "events_passed": every.count("PASS"),
                             "ms": entry["time"] - starts.get(test, entry["time"]),
                         }
-                elif any(mark in line for mark in PANIC_MARKS):
+                elif any(mark in line for mark in PANIC_MARKS) or (
+                    action == "process_output" and HOOK_PANIC.search(str(entry.get("data", "")))
+                ):
                     panics.append(line.rstrip("\n"))
     for test in sorted(results):
         print(json.dumps(results[test], separators=(",", ":")))

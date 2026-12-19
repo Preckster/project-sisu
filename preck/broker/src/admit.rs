@@ -50,6 +50,11 @@ pub fn admit(
     waker: Box<dyn EventLoopWaker>,
 ) -> Admitted {
     let record = ProcessRecord::new(label);
+    // A test or WebDriver session lets a page's file input select the files at the paths that it
+    // names (check 25); WebDriver turns this preference on in the first process.
+    record.allow_file_selection_for_testing(servo_config::pref!(
+        dom_testing_html_input_element_select_files_enabled
+    ));
     admit_with(
         record,
         resource_threads,

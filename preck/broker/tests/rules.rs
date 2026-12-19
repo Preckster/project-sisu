@@ -37,8 +37,8 @@ use preck_broker::{
 };
 use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{
-    CookieStoreId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_NAMESPACE,
-    TEST_PIPELINE_ID, TEST_WEBVIEW_ID,
+    CookieStoreId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
+    TEST_WEBVIEW_ID,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -75,16 +75,27 @@ fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
 }
 
 fn cookie_store_id() -> CookieStoreId {
-    // The namespace of ids is one for each thread, and each test runs on a thread of its own.
+    // The namespace of ids is one for each thread, and each test runs on a thread of its own. The
+    // numbers of cookie listeners are owned for the whole program (check 20), so each thread
+    // takes a namespace of its own, which no other test has.
+    static NEXT_NAMESPACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(20_000);
     thread_local! {
         static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     INSTALLED.with(|installed| {
         if !installed.replace(true) {
-            PipelineNamespace::install(TEST_NAMESPACE);
+            let namespace = NEXT_NAMESPACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            PipelineNamespace::install(PipelineNamespaceId(namespace));
         }
     });
     CookieStoreId::new()
+}
+
+/// A cookie store of `record`'s process: its number is the process's own (check 20).
+fn registered_cookie_store_id(record: &ProcessRecord) -> CookieStoreId {
+    let id = cookie_store_id();
+    assert!(record.claim_cookie_listener(id));
+    id
 }
 
 fn proxy(bottle_id: i64) -> StorageProxyMap {
@@ -97,7 +108,13 @@ fn proxy(bottle_id: i64) -> StorageProxyMap {
 
 /// One message of the network for each kind that asks for the cookies of an address. (Not
 /// `DeleteCookie`: check 6 refuses it from a content process whatever the address.)
-fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, CoreResourceMsg)> {
+///
+/// The messages that name a cookie store name one that the process `record` registered.
+fn cookie_messages(
+    record: &ProcessRecord,
+    of: &ServoUrl,
+    source: CookieSource,
+) -> Vec<(&'static str, CoreResourceMsg)> {
     let (string_reply, _a) = channel().expect("a channel");
     let (list_reply, _b) = channel().expect("a channel");
     let (confirm_reply, _c) = channel().expect("a channel");
@@ -119,7 +136,7 @@ fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, Co
         (
             "SetCookieForUrlAsync",
             CoreResourceMsg::SetCookieForUrlAsync(
-                cookie_store_id(),
+                registered_cookie_store_id(record),
                 of.clone(),
                 Serde(Cookie::new("a", "b")),
                 source,
@@ -135,11 +152,19 @@ fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, Co
         ),
         (
             "GetCookieDataForUrlAsync",
-            CoreResourceMsg::GetCookieDataForUrlAsync(cookie_store_id(), of.clone(), None),
+            CoreResourceMsg::GetCookieDataForUrlAsync(
+                registered_cookie_store_id(record),
+                of.clone(),
+                None,
+            ),
         ),
         (
             "GetAllCookieDataForUrlAsync",
-            CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id(), of.clone(), None),
+            CoreResourceMsg::GetAllCookieDataForUrlAsync(
+                registered_cookie_store_id(record),
+                of.clone(),
+                None,
+            ),
         ),
         (
             "NewCookieListener",
@@ -181,7 +206,7 @@ fn fetch(of: &str) -> CoreResourceMsg {
 #[test]
 fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {
     let record = holding_one_site();
-    for (name, message) in cookie_messages(&other(), CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &other(), CookieSource::NonHTTP) {
         let refused = resource::check(&record, &message)
             .expect_err(&format!("{name} for another site must be refused"));
         assert_eq!(refused.message, name);
@@ -194,13 +219,15 @@ fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {
     }
     // Its own site, on another host of it, is allowed for every one of them.
     for of in [own(), url("https://login.own.example/")] {
-        for (name, message) in cookie_messages(&of, CookieSource::NonHTTP) {
+        for (name, message) in cookie_messages(&record, &of, CookieSource::NonHTTP) {
             resource::check(&record, &message)
                 .unwrap_or_else(|refused| panic!("{name} for {of}: {}", refused.reason));
         }
     }
     // An address that names no site names no other site's cookies.
-    for (name, message) in cookie_messages(&url("data:text/plain,hi"), CookieSource::NonHTTP) {
+    for (name, message) in
+        cookie_messages(&record, &url("data:text/plain,hi"), CookieSource::NonHTTP)
+    {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
     }
@@ -219,7 +246,7 @@ fn check_1_a_content_process_cannot_read_or_set_an_httponly_cookie_of_a_site_it_
         "GetCookiesForUrl",
     ];
     let mut refused_count = 0;
-    for (name, message) in cookie_messages(&own(), CookieSource::HTTP) {
+    for (name, message) in cookie_messages(&record, &own(), CookieSource::HTTP) {
         let result = resource::check(&record, &message);
         if has_a_source.contains(&name) {
             let refused = result.expect_err(&format!("{name} with the HTTP source"));
@@ -233,7 +260,7 @@ fn check_1_a_content_process_cannot_read_or_set_an_httponly_cookie_of_a_site_it_
     }
     assert_eq!(refused_count, has_a_source.len());
     // The same messages as a script sends them are passed on.
-    for (name, message) in cookie_messages(&own(), CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &own(), CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
     }
@@ -1255,7 +1282,7 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
 
     // It is refused that site's cookies, storage and origin, as before any of this.
     assert!(!record.holds_site_of_url(&elsewhere));
-    for (name, message) in cookie_messages(&elsewhere, CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &elsewhere, CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .expect_err(&format!("{name} for the site that no redirect led to"));
     }
@@ -1286,7 +1313,7 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
     network_answers(&network, redirecting.as_str(), Some(&elsewhere));
     assert!(record.holds_site_of_url(&elsewhere));
     assert!(record.is_answered_with(PAGE, &redirecting, &elsewhere));
-    for (name, message) in cookie_messages(&elsewhere, CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &elsewhere, CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
     }
@@ -2196,22 +2223,10 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
 }
 
 /// What is not checked is passed on: the table lists it, and a test that it is not refused by
-/// mistake keeps the checks from growing past what the table says.
+/// mistake keeps the checks from growing past what the table says. (The identifiers and the file
+/// manager were here until #397: `tests/identifiers.rs` has them now.)
 #[test]
 fn what_the_table_says_is_not_checked_is_passed_on() {
     let record = holding_one_site();
-    assert!(resource::check(&record, &CoreResourceMsg::Cancel(Vec::new())).is_ok());
-    assert!(resource::check(&record, &CoreResourceMsg::RemoveHistoryStates(Vec::new())).is_ok());
-    let (reply, _r) = channel().expect("a channel");
-    assert!(
-        resource::check(
-            &record,
-            &CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(
-                servo_base::id::TEST_PIPELINE_ID,
-                reply
-            )
-        )
-        .is_ok()
-    );
     assert!(embedder::check(&record, &EmbedderMsg::Status(TEST_WEBVIEW_ID, None)).is_ok());
 }
