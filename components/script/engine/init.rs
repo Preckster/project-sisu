@@ -2,12 +2,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::JSObject;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::proxyhandler;
+#[cfg(feature = "spidermonkey")]
 use servo_config::pref;
 
 use crate::dom::bindings::codegen::RegisterBindings;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::conversions::is_dom_proxy;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::utils::is_platform_object_static;
 use crate::engine::handle::JSEngineSetup;
 
@@ -47,6 +52,9 @@ fn raise_file_handle_limit() {
 #[cfg(not(unix))]
 fn raise_file_handle_limit() {}
 
+// SpiderMonkey's: the memory reporter asks which objects are DOM objects. Boa has no such callback (milestone 4,
+// issue 4: `boa/runtime/script_runtime.rs` says what its reporter lacks).
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn is_dom_object(obj: *mut JSObject) -> bool {
     !obj.is_null() && (is_platform_object_static(obj) || unsafe { is_dom_proxy(obj) })
@@ -59,7 +67,8 @@ unsafe extern "C" fn is_dom_object(obj: *mut JSObject) -> bool {
 ///
 /// Note: This implementation should work fine on all Linux systems, perhaps even Unix systems,
 /// but for now we only enable it on OpenHarmony, since that is where it is most needed.
-#[cfg(target_env = "ohos")]
+// SpiderMonkey's: it crashes where JIT is not allowed, so it asks first. Boa has no JIT.
+#[cfg(all(feature = "spidermonkey", target_env = "ohos"))]
 #[expect(unsafe_code)]
 fn jit_forbidden() -> bool {
     debug!("Testing if JIT is allowed.");
@@ -148,33 +157,42 @@ fn jit_forbidden() -> bool {
     jit_forbidden
 }
 
-#[cfg(not(target_env = "ohos"))]
+#[cfg(all(feature = "spidermonkey", not(target_env = "ohos")))]
 fn jit_forbidden() -> bool {
     false
 }
 
-#[expect(unsafe_code)]
+#[cfg_attr(feature = "spidermonkey", expect(unsafe_code))]
 #[servo_tracing::instrument(name = "script::init")]
 pub fn init() -> JSEngineSetup {
-    if pref!(js_disable_jit) || jit_forbidden() {
-        let reason = if pref!(js_disable_jit) {
-            "preference `js_disable_jit` is set to true"
-        } else {
-            "runtime test determined JIT is forbidden on this system"
-        };
-        warn!("Disabling JIT for Javascript, since {reason}. This may cause subpar performance");
-        // SAFETY: This function has no particular preconditions.
-        unsafe {
-            js::jsapi::DisableJitBackend();
+    // SpiderMonkey's JIT and its proxy handlers. Boa has neither: it has no machine code to forbid, and its proxies
+    // (`js::dom::proxy`) need nothing registered at start.
+    #[cfg(feature = "spidermonkey")]
+    {
+        if pref!(js_disable_jit) || jit_forbidden() {
+            let reason = if pref!(js_disable_jit) {
+                "preference `js_disable_jit` is set to true"
+            } else {
+                "runtime test determined JIT is forbidden on this system"
+            };
+            warn!(
+                "Disabling JIT for Javascript, since {reason}. This may cause subpar performance"
+            );
+            // SAFETY: This function has no particular preconditions.
+            unsafe {
+                js::jsapi::DisableJitBackend();
+            }
         }
+        proxyhandler::init();
     }
-    proxyhandler::init();
 
     // Create the global vtables used by the (generated) DOM
     // bindings to implement JS proxies.
     RegisterBindings::RegisterProxyHandlers::<crate::DomTypeHolder>();
     RegisterBindings::InitAllStatics::<crate::DomTypeHolder>();
 
+    // SpiderMonkey's: the memory reporter's question about DOM objects (`is_dom_object`, above).
+    #[cfg(feature = "spidermonkey")]
     unsafe {
         js::glue::InitializeMemoryReporter(Some(is_dom_object));
     }
