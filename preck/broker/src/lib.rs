@@ -50,7 +50,7 @@ pub use crate::record::{
     Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_HANG_ALERTS,
     MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS,
     MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW,
-    RELEASED_GRACE, Refusal, USER_ACTION_WINDOW, UserInput, WRITE_WINDOW,
+    RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
 };
 
 /// A message that a rule did not allow: its name and why, in a sentence that names what was asked

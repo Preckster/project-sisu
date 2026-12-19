@@ -207,12 +207,7 @@ pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
     target: GenericSender<PipelineNamespaceRequest>,
 ) -> GenericSender<PipelineNamespaceRequest> {
-    gate(
-        record,
-        profilers::NAMESPACE,
-        target,
-        profilers::namespace_rule,
-    )
+    profilers::namespace_gate(record, target)
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process

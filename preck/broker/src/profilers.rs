@@ -29,13 +29,14 @@
 //!
 //! [`MOST_HANG_ALERTS`]: crate::record::MOST_HANG_ALERTS
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use background_hang_monitor_api::{HangAlert, MonitoredComponentId, MonitoredComponentType};
 use profile_traits::{mem, time};
+use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PipelineNamespaceRequest;
 
 use crate::Refused;
@@ -319,37 +320,109 @@ pub fn check_namespace(record: &ProcessRecord, rate: NamespaceRate) -> Result<()
     record.namespace_wait(rate, false)
 }
 
-/// The longest that the gate sleeps before it looks again whether the process is gone.
+/// The longest that the namespace gate waits before it looks again whether the window allows the
+/// request it holds, and whether the process is gone.
 const NAMESPACE_LOOK: Duration = Duration::from_millis(200);
 
-/// The rule of the process's namespace gate, at the rate [`NAMESPACE_RATE`].
-pub fn namespace_rule(
+/// How many requests for a namespace the process's gate holds at once, waiting for the window.
+/// An honest content process has **one** in flight: the thread that asks holds the process-wide
+/// installer's lock until it is answered. The rest is for a process that sends more than it
+/// should, and each request it sends carries a descriptor of the first process (the way back for
+/// the answer), so a queue that grows is the first process running out of them.
+pub const MOST_HELD_NAMESPACE_REQUESTS: usize = 4;
+
+/// The namespace gate of the process, at the rate [`NAMESPACE_RATE`] and holding at most
+/// [`MOST_HELD_NAMESPACE_REQUESTS`].
+pub fn namespace_gate(
     record: &Arc<ProcessRecord>,
-    request: PipelineNamespaceRequest,
-) -> Option<PipelineNamespaceRequest> {
-    namespace_rule_at(NAMESPACE_RATE, record, request)
+    target: GenericSender<PipelineNamespaceRequest>,
+) -> GenericSender<PipelineNamespaceRequest> {
+    namespace_gate_at(NAMESPACE_RATE, MOST_HELD_NAMESPACE_REQUESTS, record, target)
 }
 
-/// **Check 31, the rate of the namespace request.** A request over `rate` is **held** on the
-/// gate's thread (the process's own, so no other process waits for it) until the window allows
-/// it, and then passed on. It is not dropped: the requester, a thread of the content process that
-/// holds the process-wide installer's lock, waits for the answer on a channel that does not
-/// close when the gate drops the request (the installer keeps a sender of its own), so a dropped
-/// request would leave every later worker of the process without a start, silently. Requests
-/// behind it on the gate wait behind it, in order. If the process is gone while its request is
-/// held, the request is dropped: nobody waits.
-pub fn namespace_rule_at(
+/// **Check 31, the rate of the namespace request.** The gate's thread reads the process's requests
+/// as they come, and passes each on to `target` when the process has been given fewer than
+/// `rate.most` in the last `rate.window`.
+///
+/// * A request over the rate is **held**, not dropped, until the window allows it. The requester,
+///   a thread of the content process that holds the process-wide installer's lock, waits for the
+///   answer on a channel that does not close when the gate drops the request (the installer keeps
+///   a sender of its own), so a dropped request would leave every later worker of the process
+///   without a start, silently. Requests behind it wait behind it, in order.
+/// * The gate keeps reading while it holds (it waits **on the queue**, not asleep), and holds at
+///   most `most_held` requests: a request beyond that is dropped at once, counted as refused. A
+///   request that waits in the queue keeps a descriptor of the first process (its reply sender),
+///   so a process that sent thousands while one was held would use up the first process's
+///   descriptors, and the thread of the IPC router would panic (found by the second review of
+///   #400, round 2). The queue never has more than the request that the thread is looking at.
+/// * If the process is gone while requests are held, they are dropped: nobody waits.
+pub fn namespace_gate_at(
     rate: NamespaceRate,
+    most_held: usize,
     record: &Arc<ProcessRecord>,
-    request: PipelineNamespaceRequest,
-) -> Option<PipelineNamespaceRequest> {
-    loop {
-        if record.is_closed() {
-            return None;
-        }
-        match record.namespace_wait(rate, true) {
-            Ok(()) => return Some(request),
-            Err(wait) => thread::sleep(wait.min(NAMESPACE_LOOK)),
-        }
-    }
+    target: GenericSender<PipelineNamespaceRequest>,
+) -> GenericSender<PipelineNamespaceRequest> {
+    let (sender, receiver) =
+        generic_channel::channel().expect("a channel for the content process's own namespace gate");
+    let routed = receiver.route_preserving_errors();
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name(format!("Gate:{NAMESPACE}"))
+        .spawn(move || {
+            let mut held: VecDeque<PipelineNamespaceRequest> = VecDeque::new();
+            loop {
+                if record.is_closed() {
+                    return;
+                }
+                // How long to wait for the next request; none if nothing is held (then block).
+                let look = match held.front() {
+                    None => None,
+                    Some(_) => match record.namespace_wait(rate, true) {
+                        Ok(()) => {
+                            if let Some(request) = held.pop_front() &&
+                                target.send(request).is_err()
+                            {
+                                // The constellation has gone: the first process is shutting down.
+                                return;
+                            }
+                            continue;
+                        },
+                        Err(wait) => Some(wait.min(NAMESPACE_LOOK)),
+                    },
+                };
+                let received = match look {
+                    None => match routed.recv() {
+                        Ok(received) => received,
+                        Err(_) => return,
+                    },
+                    Some(look) => match routed.recv_timeout(look) {
+                        Ok(received) => received,
+                        Err(error) if error.is_timeout() => continue,
+                        Err(_) => return,
+                    },
+                };
+                match received {
+                    Ok(request) if held.len() < most_held => held.push_back(request),
+                    Ok(request) => {
+                        // Dropped: its reply sender closes, and the descriptor is let go.
+                        drop(request);
+                        record.refuse(
+                            NAMESPACE,
+                            "PipelineNamespaceRequest",
+                            format!(
+                                "it sent a request for a pipeline namespace while {most_held} \
+                                 were already waiting for the rate ({} in {:?}); a process has one \
+                                 request in flight",
+                                rate.most, rate.window
+                            ),
+                        );
+                    },
+                    Err(error) => {
+                        record.refuse(NAMESPACE, "(unreadable)", error.to_string());
+                    },
+                }
+            }
+        })
+        .expect("a thread for the content process's own namespace gate");
+    sender
 }

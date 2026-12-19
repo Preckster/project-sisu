@@ -20,7 +20,8 @@ use background_hang_monitor_api::{
     HangAlert, HangAnnotation, MonitoredComponentId, MonitoredComponentType, ScriptHangAnnotation,
 };
 use preck_broker::profilers::{
-    NAMESPACE, check_hang, check_memory, check_namespace, check_time, namespace_rule_at,
+    MOST_HELD_NAMESPACE_REQUESTS, NAMESPACE, check_hang, check_memory, check_namespace, check_time,
+    namespace_gate_at,
 };
 use preck_broker::{
     MOST_BOTTLES, MOST_HANG_ALERTS, NAMESPACE_RATE, NamespaceRate, ProcessRecord,
@@ -30,7 +31,9 @@ use preck_broker::{
 use profile_traits::mem::{self, Reporter};
 use profile_traits::time::{self, ProfilerCategory};
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, channel};
+use servo_base::generic_channel::{
+    GenericCallback, GenericReceiver, GenericSender, ReceiveError, TryReceiveError, channel,
+};
 use servo_base::id::{
     PipelineNamespaceId, PipelineNamespaceInstaller, PipelineNamespaceRequest, ScriptEventLoopId,
     TEST_SCRIPT_EVENT_LOOP_ID,
@@ -145,7 +148,6 @@ fn wait_for_bottle_threads(before: usize, expected: usize, what: &str) {
     assert_eq!(threads_named("Gate:bottle") - before, expected, "{what}");
 }
 
-#[cfg(target_os = "linux")]
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -772,72 +774,6 @@ fn namespace_request() -> (
     (PipelineNamespaceRequest(reply), port)
 }
 
-/// A request over the rate is held until the window allows it, and then passed on: not dropped,
-/// not refused, and not counted as refused.
-#[test]
-fn check_31_a_request_over_the_rate_is_held_until_the_window_allows_it() {
-    let record = running(ScriptEventLoopId::new());
-    assert!(check_namespace(&record, SLOW).is_ok());
-    let began = Instant::now();
-    for index in 0..SLOW.most {
-        let (request, _port) = namespace_request();
-        assert!(
-            namespace_rule_at(SLOW, &record, request).is_some(),
-            "request {index}"
-        );
-    }
-    assert!(
-        began.elapsed() < SLOW.window / 2,
-        "the first {} are not held",
-        SLOW.most
-    );
-
-    // Looking uses nothing up, and says how long.
-    let wait = check_namespace(&record, SLOW).expect_err("over the rate");
-    assert!(wait > Duration::ZERO && wait <= SLOW.window, "{wait:?}");
-    assert!(check_namespace(&record, SLOW).is_err());
-
-    // The next is held until the oldest one has left the window, and then passed on.
-    let (request, _port) = namespace_request();
-    assert!(namespace_rule_at(SLOW, &record, request).is_some());
-    assert!(
-        began.elapsed() >= SLOW.window,
-        "held for the window: {:?}",
-        began.elapsed()
-    );
-    assert_eq!(record.refused(), 0);
-}
-
-/// A request that is held for a process that is gone is dropped, and does not keep the gate's
-/// thread for ever.
-#[test]
-fn check_31_a_held_request_of_a_process_that_is_gone_is_dropped() {
-    let record = running(ScriptEventLoopId::new());
-    let slowest = NamespaceRate {
-        most: 1,
-        window: Duration::from_secs(600),
-    };
-    let (first, _first_port) = namespace_request();
-    assert!(namespace_rule_at(slowest, &record, first).is_some());
-
-    let (done, finished) = std::sync::mpsc::channel();
-    let waiting = Arc::clone(&record);
-    thread::spawn(move || {
-        let (request, _port) = namespace_request();
-        let _ = done.send(namespace_rule_at(slowest, &waiting, request).is_none());
-    });
-    assert!(
-        finished.recv_timeout(Duration::from_millis(400)).is_err(),
-        "held while the process is there"
-    );
-    record.close();
-    assert_eq!(
-        finished.recv_timeout(Duration::from_secs(5)),
-        Ok(true),
-        "dropped once the process is gone"
-    );
-}
-
 /// The constellation, a stand-in: it gives the next number to each request it reads. It counts
 /// how many it gave.
 fn constellation_of_numbers() -> (GenericSender<PipelineNamespaceRequest>, Arc<AtomicU32>) {
@@ -855,6 +791,98 @@ fn constellation_of_numbers() -> (GenericSender<PipelineNamespaceRequest>, Arc<A
     (constellation, given)
 }
 
+/// A request over the rate is held until the window allows it, and then passed on: not dropped,
+/// not refused, and not counted as refused.
+#[test]
+fn check_31_a_request_over_the_rate_is_held_until_the_window_allows_it() {
+    let record = running(ScriptEventLoopId::new());
+    assert!(check_namespace(&record, SLOW).is_ok());
+    let (constellation, given) = constellation_of_numbers();
+    let gated = namespace_gate_at(SLOW, MOST_HELD_NAMESPACE_REQUESTS, &record, constellation);
+
+    let began = Instant::now();
+    let mut ports = Vec::new();
+    for _ in 0..SLOW.most {
+        let (request, port) = namespace_request();
+        gated.send(request).expect("the gate takes it");
+        ports.push(port);
+    }
+    for (index, port) in ports.iter().enumerate() {
+        port.try_recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("request {index} is answered"));
+    }
+    assert!(
+        began.elapsed() < SLOW.window / 2,
+        "the first {} are not held",
+        SLOW.most
+    );
+
+    // Looking uses nothing up, and says how long.
+    let wait = check_namespace(&record, SLOW).expect_err("over the rate");
+    assert!(wait > Duration::ZERO && wait <= SLOW.window, "{wait:?}");
+    assert!(check_namespace(&record, SLOW).is_err());
+
+    // The next is held until the oldest one has left the window, and then passed on.
+    let (request, port) = namespace_request();
+    gated.send(request).expect("the gate takes it");
+    assert!(
+        port.try_recv_timeout(SLOW.window / 4).is_err(),
+        "held, not answered at once"
+    );
+    port.try_recv_timeout(Duration::from_secs(5))
+        .expect("answered once the window allows it");
+    assert!(
+        began.elapsed() >= SLOW.window,
+        "held for the window: {:?}",
+        began.elapsed()
+    );
+    assert_eq!(given.load(Ordering::Relaxed) as usize, SLOW.most + 1);
+    assert_eq!(record.refused(), 0);
+}
+
+/// A request that is held for a process that is gone is dropped (its reply channel closes: nobody
+/// waits for ever), and the gate's thread ends.
+#[test]
+fn check_31_a_held_request_of_a_process_that_is_gone_is_dropped() {
+    let record = running(ScriptEventLoopId::new());
+    let slowest = NamespaceRate {
+        most: 1,
+        window: Duration::from_secs(600),
+    };
+    let (constellation, given) = constellation_of_numbers();
+    let gated = namespace_gate_at(
+        slowest,
+        MOST_HELD_NAMESPACE_REQUESTS,
+        &record,
+        constellation,
+    );
+    let (first, first_port) = namespace_request();
+    gated.send(first).expect("the gate takes it");
+    first_port
+        .try_recv_timeout(Duration::from_secs(5))
+        .expect("the first is answered");
+
+    let (held, held_port) = namespace_request();
+    gated.send(held).expect("the gate takes it");
+    assert!(
+        matches!(
+            held_port.try_recv_timeout(Duration::from_millis(400)),
+            Err(TryReceiveError::Empty)
+        ),
+        "held while the process is there"
+    );
+    record.close();
+    // The gate looks again within 200 ms: it drops what it holds, so the channel closes.
+    assert!(
+        matches!(
+            held_port.try_recv_timeout(Duration::from_secs(5)),
+            Err(TryReceiveError::ReceiveError(ReceiveError::Disconnected))
+        ),
+        "dropped once the process is gone"
+    );
+    assert_eq!(given.load(Ordering::Relaxed), 1);
+}
+
 #[test]
 fn check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
     let record = running(ScriptEventLoopId::new());
@@ -863,34 +891,40 @@ fn check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
         admit_namespace_requests(&record, constellation);
     let (reply, answers) = channel::<PipelineNamespaceId>().expect("a channel");
     let most = NAMESPACE_RATE.most;
-    for _ in 0..most + 50 {
+    // One request in flight at a time, as an honest process has: the rate's worth is given at
+    // once, and the next is held.
+    for _ in 0..most {
         gated
             .send(PipelineNamespaceRequest(reply.clone()))
             .expect("the gate takes it");
+        answers
+            .try_recv_timeout(Duration::from_secs(5))
+            .expect("an answer");
     }
-    let mut numbers = 0;
-    while answers.try_recv_timeout(Duration::from_millis(500)).is_ok() {
-        numbers += 1;
-    }
-    // The rate's worth, at once; the rest are held, not refused.
-    assert_eq!(numbers, most);
+    gated
+        .send(PipelineNamespaceRequest(reply.clone()))
+        .expect("the gate takes it");
+    assert!(
+        answers
+            .try_recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
     assert_eq!(given.load(Ordering::Relaxed) as usize, most);
     assert_eq!(record.refused(), 0);
     // The process goes: what is still held ends with it.
     record.close();
 }
 
-/// A burst over the rate is answered after the window, all of it.
+/// A burst that the gate can hold is answered after the window, all of it, in order; what it
+/// cannot hold is refused and counted.
 #[test]
 fn check_31_a_burst_over_the_rate_is_answered_after_the_window() {
     let record = running(ScriptEventLoopId::new());
     let (constellation, given) = constellation_of_numbers();
-    let gated = gate(&record, NAMESPACE, constellation, |record, request| {
-        namespace_rule_at(SLOW, record, request)
-    });
+    let gated = namespace_gate_at(SLOW, MOST_HELD_NAMESPACE_REQUESTS, &record, constellation);
     let (reply, answers) = channel::<PipelineNamespaceId>().expect("a channel");
     let began = Instant::now();
-    let burst = SLOW.most * 3 + 1;
+    let burst = SLOW.most + MOST_HELD_NAMESPACE_REQUESTS;
     for _ in 0..burst {
         gated
             .send(PipelineNamespaceRequest(reply.clone()))
@@ -911,8 +945,8 @@ fn check_31_a_burst_over_the_rate_is_answered_after_the_window() {
             .unwrap_or_else(|_| panic!("answer {index}, after the window"));
     }
     assert!(
-        began.elapsed() >= SLOW.window * 3,
-        "three windows for the ten: {:?}",
+        began.elapsed() >= SLOW.window,
+        "the rest after a window: {:?}",
         began.elapsed()
     );
     assert!(
@@ -922,6 +956,45 @@ fn check_31_a_burst_over_the_rate_is_answered_after_the_window() {
     );
     assert_eq!(given.load(Ordering::Relaxed) as usize, burst);
     assert_eq!(record.refused(), 0);
+}
+
+/// What the Senior's second round found: while the gate held one request, every further one waited
+/// in a queue that had no end, and each kept a descriptor of the first process. Now the gate keeps
+/// reading, holds [`MOST_HELD_NAMESPACE_REQUESTS`] and refuses the rest, counted. (The
+/// descriptors are counted in `tests/namespace_descriptors.rs`.)
+#[test]
+fn check_31_the_requests_beyond_the_held_few_are_refused_and_counted() {
+    let record = running(ScriptEventLoopId::new());
+    let (constellation, given) = constellation_of_numbers();
+    let gated = namespace_gate_at(SLOW, MOST_HELD_NAMESPACE_REQUESTS, &record, constellation);
+    let (reply, answers) = channel::<PipelineNamespaceId>().expect("a channel");
+    let extra = 20;
+    for _ in 0..SLOW.most + MOST_HELD_NAMESPACE_REQUESTS + extra {
+        gated
+            .send(PipelineNamespaceRequest(reply.clone()))
+            .expect("the gate takes it");
+    }
+    wait_until("the extra requests are refused", || {
+        record.refused() == extra
+    });
+    let mut numbers = 0;
+    while answers.try_recv_timeout(Duration::from_secs(4)).is_ok() {
+        numbers += 1;
+    }
+    assert_eq!(numbers, SLOW.most + MOST_HELD_NAMESPACE_REQUESTS);
+    assert_eq!(
+        given.load(Ordering::Relaxed) as usize,
+        SLOW.most + MOST_HELD_NAMESPACE_REQUESTS
+    );
+    assert_eq!(record.refused(), extra);
+    let refusals = record.refusals();
+    assert!(
+        refusals
+            .iter()
+            .all(|refusal| refusal.channel == NAMESPACE &&
+                refusal.message == "PipelineNamespaceRequest"),
+        "{refusals:?}"
+    );
 }
 
 /// What the Senior's probe showed: past the old lifetime limit of 16,384 numbers, the real
@@ -935,9 +1008,7 @@ fn check_31_the_16385th_install_through_the_gate_returns() {
         most: 1_000_000,
         window: Duration::from_secs(60),
     };
-    let gated = gate(&record, NAMESPACE, constellation, move |record, request| {
-        namespace_rule_at(fast, record, request)
-    });
+    let gated = namespace_gate_at(fast, MOST_HELD_NAMESPACE_REQUESTS, &record, constellation);
     let mut installer = PipelineNamespaceInstaller::default();
     installer.set_sender(gated);
     let installer = Arc::new(Mutex::new(installer));
