@@ -5,7 +5,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Linux build and test: a debug build of servoshell with Servo's own `mach`,
-# then the smoke test, the script tests and the unit tests. See docs/checks.md.
+# then the smoke test, the script tests and the unit tests. The work is split into four
+# parts that run at the same time (the job `parts`, one run for each row of its matrix), and
+# the job `linux`, which waits for the four and is the check that the rulesets require. See
+# docs/checks.md.
 
 name: Linux build and test
 
@@ -28,10 +31,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux:
-    name: Linux build and test
+  # Four parts at the same time. Each runs the same set-up, build cache and report steps with its
+  # own row of the matrix, and each test step names the part that runs it in its `if:`. A new test
+  # step goes in the place its command takes in the alphabetical order (etc/ci/check_checks_doc.py)
+  # and names one part. `cache` names the build cache that the part restores, `save` says whether
+  # it saves it after a push to dev (the page tests restore the cache of the build part, because
+  # they build the same engine), and `cache-size` is the most that sccache keeps in it. The sizes
+  # of the three that are saved add up to 5 G, which is what the one cache was (docs/checks.md,
+  # "The build cache").
+  parts:
+    name: Linux part ${{ matrix.title }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: build
+            title: (build, smoke tests, window)
+            cache: build
+            cache-size: 2G
+            save: true
+          - group: unit
+            title: (unit tests)
+            cache: unit
+            cache-size: 1500M
+            save: true
+          - group: engines
+            title: (engine tests)
+            cache: engines
+            cache-size: 1500M
+            save: true
+          - group: pages
+            title: (page tests)
+            cache: build
+            cache-size: 2G
+            save: false
     env:
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
@@ -69,14 +104,15 @@ jobs:
         run: |
           nohup sh -c 'while true; do free -m | awk "/^Mem:/ {print \$3}" >> "$RUNNER_TEMP/memory-used-mib.txt"; sleep 5; done' > /dev/null 2>&1 &
 
-      # The build output (`target`, 73 GB) and the build cache (up to 5 GB) together leave the
+      # The build output (`target`, up to 73 GB) and the build cache (up to 5 GB) together leave the
       # runner's 145 GB disk almost full, so the programs that the image carries and the build
-      # does not use are deleted (docs/checks.md, "Disk").
-      - name: Make room on the disk
+      # does not use are deleted (docs/checks.md, "Disk"). Deleting them took 3 minutes, so it
+      # runs in the background while the tools are downloaded and installed, and the step
+      # "Wait until the room is made" (before the first compile) waits for it.
+      - name: Start making room on the disk
         run: |
           df -h / | tail -n 1
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h / | tail -n 1
+          nohup sh -c 'sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL; touch "$RUNNER_TEMP/room-made"' > /dev/null 2>&1 &
 
       - name: Install uv, cargo-nextest and cargo-binstall
         run: |
@@ -123,18 +159,23 @@ jobs:
             # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
-            echo "SCCACHE_CACHE_SIZE=5G"
+            echo "SCCACHE_CACHE_SIZE=${{ matrix.cache-size }}"
           } >> "$GITHUB_ENV"
           sccache --version
 
       # Every run reads the cache. Only a push to dev writes it (the step at the end), so that a
       # pull request cannot put anything into the cache that dev and its pull requests read.
+      # Each part has a cache of its own, because the parts compile different crates. The last two
+      # lines are the cache that was one for all the parts, which is there until a push to dev has
+      # saved the new ones.
       - name: Restore the build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          key: sccache-linux-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: |
+            sccache-linux-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-linux-${{ matrix.cache }}-
             sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             sccache-linux-
 
@@ -156,22 +197,34 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Wait until the room is made
+        run: |
+          for _ in $(seq 1 120); do
+            [ -f "$RUNNER_TEMP/room-made" ] && break
+            sleep 5
+          done
+          test -f "$RUNNER_TEMP/room-made"
+          df -h / | tail -n 1
+
+      # Only the build part runs `./mach build --use-crown`.
       - name: Install crown, Servo's own lints for its Rust code
+        if: ${{ matrix.group == 'build' }}
         run: cargo install --path support/crown --locked
 
       - name: Build (./mach build)
         id: build
+        if: ${{ matrix.group == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: ./mach build --use-crown --locked
 
       - name: Smoke test (./mach smoketest)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
 
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: ./mach build --use-crown --locked -p preck-headless
@@ -182,19 +235,19 @@ jobs:
       # docs/design/process-split.md), and the test also checks that a page
       # really ran in a content process and that none is left behind.
       - name: Headless smoke test (preck-headless smoke)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
         run: target/debug/preck-headless smoke
 
       # The same test with the test lockdown of issue #92 on: a content process that opens a
       # file or makes a socket gets an error (docs/design/process-lockdown-linux.md). Fonts reach
       # it through the first process (issue #93), so every page must render as without.
       - name: Headless smoke test, test lockdown (preck-headless smoke --sandbox)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
         run: target/debug/preck-headless smoke --sandbox
 
       # The same test with every page in the servoshell process.
       - name: Headless smoke test, single process (preck-headless smoke --single-process)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
         run: target/debug/preck-headless smoke --single-process
 
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
@@ -204,13 +257,13 @@ jobs:
       # and saves a screenshot.
       - name: Build the browser window (./mach build -p preck-shell)
         id: build-shell
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: ./mach build --locked -p preck-shell
 
       - name: Self-check of the browser window (preck-shell --check)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
 
       # The test of issue #78 that opening the new tab page and the welcome page causes no
@@ -220,7 +273,7 @@ jobs:
       # Tab (three times) and Space to reach and press Continue, which opens the new tab page, and fails
       # if the engine is asked to load anything but about:blank or reports any other address.
       - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
 
       # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
@@ -231,7 +284,7 @@ jobs:
       # "the tabs from last time" on, and must find all three, in the order they were left. The
       # pages are files, and nothing is fetched.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
@@ -243,7 +296,7 @@ jobs:
       # (a picture), Escape closes it, Ctrl+J opens the page (a picture), Tab reaches "Clear the
       # list", and Back leaves the page. The file must have the bytes the server sent.
       - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           profile="$RUNNER_TEMP/preck-downloads-profile"
           files="$RUNNER_TEMP/preck-downloads-files"
@@ -261,7 +314,7 @@ jobs:
       # --check-location, under `strace` and read the trace, which is the proof that answering a
       # position and choosing a town send nothing).
       - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
@@ -286,7 +339,7 @@ jobs:
       # The page of history (issue #358) is opened in the same way, with a profile folder that
       # already holds two pages that were visited, so that its list is read from the folder.
       - name: No network call while the window's own pages open (strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
@@ -324,7 +377,7 @@ jobs:
       # to that server must be there, so that the run is known to have looked. Showing the
       # notification sends nothing anywhere else.
       - name: No network call but the page's own while a notification is shown (strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
@@ -355,7 +408,7 @@ jobs:
       # no internet address other than the loopback address was used, and no unix socket of D-Bus,
       # where the engine's own source asks GeoClue, was connected to.
       - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           sudo apt-get install -y --no-install-recommends strace
           trace="$RUNNER_TEMP/preck-shell-location.strace"
@@ -379,7 +432,7 @@ jobs:
       # delegate, and the run arms the engine's own source with its test position so that it
       # answers without asking GeoClue.
       - name: The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           trace="$RUNNER_TEMP/preck-shell-system-location.strace"
           strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-system-location
@@ -402,7 +455,7 @@ jobs:
       # trace must hold the loopback server (the page itself) and no other internet address, and no
       # connection to D-Bus.
       - name: Choosing a town sends nothing (preck-shell --check-place, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           sudo apt-get install -y --no-install-recommends strace
           profile="$RUNNER_TEMP/preck-place-strace-profile"
@@ -421,11 +474,11 @@ jobs:
           fi
 
       - name: Script tests (./mach test-scripts)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         run: ./mach test-scripts
 
       - name: Unit tests (./mach test-unit)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 2
@@ -443,7 +496,7 @@ jobs:
       # and an old reader of a new file. It builds the matching library (`adblock`), which the
       # build above does not. No list is real: the tests use the model's made-up lists.
       - name: Unit tests of preck-blocker (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-blocker
@@ -452,7 +505,7 @@ jobs:
       # docs/design/process-broker.md). Its tests start a real content process that asks for
       # what it was not given.
       - name: Unit tests of preck-broker (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-broker
@@ -461,7 +514,7 @@ jobs:
       # model of the DOM written with the real macros, run in a Boa context. It builds Boa and
       # Wasmtime, which the build above does not: the feature `boa` is off by default.
       - name: The trial's checks on Boa (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-dom-trial --features boa
@@ -469,13 +522,13 @@ jobs:
       # Holds the Skrifa font backend to what FreeType said about the test fonts
       # (docs/design/fonts-skrifa.md). `./mach test-unit` does not cover preck/.
       - name: Unit tests of preck-fonts-check (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-fonts-check
 
       - name: Unit tests of preck-headless (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-headless
@@ -485,7 +538,7 @@ jobs:
       # does not: the feature `boa` is off by default. The test skips itself on a kernel older
       # than 6.3; the runner's is newer.
       - name: No new machine code (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -493,7 +546,7 @@ jobs:
           cargo test --locked -p preck-js --no-default-features --features boa -- --nocapture
 
       - name: JavaScript engine tests with Boa (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa
@@ -504,7 +557,7 @@ jobs:
       # The tests of `preck-dom-check` that must not compile are not
       # part of it (their file is empty with the feature).
       - name: JavaScript engine tests with Boa, collecting at every allocation (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa,gc-stress
@@ -514,7 +567,7 @@ jobs:
       # The packages and features of both steps are repeated in `OUTER` of
       # preck/dom-check/tests/compile_fail.rs; change them together.
       - name: JavaScript engine tests with SpiderMonkey (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-check -p preck-dom-check
@@ -522,7 +575,7 @@ jobs:
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       - name: Unit tests of preck-process (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-process
@@ -530,13 +583,13 @@ jobs:
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
       - name: Shaping check of preck-shaping-check (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shaping-check
 
       - name: Unit tests of preck-shell (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
@@ -546,7 +599,7 @@ jobs:
       # loopback address, and the server says what reached it. It needs no display: the engine
       # draws in software. The engine is built by the step that built the window above.
       - name: Content blocker on a page with a tracker, an icon and a redirect (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test blocker_page
@@ -556,7 +609,7 @@ jobs:
       # of them after they are cleared, and a cached resource is asked for again after the cache
       # is cleared. It needs no display.
       - name: Clearing cookies, site data and the cache (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test clear_page
@@ -569,7 +622,7 @@ jobs:
       # one fails in the middle and is started again with the right bytes; each ends in the
       # chosen folder; and a page that is not a file is still a page. It needs no display.
       - name: Downloads from a server on the loopback address (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test downloads_page
@@ -579,7 +632,7 @@ jobs:
       # (a TLS server on the loopback address) are each read from the engine's own page, and a
       # `mailto:` address that a page's link leads to is refused. It needs no display.
       - name: Failed loads and refused addresses on pages of loopback servers (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test failure_pages
@@ -589,7 +642,7 @@ jobs:
       # is zoomed to 150%, the zoom is read again from the profile folder as at a start, the word
       # is found at 150%, and the zoom is reset. It needs no display.
       - name: Find in the page and zoom (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test find_page
@@ -599,7 +652,7 @@ jobs:
       # with no window, the place that it is given and nothing else; a page that watches is told
       # only while it is on screen; the engine's own source is never reached. It needs no display.
       - name: The location on pages that ask for it and watch it (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test location_page
@@ -610,7 +663,7 @@ jobs:
       # the question names it and "Allow this time" gives the page that place; Settings in front of
       # the page does not end "Allow this time". It needs no display.
       - name: The question for the location and what the page is told (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test location_question_page
@@ -624,7 +677,7 @@ jobs:
       # asked. On Linux it also shows what the window does with an answer of the engine's own
       # source (armed with its test position, so that GeoClue is not asked). It needs no display.
       - name: The system's location service is a choice (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test location_system_page
@@ -635,7 +688,7 @@ jobs:
       # the same profile folder). The engine hands the window nothing for the refused page, and the
       # notification of the allowed page with the origin of the page. It needs no display.
       - name: Notifications on a page that asks for them and makes one (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test notification_page
@@ -645,7 +698,7 @@ jobs:
       # after a click and with the question; each of the three answers is kept as it should be,
       # also after the window is started again from the same profile folder. It needs no display.
       - name: Permission questions on a page that asks for notifications (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test permission_page
@@ -655,7 +708,7 @@ jobs:
       # switch turns blocking off and the tracker loads, the site is in the list, and the switch
       # turns blocking on again and the tracker is stopped. It needs no display.
       - name: Site button on a page with a tracker (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test site_button_page
@@ -666,7 +719,7 @@ jobs:
       # it was counted in; and the addresses of the tabs are written for the next start and read
       # again. It needs no display.
       - name: Three tabs on three pages (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test tabs_page
@@ -675,7 +728,7 @@ jobs:
       # into with the window's own code for key presses, and a key that the table of commands owns
       # does not reach the page. It needs no display.
       - name: Typing into a page with a text field (cargo test)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test typing_page
@@ -686,19 +739,19 @@ jobs:
       # and with Boa also in the mode that collects at every allocation. Each step builds the
       # crate again, with the features it names.
       - name: Tests of generated glue with SpiderMonkey (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --features generator-tests
 
       - name: Tests of generated glue with Boa (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests
 
       - name: Tests of generated glue with Boa, collecting at every allocation (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && matrix.group == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
@@ -724,14 +777,32 @@ jobs:
       # build output (73 GB) has filled the runner's disk by now and the archive of the cache
       # needs room, so `target` is deleted first: nothing after this step needs it.
       - name: Make room for the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.save }}
         run: |
           rm -rf target
           df -h / | tail -n 1
 
       - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.save }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          key: sccache-linux-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+
+  # The check that the rulesets of `dev` and `main` require, under the name it has always had.
+  # It passes when all four parts passed. It runs (and fails) also when a part has failed or was
+  # cancelled, so that the check is never left waiting.
+  linux:
+    name: Linux build and test
+    needs: [parts]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All the parts passed
+        env:
+          PARTS: ${{ needs.parts.result }}
+        run: |
+          echo "The result of the parts: $PARTS"
+          test "$PARTS" = success
+
