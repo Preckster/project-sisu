@@ -10,7 +10,7 @@
 
 Usage: curl_sites.py OUT_DIR SITES_CSV [--jobs N] [--modes a,b,c]
 
-For each site of `compatibility-target-sites.csv` and each mode (the candidates of
+For each site of `docs/measurements/compatibility-target-sites.csv` and each mode (the candidates of
 `run_sites.py`, in the same file) it asks for `https://SITE/` with `curl`, following
 redirects, with that user agent and nothing else changed, and writes one line to
 `OUT_DIR/curl.jsonl`: the status of the last answer, the address it ended on, the

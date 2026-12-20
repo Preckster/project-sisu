@@ -1,0 +1,106 @@
+config	run	kernel	ms	checksum
+boa	1	fib(27)	96	196418
+boa	1	sieve(2e6)	871	148933
+boa	1	objects(3e5)	973	750052
+boa	1	arrays(2e5)	446	288109
+boa	1	strings(4e4)	1733	579317
+boa	1	json(2e4 x5)	1799	100020
+boa	1	total	5918	
+sm-jit	1	fib(27)	5	196418
+sm-jit	1	sieve(2e6)	9	148933
+sm-jit	1	objects(3e5)	7	750052
+sm-jit	1	arrays(2e5)	13	288109
+sm-jit	1	strings(4e4)	17	579317
+sm-jit	1	json(2e4 x5)	71	100020
+sm-jit	1	total	122	
+sm-nojit	1	fib(27)	59	196418
+sm-nojit	1	sieve(2e6)	350	148933
+sm-nojit	1	objects(3e5)	315	750052
+sm-nojit	1	arrays(2e5)	119	288109
+sm-nojit	1	strings(4e4)	52	579317
+sm-nojit	1	json(2e4 x5)	76	100020
+sm-nojit	1	total	971	
+boa	2	fib(27)	98	196418
+boa	2	sieve(2e6)	873	148933
+boa	2	objects(3e5)	1042	750052
+boa	2	arrays(2e5)	459	288109
+boa	2	strings(4e4)	1755	579317
+boa	2	json(2e4 x5)	1874	100020
+boa	2	total	6101	
+sm-jit	2	fib(27)	2	196418
+sm-jit	2	sieve(2e6)	9	148933
+sm-jit	2	objects(3e5)	6	750052
+sm-jit	2	arrays(2e5)	11	288109
+sm-jit	2	strings(4e4)	13	579317
+sm-jit	2	json(2e4 x5)	71	100020
+sm-jit	2	total	112	
+sm-nojit	2	fib(27)	57	196418
+sm-nojit	2	sieve(2e6)	348	148933
+sm-nojit	2	objects(3e5)	363	750052
+sm-nojit	2	arrays(2e5)	132	288109
+sm-nojit	2	strings(4e4)	59	579317
+sm-nojit	2	json(2e4 x5)	85	100020
+sm-nojit	2	total	1044	
+boa	3	fib(27)	99	196418
+boa	3	sieve(2e6)	896	148933
+boa	3	objects(3e5)	982	750052
+boa	3	arrays(2e5)	446	288109
+boa	3	strings(4e4)	1665	579317
+boa	3	json(2e4 x5)	1810	100020
+boa	3	total	5898	
+sm-jit	3	fib(27)	3	196418
+sm-jit	3	sieve(2e6)	7	148933
+sm-jit	3	objects(3e5)	6	750052
+sm-jit	3	arrays(2e5)	10	288109
+sm-jit	3	strings(4e4)	15	579317
+sm-jit	3	json(2e4 x5)	70	100020
+sm-jit	3	total	111	
+sm-nojit	3	fib(27)	58	196418
+sm-nojit	3	sieve(2e6)	365	148933
+sm-nojit	3	objects(3e5)	347	750052
+sm-nojit	3	arrays(2e5)	135	288109
+sm-nojit	3	strings(4e4)	58	579317
+sm-nojit	3	json(2e4 x5)	77	100020
+sm-nojit	3	total	1040	
+boa	4	fib(27)	97	196418
+boa	4	sieve(2e6)	867	148933
+boa	4	objects(3e5)	967	750052
+boa	4	arrays(2e5)	444	288109
+boa	4	strings(4e4)	1686	579317
+boa	4	json(2e4 x5)	1788	100020
+boa	4	total	5849	
+sm-jit	4	fib(27)	2	196418
+sm-jit	4	sieve(2e6)	8	148933
+sm-jit	4	objects(3e5)	5	750052
+sm-jit	4	arrays(2e5)	11	288109
+sm-jit	4	strings(4e4)	16	579317
+sm-jit	4	json(2e4 x5)	71	100020
+sm-jit	4	total	113	
+sm-nojit	4	fib(27)	56	196418
+sm-nojit	4	sieve(2e6)	367	148933
+sm-nojit	4	objects(3e5)	315	750052
+sm-nojit	4	arrays(2e5)	124	288109
+sm-nojit	4	strings(4e4)	54	579317
+sm-nojit	4	json(2e4 x5)	76	100020
+sm-nojit	4	total	992	
+boa	5	fib(27)	99	196418
+boa	5	sieve(2e6)	870	148933
+boa	5	objects(3e5)	959	750052
+boa	5	arrays(2e5)	448	288109
+boa	5	strings(4e4)	1660	579317
+boa	5	json(2e4 x5)	1775	100020
+boa	5	total	5811	
+sm-jit	5	fib(27)	2	196418
+sm-jit	5	sieve(2e6)	8	148933
+sm-jit	5	objects(3e5)	5	750052
+sm-jit	5	arrays(2e5)	11	288109
+sm-jit	5	strings(4e4)	15	579317
+sm-jit	5	json(2e4 x5)	70	100020
+sm-jit	5	total	111	
+sm-nojit	5	fib(27)	56	196418
+sm-nojit	5	sieve(2e6)	342	148933
+sm-nojit	5	objects(3e5)	314	750052
+sm-nojit	5	arrays(2e5)	119	288109
+sm-nojit	5	strings(4e4)	53	579317
+sm-nojit	5	json(2e4 x5)	76	100020
+sm-nojit	5	total	960	

@@ -8004,6 +8004,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-js-measure"
+version = "0.1.0"
+dependencies = [
+ "boa_engine",
+ "preck-js",
+]
+
+[[package]]
 name = "preck-process"
 version = "0.1.0"
 dependencies = [

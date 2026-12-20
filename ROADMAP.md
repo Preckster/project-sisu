@@ -83,7 +83,7 @@ The feasibility ratings are approximate and were not checked against each projec
 
 SpiderMonkey is replaced in phase 1 by Boa for JavaScript and Wasmtime for Wasm.
 
-- **Interpreter first:** Boa has no JIT compiler, so simple pages run acceptably and heavy web apps run slowly until phase 3.
+- **Interpreter first:** Boa has no JIT compiler, so simple pages run acceptably and heavy web apps run slowly until phase 3. Measured on the 200 target sites ([report](docs/measurements/boa-vs-spidermonkey.md), 20 December 2026), Boa runs the scripts of a page about 12 times slower than SpiderMonkey's interpreter and 17 times slower than its JIT. On Boa, 80 of 188 sites run their scripts once in under a second; 108 take longer, 42 of them over three seconds.
 - **Baseline JIT in phase 3:** translate Boa's bytecode straight to machine code with Cranelift, with inline caching. This tier typically runs a few times faster than an interpreter, enough for most ordinary sites, though short of V8 and SpiderMonkey's top tiers.
 - **Joining the two engines:** websites call Wasm through JavaScript, so Boa and Wasmtime need a bridge for calls, shared memory and shared objects.
 - **Conformance:** track Boa's score on Test262, the official JavaScript test suite.
@@ -222,7 +222,7 @@ The project's own files are under MPL 2.0, the same licence as Servo. Every new 
 
 ### Compatibility target
 
-The 200 highest-traffic websites, kept in `compatibility-target-sites.csv`. Positions 1 to 50 come from published traffic rankings; 51 to 200 are leading sites by category, because no free source ranks that far by measured traffic. The Tranco research ranking can replace the list once it is downloaded.
+The 200 highest-traffic websites, kept in `docs/measurements/compatibility-target-sites.csv`. Positions 1 to 50 come from published traffic rankings; 51 to 200 are leading sites by category, because no free source ranks that far by measured traffic. The Tranco research ranking can replace the list once it is downloaded.
 
 ## Compliance
 
@@ -251,4 +251,4 @@ Standards the project follows:
 ## Open questions
 
 - [ ] What is the browser called, and which domain do we register? Mettle is liked but shared with several existing apps. Stoat is ruled out because a privacy-focused chat app already uses the name.
-- [ ] How much slower is Boa than SpiderMonkey on real sites today?
+- [ ] Why is Boa about 12 times slower than SpiderMonkey's interpreter on page scripts, and how much of that is parsing, which is 45% of Boa's time? A baseline JIT alone may not close the gap: SpiderMonkey's own compilers speed these scripts up by only 1.4 times.

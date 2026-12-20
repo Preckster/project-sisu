@@ -46,7 +46,7 @@ Times are those of the command itself. Every run also spent about a minute copyi
 | Build | `./mach build --features harfbuzz`, then `./mach build -p preck-headless` | 1 min 41 s (the crates of `fonts`, `servo` and `servoshell`); 29 s to link again after another job had built the tree without the feature |
 | Keep the binary | `measure/keep_binary.sh DIR` copies `target/debug/servoshell` out of the shared tree | seconds |
 | Web Platform Tests | `measure/wpt_slice.sh DIR BACKEND NAME DIRECTORY…`, which runs `./mach test-wpt --processes 8 --binary DIR/target/debug/servoshell --pref fonts_shaping_backend=BACKEND --log-raw LOG DIRECTORY…` | [3.1](#31-the-run) |
-| Target sites | `measure/run_sites.py DIR compatibility-target-sites.csv FIRST LAST --jobs 4 --modes harfrust,harfbuzz,compare,harfrust2` | [4.1](#41-the-run) |
+| Target sites | `measure/run_sites.py DIR docs/measurements/compatibility-target-sites.csv FIRST LAST --jobs 4 --modes harfrust,harfbuzz,compare,harfrust2` | [4.1](#41-the-run) |
 
 Two things about the method, which cost time to find.
 
@@ -116,7 +116,7 @@ Neither says that HarfRust is worse: the second is a different way of ending an 
 
 ### 4.1 The run
 
-The 200 sites of `compatibility-target-sites.csv`, loaded over the network from the build machine with `preck-headless load https://SITE/ --window-size 1280x800 --timeout 60`, each in a new engine process with an empty profile, four loads at a time. Each site was loaded **four** times: under `harfrust`, `harfbuzz`, `compare`, and `harfrust2` (HarfRust again, to find out how much a page changes by itself between two loads). The page text goes to `/dev/null`; only the screenshot, the exit code and what the engine printed (the `compare` lines) were kept.
+The 200 sites of `docs/measurements/compatibility-target-sites.csv`, loaded over the network from the build machine with `preck-headless load https://SITE/ --window-size 1280x800 --timeout 60`, each in a new engine process with an empty profile, four loads at a time. Each site was loaded **four** times: under `harfrust`, `harfbuzz`, `compare`, and `harfrust2` (HarfRust again, to find out how much a page changes by itself between two loads). The page text goes to `/dev/null`; only the screenshot, the exit code and what the engine printed (the `compare` lines) were kept.
 
 | Batch | Sites | Time |
 | --- | --- | --- |
