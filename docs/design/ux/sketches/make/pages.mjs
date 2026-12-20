@@ -490,7 +490,7 @@ function narrow() {
     "A narrow window",
     "Two parts side by side. At the left, the window at a little over half its usual width: five tabs at their least width and the edge of a sixth, " +
       "the button that opens a tab still at the end of the row, and a toolbar in which the address field has shrunk to its least width " +
-      "and shows the whole name of the site with the rest of the address cut. At the right, Settings in a window that is narrower still: " +
+      "and shows the whole name of the site with the rest of the address cut, and the downloads button has lost its words and shows only its line and its share, 45%. At the right, Settings in a window that is narrower still: " +
       "the list of categories stands above the category, as one row that wraps.",
     540,
   );
@@ -508,7 +508,7 @@ function narrow() {
     ],
     count: 11,
     address: [["app.", "dim"], ["example.org", "strong"], ["/session/start?step=2", "dim"]],
-    downloads: "Downloads 45%",
+    downloads: "45%",
   });
   s.pageOfTheWeb(g.x + 1, g.pageTop, g.w - 2, g.pageHeight);
   s.note(g.tabs[1].x + 48, g.tabs[1].y - 2);

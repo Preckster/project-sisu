@@ -8,7 +8,7 @@
 
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-labelledby="sketch-11-title sketch-11-desc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
 <title id="sketch-11-title">Sketch 11: A narrow window</title>
-<desc id="sketch-11-desc">Two parts side by side. At the left, the window at a little over half its usual width: five tabs at their least width and the edge of a sixth, the button that opens a tab still at the end of the row, and a toolbar in which the address field has shrunk to its least width and shows the whole name of the site with the rest of the address cut. At the right, Settings in a window that is narrower still: the list of categories stands above the category, as one row that wraps.</desc>
+<desc id="sketch-11-desc">Two parts side by side. At the left, the window at a little over half its usual width: five tabs at their least width and the edge of a sixth, the button that opens a tab still at the end of the row, and a toolbar in which the address field has shrunk to its least width and shows the whole name of the site with the rest of the address cut, and the downloads button has lost its words and shows only its line and its share, 45%. At the right, Settings in a window that is narrower still: the list of categories stands above the category, as one row that wraps.</desc>
 <rect x="0" y="0" width="960" height="540" fill="#ffffff" stroke="none" stroke-width="1"/>
 <text x="20" y="26" font-size="16" font-weight="700" fill="#1c1c1c" xml:space="preserve">11. A narrow window</text>
 <text x="940" y="26" font-size="12" text-anchor="end" fill="#595959" xml:space="preserve">Rough sketch: where things are, not how they look</text>
@@ -51,16 +51,16 @@
 <path d="M 121.6 119.6 V 123.8 H 117.4" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="578" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
 <path d="M 587 124 H 601 M 587 129 H 601 M 587 134 H 601" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="449" y="113" width="123" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
-<text x="510.5" y="133.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Downloads 45%</text>
-<line x1="457" y1="140" x2="505.2" y2="140" stroke="#1c1c1c" stroke-width="2.5"/>
-<line x1="505.2" y1="140" x2="564" y2="140" stroke="#bdbdbd" stroke-width="2.5"/>
-<rect x="142" y="113" width="301" height="32" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="523" y="113" width="49" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="547.5" y="133.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">45%</text>
+<line x1="531" y1="140" x2="545.9" y2="140" stroke="#1c1c1c" stroke-width="2.5"/>
+<line x1="545.9" y1="140" x2="564" y2="140" stroke="#bdbdbd" stroke-width="2.5"/>
+<rect x="142" y="113" width="375" height="32" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
 <rect x="148" y="116" width="26" height="26" rx="4" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
 <path d="M 155 122 H 167 V 130 L 161 137 L 155 130 Z" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="180" y="134" font-size="13" font-weight="700" fill="#1c1c1c" xml:space="preserve">11</text>
-<path d="M 425 121 L 427 126.2 L 432.6 126.5 L 428.2 130.1 L 429.7 135.5 L 425 132.4 L 420.3 135.5 L 421.8 130.1 L 417.4 126.5 L 423 126.2 Z" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="205.9" y="134" font-size="14" fill="#1c1c1c" xml:space="preserve"><tspan fill="#595959">app.</tspan><tspan font-weight="700" fill="#1c1c1c">example.org</tspan><tspan fill="#595959">/session/…</tspan></text>
+<path d="M 499 121 L 501 126.2 L 506.6 126.5 L 502.2 130.1 L 503.7 135.5 L 499 132.4 L 494.3 135.5 L 495.8 130.1 L 491.4 126.5 L 497 126.2 Z" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="205.9" y="134" font-size="14" fill="#1c1c1c" xml:space="preserve"><tspan fill="#595959">app.</tspan><tspan font-weight="700" fill="#1c1c1c">example.org</tspan><tspan fill="#595959">/session/start?step=2</tspan></text>
 <rect x="21" y="153" width="598" height="356" fill="#f6f6f6" stroke="none" stroke-width="1"/>
 <rect x="68.8" y="177" width="251.2" height="18" fill="#dcdcdc" stroke="none" stroke-width="1"/>
 <rect x="68.8" y="211" width="502.3" height="8" fill="#dcdcdc" stroke="none" stroke-width="1"/>
@@ -84,8 +84,8 @@
 <text x="586" y="93.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">2</text>
 <circle cx="232" cy="155" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
 <text x="232" y="159.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">3</text>
-<circle cx="509" cy="155" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
-<text x="509" y="159.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">4</text>
+<circle cx="583" cy="155" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
+<text x="583" y="159.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">4</text>
 <rect x="650" y="40" width="290" height="470" fill="#f6f6f6" stroke="#1c1c1c" stroke-width="1.4"/>
 <rect x="650" y="40" width="290" height="42" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
 <rect x="660" y="48" width="270" height="28" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
