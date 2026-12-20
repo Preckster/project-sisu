@@ -8,7 +8,6 @@
 # docs/design/boa-swap/milestone-4.md; the rule for editing this list is decision D2).
 components/script/dom/css/cssrulelist.rs
 components/script/dom/document/document.rs
-components/script/dom/document/focus.rs
 components/script/dom/element/element.rs
 components/script/dom/encoding/textdecodercommon.rs
 components/script/dom/globalscope/auto_close_worker.rs
