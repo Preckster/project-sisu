@@ -46,7 +46,7 @@ pub use crate::admit::{
     admit_storage_threads, admit_time_profiler, admit_with, admit_worker, may_start_worker,
     worker_origin,
 };
-pub use crate::gate::gate;
+pub use crate::gate::{gate, gate_direct};
 pub use crate::record::{
     Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_FONT_INSTANCES,
     MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_OPEN_QUESTIONS,

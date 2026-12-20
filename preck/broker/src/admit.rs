@@ -22,7 +22,7 @@ use servo_constellation_traits::ScriptToConstellationSender;
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
-use crate::gate::gate;
+use crate::gate::{gate, gate_direct};
 use crate::record::ProcessRecord;
 use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
@@ -204,12 +204,19 @@ pub fn admit_hang_monitor(
 }
 
 /// The process's own channel to the font service (check 32): what it sends passes the rules of
-/// [`fonts`], and then goes to `target`.
+/// [`fonts`], and then goes to `target`. The gate reads its channel itself ([`gate_direct`]): a
+/// font service that has fallen behind, or an answer that the process never reads, must not turn
+/// every request into a descriptor of the first process.
 pub fn admit_font_service(
     record: &Arc<ProcessRecord>,
     target: &SystemFontServiceProxySender,
 ) -> SystemFontServiceProxySender {
-    SystemFontServiceProxySender(gate(record, fonts::CHANNEL, target.0.clone(), fonts::rule))
+    SystemFontServiceProxySender(gate_direct(
+        record,
+        fonts::CHANNEL,
+        target.0.clone(),
+        fonts::rule,
+    ))
 }
 
 /// The process's own channel for its requests for a pipeline namespace (check 31).
