@@ -440,6 +440,10 @@ jobs:
           .\mach build --media-stack dummy --locked -p preck-shell
           if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell failed' }
 
+      - name: (trial) a window step that fails
+        if: ${{ matrix.group == 'window' }}
+        run: throw 'trial, the window part fails'
+
       - name: Self-check of the browser window (preck-shell --check)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         run: |
