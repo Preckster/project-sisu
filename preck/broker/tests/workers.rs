@@ -61,6 +61,9 @@ fn page(index: u32) -> PipelineId {
 /// The record of a shared worker manager for the origin of `www.own.example`, which one page
 /// connected to; and the web view of that page.
 fn manager() -> (Arc<ProcessRecord>, WebViewId, PipelineId) {
+    // Before anything reads the options: a read starts them with the defaults, and a later
+    // `initialize_options` then panics (which test runs first is not fixed).
+    in_several_processes();
     // The namespace of ids is one for each thread, and each test runs on a thread of its own.
     PipelineNamespace::install(PipelineNamespaceId(9));
     let at = url("http://www.own.example/page.html");
@@ -310,7 +313,6 @@ fn check_37_a_worker_manager_speaks_only_for_the_pages_that_connected_to_it() {
 fn check_37_the_channel_of_a_worker_manager_is_a_gate_that_applies_the_rule() {
     // `admit_worker_script_to_constellation`: what the manager's process sends goes through
     // `worker_rule` on the gate's thread, in order, and only what passes reaches the constellation.
-    in_several_processes();
     let (record, webview, connected) = manager();
     let (constellation_sender, constellation_port) = channel::<Message>().expect("a channel");
     let (heard, heard_port) = mpsc::channel::<&'static str>();
