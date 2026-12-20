@@ -523,6 +523,8 @@ pub struct ProcessRecord {
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
     held: Mutex<Held>,
+    /// What the process was given of the things that draw (checks 33 to 35, `crate::gpu`).
+    pub(crate) gpu: Mutex<crate::gpu::Gpu>,
     /// Woken when the process's number is set or the record is closed.
     process_id_known: Condvar,
     /// Whether refusals are written to standard error. Tests that refuse on purpose in a
@@ -537,6 +539,7 @@ impl ProcessRecord {
             label: label.into(),
             owner: Owner::next(),
             held: Mutex::default(),
+            gpu: Mutex::default(),
             process_id_known: Condvar::new(),
             log: true,
         })
@@ -548,6 +551,7 @@ impl ProcessRecord {
             label: label.into(),
             owner: Owner::next(),
             held: Mutex::default(),
+            gpu: Mutex::default(),
             process_id_known: Condvar::new(),
             log: false,
         })
@@ -1626,6 +1630,9 @@ impl ProcessRecord {
         }
         self.process_id_known.notify_all();
         COOKIE_LISTENERS.release_all(self.owner);
+        // The gates of the canvas, WebGL and GL player threads end with the process, and let go
+        // of what the process still held (checks 33 to 35).
+        self.close_gpu();
     }
 
     // -----------------------------------------------------------------------------------------

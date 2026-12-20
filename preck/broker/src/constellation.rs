@@ -34,8 +34,8 @@ use servo_constellation_traits::{
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
-use crate::Refused;
 use crate::record::ProcessRecord;
+use crate::{Refused, canvas};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "script-to-constellation";
@@ -277,7 +277,6 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::RegisterWorkerAnimationFrameProvider(..) |
         M::UnregisterWorkerAnimationFrameProvider(_) |
         M::ChangeWorkerAnimationFrameProviderState(..) |
-        M::CreateCanvasPaintThread(..) |
         M::LoadFinished { .. } |
         M::AbortLoadUrl |
         M::JointSessionHistoryLength(_) |
@@ -292,6 +291,11 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::AcquireWakeLock(_) |
         M::ReleaseWakeLock(_) |
         M::AddTupleToUpgradeInsecureNavigationsSet(_) => Ok(()),
+        // Check 33: the size of the canvas, and how many the process may have. What the canvas
+        // thread answers is made the process's own by `rule`.
+        M::CreateCanvasPaintThread(size, _) => {
+            canvas::creation(record, size.width, size.height).map(|_| ())
+        },
         #[cfg(feature = "webgpu")]
         M::RequestAdapter(..) | M::GetWebGPUChan(_) => Ok(()),
 
@@ -647,7 +651,26 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             {
                 record.note_history_address(*pipeline, url);
             }
-            Some(message)
+            // The answer to a request for a canvas passes through the first process once more,
+            // so that the canvas is the process's and its sender is the process's gate (check 33).
+            let (webview, pipeline, content) = message;
+            let content = match content {
+                M::CreateCanvasPaintThread(size, reply) => {
+                    match canvas::interpose_creation(
+                        record,
+                        size.width.saturating_mul(size.height),
+                        reply,
+                    ) {
+                        Ok(reply) => M::CreateCanvasPaintThread(size, reply),
+                        Err(refused) => {
+                            record.refuse(CHANNEL, refused.message, refused.reason);
+                            return None;
+                        },
+                    }
+                },
+                content => content,
+            };
+            Some((webview, pipeline, content))
         },
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason);

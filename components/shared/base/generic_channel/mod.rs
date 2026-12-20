@@ -502,6 +502,58 @@ where
             GenericReceiverVariants::Crossbeam(receiver) => receiver,
         }
     }
+
+    /// Like [`route_preserving_errors`](Self::route_preserving_errors), but **the queue has an
+    /// end**: at most `bound` messages wait in it.
+    ///
+    /// The router of `route_preserving_errors` reads every message that arrives, at once, into a
+    /// queue with no end, and a message that carries a sender (a reply) is then a file descriptor
+    /// of the reading process, for as long as it waits. A thread that is slow, or that waits for
+    /// an answer that a peer never reads, then has a queue that the peer fills with descriptors
+    /// until the process has none left. Here, for an `Ipc` receiver, a thread of its own reads
+    /// one message at a time and waits when the queue is full, so what has not been taken yet is
+    /// bytes in the kernel's buffer of the channel and costs the reading process nothing.
+    ///
+    /// For a `Crossbeam` receiver this is a no-op (nothing crosses a process boundary). **Not on
+    /// Windows**: there this is `route_preserving_errors` (see `process-broker.md`, F32, for the
+    /// direct read that failed there).
+    pub fn route_bounded(self, bound: usize) -> RoutedReceiver<T>
+    where
+        T: Send + 'static,
+    {
+        if cfg!(windows) {
+            return self.route_preserving_errors();
+        }
+        match self.0 {
+            GenericReceiverVariants::Ipc(ipc_receiver) => {
+                let (crossbeam_sender, crossbeam_receiver) =
+                    crossbeam_channel::bounded(bound.max(1));
+                let spawned = std::thread::Builder::new()
+                    .name("RouteBounded".to_owned())
+                    .spawn(move || {
+                        loop {
+                            let message = match ipc_receiver.recv() {
+                                Ok(message) => Ok(message),
+                                // Every sender is gone, or the socket is: the end.
+                                Err(IpcError::Disconnected | IpcError::Io(_)) => break,
+                                // A message that does not read as what the channel carries is
+                                // passed on as the error that it is, as `route_preserving_errors`
+                                // does, and the next one is read.
+                                Err(error) => Err(error.into()),
+                            };
+                            if crossbeam_sender.send(message).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                if let Err(error) = spawned {
+                    log::error!("Could not start a thread to read a channel ({error})");
+                }
+                crossbeam_receiver
+            },
+            GenericReceiverVariants::Crossbeam(receiver) => receiver,
+        }
+    }
 }
 
 impl<T> Serialize for GenericReceiver<T>

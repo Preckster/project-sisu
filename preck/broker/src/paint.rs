@@ -18,8 +18,10 @@
 
 use paint_api::PaintMessage;
 use servo_base::id::{PainterId, WebViewId};
+use webrender_api::ImageKey;
 
 use crate::Refused;
+use crate::gpu::interpose;
 use crate::record::ProcessRecord;
 
 /// The channel's name in the log.
@@ -174,12 +176,36 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
 /// Check `message` and pass it on, or refuse it and record the refusal. What has someone waiting
 /// for an answer (a blocking request for an image key) has its reply channel dropped with the
 /// message, and gets an error, as it does when painting is gone.
+///
+/// A request for an image key is passed on with a reply of its own: the key that painting answers
+/// with is recorded as the process's before the process has it (check 33: a canvas may be given
+/// only a key that the process was given).
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintMessage> {
     match check(record, &message) {
-        Ok(()) => Some(message),
+        Ok(()) => {},
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason);
-            None
+            return None;
         },
+    }
+    match message {
+        PaintMessage::GenerateImageKey(view, reply) => {
+            match interpose(
+                record,
+                "GenerateImageKey",
+                reply,
+                |record, key: ImageKey| {
+                    record.hold_image_keys([key]);
+                    Some(key)
+                },
+            ) {
+                Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
+                Err(refused) => {
+                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    None
+                },
+            }
+        },
+        message => Some(message),
     }
 }
