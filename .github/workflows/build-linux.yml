@@ -16,7 +16,7 @@ on:
   pull_request:
     branches: [main, dev]
   push:
-    branches: [main, dev]
+    branches: [main, dev, hampus/477-trial]
 
 permissions:
   contents: read
@@ -167,7 +167,7 @@ jobs:
       # For a push to dev, also which files the cache holds, so that what the part adds can be told
       # from what it only reads again (sccache sets the time of a file that it reads, too).
       - name: Note which files the build cache holds
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/hampus/477-trial') }}
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -777,7 +777,7 @@ jobs:
       # sccache's own limit was). The step and the one after it do not fail the run: the cache only
       # makes it quicker.
       - name: Collect what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/hampus/477-trial') }}
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -796,7 +796,7 @@ jobs:
           ls -l "$out"
 
       - name: Hand on what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/hampus/477-trial') }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -814,7 +814,7 @@ jobs:
   linux-cache:
     name: Linux build cache
     needs: [parts]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/hampus/477-trial') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -867,12 +867,8 @@ jobs:
           fi
           du -sh "$dir"
 
-      - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+      - name: (trial) the cache is not saved
+        run: echo no save in the trial
 
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
   # It passes when all four parts passed. It runs (and fails) also when a part has failed or was
