@@ -24,6 +24,37 @@ macro_rules! native_fn {
 /// ```
 /// let raw_function_obj: *mut JSObject = native_raw_obj_fn!(cx, my_rust_function, c"myFunction", 2, 0);
 /// ```
+///
+/// On Boa the callback is given to the engine as it is: a native function of the stand-in is called with
+/// the `JSContext` and the `CallArgs` that SpiderMonkey's `wrapper` below builds, so there is no wrapper
+/// (`preck/js/src/boa/script/promises.rs`, `JSNative`).
+#[cfg(feature = "boa")]
+#[macro_export]
+macro_rules! native_raw_obj_fn {
+    ($cx:expr, $call:expr, $name:expr, $nargs:expr, $flags:expr) => {{
+        #[expect(unsafe_code)]
+        #[allow(clippy::macro_metavars_in_unsafe)]
+        unsafe {
+            let name: &std::ffi::CStr = $name;
+            let raw_fun = js::rust::wrappers2::JS_NewFunction(
+                $cx,
+                Some($call),
+                $nargs,
+                $flags,
+                name.as_ptr(),
+            );
+            assert!(!raw_fun.is_null());
+            js::jsapi::JS_GetFunctionObject(raw_fun)
+        }
+    }};
+}
+
+/// Defines a macro `native_raw_obj_fn!` to create a raw JavaScript function object.
+/// # Example
+/// ```
+/// let raw_function_obj: *mut JSObject = native_raw_obj_fn!(cx, my_rust_function, c"myFunction", 2, 0);
+/// ```
+#[cfg(feature = "spidermonkey")]
 #[macro_export]
 macro_rules! native_raw_obj_fn {
     ($cx:expr, $call:expr, $name:expr, $nargs:expr, $flags:expr) => {{
