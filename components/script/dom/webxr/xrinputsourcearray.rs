@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::ops::Deref;
+
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use script_bindings::cell::DomRefCell;
@@ -72,7 +74,7 @@ impl XRInputSourceArray {
             false,
             true,
             session,
-            &added.as_ref_slice(),
+            added.as_ref_slice().deref(),
             &[],
         );
         event.upcast::<Event>().fire(cx, session.upcast());
@@ -99,7 +101,7 @@ impl XRInputSourceArray {
             true,
             session,
             &[],
-            &removed.as_ref_slice(),
+            removed.as_ref_slice().deref(),
         );
         self.input_sources
             .safe_borrow_mut(cx.no_gc())
@@ -142,7 +144,7 @@ impl XRInputSourceArray {
             true,
             session,
             &[&*input],
-            &removed.as_ref_slice(),
+            removed.as_ref_slice().deref(),
         );
         event.upcast::<Event>().fire(cx, session.upcast());
     }

@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Cell, RefCell};
+use std::ops::Deref;
 
 use dom_struct::dom_struct;
 use embedder_traits::{GamepadSupportedHapticEffects, GamepadUpdateType};
@@ -130,7 +131,7 @@ impl Gamepad {
                 true,
                 0.,
                 mapping_type,
-                &buttons.as_ref_slice(),
+                buttons.as_ref_slice().deref(),
                 None,
                 GamepadHand::_empty,
                 axis_bounds,

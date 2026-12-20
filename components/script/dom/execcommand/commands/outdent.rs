@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::collections::HashSet;
+use std::ops::Deref;
 
 use html5ever::local_name;
 use js::context::JSContext;
@@ -350,7 +351,7 @@ pub(crate) fn execute_outdent_command(
         let values = record_the_values(cx, sublist.iter().map(|node| node.as_rooted()).collect());
 
         // Step 6.7. Split the parent of sublist.
-        split_the_parent(cx, &sublist.as_ref_slice());
+        split_the_parent(cx, sublist.as_ref_slice().deref());
 
         // Step 6.8. Fix disallowed ancestors of each member of sublist.
         for node in sublist.iter() {

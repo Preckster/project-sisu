@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::ops::Deref;
+
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::jsapi::Heap;
@@ -111,8 +113,8 @@ impl XRInputSourcesChangeEventMethods<crate::DomTypeHolder> for XRInputSourcesCh
             init.parent.bubbles,
             init.parent.cancelable,
             &init.session,
-            &init.added.as_ref_slice(),
-            &init.removed.as_ref_slice(),
+            init.added.as_ref_slice().deref(),
+            init.removed.as_ref_slice().deref(),
         )
     }
 
