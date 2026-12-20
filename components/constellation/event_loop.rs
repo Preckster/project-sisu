@@ -180,6 +180,19 @@ impl EventLoop {
             constellation.namespace_ipc_sender.clone(),
         );
 
+        // The font service is one more: a content process had a copy of the first process's own
+        // sender, and now has one of its own, which the first process checks (check 32, F5).
+        #[cfg(feature = "multiprocess")]
+        let system_font_service = match &process_record {
+            Some(record) => preck_broker::admit_font_service(
+                record,
+                &constellation.system_font_service.to_sender(),
+            ),
+            None => constellation.system_font_service.to_sender(),
+        };
+        #[cfg(not(feature = "multiprocess"))]
+        let system_font_service = constellation.system_font_service.to_sender();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             script_to_constellation_sender,
@@ -189,7 +202,7 @@ impl EventLoop {
             devtools_server_sender: constellation.script_to_devtools_callback(),
             #[cfg(feature = "bluetooth")]
             bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
-            system_font_service: constellation.system_font_service.to_sender(),
+            system_font_service,
             resource_threads,
             storage_threads,
             time_profiler_sender,

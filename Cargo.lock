@@ -7901,6 +7901,7 @@ name = "preck-broker"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "app_units",
  "bytes",
  "cookie 0.18.3",
  "crossbeam-channel",
@@ -7916,6 +7917,7 @@ dependencies = [
  "servo-constellation-traits",
  "servo-default-resources",
  "servo-embedder-traits",
+ "servo-fonts-traits",
  "servo-hyper-serde",
  "servo-net-traits",
  "servo-paint-api",
@@ -7923,6 +7925,8 @@ dependencies = [
  "servo-profile-traits",
  "servo-storage-traits",
  "servo-url",
+ "stylo",
+ "stylo_atoms",
  "uuid",
  "webrender_api",
 ]

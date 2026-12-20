@@ -12,6 +12,7 @@ use std::sync::Arc;
 use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
+use fonts_traits::SystemFontServiceProxySender;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
@@ -23,7 +24,7 @@ use storage_traits::StorageThreads;
 
 use crate::gate::gate;
 use crate::record::ProcessRecord;
-use crate::{Refused, constellation, embedder, paint, profilers, resource, storage};
+use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
 /// What a content process is given, and what the first process keeps to know it by.
 pub struct Admitted {
@@ -200,6 +201,15 @@ pub fn admit_hang_monitor(
         target,
         profilers::hang_rule,
     )
+}
+
+/// The process's own channel to the font service (check 32): what it sends passes the rules of
+/// [`fonts`], and then goes to `target`.
+pub fn admit_font_service(
+    record: &Arc<ProcessRecord>,
+    target: &SystemFontServiceProxySender,
+) -> SystemFontServiceProxySender {
+    SystemFontServiceProxySender(gate(record, fonts::CHANNEL, target.0.clone(), fonts::rule))
 }
 
 /// The process's own channel for its requests for a pipeline namespace (check 31).
