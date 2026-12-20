@@ -161,6 +161,18 @@ jobs:
         run: |
           New-Item -ItemType File -Force "$env:RUNNER_TEMP\cache-restored" | Out-Null
 
+      # For a push to dev, also which files the cache holds, so that what the part adds can be told
+      # from what it only reads again (sccache sets the time of a file that it reads, too).
+      - name: Note which files the build cache holds
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = $env:SCCACHE_DIR
+          $names = @(Get-ChildItem -Recurse -File $dir | ForEach-Object { $_.FullName.Substring($dir.Length + 1).Replace('\', '/') })
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\cache-before.txt", (($names -join "`n") + "`n"))
+          "Files in the restored cache: $($names.Count)"
+
       # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
       # which the runner does not have and does not need: it has all three.
       # So the Rust toolchain and GStreamer are installed here, by the same
@@ -1179,8 +1191,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-uia-check failed' }
 
       # The test build that a person can download (issue #122, docs/shell.md). It is made only
-      # for a push to dev, and only when every step above has passed, so that what is offered
-      # is what was tested. A pull request builds the same code and uploads nothing.
+      # for a push to dev. This part collects the programs, runs them from the collected copy and
+      # hands the copy on (to the job `windows-publish`, below) when its own steps have passed; the
+      # job `windows-publish` offers it for download only when every part passed, the unit tests
+      # and the window checks too, so that what is offered is what was tested. A pull request
+      # builds the same code and uploads nothing.
       - name: Collect the programs and what they need to run
         if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
         run: |
@@ -1268,23 +1283,17 @@ jobs:
           .\etc\ci\check-media-probe.ps1 -Headless (Join-Path $PWD 'target\debug\preck-headless.exe') -Servoshell "$stage\servoshell.exe"
           if (-not $?) { throw 'The media probe failed' }
 
-      - name: Upload the programs (kept for 30 days)
-        id: upload
+      # Not the download yet: a short-lived copy for the job `windows-publish`, which runs when all
+      # the parts have passed. Nobody is pointed to it.
+      - name: Hand the collected programs on to the job that offers them (kept for one day)
         if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-test-build-${{ github.sha }}
+          name: windows-programs-staged
           path: ${{ runner.temp }}\windows-test-build
-          retention-days: 30
+          retention-days: 1
+          compression-level: 0
           if-no-files-found: error
-
-      - name: Say where the download is
-        if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
-        env:
-          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
-        run: |
-          "Windows test build (unsigned, kept for 30 days): $env:ARTIFACT_URL" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
-          Write-Host "Download: $env:ARTIFACT_URL"
 
       - name: Report the build cache
         if: ${{ always() }}
@@ -1295,24 +1304,40 @@ jobs:
           sccache --stop-server
 
       # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
-      # `windows-cache`, which no pull request runs). What this part added is the files that sccache
-      # wrote after the cache was restored. The step and the one after it do not fail the run: the
-      # cache only makes it quicker.
+      # `windows-cache`, which no pull request runs). Two lists are made of the files that are newer
+      # than the marker made after the restore: the files that the cache did not hold before (new
+      # ones, which go into a tar file) and the files that it held (sccache sets the time of each
+      # file that it reads, so a hit looks new; only their names are handed on, and the saving job
+      # sets their times again, so that the oldest-first trim is the least-recently-used trim that
+      # sccache's own limit was). The step and the one after it do not fail the run: the cache only
+      # makes it quicker.
       - name: Collect what this part added to the build cache
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         continue-on-error: true
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = $env:SCCACHE_DIR
+          $out = "$env:RUNNER_TEMP\cache-handover"
+          New-Item -ItemType Directory -Force $out | Out-Null
           $mark = (Get-Item "$env:RUNNER_TEMP\cache-restored").LastWriteTime
-          $files = @(Get-ChildItem -Recurse -File $dir | Where-Object { $_.LastWriteTime -gt $mark } | ForEach-Object { $_.FullName.Substring($dir.Length + 1) })
-          "Files added: $($files.Count)"
-          if ($files.Count -gt 0) {
-            $files | Set-Content -Encoding ascii "$env:RUNNER_TEMP\cache-added.txt"
-            tar -cf "$env:RUNNER_TEMP\cache-added.tar" -C $dir -T "$env:RUNNER_TEMP\cache-added.txt"
-            if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
-            Get-Item "$env:RUNNER_TEMP\cache-added.tar" | Select-Object Name, Length
+          $before = New-Object 'System.Collections.Generic.HashSet[string]'
+          if (Test-Path "$env:RUNNER_TEMP\cache-before.txt") {
+            foreach ($name in [IO.File]::ReadAllLines("$env:RUNNER_TEMP\cache-before.txt")) { [void]$before.Add($name) }
           }
+          $new = New-Object 'System.Collections.Generic.List[string]'
+          $touched = New-Object 'System.Collections.Generic.List[string]'
+          foreach ($file in Get-ChildItem -Recurse -File $dir | Where-Object { $_.LastWriteTime -gt $mark }) {
+            $name = $file.FullName.Substring($dir.Length + 1).Replace('\', '/')
+            if ($before.Contains($name)) { $touched.Add($name) } else { $new.Add($name) }
+          }
+          "Files added: $($new.Count); files that were only read again: $($touched.Count)"
+          [IO.File]::WriteAllText("$out\cache-touched.txt", ((@($touched) -join "`n") + "`n"))
+          if ($new.Count -gt 0) {
+            [IO.File]::WriteAllText("$env:RUNNER_TEMP\cache-added.txt", ((@($new) -join "`n") + "`n"))
+            tar -cf "$out\cache-added.tar" -C $dir -T "$env:RUNNER_TEMP\cache-added.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          }
+          Get-ChildItem $out | Select-Object Name, Length
 
       - name: Hand on what this part added to the build cache
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
@@ -1320,7 +1345,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sccache-added-windows-${{ matrix.group }}
-          path: ${{ runner.temp }}\cache-added.tar
+          path: ${{ runner.temp }}\cache-handover
           retention-days: 1
           compression-level: 0
           overwrite: true
@@ -1400,11 +1425,25 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'sccache'
+          $added = Join-Path $env:RUNNER_TEMP 'added'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          foreach ($archive in @(Get-ChildItem -Recurse -File (Join-Path $env:RUNNER_TEMP 'added') -Filter cache-added.tar)) {
+          Get-ChildItem -Recurse -File $added | Select-Object FullName, Length
+          # What the parts added.
+          foreach ($archive in @(Get-ChildItem -Recurse -File $added -Filter cache-added.tar)) {
             "$($archive.FullName)"
             tar -xf $archive.FullName -C $dir
             if ($LASTEXITCODE -ne 0) { throw "tar could not unpack $($archive.FullName)" }
+          }
+          # What the parts only read again gets the time of now, as a hit does in sccache's own cache.
+          $now = Get-Date
+          foreach ($list in @(Get-ChildItem -Recurse -File $added -Filter cache-touched.txt)) {
+            $count = 0
+            foreach ($name in [IO.File]::ReadAllLines($list.FullName)) {
+              if ($name -eq '') { continue }
+              $path = Join-Path $dir $name
+              if (Test-Path -LiteralPath $path) { [IO.File]::SetLastWriteTime($path, $now); $count++ }
+            }
+            "$($list.FullName): $count files touched"
           }
           # Over the limit, the oldest files go first.
           $limit = 3500MB
@@ -1424,3 +1463,35 @@ jobs:
         with:
           path: ${{ runner.temp }}\sccache
           key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+
+  # Offers the test build for download, after a push to dev and only when every part passed: the
+  # programs were collected and tried by the build part (the unit tests and the window checks are in
+  # other parts), so what is offered is what was tested (docs/checks.md, "The Windows download").
+  windows-publish:
+    name: Windows download
+    needs: [parts]
+    if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Fetch the collected programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-programs-staged
+          path: ${{ runner.temp }}/windows-test-build
+
+      - name: Upload the programs (kept for 30 days)
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-build-${{ github.sha }}
+          path: ${{ runner.temp }}/windows-test-build
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Say where the download is
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "Windows test build (unsigned, kept for 30 days): $ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download: $ARTIFACT_URL"

@@ -164,6 +164,16 @@ jobs:
       - name: Note when the build cache was restored
         run: touch "$RUNNER_TEMP/cache-restored"
 
+      # For a push to dev, also which files the cache holds, so that what the part adds can be told
+      # from what it only reads again (sccache sets the time of a file that it reads, too).
+      - name: Note which files the build cache holds
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          (cd "$SCCACHE_DIR" && find . -type f | LC_ALL=C sort > "$RUNNER_TEMP/cache-before.txt")
+          echo "Files in the restored cache: $(wc -l < "$RUNNER_TEMP/cache-before.txt")"
+
       # Step 6 of docs/building.md, less the lint tools (the Style job has
       # them) and nextest (installed above, at a version and sum we pin).
       - name: Install the system packages and the Rust toolchain (./mach bootstrap)
@@ -759,21 +769,31 @@ jobs:
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
 
       # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
-      # `linux-cache`, which no pull request runs). What this part added is the files that sccache
-      # wrote after the cache was restored. The step and the one after it do not fail the run: the
-      # cache only makes it quicker.
+      # `linux-cache`, which no pull request runs). Two lists are made of the files that are newer
+      # than the marker made after the restore: the files that the cache did not hold before (new
+      # ones, which go into a tar file) and the files that it held (sccache sets the time of each
+      # file that it reads, so a hit looks new; only their names are handed on, and the saving job
+      # sets their times again, so that the oldest-first trim is the least-recently-used trim that
+      # sccache's own limit was). The step and the one after it do not fail the run: the cache only
+      # makes it quicker.
       - name: Collect what this part added to the build cache
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         continue-on-error: true
         run: |
           set -euo pipefail
+          export LC_ALL=C
+          out="$RUNNER_TEMP/cache-handover"
+          mkdir -p "$out"
+          [ -f "$RUNNER_TEMP/cache-before.txt" ] || : > "$RUNNER_TEMP/cache-before.txt"
           cd "$SCCACHE_DIR"
-          find . -type f -newer "$RUNNER_TEMP/cache-restored" -print0 > "$RUNNER_TEMP/cache-added.list"
-          echo "Files added: $(tr -cd '\0' < "$RUNNER_TEMP/cache-added.list" | wc -c)"
-          if [ -s "$RUNNER_TEMP/cache-added.list" ]; then
-            tar --null -T "$RUNNER_TEMP/cache-added.list" -cf "$RUNNER_TEMP/cache-added.tar"
-            ls -l "$RUNNER_TEMP/cache-added.tar"
+          find . -type f -newer "$RUNNER_TEMP/cache-restored" | sort > "$RUNNER_TEMP/cache-changed.txt"
+          comm -23 "$RUNNER_TEMP/cache-changed.txt" "$RUNNER_TEMP/cache-before.txt" > "$RUNNER_TEMP/cache-added.txt"
+          comm -12 "$RUNNER_TEMP/cache-changed.txt" "$RUNNER_TEMP/cache-before.txt" > "$out/cache-touched.txt"
+          echo "Files added: $(wc -l < "$RUNNER_TEMP/cache-added.txt"); files that were only read again: $(wc -l < "$out/cache-touched.txt")"
+          if [ -s "$RUNNER_TEMP/cache-added.txt" ]; then
+            tar -T "$RUNNER_TEMP/cache-added.txt" -cf "$out/cache-added.tar"
           fi
+          ls -l "$out"
 
       - name: Hand on what this part added to the build cache
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
@@ -781,7 +801,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sccache-added-linux-${{ matrix.group }}
-          path: ${{ runner.temp }}/cache-added.tar
+          path: ${{ runner.temp }}/cache-handover
           retention-days: 1
           compression-level: 0
           overwrite: true
@@ -824,10 +844,18 @@ jobs:
           dir="$RUNNER_TEMP/sccache"
           mkdir -p "$dir"
           du -sh "$dir"
+          find "$RUNNER_TEMP/added" -type f -printf '%s %p\n' || true
+          # What the parts added.
           for archive in "$RUNNER_TEMP"/added/*/cache-added.tar; do
             [ -f "$archive" ] || continue
             echo "$archive: $(tar -tf "$archive" | wc -l) files"
             tar -xf "$archive" -C "$dir"
+          done
+          # What the parts only read again gets the time of now, as a hit does in sccache's own cache.
+          for list in "$RUNNER_TEMP"/added/*/cache-touched.txt; do
+            [ -f "$list" ] || continue
+            echo "$list: $(wc -l < "$list") files touched"
+            (cd "$dir" && xargs -r -a "$list" -d '\n' touch -c --)
           done
           du -sh "$dir"
           # Over the limit, the oldest files go first.

@@ -144,7 +144,9 @@ def self_test(files: dict[str, str]) -> list[str]:
     checkout = re.search(r"uses: actions/checkout@\S+", release)
     if not (save and restore and checkout):
         return ["the self-test needs a save, a restore and a checkout in the workflows"]
-    save_condition = re.search(r"if: \$\{\{ [^\n]*github\.ref == 'refs/heads/dev'[^\n]*\}\}", linux)
+    # The `if:` of the step that saves (other steps of the job, which hand on what a part added, have the
+    # same test, so the condition is found by the `uses:` line that follows it).
+    save_condition = re.search(r"if: \$\{\{ [^\n]*github\.ref == 'refs/heads/dev'[^\n]*\}\}(?=\n\s+uses: actions/cache/save@)", linux)
     if not save_condition:
         return ["the self-test cannot find the condition of the save in build-linux.yml"]
     mutations = {
