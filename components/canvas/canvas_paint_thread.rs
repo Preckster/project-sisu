@@ -877,4 +877,54 @@ mod tests {
         assert!(image.is_whole());
         assert_eq!(thread.canvases.len(), 1);
     }
+
+    /// Check 36 (#400, F39 (d)): `GetImageData` of a rectangle that does not lie inside the
+    /// canvas is answered with an empty image. The script clips the rectangle before it asks;
+    /// a process that has been taken over does not, and the canvas thread (which every page
+    /// shares) hit an assertion of the pixels crate for a rectangle that stuck out and an
+    /// overflow of euclid for one whose far corner does not fit in 32 bits.
+    #[test]
+    fn check_36_a_read_of_a_rectangle_that_is_not_inside_the_canvas_is_answered_empty() {
+        let (mut thread, id) = thread_with_a_canvas();
+        let read = |thread: &mut CanvasPaintThread, x: u32, y: u32, width: u32, height: u32| {
+            let (sender, receiver) = generic_channel::channel().expect("a channel");
+            let rect = Rect::new(Point2D::new(x, y), Size2D::new(width, height));
+            thread.process_command(CanvasCommand::GetImageData(Some(rect), sender), id);
+            receiver.recv().expect("an answer")
+        };
+        // The controls: the whole canvas, a part of it, the last pixel.
+        assert_eq!(read(&mut thread, 0, 0, 16, 16).size(), Size2D::new(16, 16));
+        assert_eq!(read(&mut thread, 4, 4, 8, 8).size(), Size2D::new(8, 8));
+        assert_eq!(read(&mut thread, 15, 15, 1, 1).size(), Size2D::new(1, 1));
+        let max = u32::MAX;
+        for (x, y, width, height) in [
+            // Sticking out on one side or the other.
+            (8, 8, 16, 16),
+            (0, 0, 17, 16),
+            (0, 0, 16, 17),
+            (16, 0, 1, 1),
+            (0, 16, 1, 1),
+            (20, 20, 4, 4),
+            // The far corner does not fit in 32 bits.
+            (max - 1, 0, 16, 16),
+            (0, max - 1, 16, 16),
+            (max, max, max, max),
+            (0, 0, max, max),
+            (1, 1, max, 1),
+            // Nothing is asked for.
+            (4, 4, 0, 4),
+            (4, 4, 4, 0),
+            (4, 4, 0, 0),
+        ] {
+            let image = read(&mut thread, x, y, width, height);
+            assert_eq!(
+                image.size(),
+                Size2D::new(0, 0),
+                "the rectangle {x}, {y}, {width} by {height}"
+            );
+        }
+        // The thread is still there, and so is the canvas.
+        assert_eq!(read(&mut thread, 0, 0, 16, 16).size(), Size2D::new(16, 16));
+        assert_eq!(thread.canvases.len(), 1);
+    }
 }

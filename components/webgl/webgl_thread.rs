@@ -1145,12 +1145,16 @@ impl WebGLImpl {
                 };
             },
             WebGLCommand::GetBufferSubData(buffer_type, offset, length, ref sender) => unsafe {
-                let ptr = gl.map_buffer_range(
-                    buffer_type,
-                    offset as i32,
-                    length as i32,
-                    gl::MAP_READ_BIT,
-                );
+                // GL takes the range as 32-bit signed numbers. A range that does not fit is not
+                // one that GL could map: a cast would turn it into another range, and the slice
+                // below must be no longer than what GL mapped.
+                let range = i32::try_from(offset).ok().zip(i32::try_from(length).ok());
+                let ptr = match range {
+                    Some((offset, length)) => {
+                        gl.map_buffer_range(buffer_type, offset, length, gl::MAP_READ_BIT)
+                    },
+                    None => std::ptr::null_mut(),
+                };
                 if ptr.is_null() {
                     // GL refused the range (the script checks it, a process that has been taken
                     // over does not): nothing is mapped, so there is nothing to read or to
@@ -1158,7 +1162,9 @@ impl WebGLImpl {
                     warn!("GetBufferSubData: GL mapped no range of {length} bytes at {offset}");
                     sender.send_or_warn(GenericSharedMemory::from_bytes(&[]));
                 } else {
-                    let data: &[u8] = slice::from_raw_parts(ptr as _, length);
+                    // The slice is as long as what GL mapped (`length` fits an `i32` here).
+                    let mapped = range.map_or(0, |(_, length)| length as usize);
+                    let data: &[u8] = slice::from_raw_parts(ptr as _, mapped);
                     let buffer = GenericSharedMemory::from_bytes(data);
                     sender.send_or_warn(buffer);
                     gl.unmap_buffer(buffer_type);
@@ -1741,7 +1747,7 @@ impl WebGLImpl {
                 pixel_format,
                 ref data,
             } => {
-                let pixels = prepare_pixels(
+                let Some(pixels) = prepare_pixels(
                     format,
                     data_type,
                     size,
@@ -1750,7 +1756,10 @@ impl WebGLImpl {
                     y_axis_treatment,
                     pixel_format,
                     Cow::Borrowed(data),
-                );
+                ) else {
+                    debug!("the pixels cannot be made into what the upload names");
+                    return;
+                };
                 let Some(pixels) = Self::upload_pixels(
                     format,
                     effective_data_type,
@@ -1794,7 +1803,7 @@ impl WebGLImpl {
                 pixel_format,
                 ref data,
             } => {
-                let pixels = prepare_pixels(
+                let Some(pixels) = prepare_pixels(
                     format,
                     data_type,
                     size,
@@ -1803,7 +1812,10 @@ impl WebGLImpl {
                     y_axis_treatment,
                     pixel_format,
                     Cow::Borrowed(data),
-                );
+                ) else {
+                    debug!("the pixels cannot be made into what the upload names");
+                    return;
+                };
                 let Some(pixels) = Self::upload_pixels(
                     format,
                     effective_data_type,
@@ -1871,7 +1883,7 @@ impl WebGLImpl {
                 pixel_format,
                 ref data,
             } => {
-                let pixels = prepare_pixels(
+                let Some(pixels) = prepare_pixels(
                     format,
                     data_type,
                     size,
@@ -1880,7 +1892,10 @@ impl WebGLImpl {
                     y_axis_treatment,
                     pixel_format,
                     Cow::Borrowed(data),
-                );
+                ) else {
+                    debug!("the pixels cannot be made into what the upload names");
+                    return;
+                };
                 let Some(pixels) = Self::upload_pixels(
                     format,
                     effective_data_type,
@@ -3371,6 +3386,12 @@ fn map_dot_separated<F: Fn(&str, &mut String)>(s: &str, f: F) -> String {
     mapped
 }
 
+/// Prepares the pixels of an upload (alpha, conversion of an image, flip), or `None` if they
+/// cannot be made into what the upload names. The inputs come from a content process: a request
+/// that the conversion does not have (`Unmultiply` of data that is no image, a format that is not
+/// rgba8 or bgra8, an image whose length is no multiple of four, a (format, type) pair that the
+/// conversion lacks, an alignment that is no power of two, data shorter than the rows of the
+/// flip) was a panic, which ends the thread for every context that it serves (check 36).
 #[expect(clippy::too_many_arguments)]
 fn prepare_pixels(
     format: TexFormat,
@@ -3381,28 +3402,38 @@ fn prepare_pixels(
     y_axis_treatment: YAxisTreatment,
     pixel_format: Option<PixelFormat>,
     mut pixels: Cow<[u8]>,
-) -> Cow<[u8]> {
+) -> Option<Cow<[u8]>> {
+    if pixel_format.is_some() &&
+        (!matches!(pixel_format, Some(PixelFormat::BGRA8 | PixelFormat::RGBA8)) ||
+            !pixels.len().is_multiple_of(4))
+    {
+        return None;
+    }
     match alpha_treatment {
         Some(AlphaTreatment::Premultiply) => {
-            if let Some(pixel_format) = pixel_format {
-                match pixel_format {
-                    PixelFormat::BGRA8 | PixelFormat::RGBA8 => {},
-                    _ => unimplemented!("unsupported pixel format ({:?})", pixel_format),
-                }
+            if pixel_format.is_some() {
                 premultiply_inplace(TexFormat::RGBA, TexDataType::UnsignedByte, pixels.to_mut());
             } else {
+                if matches!(
+                    (format, data_type),
+                    (TexFormat::RGBA, TexDataType::UnsignedByte)
+                ) && !pixels.len().is_multiple_of(4)
+                {
+                    return None;
+                }
                 premultiply_inplace(format, data_type, pixels.to_mut());
             }
         },
         Some(AlphaTreatment::Unmultiply) => {
-            assert!(pixel_format.is_some());
+            // Only an image is unmultiplied: it is the one that was premultiplied.
+            pixel_format?;
             unmultiply_inplace::<false>(pixels.to_mut());
         },
         None => {},
     }
 
     if let Some(pixel_format) = pixel_format {
-        pixels = image_to_tex_image_data(pixel_format, format, data_type, pixels);
+        pixels = image_to_tex_image_data(pixel_format, format, data_type, pixels)?;
     }
 
     if y_axis_treatment == YAxisTreatment::Flipped {
@@ -3414,11 +3445,11 @@ fn prepare_pixels(
             size.height as usize,
             unpacking_alignment as usize,
             pixels.into_owned(),
-        )
+        )?
         .into();
     }
 
-    pixels
+    Some(pixels)
 }
 
 /// Translates an image in rgba8 (red in the first byte) format to
@@ -3428,17 +3459,18 @@ fn image_to_tex_image_data<'a>(
     format: TexFormat,
     data_type: TexDataType,
     mut pixels: Cow<'a, [u8]>,
-) -> Cow<'a, [u8]> {
+) -> Option<Cow<'a, [u8]>> {
     // hint for vector allocation sizing.
     let pixel_count = pixels.len() / 4;
 
     match pixel_format {
         PixelFormat::BGRA8 => pixels::rgba8_byte_swap_colors_inplace(pixels.to_mut()),
         PixelFormat::RGBA8 => {},
-        _ => unimplemented!("unsupported pixel format ({:?})", pixel_format),
+        // `prepare_pixels` refused the others already.
+        _ => return None,
     }
 
-    match (format, data_type) {
+    Some(match (format, data_type) {
         (TexFormat::RGBA, TexDataType::UnsignedByte) |
         (TexFormat::RGBAInteger, TexDataType::UnsignedByte) => pixels,
         (TexFormat::RGB, TexDataType::UnsignedByte) |
@@ -3690,11 +3722,10 @@ fn image_to_tex_image_data<'a>(
             pixels
         },
 
-        // Validation should have ensured that we only hit the
-        // above cases, but we haven't turned the (format, type)
-        // into an enum yet so there's a default case here.
-        _ => unreachable!("Unsupported formats {:?} {:?}", format, data_type),
-    }
+        // Validation should have ensured that we only hit the above cases, but the pair is
+        // the process's to name: the upload is refused (check 36).
+        _ => return None,
+    })
 }
 
 /// Converts an 8-bit normalized value to a float in `0.0..=1.0`.
@@ -3708,19 +3739,19 @@ fn premultiply_inplace(format: TexFormat, data_type: TexDataType, pixels: &mut [
             pixels::rgba8_premultiply_inplace(pixels);
         },
         (TexFormat::LuminanceAlpha, TexDataType::UnsignedByte) => {
-            for la in pixels.chunks_mut(2) {
+            for la in pixels.as_chunks_mut::<2>().0 {
                 la[0] = pixels::multiply_u8_color(la[0], la[1]);
             }
         },
         (TexFormat::RGBA, TexDataType::UnsignedShort5551) => {
-            for rgba in pixels.chunks_mut(2) {
+            for rgba in pixels.as_chunks_mut::<2>().0 {
                 if NativeEndian::read_u16(rgba) & 1 == 0 {
                     NativeEndian::write_u16(rgba, 0);
                 }
             }
         },
         (TexFormat::RGBA, TexDataType::UnsignedShort4444) => {
-            for rgba in pixels.chunks_mut(2) {
+            for rgba in pixels.as_chunks_mut::<2>().0 {
                 let pix = NativeEndian::read_u16(rgba);
                 let extend_to_8_bits = |val| (val | (val << 4)) as u8;
                 let r = extend_to_8_bits((pix >> 12) & 0x0f);
@@ -3741,7 +3772,8 @@ fn premultiply_inplace(format: TexFormat, data_type: TexDataType, pixels: &mut [
     }
 }
 
-/// Flips the pixels in the Vec on the Y axis.
+/// Flips the pixels in the Vec on the Y axis, or `None` if the rows do not fit in the data (or
+/// the alignment is not a power of two): the sizes are the process's to name (check 36).
 fn flip_pixels_y(
     format: TexFormat,
     data_type: TexDataType,
@@ -3749,23 +3781,38 @@ fn flip_pixels_y(
     height: usize,
     unpacking_alignment: usize,
     pixels: Vec<u8>,
-) -> Vec<u8> {
-    let cpp = (data_type.element_size() * format.components() / data_type.components_per_element())
-        as usize;
+) -> Option<Vec<u8>> {
+    if !unpacking_alignment.is_power_of_two() {
+        return None;
+    }
+    let cpp = ((data_type.element_size() * format.components())
+        .checked_div(data_type.components_per_element())?) as usize;
 
-    let stride = (width * cpp + unpacking_alignment - 1) & !(unpacking_alignment - 1);
+    let row = width.checked_mul(cpp)?;
+    let stride = row
+        .checked_add(unpacking_alignment - 1)?
+        .checked_div(unpacking_alignment)?
+        .checked_mul(unpacking_alignment)?;
+    // Nothing to move (a row of no bytes: no rows are read, whatever their number).
+    if row == 0 {
+        return Some(Vec::new());
+    }
 
     let mut flipped = Vec::<u8>::with_capacity(pixels.len());
 
+    // The first row that is read is the one that lies furthest in the data (the last row of
+    // the image comes first), so data that is too short is found at once, before the loop
+    // has run for the `height` that the process named.
     for y in 0..height {
         let flipped_y = height - 1 - y;
-        let start = flipped_y * stride;
+        let start = flipped_y.checked_mul(stride)?;
+        let end = start.checked_add(row)?;
 
-        flipped.extend_from_slice(&pixels[start..(start + width * cpp)]);
-        flipped.extend(vec![0u8; stride - width * cpp]);
+        flipped.extend_from_slice(pixels.get(start..end)?);
+        flipped.extend(vec![0u8; stride - row]);
     }
 
-    flipped
+    Some(flipped)
 }
 
 // Clamp a size to the current GL context's max viewport
@@ -3973,6 +4020,210 @@ mod tests {
     use servo_canvas_traits::webgl::{TexDataType, TexFormat};
 
     use super::*;
+
+    /// `prepare_pixels` of a 2 by 2 upload with `len` bytes, aligned to 4 unless said.
+    fn prepare(
+        format: TexFormat,
+        data_type: TexDataType,
+        alpha: Option<AlphaTreatment>,
+        y_axis: YAxisTreatment,
+        pixel_format: Option<PixelFormat>,
+        len: usize,
+    ) -> Option<Vec<u8>> {
+        prepare_aligned(format, data_type, alpha, y_axis, pixel_format, len, 4)
+    }
+
+    fn prepare_aligned(
+        format: TexFormat,
+        data_type: TexDataType,
+        alpha: Option<AlphaTreatment>,
+        y_axis: YAxisTreatment,
+        pixel_format: Option<PixelFormat>,
+        len: usize,
+        alignment: u32,
+    ) -> Option<Vec<u8>> {
+        prepare_pixels(
+            format,
+            data_type,
+            Size2D::new(2, 2),
+            alignment,
+            alpha,
+            y_axis,
+            pixel_format,
+            Cow::Owned(vec![200; len]),
+        )
+        .map(Cow::into_owned)
+    }
+
+    /// Check 36 (#400, F39 (d)): what an upload asks of `prepare_pixels` is a process's to ask.
+    /// `Unmultiply` of data that is no image, an image that is not rgba8 or bgra8 or whose length
+    /// is no multiple of four, a (format, type) pair that the conversion lacks, and rows that the
+    /// data does not hold were panics (`assert!`, `unimplemented!`, `unreachable!`, a slice
+    /// index) in the one thread that every context of every page shares. They are refused.
+    #[test]
+    fn check_36_an_upload_that_the_preparation_does_not_have_is_refused() {
+        use AlphaTreatment::{Premultiply, Unmultiply};
+        use YAxisTreatment::{AsIs, Flipped};
+
+        // The controls.
+        let rgba = |alpha, y_axis, pixel_format, len| {
+            prepare(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                alpha,
+                y_axis,
+                pixel_format,
+                len,
+            )
+        };
+        assert_eq!(rgba(None, AsIs, None, 16).map(|p| p.len()), Some(16));
+        assert!(rgba(Some(Premultiply), Flipped, None, 16).is_some());
+        assert!(rgba(Some(Unmultiply), AsIs, Some(PixelFormat::RGBA8), 16).is_some());
+        assert!(rgba(Some(Premultiply), Flipped, Some(PixelFormat::BGRA8), 16).is_some());
+
+        // `Unmultiply` is for an image, the one that was premultiplied.
+        assert!(rgba(Some(Unmultiply), AsIs, None, 16).is_none());
+        assert!(rgba(Some(Unmultiply), Flipped, None, 0).is_none());
+
+        // An image that is not rgba8 or bgra8, or whose length is not a whole pixel.
+        for pixel_format in [PixelFormat::K8, PixelFormat::KA8, PixelFormat::RGB8] {
+            for alpha in [None, Some(Premultiply), Some(Unmultiply)] {
+                assert!(
+                    rgba(alpha, AsIs, Some(pixel_format), 16).is_none(),
+                    "{pixel_format:?}"
+                );
+            }
+        }
+        for pixel_format in [PixelFormat::RGBA8, PixelFormat::BGRA8] {
+            for len in [1, 3, 15, 17] {
+                for alpha in [None, Some(Premultiply), Some(Unmultiply)] {
+                    assert!(
+                        rgba(alpha, AsIs, Some(pixel_format), len).is_none(),
+                        "{pixel_format:?} of {len} bytes"
+                    );
+                }
+            }
+        }
+
+        // The pairs that the conversion of an image has, and some that it lacks.
+        let image_as = |format, data_type| {
+            prepare(format, data_type, None, AsIs, Some(PixelFormat::RGBA8), 16)
+        };
+        for (format, data_type) in [
+            (TexFormat::RGBA, TexDataType::UnsignedByte),
+            (TexFormat::RGB, TexDataType::UnsignedShort565),
+            (TexFormat::RGBA, TexDataType::UnsignedShort4444),
+            (TexFormat::RGBA, TexDataType::Float),
+            (TexFormat::LuminanceAlpha, TexDataType::HalfFloat),
+            (TexFormat::Red, TexDataType::UnsignedByte),
+        ] {
+            assert!(
+                image_as(format, data_type).is_some(),
+                "{format:?} {data_type:?}"
+            );
+        }
+        for (format, data_type) in [
+            (TexFormat::DepthComponent, TexDataType::UnsignedShort),
+            (TexFormat::DepthComponent, TexDataType::UnsignedInt),
+            (TexFormat::RGBA, TexDataType::Byte),
+            (TexFormat::RGBA, TexDataType::UnsignedShort565),
+            (TexFormat::RGB, TexDataType::UnsignedShort4444),
+            (TexFormat::RGBA, TexDataType::Float32UnsignedInt248Rev),
+            (TexFormat::RG, TexDataType::UnsignedShort5551),
+        ] {
+            assert!(
+                image_as(format, data_type).is_none(),
+                "{format:?} {data_type:?}"
+            );
+        }
+
+        // Data that is no image, premultiplied: a length that is not a whole texel.
+        let premultiplied =
+            |format, data_type, len| prepare(format, data_type, Some(Premultiply), AsIs, None, len);
+        assert!(premultiplied(TexFormat::RGBA, TexDataType::UnsignedByte, 15).is_none());
+        for data_type in [
+            TexDataType::UnsignedShort5551,
+            TexDataType::UnsignedShort4444,
+        ] {
+            assert!(premultiplied(TexFormat::RGBA, data_type, 15).is_some());
+        }
+        assert!(premultiplied(TexFormat::LuminanceAlpha, TexDataType::UnsignedByte, 15).is_some());
+
+        // The flip: an alignment that is no power of two, rows that the data does not hold,
+        // sizes that overflow.
+        let flipped = |len, alignment| {
+            prepare_aligned(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                None,
+                Flipped,
+                None,
+                len,
+                alignment,
+            )
+        };
+        assert_eq!(flipped(16, 4).map(|p| p.len()), Some(16));
+        for alignment in [0, 3, 5, 6, u32::MAX] {
+            assert!(flipped(16, alignment).is_none(), "alignment {alignment}");
+        }
+        assert!(flipped(15, 4).is_none());
+        assert!(flipped(0, 4).is_none());
+        for size in [
+            Size2D::new(u32::MAX, u32::MAX),
+            Size2D::new(u32::MAX, 2),
+            Size2D::new(2, u32::MAX),
+            Size2D::new(65_535, 65_535),
+        ] {
+            let pixels = prepare_pixels(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                size,
+                4,
+                None,
+                Flipped,
+                None,
+                Cow::Owned(vec![1; 16]),
+            );
+            assert!(pixels.is_none(), "size {size:?}");
+        }
+        // A row of no bytes has no rows to read, whatever their number: nothing is looped over
+        // (four billion rounds would hold the one thread that every context shares). The call
+        // is made in a thread of its own, so that a loop that is made is a failure, not a hang.
+        let (done, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let nothing = prepare_pixels(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                Size2D::new(0, u32::MAX),
+                4,
+                None,
+                Flipped,
+                None,
+                Cow::Owned(Vec::new()),
+            );
+            let _ = done.send(nothing.map(Cow::into_owned));
+        });
+        let nothing = answered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a row of no bytes was looped over for every row that the process named");
+        assert_eq!(nothing, Some(Vec::new()));
+        // The flip itself: two rows of two pixels change places.
+        let rows: Vec<u8> = (0..16).collect();
+        let pixels = prepare_pixels(
+            TexFormat::RGBA,
+            TexDataType::UnsignedByte,
+            Size2D::new(2, 2),
+            4,
+            None,
+            Flipped,
+            None,
+            Cow::Owned(rows),
+        );
+        assert_eq!(
+            pixels.map(Cow::into_owned),
+            Some(vec![8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7])
+        );
+    }
 
     #[test]
     fn test_tex_bytes_per_pixel() {
@@ -4233,7 +4484,8 @@ mod tests {
                 format,
                 TexDataType::Float,
                 white().into(),
-            );
+            )
+            .expect("the conversion");
             assert!(
                 float
                     .chunks(4)
@@ -4245,7 +4497,8 @@ mod tests {
                 format,
                 TexDataType::HalfFloat,
                 white().into(),
-            );
+            )
+            .expect("the conversion");
             assert!(
                 half.chunks(2)
                     .all(|bytes| f16::from_bits(NativeEndian::read_u16(bytes)) == f16::ONE),
@@ -4943,7 +5196,25 @@ mod tests {
         fn check_36_a_range_of_a_buffer_that_it_does_not_have_is_answered_empty() {
             let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
             context.buffer(gl::ARRAY_BUFFER, &[1, 2, 3, 4, 5, 6, 7, 8]);
-            for (offset, length) in [(0, 9), (4, 8), (9, 1), (0, usize::MAX), (usize::MAX, 4)] {
+            // Ranges that do not fit the 32-bit signed numbers that GL takes are refused too (a
+            // cast would turn them into other ranges, and the answer was copied from a slice as
+            // long as the process said, whatever GL had mapped): values around the limits.
+            let past_32_bits = |value: u64| usize::try_from(value).ok();
+            let mut ranges = vec![
+                (0, 9),
+                (4, 8),
+                (9, 1),
+                (0, usize::MAX),
+                (usize::MAX, 4),
+                (0, i32::MAX as usize + 1),
+                (i32::MAX as usize + 1, 4),
+                (0, u32::MAX as usize),
+            ];
+            for extra in 0..=8u64 {
+                ranges.extend(past_32_bits((1 << 32) + extra).map(|length| (0, length)));
+                ranges.extend(past_32_bits((1 << 32) + extra).map(|offset| (offset, 4)));
+            }
+            for (offset, length) in ranges {
                 let (sender, receiver) = channel().expect("a channel");
                 context.apply(WebGLCommand::GetBufferSubData(
                     gl::ARRAY_BUFFER,

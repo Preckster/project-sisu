@@ -583,13 +583,25 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
     /// read_rect: The area of the canvas we want to read from
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn read_pixels(&mut self, read_rect: Option<Rect<u32>>) -> Snapshot {
-        let canvas_size = self.draw_target.get_size().cast();
+        let canvas_size: Size2D<u32> = self.draw_target.get_size().cast();
 
         if let Some(read_rect) = read_rect {
-            let canvas_rect = Rect::from_size(canvas_size);
-            if canvas_rect
-                .intersection(&read_rect)
-                .is_none_or(|rect| rect.is_empty())
+            // Only a rectangle that lies inside the canvas is read; the script clips it before
+            // it asks, and a process that has been taken over does not. A rectangle that sticks
+            // out (or one whose far corner does not fit in 32 bits) was an assertion in the
+            // pixels crate or an overflow in euclid, which ended the canvas thread (check 36).
+            let lies_inside = |origin: u32, length: u32, canvas: u32| {
+                origin
+                    .checked_add(length)
+                    .is_some_and(|far_edge| far_edge <= canvas)
+            };
+            if read_rect.is_empty() ||
+                !lies_inside(read_rect.origin.x, read_rect.size.width, canvas_size.width) ||
+                !lies_inside(
+                    read_rect.origin.y,
+                    read_rect.size.height,
+                    canvas_size.height,
+                )
             {
                 Snapshot::empty()
             } else {
