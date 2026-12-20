@@ -10,13 +10,6 @@ use iced::widget::column;
 
 use super::*;
 
-/// The width, in logical pixels, from which the toolbar is one row. The controls before the
-/// address field take about 325 px and the three buttons to the window's own pages about 320 px
-/// (at the default text size, with the downloads button not yet there); the field must keep at
-/// least about 200 px, and the downloads button needs about 100 px more. Below this width the
-/// three buttons stand in a row of their own (review of #472, W1).
-const TOOLBAR_ONE_ROW: f32 = 1000.0;
-
 impl App {
     /// Draws in the colours that `--colours` and the system now call for.
     pub(super) fn restyle(&mut self) {
@@ -219,7 +212,7 @@ impl App {
         // two rows in either case (the second empty in a wide window), so that crossing the
         // width does not make Iced forget the address field's state.
         let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) =
-            if self.window_width < TOOLBAR_ONE_ROW {
+            if !crate::toolbar::is_one_row(self.window_width) {
                 (
                     toolbar,
                     container(pages)

@@ -283,6 +283,16 @@ impl App {
         }
     }
 
+    /// Takes a new text size (`appearance.text_size`). Iced's scale factor is the text size, and
+    /// it sends no `Resized` when only that changes, so the width of the window in logical pixels
+    /// (which decides how many rows the toolbar has) is worked out again here: the same number of
+    /// physical pixels, divided by the new scale.
+    pub(super) fn rescale_window_width(&mut self, text_scale: f32) {
+        self.window_width =
+            crate::toolbar::width_after_rescale(self.window_width, self.text_scale, text_scale);
+        self.text_scale = text_scale;
+    }
+
     /// Does what each setting says, with the window and the engine (rule EE5).
     pub(super) fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
         let sites: std::collections::BTreeSet<String> =
@@ -299,7 +309,8 @@ impl App {
             // Written again at the next change, now that the setting asks for them.
             self.remembered.clear();
         }
-        self.text_scale = settings_window::text_scale(profile, &self.context);
+        let text_scale = settings_window::text_scale(profile, &self.context);
+        self.rescale_window_width(text_scale);
         self.downloads
             .set_ask(settings_window::asks_where_to_save(profile, &self.context));
         self.downloads.set_folder(

@@ -59,7 +59,7 @@ impl App {
             frames: 0,
             redraws: 0,
             scale: 1.0,
-            window_width: options.size.0 as f32 / text_scale,
+            window_width: options.size.0 as f32,
             page_size: None,
             access: Access::default(),
             site,
