@@ -201,6 +201,7 @@ contains: It works          the page text has these words (whitespace is not com
 not-contains: did not run   the page text does not have these words
 pixel: 50 50 #336699        the screenshot has this colour at x=50, y=50 (each channel +-2)
 blank-ok                    the screenshot may have only one colour
+skip-on: windows            the page is not run on that operating system (a name of `std::env::consts::OS`); the line of the test says "skipped"
 ```
 
 A page also fails, with no rule written, if its screenshot is not a PNG or has only one colour, which is what a page that did not render looks like. A page without a `.expect` file, or without a rule that expects something, fails too. To add a page, add the two files.

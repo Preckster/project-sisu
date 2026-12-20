@@ -193,6 +193,27 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let system_font_service = constellation.system_font_service.to_sender();
 
+        // The things that draw are three more (checks 33 to 35, F6). The channel to the canvas
+        // thread is not here: the constellation makes the thread when the first canvas is asked
+        // for, and the process's gate to it is made from the answer (`preck_broker::canvas`).
+        #[cfg(feature = "webgl")]
+        let webgl_chan = constellation
+            .webgl_threads
+            .as_ref()
+            .map(|threads| threads.pipeline());
+        #[cfg(all(feature = "webgl", feature = "multiprocess"))]
+        let webgl_chan = match (&process_record, webgl_chan) {
+            (Some(record), Some(pipeline)) => Some(preck_broker::admit_webgl(record, &pipeline)),
+            (_, pipeline) => pipeline,
+        };
+        #[cfg(feature = "multiprocess")]
+        let player_context = match &process_record {
+            Some(record) => preck_broker::admit_gl_players(record, &WindowGLContext::get()),
+            None => WindowGLContext::get(),
+        };
+        #[cfg(not(feature = "multiprocess"))]
+        let player_context = WindowGLContext::get();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             script_to_constellation_sender,
@@ -212,12 +233,9 @@ impl EventLoop {
             pipeline_namespace_id,
             cross_process_paint_api,
             #[cfg(feature = "webgl")]
-            webgl_chan: constellation
-                .webgl_threads
-                .as_ref()
-                .map(|threads| threads.pipeline()),
+            webgl_chan,
             webxr_registry: constellation.webxr_registry.clone(),
-            player_context: WindowGLContext::get(),
+            player_context,
             privileged_urls: constellation.privileged_urls.clone(),
             user_contents_for_manager_id: constellation.user_contents_for_manager_id.clone(),
             online: constellation.online(),
@@ -380,6 +398,17 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = pipeline;
+    }
+
+    /// The first process is about to send this event loop's process a batch of image keys (the
+    /// answer to `GenerateImageKeysForPipeline`): the process may give a canvas or a WebGL context
+    /// one of these from now on, and no other (docs/design/process-broker.md, checks 33 and 34).
+    /// This must happen before the keys are sent.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn hold_image_keys(&self, keys: &[preck_broker::ImageKey]) {
+        if let Some(record) = &self.process_record {
+            record.hold_image_keys(keys.iter().copied());
+        }
     }
 
     /// The constellation made `pipeline`, a page of this event loop at the top of its web view,

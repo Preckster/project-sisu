@@ -1562,6 +1562,9 @@ where
             },
             EmbedderToConstellationMessage::SendImageKeysForPipeline(pipeline_id, image_keys) => {
                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
+                    // The process may name these keys for a canvas from now on (checks 33, 34).
+                    #[cfg(feature = "multiprocess")]
+                    pipeline.event_loop.hold_image_keys(&image_keys);
                     if pipeline
                         .event_loop
                         .send(ScriptThreadMessage::SendImageKeysBatch(

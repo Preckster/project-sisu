@@ -22,6 +22,10 @@ use webrender_api::ImageKey;
 
 use crate::canvas_data::*;
 
+/// How many messages wait for the thread at the most (the rest wait in the kernel's buffer of
+/// the channel, which costs this process nothing; see `GenericReceiver::route_bounded`).
+const MOST_QUEUED_CANVAS_MESSAGES: usize = 256;
+
 pub struct CanvasPaintThread {
     canvases: FxHashMap<CanvasId, Canvas>,
     next_canvas_id: CanvasId,
@@ -44,7 +48,11 @@ impl CanvasPaintThread {
         mem_profiler_chan: ProfilerChan,
     ) -> (Sender<ConstellationCanvasMsg>, GenericSender<CanvasMsg>) {
         let (ipc_sender, ipc_receiver) = generic_channel::channel::<CanvasMsg>().unwrap();
-        let msg_receiver = ipc_receiver.route_preserving_errors();
+        // Read one message at a time and not through the IPC router, whose queue has no end: each
+        // message that carries a sender (`GetImageData`) is a descriptor of this process while it
+        // waits, and a content process could fill the queue of a thread that is slow or blocked
+        // (docs/design/process-broker.md, check 33).
+        let msg_receiver = ipc_receiver.route_bounded(MOST_QUEUED_CANVAS_MESSAGES);
         let (create_sender, create_receiver) = unbounded();
         let registration = mem_profiler_chan.prepare_memory_reporting(
             "canvas".into(),

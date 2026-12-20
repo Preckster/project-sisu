@@ -744,6 +744,11 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
             return result;
         },
     };
+    if expectation.skipped_here() {
+        // Said in the name, so that a log shows which pages did not run (F38 in the design).
+        result.name = format!("{name}.html (skipped on {})", std::env::consts::OS);
+        return result;
+    }
     // A page may finish after its load event (fetch.html does): read it until its rules hold.
     let url = server.url(&format!("/{name}.html"));
     let loaded = Run::start(&options.load).and_then(|mut run| {
