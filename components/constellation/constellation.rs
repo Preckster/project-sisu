@@ -896,12 +896,15 @@ where
         true
     }
 
-    /// Generate a new pipeline id namespace.
-    pub(crate) fn next_pipeline_namespace_id(&self) -> PipelineNamespaceId {
+    /// Generate a new pipeline id namespace. `None` when the 32-bit counter is used up: a number
+    /// is never given twice, and none is given then (check 31 holds a process to a rate at which
+    /// this takes years; it is the second guard).
+    pub(crate) fn next_pipeline_namespace_id(&self) -> Option<PipelineNamespaceId> {
         let pipeline_namespace_id = self.next_pipeline_namespace_id.get();
+        let next = pipeline_namespace_id.0.checked_add(1)?;
         self.next_pipeline_namespace_id
-            .set(PipelineNamespaceId(pipeline_namespace_id.0 + 1));
-        pipeline_namespace_id
+            .set(PipelineNamespaceId(next));
+        Some(pipeline_namespace_id)
     }
 
     fn browsing_context_group_for_webview_id(
@@ -1328,7 +1331,7 @@ where
                         },
                         #[cfg(feature = "multiprocess")]
                         SharedWorkerManagerHost::Process(process) => {
-                            self.process_manager.reap(process)
+                            self.process_manager.reap(process, None)
                         },
                     }
                 }
@@ -1367,7 +1370,14 @@ where
     #[servo_tracing::instrument(skip_all)]
     fn handle_request_for_pipeline_namespace(&mut self, request: PipelineNamespaceRequest) {
         let PipelineNamespaceRequest(sender) = request;
-        let _ = sender.send(self.next_pipeline_namespace_id());
+        match self.next_pipeline_namespace_id() {
+            Some(namespace_id) => {
+                let _ = sender.send(namespace_id);
+            },
+            None => {
+                error!("All the pipeline namespace numbers are used; a request is not answered")
+            },
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -3027,6 +3037,7 @@ where
                             crossbeam_receiver,
                             process,
                             crate::process_manager::ProcessOwner::ServiceWorkerManager,
+                            None,
                         );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
@@ -4215,6 +4226,8 @@ where
             self.paint_proxy.clone(),
             webview_hidden,
             load_info.load_data,
+            // An iframe that a page of the process made.
+            true,
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -4300,6 +4313,13 @@ where
                 },
             };
         let new_pipeline_id = PipelineId::new();
+        // The page that opened the window may copy its tab's session storage into it, once
+        // (docs/design/process-broker.md, check 22); the copy is what the page asks for next.
+        script_sender.allow_session_storage_copy(
+            opener_webview_id,
+            new_webview_id,
+            new_pipeline_id,
+        );
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
@@ -4312,6 +4332,8 @@ where
             // followup message will arrive to the Constellation to hide it.
             false, /* hidden */
             load_data,
+            // A window that a page opened is the top of its own web view.
+            false,
         );
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
@@ -6162,6 +6184,16 @@ where
             };
 
         if let Some(old_pipeline_id) = old_pipeline_id {
+            // A window shows another page than its first one: nothing may be copied into its
+            // session storage on the strength of the first (docs/design/process-broker.md,
+            // check 22).
+            if change.browsing_context_id == BrowsingContextId::from(change.webview_id) &&
+                let Some(old_pipeline) = self.pipelines.get(&old_pipeline_id)
+            {
+                old_pipeline
+                    .event_loop
+                    .end_session_storage_copy_into(change.webview_id);
+            }
             self.unload_document(old_pipeline_id);
         }
 
@@ -6906,6 +6938,18 @@ where
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
 
+        // The first process hears of the change before the script thread does: the page that
+        // is the web view's now may set its title, icon and load status and send the updates of
+        // its accessibility tree (with this epoch); the one that was may not
+        // (docs/design/process-broker.md, check 26).
+        if let Some(old_pipeline) = old_pipeline_id.and_then(|id| self.pipelines.get(&id)) {
+            old_pipeline.event_loop.top_level_left(old_pipeline.id);
+        }
+        if let Some(new_pipeline) = self.pipelines.get(&new_pipeline_id) {
+            new_pipeline
+                .event_loop
+                .top_level_activated(new_pipeline_id, new_epoch);
+        }
         // Deactivate accessibility in the now-inactive top-level document in the WebView.
         // This ensures that the document stops sending tree updates, since they will be
         // discarded in libservo anyway, and also ensures that when accessibility is
@@ -6994,6 +7038,12 @@ where
             warn!("Not sending embedder control response for unknown pipeline {pipeline_id:?}");
             return;
         };
+
+        // A choice that the user made in a menu of the window may write to the clipboard (copy
+        // the address of a link): the first process counts it as an act of the user.
+        if matches!(response, EmbedderControlResponse::ContextMenu(Some(_))) {
+            pipeline.event_loop.note_user_command(pipeline_id);
+        }
 
         if let Err(error) = pipeline
             .event_loop

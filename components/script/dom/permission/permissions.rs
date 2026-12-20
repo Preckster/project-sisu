@@ -359,6 +359,7 @@ pub(crate) fn permission_source(global_scope: &GlobalScope) -> PermissionSource 
         is_frame: global_scope
             .downcast::<Window>()
             .is_some_and(|window| !window.is_top_level()),
+        pipeline_id: global_scope.pipeline_id(),
     }
 }
 

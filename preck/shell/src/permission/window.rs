@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use super::location::{Source, System};
 use super::world::TAKE_BACK_WEEKS;
 use super::{
     Answer, Closed, Date, Feature, Kind, OFFERED, Open, Outcome, Page, Pressed, Question,
@@ -216,6 +217,16 @@ impl Permissions {
                         .as_deref()
                         .and_then(Date::parse)
                         .unwrap_or_else(no_day),
+                    // Only an allowance for the location has a source (rule LO5): a value that
+                    // is not `system` is the usual one.
+                    source: if kind == Kind::Location &&
+                        answer == Stored::Always &&
+                        line.source.as_deref() == Some(Line::SYSTEM)
+                    {
+                        Source::System
+                    } else {
+                        Source::Place
+                    },
                 }),
                 _ => self.others.push(line.clone()),
             }
@@ -253,6 +264,10 @@ impl Permissions {
                     Stored::Block => STATE_BLOCK.to_owned(),
                 },
                 last_use: (saved.answer == Stored::Always).then(|| saved.last_use.to_string()),
+                source: (saved.kind == Kind::Location &&
+                    saved.answer == Stored::Always &&
+                    saved.source == Source::System)
+                    .then(|| Line::SYSTEM.to_owned()),
             })
             .chain(self.others.iter().cloned())
             .collect();
@@ -298,6 +313,19 @@ impl Permissions {
     /// none (rule LQ2). A question that is open shows the new place at once.
     pub fn set_place(&mut self, place: Option<String>) {
         self.world.set_place(place);
+    }
+
+    /// Where the position comes from (rule LO1 of `docs/design/location.md`), and the system
+    /// whose service that is if it is the system's (the question says it in that system's
+    /// words, rule LS2). What was allowed under the other source is asked again (rule LO5), and a
+    /// question that is open shows the line of the new one. Returns whether the source changed.
+    pub fn set_source(&mut self, source: Source, system: Option<System>) -> bool {
+        self.world.set_source(source, system)
+    }
+
+    /// Where the position comes from now.
+    pub fn source(&self) -> Source {
+        self.world.source()
     }
 
     // ---------- the page ----------
@@ -511,6 +539,7 @@ mod tests {
                     what: (*what).to_owned(),
                     state: (*state).to_owned(),
                     last_use: day.map(str::to_owned),
+                    source: None,
                 })
                 .collect(),
             ..Lists::default()
@@ -607,12 +636,14 @@ mod tests {
                     what: "Use your location".to_owned(),
                     state: "always allowed".to_owned(),
                     last_use: Some("2026-12-12".to_owned()),
+                    source: None,
                 },
                 Line {
                     host: "example.org".to_owned(),
                     what: "Show notifications".to_owned(),
                     state: "blocked".to_owned(),
                     last_use: None,
+                    source: None,
                 },
             ]
         );

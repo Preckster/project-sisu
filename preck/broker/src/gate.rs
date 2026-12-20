@@ -71,3 +71,72 @@ where
         .expect("a thread for the content process's own gate");
     sender
 }
+
+/// A channel of a content process's own, like [`gate`], that **reads its channel itself**, one
+/// message at a time, and not through the IPC router.
+///
+/// The router reads every message that arrives at once, into a queue of its own that has no
+/// end, and each message that carries a sender (a reply) is then a descriptor of the first
+/// process. A gate that waits for something (an answer that a process never reads, a service that
+/// has fallen behind) then has a queue that a process fills with descriptors, until the first
+/// process has none left (found by the second review of #400, rounds 2 to 5, for the namespace
+/// gate, and for the font gate in slice 2: 12 to 4,736 descriptors in 0.36 seconds). Read
+/// directly, a message that the gate has not taken yet is bytes in the kernel's buffer of the
+/// channel, which cost the first process nothing and which is as large as the socket makes it, so
+/// the descriptors that the first process holds are those of the message in hand.
+///
+/// **Not on Windows**: there the gate reads through the router, as [`gate`] does (F32 of
+/// `docs/design/process-broker.md`: the direct read made `test_notify_crashed` fail there, and
+/// the cause was not found). So on Windows the router's queue is still unbounded.
+pub fn gate_direct<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    let (sender, receiver) =
+        generic_channel::channel().expect("a channel for the content process's own gate");
+    #[cfg(windows)]
+    let routed = receiver.route_preserving_errors();
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name(format!("Gate:{channel}"))
+        .spawn(move || {
+            loop {
+                #[cfg(windows)]
+                let received = match routed.recv() {
+                    Ok(received) => received,
+                    Err(_) => break,
+                };
+                #[cfg(not(windows))]
+                let received = match receiver.recv() {
+                    Ok(message) => Ok(message),
+                    // Every copy of the sender is gone: the process has ended.
+                    Err(generic_channel::ReceiveError::Disconnected) => break,
+                    Err(error) => Err(error),
+                };
+                let message = match received {
+                    Ok(message) => message,
+                    Err(error) => {
+                        // A message that does not read as what the channel carries is not
+                        // passed on; the process that sent it is the one at fault.
+                        record.refuse(channel, "(unreadable)", error.to_string());
+                        continue;
+                    },
+                };
+                let Some(message) = rule(&record, message) else {
+                    continue;
+                };
+                if target.send(message).is_err() {
+                    // What the message was for has gone: the first process is shutting down.
+                    break;
+                }
+            }
+        })
+        .expect("a thread for the content process's own gate");
+    sender
+}

@@ -73,13 +73,14 @@ def subtests_passed(run: dict[str, Result], test: str) -> int:
 def panics(paths: str) -> collections.Counter:
     """The places in the source that the logs' panic messages name, with how often. Two forms are
     read: Rust's own (`thread 'X' panicked at path:line:column`) and Servo's panic hook
-    (`internal error: message (thread X, at path:line)`). The line number is left out: the runner
+    (`message (thread X, at path:line)`, whatever the message is: before issue #456 only a line with
+    "internal error" in it was looked at, and most panics were missed). The line number is left out: the runner
     cuts long output into pieces, and a piece may end inside it."""
     found: collections.Counter = collections.Counter()
     for path in paths.split(","):
         with open_log(path) as file:
             for line in file:
-                if "panicked at" not in line and "internal error" not in line:
+                if "panicked at" not in line and "internal error" not in line and "(thread " not in line:
                     continue
                 try:
                     entry = json.loads(line)

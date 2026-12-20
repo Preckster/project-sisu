@@ -339,6 +339,14 @@ impl<T: DomStruct> MutNullableDom<T> {
         self.set(None)
     }
 
+    /// Returns whether a value is currently set, without rooting it. Servo's `is_some`, which took the
+    /// place of `if_is_some` in Servo's own text (the first monthly merge); `if_is_some` stays here for
+    /// the tests that name it.
+    pub fn is_some(&self) -> bool {
+        // SAFETY: as in `get`; the reference lasts for this expression.
+        unsafe { &*self.ptr.get() }.is_some()
+    }
+
     /// Runs the given callback on the object if it's not null.
     ///
     /// The reference that comes out lives as long as the borrow of the cell, as on SpiderMonkey.

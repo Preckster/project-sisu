@@ -168,9 +168,6 @@ impl fmt::Debug for dyn TaskBox {
 #[derive(Clone, Default, JSTraceable, MallocSizeOf)]
 pub struct TaskCanceller {
     #[conditional_malloc_size_of]
-    // A flag holds no JavaScript object, so there is nothing in it for the collector (Boa's `Trace` has no
-    // `Arc<AtomicBool>`).
-    #[cfg_attr(not(feature = "spidermonkey"), no_trace)]
     pub cancelled: Arc<AtomicBool>,
 }
 

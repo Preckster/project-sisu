@@ -8,5 +8,4 @@
 # docs/design/boa-swap/milestone-4.md; the rule for editing this list is decision D2).
 components/script/dom/bindings/function.rs
 components/script/dom/promise/promise.rs
-components/script/dom/stream/readablestreamdefaultreader.rs
 components/script/dom/stream/writablestream.rs

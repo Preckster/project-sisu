@@ -11,6 +11,7 @@ use app_units::Au;
 use dom_struct::dom_struct;
 use euclid::Rect;
 use js::context::{JSContext, NoGC};
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::JSTracer;
 use js::rust::HandleObject;
 use script_bindings::cell::DomRefCell;
@@ -1486,12 +1487,25 @@ impl WeakRangeVec {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe impl JSTraceable for WeakRangeVec {
     unsafe fn trace(&self, _: *mut JSTracer) {
         self.cell.borrow_mut().retain_alive()
     }
 }
+
+// On Boa nothing can clean the list while it is traced (the collection has not found out yet which of the
+// references are dead), so the cell reports its references and the list is cleaned when it is used
+// (`WeakRefVec::update` and `retain_alive`, and `push` when the list has doubled).
+#[cfg(not(feature = "spidermonkey"))]
+#[expect(unsafe_code)]
+unsafe impl JSTraceable for WeakRangeVec {
+    js::custom_trace!(this, mark, {
+        mark(&this.cell);
+    });
+}
+js::impl_finalize!(WeakRangeVec);
 
 impl Document {
     /// <https://dom.spec.whatwg.org/#concept-node-insert> steps 5.1-5.2

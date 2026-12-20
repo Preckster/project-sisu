@@ -394,7 +394,7 @@ impl Page {
                 .lists
                 .answers
                 .iter()
-                .map(|answer| format!("{}   {}   {}", answer.host, answer.what, answer.state))
+                .map(|answer| answer.row())
                 .collect(),
         };
         self.matching(all)
@@ -1166,7 +1166,7 @@ impl Page {
             _ => {
                 let mut taken = false;
                 next.lists.answers.retain(|answer| {
-                    let text = format!("{}   {}   {}", answer.host, answer.what, answer.state);
+                    let text = answer.row();
                     if !taken && text == row_text {
                         taken = true;
                         false

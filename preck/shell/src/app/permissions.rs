@@ -105,9 +105,11 @@ impl App {
         // A page that watches the position is using the place on each day that it does so (rule
         // PU3), so an allowance of a site that is kept open is not taken back.
         if front &&
-            self.engine
-                .as_ref()
-                .is_some_and(|engine| engine.is_watching() && engine.place().is_some())
+            self.engine.as_ref().is_some_and(|engine| {
+                engine.is_watching() &&
+                    (engine.place().is_some() ||
+                        engine.source() == crate::permission::location::Source::System)
+            })
         {
             self.permissions.used(&[crate::permission::Kind::Location]);
         }
@@ -236,6 +238,13 @@ impl App {
             Control::ChoosePlace => {
                 self.site.close_panel();
                 Some(self.open_settings(OpenAt::Place))
+            },
+            // "Open Windows settings", under the line that says that Windows does not let this
+            // program use the location (rule LS4 of `docs/design/location.md`). The panel stays
+            // open.
+            Control::OpenSystemSettings => {
+                crate::engine::open_system_location_settings();
+                Some(Task::none())
             },
             _ => None,
         }

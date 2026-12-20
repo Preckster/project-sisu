@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cookie::Cookie;
 use embedder_traits::{
@@ -32,13 +32,13 @@ use net_traits::{
     FilteredMetadata, Metadata, NetworkError, ResourceThreads,
 };
 use preck_broker::{
-    ProcessRecord, USER_ACTION_WINDOW, admit_worker, embedder, may_start_worker, resource, storage,
+    ProcessRecord, UserInput, admit_worker, embedder, may_start_worker, resource, storage,
     worker_origin,
 };
 use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{
-    CookieStoreId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_NAMESPACE,
-    TEST_PIPELINE_ID, TEST_WEBVIEW_ID,
+    CookieStoreId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
+    TEST_WEBVIEW_ID,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -75,16 +75,27 @@ fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
 }
 
 fn cookie_store_id() -> CookieStoreId {
-    // The namespace of ids is one for each thread, and each test runs on a thread of its own.
+    // The namespace of ids is one for each thread, and each test runs on a thread of its own. The
+    // numbers of cookie listeners are owned for the whole program (check 20), so each thread
+    // takes a namespace of its own, which no other test has.
+    static NEXT_NAMESPACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(20_000);
     thread_local! {
         static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     INSTALLED.with(|installed| {
         if !installed.replace(true) {
-            PipelineNamespace::install(TEST_NAMESPACE);
+            let namespace = NEXT_NAMESPACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            PipelineNamespace::install(PipelineNamespaceId(namespace));
         }
     });
     CookieStoreId::new()
+}
+
+/// A cookie store of `record`'s process: its number is the process's own (check 20).
+fn registered_cookie_store_id(record: &ProcessRecord) -> CookieStoreId {
+    let id = cookie_store_id();
+    assert!(record.claim_cookie_listener(id));
+    id
 }
 
 fn proxy(bottle_id: i64) -> StorageProxyMap {
@@ -97,7 +108,13 @@ fn proxy(bottle_id: i64) -> StorageProxyMap {
 
 /// One message of the network for each kind that asks for the cookies of an address. (Not
 /// `DeleteCookie`: check 6 refuses it from a content process whatever the address.)
-fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, CoreResourceMsg)> {
+///
+/// The messages that name a cookie store name one that the process `record` registered.
+fn cookie_messages(
+    record: &ProcessRecord,
+    of: &ServoUrl,
+    source: CookieSource,
+) -> Vec<(&'static str, CoreResourceMsg)> {
     let (string_reply, _a) = channel().expect("a channel");
     let (list_reply, _b) = channel().expect("a channel");
     let (confirm_reply, _c) = channel().expect("a channel");
@@ -119,7 +136,7 @@ fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, Co
         (
             "SetCookieForUrlAsync",
             CoreResourceMsg::SetCookieForUrlAsync(
-                cookie_store_id(),
+                registered_cookie_store_id(record),
                 of.clone(),
                 Serde(Cookie::new("a", "b")),
                 source,
@@ -135,11 +152,19 @@ fn cookie_messages(of: &ServoUrl, source: CookieSource) -> Vec<(&'static str, Co
         ),
         (
             "GetCookieDataForUrlAsync",
-            CoreResourceMsg::GetCookieDataForUrlAsync(cookie_store_id(), of.clone(), None),
+            CoreResourceMsg::GetCookieDataForUrlAsync(
+                registered_cookie_store_id(record),
+                of.clone(),
+                None,
+            ),
         ),
         (
             "GetAllCookieDataForUrlAsync",
-            CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id(), of.clone(), None),
+            CoreResourceMsg::GetAllCookieDataForUrlAsync(
+                registered_cookie_store_id(record),
+                of.clone(),
+                None,
+            ),
         ),
         (
             "NewCookieListener",
@@ -181,7 +206,7 @@ fn fetch(of: &str) -> CoreResourceMsg {
 #[test]
 fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {
     let record = holding_one_site();
-    for (name, message) in cookie_messages(&other(), CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &other(), CookieSource::NonHTTP) {
         let refused = resource::check(&record, &message)
             .expect_err(&format!("{name} for another site must be refused"));
         assert_eq!(refused.message, name);
@@ -194,13 +219,15 @@ fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {
     }
     // Its own site, on another host of it, is allowed for every one of them.
     for of in [own(), url("https://login.own.example/")] {
-        for (name, message) in cookie_messages(&of, CookieSource::NonHTTP) {
+        for (name, message) in cookie_messages(&record, &of, CookieSource::NonHTTP) {
             resource::check(&record, &message)
                 .unwrap_or_else(|refused| panic!("{name} for {of}: {}", refused.reason));
         }
     }
     // An address that names no site names no other site's cookies.
-    for (name, message) in cookie_messages(&url("data:text/plain,hi"), CookieSource::NonHTTP) {
+    for (name, message) in
+        cookie_messages(&record, &url("data:text/plain,hi"), CookieSource::NonHTTP)
+    {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
     }
@@ -219,7 +246,7 @@ fn check_1_a_content_process_cannot_read_or_set_an_httponly_cookie_of_a_site_it_
         "GetCookiesForUrl",
     ];
     let mut refused_count = 0;
-    for (name, message) in cookie_messages(&own(), CookieSource::HTTP) {
+    for (name, message) in cookie_messages(&record, &own(), CookieSource::HTTP) {
         let result = resource::check(&record, &message);
         if has_a_source.contains(&name) {
             let refused = result.expect_err(&format!("{name} with the HTTP source"));
@@ -233,7 +260,7 @@ fn check_1_a_content_process_cannot_read_or_set_an_httponly_cookie_of_a_site_it_
     }
     assert_eq!(refused_count, has_a_source.len());
     // The same messages as a script sends them are passed on.
-    for (name, message) in cookie_messages(&own(), CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &own(), CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
     }
@@ -537,39 +564,6 @@ fn check_4_a_file_request_from_a_page_that_is_not_a_file_page_is_refused() {
     // A process that holds a file: page may ask for file: resources.
     record.hold_url(&url("file:///home/user/page.html"));
     assert!(resource::check(&record, &fetch("file:///home/user/picture.png")).is_ok());
-}
-
-/// Check 5, the clipboard: `clipboard_read` in `src/embedder.rs`.
-#[test]
-fn check_5_the_clipboard_is_read_only_after_a_user_action() {
-    let record = holding_one_site();
-    let read = || {
-        let (callback, _r) = GenericCallback::new_blocking().expect("a callback");
-        EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, ClipboardReader::Person, callback)
-    };
-    let refused = embedder::check(&record, &read()).expect_err("no user action yet");
-    assert_eq!(refused.message, "GetClipboardText");
-    assert!(
-        refused.reason.contains("done nothing"),
-        "{}",
-        refused.reason
-    );
-
-    record.note_user_action();
-    assert!(embedder::check(&record, &read()).is_ok());
-
-    // A user action that is older than the window does not count.
-    record.note_user_action_at(Instant::now() - USER_ACTION_WINDOW - Duration::from_secs(1));
-    assert!(embedder::check(&record, &read()).is_err());
-
-    // The clipboard can be written and cleared as before (not checked: see the table).
-    assert!(
-        embedder::check(
-            &record,
-            &EmbedderMsg::SetClipboardText(TEST_WEBVIEW_ID, "x".to_owned())
-        )
-        .is_ok()
-    );
 }
 
 /// Check 7, on whose behalf a request is made: `made_for_a_held_origin` in `src/resource.rs`.
@@ -1255,7 +1249,7 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
 
     // It is refused that site's cookies, storage and origin, as before any of this.
     assert!(!record.holds_site_of_url(&elsewhere));
-    for (name, message) in cookie_messages(&elsewhere, CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &elsewhere, CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .expect_err(&format!("{name} for the site that no redirect led to"));
     }
@@ -1286,7 +1280,7 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
     network_answers(&network, redirecting.as_str(), Some(&elsewhere));
     assert!(record.holds_site_of_url(&elsewhere));
     assert!(record.is_answered_with(PAGE, &redirecting, &elsewhere));
-    for (name, message) in cookie_messages(&elsewhere, CookieSource::NonHTTP) {
+    for (name, message) in cookie_messages(&record, &elsewhere, CookieSource::NonHTTP) {
         resource::check(&record, &message)
             .unwrap_or_else(|refused| panic!("{name}: {}", refused.reason));
     }
@@ -2098,11 +2092,31 @@ fn check_10_a_shared_worker_of_an_origin_that_the_requester_does_not_hold_is_not
 #[test]
 fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permission() {
     let record = holding_one_site();
-    // The user did something, so that check 5 is not what refuses.
-    record.note_user_action();
+    // The page that the constellation put into the process, in the window that the messages
+    // speak for: its documents are the ones that ask.
+    let page = PipelineId {
+        namespace_id: PipelineNamespaceId(1),
+        index: servo_base::id::Index::new(1).expect("an index"),
+    };
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
+    // The user did something to the page (a click, and a paste), so that check 5 is not what
+    // refuses. A read of the clipboard uses an act up, so it is given again before each read that
+    // is let by.
+    let act = || {
+        record.note_input(
+            page,
+            UserInput {
+                activation: true,
+                paste: true,
+                command: false,
+            },
+        )
+    };
+    act();
     let source = |origin: &str| PermissionSource {
         origin: origin.to_owned(),
         is_frame: false,
+        pipeline_id: page,
     };
     let read = |reader: ClipboardReader| {
         let (callback, receiver) = GenericCallback::new_blocking().expect("a callback");
@@ -2131,12 +2145,14 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
         "https://shop.own.example:8443",
         "null",
     ] {
+        act();
         let (message, _r) = read(ClipboardReader::Page(source(origin)));
         assert!(embedder::check(&record, &message).is_ok(), "{origin}");
         let (message, _r) = ask(origin);
         assert!(embedder::check(&record, &message).is_ok(), "{origin}");
     }
-    // The person reads: believed (F3), so any process that has had a user action is allowed.
+    // The person reads, as a paste says (check 5): a process that has been given a paste may.
+    act();
     let (message, _r) = read(ClipboardReader::Person);
     assert!(embedder::check(&record, &message).is_ok());
 
@@ -2189,6 +2205,7 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
     // With no user action, a page of the process's own site is still refused the clipboard
     // (check 5), and may still ask for a permission, which has no window of time.
     let idle = holding_one_site();
+    idle.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     let (message, _r) = read(ClipboardReader::Page(source("http://www.own.example")));
     assert!(embedder::check(&idle, &message).is_err());
     let (message, _r) = ask("http://www.own.example");
@@ -2196,22 +2213,19 @@ fn check_11_a_document_of_another_site_cannot_ask_for_the_clipboard_or_a_permiss
 }
 
 /// What is not checked is passed on: the table lists it, and a test that it is not refused by
-/// mistake keeps the checks from growing past what the table says.
+/// mistake keeps the checks from growing past what the table says. (The identifiers and the file
+/// manager were here until #397: `tests/identifiers.rs` has them now, and the embedder's messages
+/// since #398: `tests/embedder.rs`.) A message for a window that the process holds goes on.
 #[test]
 fn what_the_table_says_is_not_checked_is_passed_on() {
     let record = holding_one_site();
-    assert!(resource::check(&record, &CoreResourceMsg::Cancel(Vec::new())).is_ok());
-    assert!(resource::check(&record, &CoreResourceMsg::RemoveHistoryStates(Vec::new())).is_ok());
-    let (reply, _r) = channel().expect("a channel");
-    assert!(
-        resource::check(
-            &record,
-            &CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(
-                servo_base::id::TEST_PIPELINE_ID,
-                reply
-            )
-        )
-        .is_ok()
+    record.hold_pipeline(
+        PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        },
+        TEST_WEBVIEW_ID,
+        &own(),
     );
     assert!(embedder::check(&record, &EmbedderMsg::Status(TEST_WEBVIEW_ID, None)).is_ok());
 }

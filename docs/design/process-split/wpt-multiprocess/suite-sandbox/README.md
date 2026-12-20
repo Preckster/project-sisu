@@ -12,6 +12,13 @@
 
 The whole suite, 63,968 tests, was run twice **without** `--sandbox` and twice **with** it (the lockdown of the content and worker processes), always in several processes (`--binary-arg=--multiprocess`), in the 19 slices of #86, with one build. **Run 1 of each mode is complete (63,968 tests). Run 2 is not**: three of its slices were killed at the memory limit of the build slot, again and again, so the figures that use run 2 cover the 48,659 tests that have a result in all four runs ([below](#the-memory-limit-of-the-build-slot)).
 
+**Later ([#456](https://github.com/Preckster/project-sisu/issues/456), [refused-reads.md](refused-reads.md)).** Four things that this page leaves open were looked at again on 19 December, and the page is otherwise as it was written:
+
+- The refused reads are the backtraces of panics. **"11 or 12 panics in each run" below is an undercount** by the tools of that time, which missed a panic whose message has neither "panicked at" nor "internal error" in it: the 52 tests with refusals alone have 39 to 48. What is argued from that count below (that the refusals need a second cause, and that the extra crashes cannot be panics because the count did not move) does not stand on it.
+- `about-srcdoc.html`, `discard_iframe_history_1.html` and `idbcursor_iterating.any.serviceworker.html`, "not explained" below, have causes, and none is the lockdown's (for `about-srcdoc.html` the cause is a reading from the other).
+- `fontfaceset-worker-fontface-crash.html` does not crash "every time with `--sandbox`": alone it crashed 7 times of 23 with it and 14 of 23 without.
+- The lockdown now writes a refused call once for each process, and `slice_filter.py` keeps what a dying servoshell wrote.
+
 ## In short
 
 - **With `--sandbox`, 151 fewer tests pass completely, 203 more crash and 23 more time out** (run 1, all 63,968 tests): 40,680 against 40,529 passed completely, 54 against 257 crashes, 1,269 against 1,292 timeouts. In run 2 (48,659 tests) it is the same: 29,135 against 28,999, 46 against 230 crashes. [Below](#the-four-runs).
@@ -171,13 +178,13 @@ So the test grew to 5.3 GB within about 35 s of its start, and the limit of the 
 ## Follow-ups
 
 1. **Media elements with `--sandbox`:** 140 tests (155 with the 15 of run 1 outside the 48,659; 36 more with fewer subtests passed) crash or time out because media is off in the content processes, and 202 of the 207 extra crashes of run 1 read the same way. Decide whether the lockdown should keep the media switch (then the tests need an expectation, or the page should get an error event instead of a wait of 22 s), or whether the decoder should run in a process of its own with the lockdown (the process split's step for media).
-2. **A crash that happens with `--sandbox` every time and without it now and then:** `/css/css-font-loading/fontfaceset-worker-fontface-crash.html` (57 refused reads of the binary, then `CRASH` in 80 ms; once without `--sandbox` in #86); on the list of #355. Run it alone with the raw output of the content process.
-3. **The lockdown refuses reads at crashes** (the reads of `/proc/self/maps`, the binary and `libc.so.6`: 5,691 lines in 52 tests, 28 of which crash in both modes). They are harmless and long in a suite; either allow them (they are the "few files that describe the machine") or log them once for each process. What reads them is not known (a panic's backtrace fits, but the logs hold only 11 or 12 panics).
+2. **A crash that happens with `--sandbox` every time and without it now and then:** `/css/css-font-loading/fontfaceset-worker-fontface-crash.html` (57 refused reads of the binary, then `CRASH` in 80 ms; once without `--sandbox` in #86); on the list of #355. Run it alone with the raw output of the content process. **Done in #456** ([refused-reads.md](refused-reads.md)): a panic of Servo's in a worker, by chance in both modes.
+3. **The lockdown refuses reads at crashes** (the reads of `/proc/self/maps`, the binary and `libc.so.6`: 5,691 lines in 52 tests, 28 of which crash in both modes). They are harmless and long in a suite; either allow them (they are the "few files that describe the machine") or log them once for each process. What reads them is not known (a panic's backtrace fits, but the logs hold only 11 or 12 panics). **Done in #456** ([refused-reads.md](refused-reads.md)): the panic hook's two backtraces; they stay refused and are logged once for each process.
 4. **The build slot's memory limit (9 GB) and the whole suite:** `s01`, `d07` and `d16` need more than a slot gives in some runs. Run the suite with fewer runner processes (`--processes 4`) or in smaller slices, or give a slot more for a whole-suite run. Until then the second run of each mode is missing three slices.
 5. **`/html/canvas/element/manual/shadows/shadowBlur_gaussian_tolerance.1.html` crashes after 22 s in every run** and may use gigabytes of memory (see above); file it with the memory it needs.
 6. **A release build** of both modes, to see whether the crashed media tests' 22 s and the 12 % more time are the same without a debug build's slowness. Not done here.
-7. **`wpt_lockdown.py` and `slice_filter.py`:** the log keeps only the first lines of a failed test's message, so the output of the process that died is lost; the lockdown comparison would profit from keeping the panic's message for a crashed test.
-8. **Three crashes or timeouts that are not explained:** `/html/browsers/origin/inheritance/about-srcdoc.html` and `/html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html` (`CRASH` with `--sandbox`, `OK` without, no media in the source, no refused call) and `/IndexedDB/idbcursor_iterating.any.serviceworker.html` (`TIMEOUT` with it). Run them alone with and without `--sandbox`.
+7. **`wpt_lockdown.py` and `slice_filter.py`:** the log keeps only the first lines of a failed test's message, so the output of the process that died is lost; the lockdown comparison would profit from keeping the panic's message for a crashed test. **Done in #456** ([refused-reads.md](refused-reads.md)): the output of the servoshell of each test that did not end well is kept.
+8. **Three crashes or timeouts that are not explained:** `/html/browsers/origin/inheritance/about-srcdoc.html` and `/html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html` (`CRASH` with `--sandbox`, `OK` without, no media in the source, no refused call) and `/IndexedDB/idbcursor_iterating.any.serviceworker.html` (`TIMEOUT` with it). Run them alone with and without `--sandbox`. **Done in #456** ([refused-reads.md](refused-reads.md)): all three pass alone in both modes; a window that another test left, and the slow cursor of #355.
 
 ## How to repeat it
 
@@ -212,6 +219,7 @@ python3 $M/wpt_sandbox_times.py $OUT/logs > slices-time.tsv
 
 | File | What it is |
 | --- | --- |
+| [`refused-reads.md`](refused-reads.md) | #456: who reads the refused files, and the causes of four results that this page leaves open |
 | [`digests/`](digests) | the four runs cut down to one line per test, as #86's (the slices that were killed are left out) |
 | [`mode-diff.txt`](mode-diff.txt) | `wpt_mode_diff.py` on the four runs, 48,659 tests |
 | [`crashes.txt`](crashes.txt), [`crashes.tsv`](crashes.tsv) | the 207 tests that crash only with `--sandbox` in run 1, in groups, with a media marker and their status in the four runs |

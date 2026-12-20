@@ -483,6 +483,22 @@ jobs:
           target\debug\preck-shell.exe --check-location
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-location failed' }
 
+      # The page test of the system's location service (issue #376, test LT6 of
+      # docs/design/location.md, docs/checks.md): the engine runs with no window and with a
+      # stand-in for the system's service, a server of its own on the loopback address serves pages
+      # that ask for the position after a click, and the program fails unless the service is asked
+      # only after a site is allowed under it, a refusal and a service that finds nothing give the
+      # page the answer that no position is available, and an answer holds only for the source it
+      # was given under. It also asks Windows' real location service once, from a thread of its
+      # own as the engine does: the runner has no location service that is on, so the answer
+      # that is expected is a refusal or no position, and what the step shows is that the call is
+      # made and understood. What Windows answers when the service is on cannot be seen here.
+      - name: The system's location service is a choice (preck-shell --check-system-location)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          target\debug\preck-shell.exe --check-system-location
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-system-location failed' }
+
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md), in the window: a server of the program's own on the loopback address
       # sends a page that watches the position. Settings is opened at the place in the tab of the

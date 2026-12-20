@@ -265,6 +265,7 @@ unsafe impl<T: DomObject> JSTraceable for DomOnceCell<T> {
         }
     });
 }
+js::impl_finalize!([<T: DomObject>] [] DomOnceCell<T>);
 
 /// Converts a rooted `Heap<Value>` into a `HandleValue`.
 ///
@@ -280,6 +281,6 @@ impl<'a> AsHandleValue<'a> for Heap<Value> {
     fn as_handle_value(&'a self) -> HandleValue<'a> {
         // SAFETY: `self` is assumed to be rooted, and `handle()` ties
         // the lifetime to `&self`, which the compiler can enforce.
-        unsafe { HandleValue::from_marked_location(self.ptr.get() as *const _) }
+        unsafe { HandleValue::from_marked_location(self.get_unsafe() as *const _) }
     }
 }

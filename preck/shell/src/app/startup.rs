@@ -101,7 +101,7 @@ impl App {
             page_told: true,
             parked: HashMap::new(),
             tabs_pointer: None,
-            drag: None,
+            hand: Hand::default(),
             tab_scroll: 0.0,
             restore: Vec::new(),
             remembered: Vec::new(),
@@ -133,6 +133,7 @@ impl App {
             Ok(engine) => {
                 app.engine = Some(engine);
                 app.apply_zoom();
+                app.apply_source();
                 app.apply_place();
                 app.restore_tabs();
             },

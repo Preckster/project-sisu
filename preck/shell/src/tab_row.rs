@@ -145,6 +145,45 @@ impl Drag {
     }
 }
 
+/// The left button and the tab it was pressed on, from the press to the release. It is what the
+/// window keeps between the messages of the pointer, so that the rule is in one place: a drag
+/// begins with a press on a tab, goes on only while the button is held, and ends with the release,
+/// wherever it comes from. While no tab is held, the pointer moving along the row reorders nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hand {
+    held: Option<Drag>,
+}
+
+impl Hand {
+    /// The left button was pressed on the tab with this number, with the pointer at `x`.
+    pub fn press(&mut self, index: usize, x: f32) {
+        self.held = Some(Drag::begin(index, x));
+    }
+
+    /// The left button was let go, over the row or anywhere else.
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
+    /// Whether a tab is held now.
+    pub fn is_down(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The pointer is at `x`. Answers the place the held tab was in and the place it takes, if it
+    /// moves one; nothing at all when no tab is held.
+    pub fn pointer(&mut self, row: &Row, x: f32, scroll: f32) -> Option<(usize, usize)> {
+        self.held.as_mut()?.pointer(row, x, scroll)
+    }
+
+    /// Escape: the drag ends. Answers the place the tab has now and the place it was picked up
+    /// from, if it was moved; a press that did not become a drag has nothing to put back.
+    pub fn cancel(&mut self) -> Option<(usize, usize)> {
+        let drag = self.held.take()?;
+        drag.is_moving().then_some((drag.at, drag.from))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +288,72 @@ mod tests {
         assert_eq!(drag.pointer(&row, 5.0, 0.0), Some((2, 0)));
         assert_eq!(drag.from, 0);
         assert_eq!(drag.at, 0);
+    }
+
+    #[test]
+    fn a_press_and_a_release_with_no_movement_is_a_click_and_never_moves_a_tab() {
+        let row = row_of(3, 1000.0);
+        let mut hand = Hand::default();
+        hand.press(0, 100.0);
+        assert!(hand.is_down());
+        hand.release();
+        assert!(!hand.is_down());
+        // The pointer then goes to the second tab, as the pointer of the pilot walk does: the
+        // button is up, so nothing is dragged along.
+        assert_eq!(hand.pointer(&row, 340.0, 0.0), None);
+        assert_eq!(hand.pointer(&row, 700.0, 0.0), None);
+        assert_eq!(hand.cancel(), None);
+    }
+
+    #[test]
+    fn four_clicks_on_two_tabs_never_change_their_places() {
+        // `tabs.txt` of the pilot walk: the pointer jumps to a tab, presses, lets go at once, and
+        // jumps to the next. Every jump comes after a release.
+        let row = row_of(2, 1000.0);
+        let mut hand = Hand::default();
+        for x in [100.0, 340.0, 100.0, 340.0] {
+            assert_eq!(hand.pointer(&row, x, 0.0), None, "before the press at {x}");
+            hand.press(row.place_at(x, 0.0), x);
+            hand.release();
+            assert_eq!(hand.pointer(&row, x, 0.0), None, "after the release at {x}");
+        }
+    }
+
+    #[test]
+    fn a_press_moved_less_than_the_threshold_and_let_go_is_a_click() {
+        let row = row_of(3, 1000.0);
+        let mut hand = Hand::default();
+        hand.press(1, 300.0);
+        assert_eq!(hand.pointer(&row, 300.0 + DRAG_AFTER - 1.0, 0.0), None);
+        assert_eq!(hand.pointer(&row, 300.0 - DRAG_AFTER + 1.0, 0.0), None);
+        assert_eq!(hand.cancel(), None);
+    }
+
+    #[test]
+    fn a_tab_is_dragged_only_while_the_button_is_held() {
+        let row = row_of(3, 1000.0);
+        let mut hand = Hand::default();
+        hand.press(0, 100.0);
+        assert_eq!(hand.pointer(&row, 240.0, 0.0), Some((0, 1)));
+        hand.release();
+        // The place it was let go in is kept; the pointer moving on changes nothing.
+        assert_eq!(hand.pointer(&row, 470.0, 0.0), None);
+        assert_eq!(hand.pointer(&row, 5.0, 0.0), None);
+        // Escape after the release has nothing to put back.
+        assert_eq!(hand.cancel(), None);
+    }
+
+    #[test]
+    fn escape_puts_back_a_tab_that_was_moved_and_only_that() {
+        let row = row_of(3, 1000.0);
+        let mut hand = Hand::default();
+        hand.press(0, 100.0);
+        assert_eq!(hand.pointer(&row, 470.0, 0.0), Some((0, 2)));
+        assert_eq!(hand.cancel(), Some((2, 0)));
+        assert!(!hand.is_down());
+        // A press that was not moved has nothing to put back, and Escape ends it all the same.
+        hand.press(1, 300.0);
+        assert_eq!(hand.cancel(), None);
+        assert!(!hand.is_down());
     }
 }

@@ -4524,6 +4524,7 @@ unsafe impl<T: JSTraceable + MallocSizeOf> JSTraceable for LayoutValue<T> {
         mark(&this.value);
     });
 }
+js::impl_finalize!([<T: JSTraceable + MallocSizeOf>] [] LayoutValue<T>);
 
 impl<T: Copy + MallocSizeOf> LayoutValue<T> {
     fn new(marker: Rc<Cell<bool>>, value: T) -> Self {
