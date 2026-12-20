@@ -6,6 +6,7 @@ use std::array::from_ref;
 use std::cell::Cell;
 use std::f64::consts::PI;
 use std::mem;
+use std::ops::Deref;
 use std::time::{Duration, Instant};
 
 use embedder_traits::{
@@ -1973,9 +1974,14 @@ impl DocumentEventHandler {
             TouchEventType::Cancel => "touchcancel",
         };
 
-        let touches = TouchList::new(cx, window, self.active_touch_points.borrow().as_ref_slice());
+        let touches = TouchList::new(
+            cx,
+            window,
+            Deref::deref(&self.active_touch_points.borrow().as_ref_slice()),
+        );
         let changed_touches = TouchList::new(cx, window, from_ref(&&*changed_touch));
-        let target_touches = TouchList::new(cx, window, target_touches.as_ref_slice());
+        let target_touches =
+            TouchList::new(cx, window, Deref::deref(&target_touches.as_ref_slice()));
 
         let touch_event = TouchEvent::new(
             cx,
