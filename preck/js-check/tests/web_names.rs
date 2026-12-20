@@ -760,13 +760,10 @@ fn patterns(cx: &mut JSContext, global: HandleObject) {
         .into_iter()
         .filter(|pattern| check_pattern(cx, pattern))
         .collect();
-    // Boa's parser of regular expressions keeps, with the `v` flag, the leniency that the standard's annex B
-    // gives only to a pattern without `u` and `v`: a brace that opens no quantifier, a bracket that closes no
-    // class and an escape of a character that needs none are patterns to it. So such a `pattern` attribute is
-    // applied on Boa, where the standard and SpiderMonkey ignore it. The list is exact, so that a parser that
-    // is put right shows here.
-    let lenient: &[&str] = if BOA { &["a{", r"\-", "]", "a{1"] } else { &[] };
-    assert_eq!(accepted, lenient, "accepted with the v flag");
+    assert!(
+        accepted.is_empty(),
+        "accepted with the v flag: {accepted:?}"
+    );
     // A pattern that is one only once it is wrapped (`)(?:` closes the group and opens another) is refused by
     // the check of the pattern by itself.
     assert!(!check_pattern(cx, ")(?:"));

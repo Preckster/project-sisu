@@ -39,12 +39,6 @@
 //!   function gives only a name that was written in the function itself. **`JS_GetFunctionArity`** is the
 //!   function's own `length`, which leaves out a parameter with a default and a rest parameter;
 //!   SpiderMonkey's counts every parameter.
-//! - **`NewUCRegExpObject` and `CheckRegExpSyntax`** take what Boa's parser of regular expressions takes, and
-//!   with the `u` or `v` flag that parser keeps a leniency that the standard's annex B gives only to a pattern
-//!   without them: a brace that opens no quantifier (`a{`), a bracket that closes no class (`]`) and an escape
-//!   of a character that needs none (`\-`) are patterns to it, and errors to SpiderMonkey. The set notation
-//!   of `v` (`[\p{L}--[a-z]]`, `[[a-z]&&[aeiou]]`) and its stricter classes (`[(]` is an error) are as the
-//!   standard has them. `preck/js-check/tests/web_names.rs` holds the exact list.
 //! - **`ExecuteRegExpNoStatics`** starts at the beginning of the text only: a start index that is not 0 is
 //!   refused with a `RangeError`. A regular expression with the `g` or `y` flag starts at its `lastIndex` and
 //!   moves it, as `exec` does.

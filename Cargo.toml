@@ -53,8 +53,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "2386d5afc8944c61c13e8f38baed4e25dffa4efa", default-features = false, features = ["annex-b", "float16", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "2386d5afc8944c61c13e8f38baed4e25dffa4efa", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "1c64cbd4192e927c805a43cd50d295bbcb9c7556", default-features = false, features = ["annex-b", "float16", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "1c64cbd4192e927c805a43cd50d295bbcb9c7556", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
