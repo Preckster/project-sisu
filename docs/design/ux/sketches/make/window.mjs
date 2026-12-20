@@ -331,7 +331,8 @@ function menu() {
     "The menu hangs from the button at the right end of the toolbar, which carries a dot because an update is waiting. " +
       "Its first line says that version 1.4.3 has been downloaded and is installed at the next start. " +
       "Then four groups: Open a new tab, New window, New private window; Bookmarks, History, Downloads; " +
-      "Zoom with a minus button, 100% and a plus button, Find in page, Print; Settings, About. Commands that have keys show them at the right.",
+      "Zoom with a minus button, 100% and a plus button, Find in page, Print; Settings, About. Commands that have keys show them at the right. " +
+      "The menu is drawn complete; an entry whose command is not built yet is left out until it is.",
     650,
   );
   const g = drawWindow(s, { h: 590, tabs: THREE_TABS, count: 11, menuDot: true });

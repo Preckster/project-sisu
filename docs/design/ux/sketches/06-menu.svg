@@ -8,7 +8,7 @@
 
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 650" width="960" height="650" role="img" aria-labelledby="sketch-6-title sketch-6-desc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
 <title id="sketch-6-title">Sketch 6: The menu</title>
-<desc id="sketch-6-desc">The menu hangs from the button at the right end of the toolbar, which carries a dot because an update is waiting. Its first line says that version 1.4.3 has been downloaded and is installed at the next start. Then four groups: Open a new tab, New window, New private window; Bookmarks, History, Downloads; Zoom with a minus button, 100% and a plus button, Find in page, Print; Settings, About. Commands that have keys show them at the right.</desc>
+<desc id="sketch-6-desc">The menu hangs from the button at the right end of the toolbar, which carries a dot because an update is waiting. Its first line says that version 1.4.3 has been downloaded and is installed at the next start. Then four groups: Open a new tab, New window, New private window; Bookmarks, History, Downloads; Zoom with a minus button, 100% and a plus button, Find in page, Print; Settings, About. Commands that have keys show them at the right. The menu is drawn complete; an entry whose command is not built yet is left out until it is.</desc>
 <rect x="0" y="0" width="960" height="650" fill="#ffffff" stroke="none" stroke-width="1"/>
 <text x="20" y="26" font-size="16" font-weight="700" fill="#1c1c1c" xml:space="preserve">6. The menu</text>
 <text x="940" y="26" font-size="12" text-anchor="end" fill="#595959" xml:space="preserve">Rough sketch: where things are, not how they look</text>
