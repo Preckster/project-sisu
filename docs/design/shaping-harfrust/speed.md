@@ -150,7 +150,7 @@ The patches change `compare.rs`, which is Servo's file, so they are not applied 
 
 ### 3.3 The target sites
 
-The 200 sites of `compatibility-target-sites.csv`, loaded over the network from the machine with `preck-headless load https://SITE/ --window-size 1280x800 --timeout 60`, each in a new engine process with an empty profile, four loads at a time, in two batches of 100. A load that did not finish (a timeout, a failed connection; 10% to 15% of the loads, as in #67) still counts for the text it shaped before it stopped. 11 to 13 of the 200 shaped nothing in a run (the page did not get as far as text). Pages change between loads, so the same site is not the same load in two runs; the totals of runs of one variant differ by a few per cent (the first row).
+The 200 sites of `docs/measurements/compatibility-target-sites.csv`, loaded over the network from the machine with `preck-headless load https://SITE/ --window-size 1280x800 --timeout 60`, each in a new engine process with an empty profile, four loads at a time, in two batches of 100. A load that did not finish (a timeout, a failed connection; 10% to 15% of the loads, as in #67) still counts for the text it shaped before it stopped. 11 to 13 of the 200 shaped nothing in a run (the page did not get as far as text). Pages change between loads, so the same site is not the same load in two runs; the totals of runs of one variant differ by a few per cent (the first row).
 
 | Variant (200 sites) | Loads that shaped | Shaping calls | HarfBuzz ms | HarfRust ms | HarfRust ÷ HarfBuzz |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -218,7 +218,7 @@ python3 docs/design/shaping-harfrust/measure/make_long_page.py "$OUT/cases" "$OU
     file:///…/DejaVuSans.ttf file:///…/NotoSansDevanagari-Regular.ttf
 docs/design/shaping-harfrust/measure/run_page.sh "$OUT/page" target/release/servoshell target/debug/preck-headless file://$OUT/page.html 5
 SERVOSHELL=target/release/servoshell python3 docs/design/shaping-harfrust/measure/run_sites.py \
-    "$OUT/sites" compatibility-target-sites.csv 1 100 --jobs 4 --modes compare     # then 101 200
+    "$OUT/sites" docs/measurements/compatibility-target-sites.csv 1 100 --jobs 4 --modes compare     # then 101 200
 python3 docs/design/shaping-harfrust/measure/site_speed.py "$OUT/page" "$OUT/sites"
 
 # 4. The variants of 3.2: git apply docs/design/shaping-harfrust/measure/compare-warm.patch, rebuild, repeat step 3.

@@ -48,7 +48,7 @@ The five strings below are the ones tried. `SYSTEM` is the system part (`X11; Li
 
 ### 3.1 How it was measured
 
-The 200 sites of `compatibility-target-sites.csv`, the list of #67, and a copy of that comparison's script (`measure/run_sites.py`) with the one thing that varies changed: the user agent (`servoshell --user-agent …`) instead of the shaping back end. Two measurements, each with the reference loaded twice so that a site that changes by itself is not counted against a string:
+The 200 sites of `docs/measurements/compatibility-target-sites.csv`, the list of #67, and a copy of that comparison's script (`measure/run_sites.py`) with the one thing that varies changed: the user agent (`servoshell --user-agent …`) instead of the shaping back end. Two measurements, each with the reference loaded twice so that a site that changes by itself is not counted against a string:
 
 - **What the servers answer** (`measure/curl_sites.py`): `curl` asks for `https://SITE/` with each string, follows the redirects, and records the last status, the address it ends on, the size of the page and the phrases of a "your browser is not supported" page. It runs no scripts. Done **twice**, a few minutes apart; a difference counts only if it shows both times.
 - **What the pages do in the engine** (`measure/run_sites.py`): `preck-headless load https://SITE/ --window-size 1280x800 --timeout 60`, a new engine and an empty profile for each load, four at a time, on the debug build of `dev` at `92f2d9941`. It records the address and title the page ended on and the size of its text. 1,000 loads (200 sites, five modes: `firefox`, `firefox2` (the reference again), `compat`, `mozilla`, `bare`). `gecko` was measured with `curl` only. The 54 sites that showed any difference were then loaded **again**, all five modes; a difference counts only if it shows in both runs.
@@ -139,9 +139,9 @@ There is no code that reads a mode today (the modes are in the specification, [`
 From the root of a checkout that has built `servoshell` and `preck-headless`, with `PRECK_HEADLESS` and `SERVOSHELL` naming them (the arrangement of [`shaping-harfrust/measure/`](shaping-harfrust/measure/)):
 
 ```sh
-python3 docs/design/user-agent/measure/curl_sites.py OUT compatibility-target-sites.csv --modes firefox,firefox2,compat,mozilla,bare
-python3 docs/design/user-agent/measure/run_sites.py OUT compatibility-target-sites.csv 1 200 --jobs 4 --modes firefox,firefox2,compat,mozilla,bare
+python3 docs/design/user-agent/measure/curl_sites.py OUT docs/measurements/compatibility-target-sites.csv --modes firefox,firefox2,compat,mozilla,bare
+python3 docs/design/user-agent/measure/run_sites.py OUT docs/measurements/compatibility-target-sites.csv 1 200 --jobs 4 --modes firefox,firefox2,compat,mozilla,bare
 python3 docs/design/user-agent/measure/summary.py OUT --markdown --positions
 ```
 
-Then load the sites that `--positions` names again, with `measure/retest.sh SECOND_OUT compatibility-target-sites.csv POSITION…`, and give `summary.py` that directory with `--also` (the same `--also` takes a second run of `curl_sites.py` for the `curl` part). `measure/keep_binary.sh` keeps a copy of the binaries when other jobs build in the same tree. `measure/counts.py` prints the counts of section 3.2 from `results/first/`. To try a string of your own, add it to `CANDIDATES` in `run_sites.py`.
+Then load the sites that `--positions` names again, with `measure/retest.sh SECOND_OUT docs/measurements/compatibility-target-sites.csv POSITION…`, and give `summary.py` that directory with `--also` (the same `--also` takes a second run of `curl_sites.py` for the `curl` part). `measure/keep_binary.sh` keeps a copy of the binaries when other jobs build in the same tree. `measure/counts.py` prints the counts of section 3.2 from `results/first/`. To try a string of your own, add it to `CANDIDATES` in `run_sites.py`.

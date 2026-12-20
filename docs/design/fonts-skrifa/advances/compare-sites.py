@@ -11,7 +11,7 @@
     compare-sites.py load  OUT SITES_CSV POSITIONS LABEL=SERVOSHELL [LABEL=SERVOSHELL ...] [--jobs N]
     compare-sites.py diff  OUT LABEL_A LABEL_B [LABEL_A LABEL_B ...]
 
-`load` takes the sites of `compatibility-target-sites.csv` whose `position` is in POSITIONS (a comma
+`load` takes the sites of `docs/measurements/compatibility-target-sites.csv` whose `position` is in POSITIONS (a comma
 separated list, or `FIRST-LAST/STEP`), and for each site loads it once with every build, one after the
 other (so that the builds see the page at nearly the same moment), with `preck-headless load` and a
 window of 1280x800. It writes `OUT/shots/<position>-<label>.png` and a line for each load to

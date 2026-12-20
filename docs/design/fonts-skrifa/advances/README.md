@@ -69,7 +69,7 @@ The justified paragraph shows what the plan said it would. Before, its third lin
 
 ## Real sites
 
-Every seventh of the 200 target sites of `compatibility-target-sites.csv` (29 sites), loaded in a window of 1280 by 800 by [`compare-sites.py`](compare-sites.py), each with the before build, the after build and the before build again, one after the other for each site so that the pages are as alike in time as they can be. A live page changes by itself (an advertisement, a banner that is slow to load, a carousel): the difference between two loads with the **same** build is the noise, and the difference between before and after has to be read against it. Three sites did not load in every build (`espn.com`, after: a timeout waiting for the screenshot; `primevideo.com` and `timesofindia.indiatimes.com` with every build, the same timeout); 26 loaded in all three. [`sites.txt`](sites.txt) has them all.
+Every seventh of the 200 target sites of `docs/measurements/compatibility-target-sites.csv` (29 sites), loaded in a window of 1280 by 800 by [`compare-sites.py`](compare-sites.py), each with the before build, the after build and the before build again, one after the other for each site so that the pages are as alike in time as they can be. A live page changes by itself (an advertisement, a banner that is slow to load, a carousel): the difference between two loads with the **same** build is the noise, and the difference between before and after has to be read against it. Three sites did not load in every build (`espn.com`, after: a timeout waiting for the screenshot; `primevideo.com` and `timesofindia.indiatimes.com` with every build, the same timeout); 26 loaded in all three. [`sites.txt`](sites.txt) has them all.
 
 | Share of pixels that differ | Sites | Median | Mean | Largest |
 | --- | --- | --- | --- | --- |
@@ -160,7 +160,7 @@ python3 preck/fonts-check/compare-pages.py text-before.png text-after.png diff.p
 python3 docs/design/fonts-skrifa/advances/line-widths.py text-before.png text-after.png
 
 # the sites: every seventh of the 200, three loads each; then the comparison
-docs/design/fonts-skrifa/advances/compare-sites.py load out compatibility-target-sites.csv 1-200/7 \
+docs/design/fonts-skrifa/advances/compare-sites.py load out docs/measurements/compatibility-target-sites.csv 1-200/7 \
     before=before/target/debug/servoshell after=after/target/debug/servoshell before2=before/target/debug/servoshell
 docs/design/fonts-skrifa/advances/compare-sites.py diff out before before2 before after before2 after
 
