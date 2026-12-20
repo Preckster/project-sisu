@@ -6,12 +6,4 @@
 
 # Files that do not build on Boa yet and that issue 4 of milestone 4 owns (section 6 of
 # docs/design/boa-swap/milestone-4.md; the rule for editing this list is decision D2).
-components/script/css/stylesheet_loader.rs
-components/script/dom/bindings/refcounted.rs
-components/script/dom/node/treewalker.rs
 components/script/dom/servoparser/html.rs
-components/script/dom/servoparser/mod.rs
-components/script/engine/init.rs
-components/script/event_loop/document_loader.rs
-components/script/runtime/job_queue.rs
-components/script/runtime/script_runtime.rs
