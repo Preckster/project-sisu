@@ -14,15 +14,18 @@
 //! against the pages that connected to the manager.
 
 use std::sync::{Arc, Once, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use euclid::default::Size2D;
+use paint_api::PaintMessage;
 use preck_broker::constellation::{self, Message};
-use preck_broker::{ProcessRecord, admit_worker_script_to_constellation};
-use servo_base::generic_channel::{GenericCallback, channel};
+use preck_broker::{ProcessRecord, RELEASED_GRACE, admit_worker_script_to_constellation, paint};
+use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
     BroadcastChannelRouterId, MessagePortId, MessagePortRouterId, PainterId, PipelineId,
     PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID, WebViewId, WorkerId,
 };
+use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
 use servo_config::opts::{self, Opts};
 use servo_constellation_traits::{
     BroadcastChannelMsg, ConstellationInterest, LoadData, NavigationHistoryBehavior,
@@ -32,6 +35,7 @@ use servo_constellation_traits::{
 use servo_default_resources as _;
 use servo_url::ServoUrl;
 use webrender_api::IdNamespace;
+use webrender_api::units::LayoutVector2D;
 
 fn in_several_processes() {
     static ONCE: Once = Once::new();
@@ -339,4 +343,171 @@ fn check_37_the_channel_of_a_worker_manager_is_a_gate_that_applies_the_rule() {
     say(M::DisentanglePorts(MessagePortId::new(), None));
     assert_eq!(heard_port.recv_timeout(wait), Ok("DisentanglePorts"));
     assert_eq!(record.refused(), 2);
+    // What passed is said, once for the channel: how the smoke test knows that the channel of a
+    // manager is the gate (it passes the first message of its worker).
+    assert!(record.has_passed(constellation::CHANNEL));
+    assert!(!record.has_passed(paint::CHANNEL));
+    let scrolled = paint::rule(
+        &record,
+        PaintMessage::ScrollViewportByDelta(webview, LayoutVector2D::zero()),
+    );
+    assert!(scrolled.is_some());
+    assert!(record.has_passed(paint::CHANNEL));
+}
+
+#[test]
+fn check_37_a_worker_asks_for_the_canvas_of_an_offscreen_canvas() {
+    // `OffscreenCanvas` is exposed to workers, and `CanvasState::new` sends
+    // `CreateCanvasPaintThread` from any global: the manager of a shared worker is a page's
+    // process in this (found in the review of round 1: the 2D context of an `OffscreenCanvas` in a
+    // shared worker was `null` when several processes ran). The message passes `worker_rule`, the
+    // answer goes through the first process once more (the canvas is the manager's, and its sender
+    // is the manager's gate), and a request beyond what a process may have is refused and answered.
+    let (record, webview, connected) = manager();
+    let (reply, answers) =
+        channel::<Option<(GenericSender<CanvasMsg>, CanvasId)>>().expect("a channel");
+    let passed = constellation::worker_rule(
+        &record,
+        (
+            webview,
+            connected,
+            M::CreateCanvasPaintThread(Size2D::new(300, 150), reply),
+        ),
+    );
+    let Some((_, _, M::CreateCanvasPaintThread(_, interposed))) = passed else {
+        panic!("a worker's request for a canvas must pass, with its reply interposed");
+    };
+    // The constellation makes the canvas thread and answers.
+    let (thread, _commands) = channel::<CanvasMsg>().expect("a channel");
+    interposed
+        .send(Some((thread, CanvasId(7))))
+        .expect("the first process's reply");
+    let (_gate, id) = answers
+        .recv()
+        .expect("an answer")
+        .expect("a canvas for the manager");
+    assert_eq!(id, CanvasId(7));
+    assert_eq!(record.canvases_held(), 1, "the canvas is the manager's");
+    assert_eq!(record.refused(), 0);
+
+    // A canvas beyond what a process may have: refused, and the worker is answered.
+    let (reply, answers) =
+        channel::<Option<(GenericSender<CanvasMsg>, CanvasId)>>().expect("a channel");
+    let passed = constellation::worker_rule(
+        &record,
+        (
+            webview,
+            connected,
+            M::CreateCanvasPaintThread(Size2D::new(u64::MAX, u64::MAX), reply),
+        ),
+    );
+    assert!(passed.is_none(), "a canvas that no process may have");
+    assert_eq!(record.refused(), 1);
+    assert_eq!(record.refusals()[0].message, "CreateCanvasPaintThread");
+    assert!(
+        answers.recv().expect("an answer").is_none(),
+        "the worker waits for an answer for ever"
+    );
+    // And for a page that did not connect.
+    let (reply, _answers) =
+        channel::<Option<(GenericSender<CanvasMsg>, CanvasId)>>().expect("a channel");
+    assert!(
+        constellation::worker_rule(
+            &record,
+            (
+                webview,
+                page(500),
+                M::CreateCanvasPaintThread(Size2D::new(1, 1), reply),
+            ),
+        )
+        .is_none()
+    );
+}
+
+/// A record that a page left `RELEASED_GRACE` and a second ago, as the first process's own
+/// record of a page process is when its page was closed more than the grace ago.
+fn leave(record: &ProcessRecord, pipeline: PipelineId) {
+    record.release_pipeline_at(
+        pipeline,
+        Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
+    );
+}
+
+#[test]
+fn check_37_a_page_that_has_gone_is_not_spoken_for_by_the_manager_any_more() {
+    // What `Constellation::handle_pipeline_exited` does for each manager: the page is released
+    // from its record, as `Drop for Pipeline` does from its event loop's. Before, the manager
+    // held every page that ever connected, for paint as well: after the tab had gone to a page
+    // of another site (another process), the manager still passed `ScrollViewportByDelta`,
+    // `RemoveFonts` and the port messages for it (the second review of round 1, finding 1).
+    let (record, webview, connected) = manager();
+    let painter = PainterId::from(webview);
+    let scroll = || PaintMessage::ScrollViewportByDelta(webview, LayoutVector2D::zero());
+    let remove_fonts = || PaintMessage::RemoveFonts(painter, Vec::new(), Vec::new());
+    let entangle = |record: &Arc<ProcessRecord>| {
+        constellation::worker_rule(
+            record,
+            (
+                webview,
+                connected,
+                M::EntanglePorts(MessagePortId::new(), MessagePortId::new()),
+            ),
+        )
+        .is_some()
+    };
+    // While the page is there, all three pass (the control).
+    assert!(paint::check(&record, &scroll()).is_ok());
+    assert!(paint::check(&record, &remove_fonts()).is_ok());
+    assert!(entangle(&record));
+
+    // Closed, and the grace is over.
+    leave(&record, connected);
+    assert!(
+        paint::check(&record, &scroll()).is_err(),
+        "the paint gate passes a tab that the manager's page has left"
+    );
+    assert!(
+        paint::check(&record, &remove_fonts()).is_err(),
+        "the paint gate passes the painter of a page that has left"
+    );
+    assert!(
+        !entangle(&record),
+        "the constellation gate passes a page that has left"
+    );
+
+    // Another page of the same tab (a second connect) is held on its own and still passes.
+    let second = page(2);
+    record.hold_pipeline(second, webview, &url("http://www.own.example/second"));
+    assert!(paint::check(&record, &scroll()).is_ok());
+    assert!(paint::check(&record, &remove_fonts()).is_ok());
+    leave(&record, second);
+    assert!(paint::check(&record, &scroll()).is_err());
+}
+
+#[test]
+fn check_37_a_manager_keeps_the_page_for_the_grace_after_it_left() {
+    // The page's process is told that it is closed a little after the constellation knows, and
+    // names it until then, so the manager's record does the same (`RELEASED_GRACE`).
+    let say = |record: &Arc<ProcessRecord>, webview: WebViewId, connected: PipelineId| {
+        constellation::worker_rule(
+            record,
+            (
+                webview,
+                connected,
+                M::EntanglePorts(MessagePortId::new(), MessagePortId::new()),
+            ),
+        )
+        .is_some()
+    };
+    let (record, webview, connected) = manager();
+    record.release_pipeline(connected);
+    assert!(say(&record, webview, connected), "within the grace");
+    // A second record, for the same page (the namespace of ids is set once for each thread).
+    let record = ProcessRecord::for_origin(
+        "SharedWorkerManager(second)",
+        &url("http://www.own.example/page.html").origin(),
+    );
+    record.hold_pipeline(connected, webview, &url("http://www.own.example/page.html"));
+    leave(&record, connected);
+    assert!(!say(&record, webview, connected), "after the grace");
 }

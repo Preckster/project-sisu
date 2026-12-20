@@ -260,6 +260,9 @@ pub fn admit_worker(
     resource_threads: &ResourceThreads,
 ) -> AdmittedWorker {
     let record = ProcessRecord::for_origin(label, origin);
+    // The first message that passes on each channel of the manager is logged, so that the smoke
+    // test sees that the manager's channels are its own (check 37).
+    record.announce_passes();
     let resource_threads = admit_resource_threads(&record, resource_threads);
     AdmittedWorker {
         record,

@@ -36,7 +36,7 @@ use crate::server::Server;
 use crate::shell::take_refusals;
 use crate::shell::{
     end_content_processes, find_servoshell, give_back_broker_refusals, running_content_processes,
-    take_broker_refusals,
+    take_broker_passes, take_broker_refusals,
 };
 use crate::webdriver::Client;
 
@@ -436,6 +436,9 @@ fn check_shared_worker_is_refused(server: &Server, options: &LoadOptions) -> Che
         problems: Vec::new(),
     };
     let url = server.url("/shared-worker.html");
+    // What passed on the manager's channels is looked for in the log of the run, like what was
+    // refused; the lines of the earlier runs are not this one's.
+    let _ = take_broker_passes();
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(options).and_then(|mut run| {
             let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
@@ -473,8 +476,31 @@ fn check_shared_worker_is_refused(server: &Server, options: &LoadOptions) -> Che
             wanted.len()
         ));
     }
+    // **Check 37.** Each of the manager's channels is its own gate, and not a copy of the first
+    // process's sender: a message of the manager passed on it, and the first process said so under
+    // the manager's name. Without the gate there is no such line, and no refusal either, as
+    // nothing that the page does asks for what a copy would pass and the gate would not. The
+    // constellation's channel is the worker's own (what the worker sent when the page connected);
+    // the namespace channel is the manager's request for its pipeline namespace.
+    let passes = take_broker_passes();
+    for channel in MANAGER_CHANNELS_THAT_PASS {
+        let wanted = format!(": first message passed on {channel}");
+        if !passes.iter().any(|line| {
+            line.starts_with("preck-broker: content process SharedWorkerManager(http://127.0.0.1:") &&
+                line.ends_with(&wanted)
+        }) {
+            result.problems.push(format!(
+                "no message passed on the {channel} channel of the shared worker's manager: it is not its own gate (the manager's channel lines were {passes:?})"
+            ));
+        }
+    }
     result
 }
+
+/// The channels of a shared worker's manager on which the smoke test's worker causes a message
+/// to pass under the manager's name (check 37): the constellation's, and the one for a pipeline
+/// namespace.
+const MANAGER_CHANNELS_THAT_PASS: [&str; 2] = ["script-to-constellation", "namespace"];
 
 /// A page whose address redirects to another site works there: it has its cookies, its local
 /// storage and its session storage. The first process learns the site from the answer that the

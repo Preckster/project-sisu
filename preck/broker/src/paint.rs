@@ -206,6 +206,9 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 },
             }
         },
-        message => Some(message),
+        message => {
+            record.note_passed(CHANNEL);
+            Some(message)
+        },
     }
 }

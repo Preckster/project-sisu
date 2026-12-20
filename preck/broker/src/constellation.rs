@@ -642,8 +642,9 @@ fn about_a_page_of_another_process(record: &ProcessRecord, message: &mut Message
 /// Whether a worker's manager process may send `message` to the constellation (check 37, F11 (b)
 /// and F21). A manager runs the script of workers, which is as much of a page's as the web
 /// platform gives it: message ports, broadcast channels, the animation frames of a dedicated
-/// worker, and the log. It makes no page, loads no address, names no other page and speaks for
-/// no window. The shared worker manager used to send through the constellation's own sender, so
+/// worker, the canvas of an `OffscreenCanvas` (`Exposed=(Window,Worker)`), and the log. It makes no
+/// page, loads no address, names no other page and speaks for no window. The shared worker manager
+/// used to send through the constellation's own sender, so
 /// that a manager that had been taken over said any of the page messages for any page.
 ///
 /// No wildcard arm: a new kind of message does not compile here until someone has said whether a
@@ -668,6 +669,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::RegisterWorkerAnimationFrameProvider(..) |
         M::UnregisterWorkerAnimationFrameProvider(_) |
         M::ChangeWorkerAnimationFrameProviderState(..) |
+        M::CreateCanvasPaintThread(..) |
         M::LogEntry(..) => true,
         M::ConnectSharedWorker(_) |
         M::ServiceWorkerStateUpdateDone(..) |
@@ -676,7 +678,6 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::UnregisterInterest(_) |
         M::BroadcastStorageEvent(..) |
         M::ChangeRunningAnimationsState(_) |
-        M::CreateCanvasPaintThread(..) |
         M::LoadFinished { .. } |
         M::LoadUrl(..) |
         M::AbortLoadUrl |

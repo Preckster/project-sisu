@@ -453,6 +453,9 @@ struct Held {
     closed: bool,
     refusals: Vec<Refusal>,
     refused: usize,
+    /// The channels on which a message of this process has passed the first process's rule at
+    /// least once (at most one entry for each channel; [`ProcessRecord::note_passed`]).
+    passed: Vec<&'static str>,
     /// The pages that the constellation has put into this process and that the process has not
     /// fetched yet. A navigation of the process is for one of these, once, and for no other
     /// (check 8).
@@ -530,6 +533,9 @@ pub struct ProcessRecord {
     /// Whether refusals are written to standard error. Tests that refuse on purpose in a
     /// program that is also run by hand may turn it off.
     log: bool,
+    /// Whether the first message that passes on each channel is written to standard error
+    /// ([`announce_passes`](ProcessRecord::announce_passes)).
+    announce: std::sync::atomic::AtomicBool,
 }
 
 impl ProcessRecord {
@@ -542,6 +548,7 @@ impl ProcessRecord {
             gpu: Mutex::default(),
             process_id_known: Condvar::new(),
             log: true,
+            announce: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -554,6 +561,7 @@ impl ProcessRecord {
             gpu: Mutex::default(),
             process_id_known: Condvar::new(),
             log: false,
+            announce: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1773,6 +1781,42 @@ impl ProcessRecord {
             format!("{}\n", refusal.line())
         };
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+
+    /// Say that a message of this process passed the first process's rule on `channel` and was
+    /// passed on. Kept once for each channel, and written to the log once for each channel when
+    /// [`announce_passes`](ProcessRecord::announce_passes) is on: the line is how a test of the
+    /// whole engine knows that a channel of a process really goes through its own gate (a
+    /// refusal is the other thing that it can see; a gate that was never put in place refuses
+    /// nothing, and so says nothing).
+    pub fn note_passed(&self, channel: &'static str) {
+        {
+            let mut held = self.held();
+            if held.passed.contains(&channel) {
+                return;
+            }
+            held.passed.push(channel);
+        }
+        if self.log && self.announce.load(std::sync::atomic::Ordering::Relaxed) {
+            let line = format!(
+                "preck-broker: content process {}: first message passed on {channel}\n",
+                self.label
+            );
+            let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        }
+    }
+
+    /// Whether a message of this process has passed on `channel`
+    /// ([`note_passed`](ProcessRecord::note_passed)).
+    pub fn has_passed(&self, channel: &str) -> bool {
+        self.held().passed.contains(&channel)
+    }
+
+    /// Write the first message that passes on each channel to the log. Done for a worker's
+    /// manager, whose channels are made when the first page connects to it.
+    pub fn announce_passes(&self) {
+        self.announce
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// How many messages of this process were not passed on.

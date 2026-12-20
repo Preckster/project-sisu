@@ -2519,6 +2519,22 @@ where
         let _ = (key, senders);
     }
 
+    /// The page `pipeline_id` is closed: the shared worker managers that it connected to no longer
+    /// speak for it. Their records held it from the connection on (`shared_worker_script_sender`),
+    /// and the page's own process's record lets it go on `Drop for Pipeline`, which the managers'
+    /// records have no part in; without this a manager kept every tab that ever connected to it,
+    /// and so passed paint messages for the tab after it had gone to a page of another site
+    /// (check 37, the second review of round 1). The record keeps naming it for `RELEASED_GRACE`,
+    /// as a page's process does.
+    fn release_pipeline_from_shared_worker_managers(&self, pipeline_id: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        for channels in self.shared_worker_channels.values() {
+            channels.admitted.record.release_pipeline(pipeline_id);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline_id;
+    }
+
     /// Let go of the channels of the shared worker managers that are gone, so that their gates end.
     fn forget_shared_worker_channels(&mut self) {
         #[cfg(feature = "multiprocess")]
@@ -3543,6 +3559,7 @@ where
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
         debug!("{}: Exited", pipeline_id);
+        self.release_pipeline_from_shared_worker_managers(pipeline_id);
         for (_, manager) in self.shared_worker_managers.values() {
             if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
                 warn!("Failed to remove SharedWorker owner: {error}");
