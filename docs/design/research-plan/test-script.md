@@ -173,7 +173,7 @@ Ask, and write the answers down:
 
 Then tell the person three things, because the session may have left a wrong impression:
 
-> This test version does not block advertising or tracking yet, although its first page says so. Please do not use it as your browser.
+> This test version does not block advertising or tracking yet. Please do not use it as your browser.
 >
 > About the location: as it is set at first, this browser does not find out where you are. It tells a site the place you chose, and only when you allow it. There is a setting that lets the computer's own location service find the place instead; it is off until you turn it on.
 >

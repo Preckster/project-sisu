@@ -66,7 +66,7 @@ Mark: **A  B  C  D**   Hint: none / H1 (left end of the address)
 | Opened the panel? after how long | |
 | Lines of the panel read aloud | |
 | Their answer to the card | |
-| "What did you think when the two did not agree?" | |
+| "What did you make of the first page, which said so too, when you read it at the start?" | |
 | Problems seen | |
 
 ## Task 4: the location, this once
