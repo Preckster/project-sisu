@@ -267,9 +267,14 @@ impl App {
             Content::Start(StartPage::NewTab) => {
                 start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
             },
-            Content::Start(StartPage::Welcome) => {
-                start_view::welcome(paint, self.choices, stop, Message::Choose, Message::Proceed)
-            },
+            Content::Start(StartPage::Welcome) => start_view::welcome(
+                paint,
+                self.site.blocks_anything(),
+                self.choices,
+                stop,
+                Message::Choose,
+                Message::Proceed,
+            ),
             Content::Settings => match &self.settings {
                 Some(page) => {
                     settings_view::page(paint, page, &self.settings_items, Message::SettingsAct)

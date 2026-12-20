@@ -18,7 +18,7 @@ use iced::widget::{Space, button, checkbox, column, container, text};
 use iced::{Element, Fill, Font};
 
 use crate::paint::Paint;
-use crate::start_page::{Choice, Choices, PinnedSite};
+use crate::start_page::{Choice, Choices, PinnedSite, blocking_sentence};
 use crate::{look, strings};
 
 const BOLD: Font = Font {
@@ -78,11 +78,12 @@ pub fn new_tab<'a, M: Clone + 'a>(
     page(body)
 }
 
-/// The welcome page (section 5.13): four sentences on what the browser does without being asked,
-/// and two optional things, neither chosen in advance. It has no choice of search engine and says
+/// The welcome page (section 5.13): four sentences on what the browser does without being asked
+/// (the first says that it blocks only where `blocks` is true), and two optional things, neither chosen in advance. It has no choice of search engine and says
 /// nothing about donations. The tab it is in can simply be closed.
 pub fn welcome<'a, M: Clone + 'a>(
     paint: Paint,
+    blocks: bool,
     choices: Choices,
     focus: Option<usize>,
     toggle: fn(Choice) -> M,
@@ -104,7 +105,7 @@ pub fn welcome<'a, M: Clone + 'a>(
     let body = column![
         heading(strings::WELCOME_HEADING),
         column![
-            sentence(strings::WELCOME_BLOCKS),
+            sentence(blocking_sentence(blocks)),
             sentence(strings::WELCOME_SENDS_NOTHING),
             sentence(strings::WELCOME_HONEST),
             sentence(strings::WELCOME_BROKEN),
