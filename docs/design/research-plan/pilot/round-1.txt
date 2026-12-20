@@ -13,13 +13,22 @@ start --welcome --profile $TMP/p
 wait 2
 shot 00-welcome
 
-# Task 1: tick "bring bookmarks in", Continue, type where the file is, open Wikipedia from the list.
+# Task 1: tick "bring bookmarks in", Continue, choose the file or type where it is, open Wikipedia
+# from the list.
 click 58 381
 click 92 472
 wait 1.5
 shot 01-import-form
+# W2 (issue #472): the button "Choose a file" opens the system's file window. The machine of this
+# walk has no desktop portal, so no window opens and the form stays as it was (the title is the same
+# and the walk goes on); a person on a desktop chooses the file there, and it is put in the field.
+# The place is then clicked into and typed, which still works.
+click 107 384
+wait 3
+shot 01-choose-file
+click 500 336
 type $KIT/bookmarks.html
-click 97 384
+click 234 384
 wait 1.5
 shot 01-imported
 click 164 425

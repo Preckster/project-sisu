@@ -164,8 +164,74 @@ impl App {
     }
 
     /// What the page changed: the bookmarks are written when they changed, a page that was
-    /// pressed is opened, and the list shows the stop that has the keyboard.
+    /// pressed is opened, and the list shows the stop that has the keyboard. A press on the
+    /// button that chooses a file also opens the system's file window.
     pub(super) fn bookmarks_changed(&mut self) -> Task<Message> {
+        let dialog = if self.bookmarks.take_choose() {
+            self.open_file_window()
+        } else {
+            Task::none()
+        };
+        Task::batch([dialog, self.bookmarks_updated()])
+    }
+
+    /// Opens the system's file window over this window, to choose the file of bookmarks to import
+    /// (issue #472, W2). The window is asked on a thread of its own, because it does not return
+    /// until the person has closed it, and this window goes on in the meantime; the answer comes
+    /// back as [`Message::FileChosen`]. A system that has no such window, or a person who closes
+    /// it, gives `None`, and the form is as it was: the place can still be typed.
+    fn open_file_window(&mut self) -> Task<Message> {
+        let Some(id) = self.access.window else {
+            self.bookmarks.chosen(None);
+            return Task::none();
+        };
+        let start = bookmarks::transfer::path_of(
+            self.bookmarks
+                .transfer
+                .as_ref()
+                .map_or("", |transfer| transfer.file.as_str()),
+        );
+        window::run(id, move |parent| {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title(strings::bookmarks::CHOOSE_FILE_TITLE)
+                .add_filter(strings::bookmarks::HTML_FILES, &["html", "htm"])
+                .set_parent(parent);
+            // The folder of what was typed, if it is one that exists.
+            if let Some(folder) = start.parent().filter(|folder| folder.is_dir()) {
+                dialog = dialog.set_directory(folder);
+            }
+            dialog
+        })
+        .then(|dialog| {
+            let (send, wait) = iced::futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(dialog.pick_file());
+            });
+            Task::perform(
+                async move {
+                    wait.await
+                        .ok()
+                        .flatten()
+                        .map(|place| place.display().to_string())
+                },
+                Message::FileChosen,
+            )
+        })
+    }
+
+    /// The system's file window was closed, with the file the person chose or without one.
+    pub(super) fn file_chosen(&mut self, place: Option<String>) -> Task<Message> {
+        match &place {
+            Some(_) => eprintln!("preck-shell: the file window gave a file"),
+            None => eprintln!("preck-shell: the file window gave no file"),
+        }
+        self.bookmarks.chosen(place.as_deref());
+        let moved = self.set_focus(Focus::Page);
+        Task::batch([moved, self.bookmarks_updated()])
+    }
+
+    /// The part of [`Self::bookmarks_changed`] that follows what the page asked of the files.
+    fn bookmarks_updated(&mut self) -> Task<Message> {
         // A file that the page asked to read or write (rule BK13) is read or written first, so
         // that what it brought in is saved with the rest.
         bookmarks::transfer::run(&mut self.bookmarks, bookmarks::now());
