@@ -17,7 +17,7 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 |---|---|---|
 | the generated `Wrap` | `create_global_object` makes a `JSClass` global with reserved slots, then enters its realm | `create_global_object` (`boa/interface.rs`) makes a realm, whose global object **is the wrapper** of the DOM object, and enters it |
 | the global object | the instance of the class `JSCLASS_DOM_GLOBAL` | an ordinary object that carries the `WrapperData` of any wrapper, made by the host hook `create_global_object` (`jobs.rs`): `MaybeUnreflectedDom::reflect_as_global` puts the DOM object in `Hooks.pending_global` for the one call that `Context::create_realm` makes, because that call takes no argument |
-| what makes the realm a world | `JS_SetReservedSlot` and the class's `global` bits | `install_world(cx, number)` and `set_world_exposure(cx, exposure)`; the number is the next on the thread (the first is `PAGE_WORLD`, and a number is never given twice, so a DOM object wrapped in two globals has two wrappers) |
+| what makes the realm a world | `JS_SetReservedSlot` and the class's `global` bits | `install_world(cx, number)` and `set_world_exposure(cx, exposure)`; the number is `PAGE_WORLD` for every page global and worker global (decision D6 of milestone 4: same-origin windows share one wrapper for a DOM object), and the next on the thread for an isolated world (`reflect_as_isolated_global`; a number is never given twice) |
 | the interface objects | the lazy hooks `resolve_global`, `may_resolve_global` and `enumerate_global`, filled on first use | none: `define_all_exposed_interfaces::<D>` defines every interface the global exposes when `Wrap` runs (D7 in [`interface-objects.md`](interface-objects.md)) |
 | the prototype | `JS_SetPrototype`, then `JS_SetImmutablePrototype` | `set_global_prototype`; **not immutable**: an immutable prototype needs the `WindowProxy` that SpiderMonkey has, which is 6e's |
 | the separate `this` | `WindowProxy`: `this` of the global's code is the proxy, not the global object | none: the `Hooks` implement `create_global_object` only, so Boa's default `create_global_this` gives `this` = the global object. That holds until `WindowProxy` (6e), which will implement `create_global_this` as well and is what also makes the prototype immutable |
@@ -38,14 +38,16 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 
 `Window`'s named properties (`WindowProxy` is the object that has them), the `WindowProxy` type itself and the cross-origin `Location` and `DissimilarOriginWindow`. The marker of each says `6e`; `docs/design/boa-swap/milestone-3.md` section 6 counts them.
 
-### Known limits for milestone 4
+### Known limits for milestone 4: the page world (settled in issue 5)
 
-The world number of a global comes from `next_global_world`, a counter of its own on each thread, apart from `install_world`'s. Two things follow, and `script` has to settle them in milestone 4:
+**Settled in milestone 4, issue 5 (D6 of [`milestone-4.md`](milestone-4.md)).** Until then the world number of a global came from `next_global_world`, a counter of its own on each thread, so a second `Window` on a script thread (a same-origin iframe, or the next document after a navigation) would have been world 1, 2 and so on, its objects' wrappers would have sat in the world's side table, `Reflector::get_jsobject` (which reads the page slot) would have been null for them, and same-origin frames would not have shared wrappers, which they do in a browser. In [`boa-swap.md`](boa-swap.md) §4.7 a world is an *isolated* world of one page, which is not what a frame of the same origin is. Now:
 
-- In the tests, the realm that `with_page` makes and the first global that `Wrap` makes are both world 0 (`PAGE_WORLD`).
-- In `script`, a second `Window` on the same script thread (a same-origin iframe, or the next document after a navigation) is world 1, 2 and so on. The wrappers of its DOM objects then sit in the world's side table, and `Reflector::get_jsobject`, which reads the page slot, is null for them. Same-origin frames would therefore not share wrappers. In [`boa-swap.md`](boa-swap.md) §4.7 a world is an *isolated* world of one page, which is not what a frame of the same origin is; the design question is raised separately and belongs in the list of milestone 4 (#317).
+- **Every page global and every worker's global is `PAGE_WORLD`** (`MaybeUnreflectedDom::reflect_as_global`). Two same-origin windows on one thread are two realms of one world: a DOM object has one wrapper for both (a node adopted from one document into the other keeps it), and `get_jsobject` is not null for the objects of either.
+- **Only an isolated world has a number of its own**: `reflect_as_isolated_global` (a content script's realm, milestone 9) takes the next number of a counter that starts at 1, in place of `next_global_world`.
+- **A wrapper's prototype is the realm's**: a wrapper is made with the prototypes of the realm that is current when it is made, which is the realm of the global that the object was reflected in (`reflect_in` enters it), and it is then the object's one wrapper for every realm of the world. Two realms of one world have two sets of prototypes, so a node that is reflected in the first window has that window's `Node.prototype` when the second window reads it.
+- **The principals of a realm are in its host data** (`script_bindings::principals`, `js::dom::set_world_principals`), as `SetRealmPrincipals` keeps them in a realm of SpiderMonkey's; `Window::new` and `Window::update_jsprincipals_from_document` write them.
 
-No code changes for it here; nothing tests the numbering of a second global yet.
+Checked by `tests/generator_tests/page_world.rs` (two windows, a node, an isolated world, the principals) and `globals.rs`. What is left: frames of different origins share `PAGE_WORLD` too, and meet only at `WindowProxy` and `Location`, which is milestone 6e's.
 
 ## Exposure
 

@@ -15,11 +15,15 @@
 //! [`wrap`](super::wrap) reads the number to choose the wrapper of an object and the table to
 //! choose its prototype. The number is the key of the table in each object's
 //! [`Reflector`](super::Reflector): [`PAGE_WORLD`] has a slot of its own, every other number a
-//! row in a small table. Numbers are the embedder's to hand out; two realms with one number
-//! share wrappers, so a window's page realm and its content-script realms each get one of their
-//! own, and the page worlds of two windows must not share one number if a DOM object can be
-//! wrapped in both (an object that is moved from one window to another needs its wrappers
-//! made again; milestone 4 settles that).
+//! row in a small table. Two realms with one number share wrappers. Decision D6 of
+//! `docs/design/boa-swap/milestone-4.md`: **every page global and every worker's global is
+//! [`PAGE_WORLD`]** (`MaybeUnreflectedDom::reflect_as_global`), so the `Window`s of one page
+//! share one wrapper for each DOM object, as same-origin frames do in a browser, and an object
+//! that is adopted from one document into another keeps its wrapper; only an isolated world of
+//! a page (a content script's, milestone 9, `reflect_as_isolated_global`) gets a number of its
+//! own, 1, 2 and so on. A realm's prototypes are its own: a wrapper has the prototypes of the
+//! realm that was current when it was made, which is the realm of the global the object was
+//! reflected in.
 //!
 //! A world also has the interface objects of the realm (a table from a constructor id to the
 //! object that script finds by the interface's name) and the set of globals it is exposed as
@@ -30,7 +34,9 @@
 //! Anything of Boa's that a world's host data holds is traced by the realm, so a world's
 //! prototypes, interface objects and document live as long as its realm does.
 
+use std::any::Any;
 use std::ops::DerefMut;
+use std::rc::Rc;
 
 use boa_engine::Context;
 use boa_engine::object::JsObject;
@@ -110,6 +116,11 @@ pub(super) struct WorldData {
     #[unsafe_ignore_trace]
     exposure: std::cell::Cell<u32>,
     document: GcRefCell<Option<Dom<ReflectorBase>>>,
+    /// The principals of the realm (`script_bindings::principals::ServoJSPrincipals` on Boa): what SpiderMonkey keeps
+    /// in the realm itself (`SetRealmPrincipals`). The stand-in does not know the type, and the collector has nothing
+    /// to find in it: it is an origin.
+    #[unsafe_ignore_trace]
+    principals: std::cell::RefCell<Option<Rc<dyn Any>>>,
 }
 
 /// What the world keeps for its observable arrays (`observable_array.rs`), made when the first array is.
@@ -181,6 +192,7 @@ pub fn install_world(cx: &mut impl ContextAccess, number: u32) {
         observables: GcRefCell::new(Observables::default()),
         exposure: std::cell::Cell::new(0),
         document: GcRefCell::new(None),
+        principals: std::cell::RefCell::new(None),
     });
     assert!(replaced.is_none(), "the current realm is a world already");
 }
@@ -380,6 +392,30 @@ pub fn world_document<T: DomObject>(cx: &mut impl ContextAccess) -> Option<DomRo
         document.clone()?
     };
     downcast_base(base)
+}
+
+/// Sets the principals of the current realm, in place of earlier ones: what SpiderMonkey's `SetRealmPrincipals`
+/// does. The value is `script_bindings::principals::ServoJSPrincipals` (an origin), which the stand-in has no type for:
+/// it keeps one `Rc` of anything, in the realm's host data, and [`world_principals`] gives it back as the type that
+/// the caller says. The realm drops it with the realm.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_principals(cx: &mut impl ContextAccess, principals: Rc<dyn Any>) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    *world.principals.borrow_mut() = Some(principals);
+}
+
+/// The principals of the current realm as a `T`, if it has some and they are a `T`.
+pub fn world_principals<T: Any>(cx: &mut impl ContextAccess) -> Option<Rc<T>> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let principals = host.get::<WorldData>()?.principals.borrow().clone()?;
+    principals.downcast::<T>().ok()
 }
 
 /// Reads a handle to a base as a handle to a `T`, if the object is one.

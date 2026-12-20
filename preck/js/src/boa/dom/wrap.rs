@@ -451,8 +451,14 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
     /// `create_global_object` makes a `JSClass` that is a global and a DOM global, and keeps the object in a
     /// reserved slot; here the global is the wrapper like any other, so `unwrap_dom` finds the object in it.
     ///
-    /// The world's number is the next that this thread has given to a global: the first is [`PAGE_WORLD`], the
-    /// next ones 1, 2 and so on. A world's exposure (what `Exposed=` is checked against) is `exposure`. The
+    /// The world's number is [`PAGE_WORLD`], for every page global and every worker's global (decision D6 of
+    /// `docs/design/boa-swap/milestone-4.md`): the `Window`s of one page, a same-origin frame's and the next
+    /// document's among them, share one wrapper for each DOM object (identity and expandos), as the frames of one
+    /// origin do in a browser, and `Reflector::get_jsobject`, which reads the page world's slot, is not null for
+    /// the objects of any of them. Two realms of one world have two sets of prototypes: a wrapper is made with the
+    /// prototypes of the realm that is current when it is made, which is the realm of the global that the object
+    /// was reflected in ([`MaybeUnreflectedDom::reflect_in`] enters it), and is then the object's one wrapper in
+    /// every realm of the world. A world's exposure (what `Exposed=` is checked against) is `exposure`. The
     /// realm is left as it was found: the caller enters the new one (`AutoRealm`) to define what the global has.
     /// Returns the object as a root and the global object, which the object's wrapper holds alive.
     ///
@@ -463,8 +469,31 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
         cx: &mut impl ContextAccess,
         exposure: u32,
     ) -> (DomRoot<T>, JsObject) {
+        self.reflect_as_global_in_world(cx, exposure, PAGE_WORLD)
+    }
+
+    /// [`MaybeUnreflectedDom::reflect_as_global`] for the realm of an isolated world of the page (a content script's,
+    /// milestone 9): the world's number is the next that this thread has given to an isolated world, 1, 2 and so on,
+    /// and the DOM objects that the realm sees are wrapped again in it, with its own prototypes. It is the only way a
+    /// global gets a number other than [`PAGE_WORLD`].
+    ///
+    /// # Panics
+    /// As [`MaybeUnreflectedDom::reflect_as_global`].
+    pub fn reflect_as_isolated_global(
+        self,
+        cx: &mut impl ContextAccess,
+        exposure: u32,
+    ) -> (DomRoot<T>, JsObject) {
+        self.reflect_as_global_in_world(cx, exposure, next_isolated_world())
+    }
+
+    fn reflect_as_global_in_world(
+        self,
+        cx: &mut impl ContextAccess,
+        exposure: u32,
+        world: u32,
+    ) -> (DomRoot<T>, JsObject) {
         let ctx = cx.boa_context();
-        let world = next_global_world();
         let base = {
             let handle = Dom::from_ref(&*self.dom);
             // SAFETY: as in `wrapper_in`: a DOM object starts with its `Reflector`, which starts with a
@@ -528,16 +557,17 @@ pub(crate) fn global_object(intrinsics: &Intrinsics, pending: PendingGlobal) -> 
 }
 
 thread_local! {
-    /// How many globals this thread has made with `reflect_as_global`.
-    static GLOBALS_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many isolated worlds this thread has made with `reflect_as_isolated_global`.
+    static ISOLATED_WORLDS_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// The number of the next global's world: the first is [`PAGE_WORLD`]. A number is never given twice on a
-/// thread, so a DOM object that is wrapped in two globals has two wrappers.
-fn next_global_world() -> u32 {
-    GLOBALS_MADE.with(|made| {
-        let number = made.get();
-        made.set(number + 1);
+/// The number of the next isolated world: the first is 1, because [`PAGE_WORLD`] (0) is the page's, which every page
+/// global and worker global is in (decision D6). A number is never given twice on a thread, so a DOM object that is
+/// wrapped in two isolated worlds has two wrappers.
+fn next_isolated_world() -> u32 {
+    ISOLATED_WORLDS_MADE.with(|made| {
+        let number = made.get() + 1;
+        made.set(number);
         number
     })
 }
