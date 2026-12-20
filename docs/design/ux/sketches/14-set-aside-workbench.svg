@@ -1,0 +1,69 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+<!-- Written by docs/design/ux/sketches/make/make.mjs. Change the program, not this file. -->
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 470 340" width="470" height="340" role="img" aria-labelledby="sketch-14-title sketch-14-desc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+<title id="sketch-14-title">Sketch 14: Set aside: workbench</title>
+<desc id="sketch-14-desc">A layout that was not chosen. Tabs along the top and one toolbar, as in the main window, with one more button, Panels. A strip down the left edge has four buttons that open panels: bookmarks, history, downloads and notes. A status bar along the bottom shows the link under the pointer and the zoom.</desc>
+<rect x="0" y="0" width="470" height="340" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="20" y="26" font-size="16" font-weight="700" fill="#1c1c1c" xml:space="preserve">14. Set aside: workbench</text>
+<rect x="20" y="40" width="430" height="280" fill="#ffffff" stroke="#1c1c1c" stroke-width="1.4"/>
+<rect x="20" y="40" width="430" height="28" fill="#ffffff" stroke="#bdbdbd" stroke-width="1"/>
+<text x="32" y="59" font-size="12" fill="#595959" xml:space="preserve">Example Domain - (name of the browser)</text>
+<path d="M 358 55 H 368" fill="none" stroke="#595959" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="388" y="49" width="10" height="10" fill="none" stroke="#595959" stroke-width="1.3"/>
+<path d="M 420 49 L 430 59 M 430 49 L 420 59" fill="none" stroke="#595959" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="20" y="68" width="430" height="38" fill="#ececec" stroke="none" stroke-width="1"/>
+<rect x="30" y="73" width="181" height="33" rx="4" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="30" y="73" width="181" height="3" fill="#1c1c1c" stroke="none" stroke-width="1"/>
+<rect x="31" y="98" width="179" height="9" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="40" y="95" font-size="13" font-weight="700" fill="#1c1c1c" xml:space="preserve">Example Domain</text>
+<path d="M 191 86 L 199 94 M 199 86 L 191 94" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="215" y="73" width="181" height="33" rx="4" fill="#dcdcdc" stroke="#7a7a7a" stroke-width="1"/>
+<text x="225" y="95" font-size="13" fill="#1c1c1c" xml:space="preserve">The Rust Book</text>
+<path d="M 376 86 L 384 94 M 384 86 L 376 94" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="402" y="75" width="28" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 411 89 H 421 M 416 84 V 94" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="20" y="106" width="430" height="46" fill="#ffffff" stroke="none" stroke-width="1"/>
+<line x1="20" y1="152" x2="450" y2="152" stroke="#bdbdbd" stroke-width="1"/>
+<rect x="30" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 52 129 H 40 M 45 124 L 40 129 L 45 134" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="66" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
+<path d="M 76 129 H 88 M 83 124 L 88 129 L 83 134" fill="none" stroke="#bdbdbd" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="102" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 124.5 129 A 6.5 6.5 0 1 1 121.2 123.4" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 121.6 119.6 V 123.8 H 117.4" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="408" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 417 124 H 431 M 417 129 H 431 M 417 134 H 431" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="336" y="113" width="66" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="369" y="133.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Panels</text>
+<rect x="142" y="113" width="188" height="32" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="148" y="116" width="26" height="26" rx="4" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
+<path d="M 155 122 H 167 V 130 L 161 137 L 155 130 Z" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="182" y="134" font-size="14" fill="#1c1c1c" xml:space="preserve"><tspan font-weight="700" fill="#1c1c1c">example.org</tspan></text>
+<rect x="21" y="153" width="40" height="140" fill="#ececec" stroke="none" stroke-width="1"/>
+<line x1="60" y1="153" x2="60" y2="294" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="26" y="161" width="28" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="40" y="179.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">B</text>
+<rect x="26" y="195" width="28" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="40" y="213.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">H</text>
+<rect x="26" y="229" width="28" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="40" y="247.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">D</text>
+<rect x="26" y="263" width="28" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="40" y="281.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">N</text>
+<rect x="61" y="153" width="388" height="140" fill="#f6f6f6" stroke="none" stroke-width="1"/>
+<rect x="92" y="177" width="163" height="18" fill="#dcdcdc" stroke="none" stroke-width="1"/>
+<rect x="92" y="211" width="325.9" height="8" fill="#dcdcdc" stroke="none" stroke-width="1"/>
+<rect x="92" y="229" width="306.4" height="8" fill="#dcdcdc" stroke="none" stroke-width="1"/>
+<rect x="92" y="247" width="319.4" height="8" fill="#dcdcdc" stroke="none" stroke-width="1"/>
+<rect x="92" y="265" width="195.6" height="8" fill="#dcdcdc" stroke="none" stroke-width="1"/>
+<text x="433" y="281" font-size="12" font-style="italic" text-anchor="end" fill="#595959" xml:space="preserve">the page</text>
+<rect x="21" y="294" width="428" height="25" fill="#ececec" stroke="none" stroke-width="1"/>
+<line x1="20" y1="294" x2="450" y2="294" stroke="#7a7a7a" stroke-width="1"/>
+<text x="30" y="312" font-size="12" fill="#595959" xml:space="preserve">link under the pointer</text>
+<text x="440" y="312" font-size="12" text-anchor="end" fill="#595959" xml:space="preserve">zoom 100%</text>
+</svg>
