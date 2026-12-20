@@ -174,7 +174,7 @@ The folder is made up, and so is the answer of the system about the default brow
 
 ### 3.2 The rules
 
-**EL1. A tab.** Settings is a page of the browser's own, in a tab, at the address `about:settings`, with the title "Settings". "Settings" in the menu opens it, and so do three buttons of the site button's panel (EL7). Firefox, Chromium, Brave and Edge use a tab, and Vivaldi a window of its own (seen). A window has at most one such tab: opening Settings where one is open goes to it.
+**EL1. A tab.** Settings is a page of the browser's own, in a tab, at the address `about:settings`, with the title "Settings". "Settings" in the menu opens it (until the menu is built, the button "Settings" at the right end of the toolbar does, on every page: issue #472), and so do three buttons of the site button's panel (EL7). Firefox, Chromium, Brave and Edge use a tab, and Vivaldi a window of its own (seen). A window has at most one such tab: opening Settings where one is open goes to it.
 
 **EL2. Three parts.** At the top the heading, the search field and one button under it ([EF11](#61-the-rules)). At the left the list of the seven categories, and under it, set apart, the button "Put all settings back". To the right of the list, the category that is shown, or the results of a search. In a window too narrow for two columns the list stands above the category, as one row that wraps. The list is part of the page and scrolls with nothing: it is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
 

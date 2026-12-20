@@ -189,6 +189,21 @@ impl App {
             )),
             None => toolbar,
         };
+        // The three buttons to the window's own pages, at the right end, on every page (issue
+        // #472, W1 of the research plan): without them the pages could be reached only by a key.
+        let toolbar = access::PAGE_BUTTONS
+            .into_iter()
+            .fold(toolbar, |toolbar, command| {
+                toolbar.push(watch(
+                    command_button(
+                        paint,
+                        command,
+                        state.enabled(command),
+                        focus == Focus::Button(command),
+                    ),
+                    outside.clone(),
+                ))
+            });
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
             .width(Fill)

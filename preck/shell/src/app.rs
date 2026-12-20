@@ -172,7 +172,7 @@ fn surveyed_parts(
             parts.push((site_view::control_id(control), Part::PanelControl(control)));
         }
     }
-    for command in access::BUTTONS {
+    for command in access::BUTTONS.into_iter().chain(access::PAGE_BUTTONS) {
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
     parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
