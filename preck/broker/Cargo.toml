@@ -41,10 +41,12 @@ accesskit = { workspace = true }
 bytes = { workspace = true }
 crossbeam-channel = { workspace = true }
 embedder_traits = { workspace = true }
+euclid = { workspace = true }
 fonts_traits = { workspace = true }
 http = { workspace = true }
 ipc-channel = { workspace = true }
 keyboard-types = { workspace = true }
+media = { workspace = true }
 mime = { workspace = true }
 net_traits = { workspace = true }
 paint_api = { workspace = true }
@@ -54,17 +56,20 @@ serde = { workspace = true, features = ["derive"] }
 servo-background-hang-monitor-api = { workspace = true }
 # The channels are made as channels between processes only with this feature (`use_ipc`).
 servo-base = { workspace = true, features = ["multiprocess"] }
+servo-canvas-traits = { workspace = true }
 servo-config = { workspace = true }
 servo-constellation-traits = { workspace = true }
 servo-url = { workspace = true }
 storage_traits = { workspace = true }
 uuid = { workspace = true }
 webrender_api = { workspace = true }
+webxr-api = { workspace = true }
 
 [dev-dependencies]
 app_units = { workspace = true }
 cookie = { workspace = true }
 hyper_serde = { workspace = true }
+pixels = { workspace = true }
 profile = { workspace = true }
 servo-default-resources = { workspace = true }
 stylo = { workspace = true }

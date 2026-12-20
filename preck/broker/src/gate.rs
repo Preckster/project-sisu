@@ -98,6 +98,25 @@ where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
 {
+    gate_direct_then(record, channel, target, rule, |_, _| {})
+}
+
+/// [`gate_direct`], and `finish` runs when the gate's thread ends: when every copy of the sender
+/// is gone (the process has ended), or when `target` is. It is given the record and `target`, so
+/// that what the process still held in the first process (a canvas, a context) can be let go of
+/// there.
+pub fn gate_direct_then<T, R, F>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+{
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own gate");
     #[cfg(windows)]
@@ -136,6 +155,7 @@ where
                     break;
                 }
             }
+            finish(&record, &target);
         })
         .expect("a thread for the content process's own gate");
     sender

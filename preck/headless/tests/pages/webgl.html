@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>WebGL</title>
+<h1>WebGL</h1>
+<p id="out">Waiting</p>
+<canvas id="gl" width="64" height="64"></canvas>
+<script>
+  // What the first process lets a content process say to the WebGL thread (issue #400, check 34):
+  // a context is made by the WebGL thread for the page, and every command names it. A page makes a
+  // context, draws a triangle, reads a pixel back, resizes the canvas (which resizes the context),
+  // makes more contexts and lets them go. If there is no GL here (the build container has none,
+  // and says so) the page says so, and the test still shows that asking for a context is not
+  // refused. None of it may be refused: the smoke test fails if the first process logs a refusal.
+  var out = document.getElementById("out");
+  var canvas = document.getElementById("gl");
+  var gl = null;
+  try {
+    gl = canvas.getContext("webgl", { preserveDrawingBuffer: true });
+  } catch (error) {
+    gl = null;
+  }
+  var said = "";
+  if (!gl) {
+    said = "webgl: no context here";
+  } else {
+    var problems = [];
+    function shader(type, source) {
+      var made = gl.createShader(type);
+      gl.shaderSource(made, source);
+      gl.compileShader(made);
+      if (!gl.getShaderParameter(made, gl.COMPILE_STATUS)) {
+        problems.push("shader: " + gl.getShaderInfoLog(made));
+      }
+      return made;
+    }
+    var program = gl.createProgram();
+    gl.attachShader(program, shader(gl.VERTEX_SHADER,
+      "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }"));
+    gl.attachShader(program, shader(gl.FRAGMENT_SHADER,
+      "precision mediump float; void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }"));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      problems.push("link: " + gl.getProgramInfoLog(program));
+    }
+    gl.useProgram(program);
+    var buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    var attribute = gl.getAttribLocation(program, "p");
+    gl.enableVertexAttribArray(attribute);
+    gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    var pixel = new Uint8Array(4);
+    gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    if (pixel.join(",") !== "255,0,0,255") {
+      problems.push("pixel " + pixel.join(","));
+    }
+    // The canvas is made larger, which resizes the context.
+    canvas.width = 128;
+    canvas.height = 128;
+    gl.viewport(0, 0, 128, 128);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(100, 100, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    if (pixel.join(",") !== "255,0,0,255") {
+      problems.push("pixel after the resize " + pixel.join(","));
+    }
+    // More contexts, which are let go.
+    for (var index = 0; index < 10; index++) {
+      var spare = document.createElement("canvas");
+      var other = spare.getContext("webgl");
+      if (other) {
+        other.clear(other.COLOR_BUFFER_BIT);
+      }
+    }
+    said = problems.length === 0 ? "webgl: drawn and read back" : "webgl: failed (" + problems.join("; ") + ")";
+  }
+  out.textContent = said;
+</script>
