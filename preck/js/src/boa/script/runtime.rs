@@ -902,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn the_result_of_a_promise_is_what_fulfilled_or_rejected_it_and_undefined_while_it_is_pending() {
+    fn a_promise_result_is_its_value_or_reason_and_undefined_while_pending() {
         with_runtime(|cx| {
             rooted!(in(raw(cx)) let global = new_global(cx));
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
