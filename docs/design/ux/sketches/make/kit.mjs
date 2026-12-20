@@ -261,7 +261,7 @@ export class Sketch {
         break;
       case "warning":
         p(`M ${cx} ${cy - 8} L ${cx + 8.5} ${cy + 7} H ${cx - 8.5} Z`);
-        this.text(cx, cy + 5, "!", { size: 11, bold: true, anchor: "middle" });
+        this.text(cx, cy + 5.5, "!", { size: 12, bold: true, anchor: "middle" });
         break;
       case "page":
         p(`M ${cx - 5} ${cy - 8} H ${cx + 2} L ${cx + 6} ${cy - 4} V ${cy + 8} H ${cx - 5} Z`);
