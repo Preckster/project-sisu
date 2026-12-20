@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Canvas</title>
+<h1>Canvas</h1>
+<p id="out">Waiting</p>
+<script>
+  // What the first process lets a content process say to the canvas thread (issue #400, check 33):
+  // the canvases are made by the constellation for the page, and every drawing command names one.
+  // A page makes several canvases, draws into them, reads the pixels back, resizes one, draws one
+  // into another (the canvas thread reads the first's pixels for the second), makes canvases in a
+  // worker's kind of canvas (`OffscreenCanvas`) and lets a hundred go. None of it may be refused:
+  // the smoke test fails if the first process logs a refusal.
+  var out = document.getElementById("out");
+  var problems = [];
+  function expect(what, ok) {
+    if (!ok) {
+      problems.push(what);
+    }
+  }
+  function pixel(context, x, y) {
+    return Array.prototype.slice.call(context.getImageData(x, y, 1, 1).data).join(",");
+  }
+
+  var first = document.createElement("canvas");
+  first.width = 64;
+  first.height = 48;
+  var a = first.getContext("2d");
+  a.fillStyle = "rgb(255, 0, 0)";
+  a.fillRect(0, 0, 32, 48);
+  a.fillStyle = "rgb(0, 0, 255)";
+  a.fillRect(32, 0, 32, 48);
+  expect("first red", pixel(a, 10, 10) === "255,0,0,255");
+  expect("first blue", pixel(a, 50, 10) === "0,0,255,255");
+
+  // One canvas drawn into another.
+  var second = document.createElement("canvas");
+  second.width = 64;
+  second.height = 48;
+  var b = second.getContext("2d");
+  b.drawImage(first, 0, 0);
+  expect("copied red", pixel(b, 10, 10) === "255,0,0,255");
+  expect("copied blue", pixel(b, 50, 10) === "0,0,255,255");
+
+  // A canvas that is made larger is cleared, and can be drawn into again.
+  first.width = 128;
+  expect("cleared after the resize", pixel(a, 10, 10) === "0,0,0,0");
+  a.fillStyle = "rgb(0, 255, 0)";
+  a.fillRect(100, 10, 10, 10);
+  expect("green after the resize", pixel(a, 105, 15) === "0,255,0,255");
+
+  // Paths, text and a gradient: the other commands that a page sends.
+  var third = document.createElement("canvas");
+  third.width = 100;
+  third.height = 40;
+  var c = third.getContext("2d");
+  var gradient = c.createLinearGradient(0, 0, 100, 0);
+  gradient.addColorStop(0, "white");
+  gradient.addColorStop(1, "black");
+  c.fillStyle = gradient;
+  c.beginPath();
+  c.moveTo(0, 0);
+  c.lineTo(100, 0);
+  c.lineTo(50, 40);
+  c.closePath();
+  c.fill();
+  c.strokeStyle = "rgb(10, 20, 30)";
+  c.lineWidth = 3;
+  c.strokeRect(2, 2, 96, 36);
+  c.font = "16px sans-serif";
+  c.fillText("canvas", 10, 30);
+  c.save();
+  c.clip();
+  c.restore();
+  expect("the data url", third.toDataURL().indexOf("data:image/png;base64,") === 0);
+
+  // An offscreen canvas.
+  if (typeof OffscreenCanvas === "function") {
+    var offscreen = new OffscreenCanvas(32, 32);
+    var o = offscreen.getContext("2d");
+    o.fillStyle = "rgb(1, 2, 3)";
+    o.fillRect(0, 0, 32, 32);
+    expect("offscreen", pixel(o, 5, 5) === "1,2,3,255");
+  }
+
+  // A hundred canvases that are made and let go: each one is a canvas of the canvas thread that
+  // is destroyed when the page drops it.
+  for (var index = 0; index < 100; index++) {
+    var spare = document.createElement("canvas");
+    spare.width = 20 + index;
+    spare.height = 20;
+    var s = spare.getContext("2d");
+    s.fillRect(0, 0, 5, 5);
+    s.getImageData(0, 0, 1, 1);
+  }
+
+  out.textContent = problems.length === 0
+    ? "canvas: all drawn and read back"
+    : "canvas: failed (" + problems.join("; ") + ")";
+</script>

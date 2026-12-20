@@ -272,6 +272,10 @@ pub(crate) struct WebGLThreadInit {
 // A size at which it should be safe to create GL contexts
 const SAFE_VIEWPORT_DIMS: [u32; 2] = [1024, 1024];
 
+/// How many messages wait for the thread at the most (the rest wait in the kernel's buffer of
+/// the channel, which costs this process nothing; see `GenericReceiver::route_bounded`).
+const MOST_QUEUED_WEBGL_MESSAGES: usize = 256;
+
 impl WebGLThread {
     /// Create a new instance of WebGLThread.
     pub(crate) fn new(
@@ -295,7 +299,10 @@ impl WebGLThread {
             bound_context_id: None,
             external_image_id_manager: external_images,
             sender,
-            receiver: receiver.route_preserving_errors(),
+            // One message at a time, and not through the IPC router, whose queue has no end: each
+            // command that carries a sender is a descriptor of this process while it waits
+            // (docs/design/process-broker.md, check 34).
+            receiver: receiver.route_bounded(MOST_QUEUED_WEBGL_MESSAGES),
             webrender_swap_chains,
             painter_surfman_details_map,
             busy_webgl_context_map,
@@ -318,10 +325,17 @@ impl WebGLThread {
 
     fn process(&mut self) {
         let webgl_chan = WebGLChan(self.sender.clone());
-        while let Ok(Ok(msg)) = self.receiver.recv() {
-            let exit = self.handle_msg(msg, &webgl_chan);
-            if exit {
-                break;
+        loop {
+            match self.receiver.recv() {
+                Ok(Ok(msg)) => {
+                    if self.handle_msg(msg, &webgl_chan) {
+                        break;
+                    }
+                },
+                // A message that does not read as a `WebGLMsg` must not end the thread for every
+                // page (the first process's gates pass on only messages that they read).
+                Ok(Err(error)) => warn!("WebGL thread: an unreadable message ({error})"),
+                Err(_) => break,
             }
         }
     }

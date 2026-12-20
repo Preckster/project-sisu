@@ -1,0 +1,834 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Check 34, the WebGL thread (issue #400, F6 of `docs/design/process-broker.md`).
+//!
+//! The stand-in for the WebGL thread is as unforgiving as the real one: it counts (`bogus`) a
+//! message for a context that is not live, where the real thread panics, and a test that sends such
+//! a message must find the count at zero. A context is made the way the engine makes one: the
+//! process sends `CreateContext` through its gate, the stand-in makes the context and answers into
+//! the reply that the gate put in, and the process reads its own reply.
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use euclid::default::Size2D;
+use preck_broker::webgl::check;
+use preck_broker::{
+    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
+    MOST_WEBGL_PIXELS, ProcessRecord, admit_webgl,
+};
+use servo_base::generic_channel::{GenericSender, channel};
+use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
+use servo_canvas_traits::webgl::{
+    GlType, WebGLChan, WebGLCommand, WebGLContextId, WebGLCreateContextResult, WebGLMsg,
+    WebGLMsgSender, WebGLPipeline, WebGLSLVersion, WebGLVersion, WebXRCommand, WebXRLayerManagerId,
+};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use servo_url::ServoUrl;
+use webrender_api::{IdNamespace, ImageKey};
+use webxr_api::{ContextId, Error as WebXRError, LayerId, LayerInit};
+
+mod support;
+
+use support::{attributes, backtrace, limits};
+
+type Created = GenericSender<Result<WebGLCreateContextResult, String>>;
+
+fn own() -> ServoUrl {
+    ServoUrl::parse("http://www.own.example/page.html").expect("an address")
+}
+
+/// What the WebGL thread has seen: the number of the context (0 for what has none) and the name of
+/// the message.
+type Seen = Vec<(u64, &'static str)>;
+
+/// The WebGL thread, as a stand-in.
+struct Gl {
+    sender: GenericSender<WebGLMsg>,
+    live: Arc<Mutex<HashSet<u64>>>,
+    managers: Arc<Mutex<HashSet<u32>>>,
+    bogus: Arc<AtomicUsize>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Gl {
+    fn new() -> Gl {
+        let (sender, port) = channel::<WebGLMsg>().expect("a channel");
+        let gl = Gl {
+            sender,
+            live: Arc::default(),
+            managers: Arc::default(),
+            bogus: Arc::default(),
+            seen: Arc::default(),
+        };
+        {
+            let thread_sender = gl.sender.clone();
+            let (live, managers, bogus, seen) = (
+                Arc::clone(&gl.live),
+                Arc::clone(&gl.managers),
+                Arc::clone(&gl.bogus),
+                Arc::clone(&gl.seen),
+            );
+            let next = AtomicU64::new(1);
+            let next_manager = AtomicU32::new(1);
+            thread::spawn(move || {
+                while let Ok(message) = port.recv() {
+                    let note = |id: u64, name: &'static str| {
+                        seen.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push((id, name));
+                    };
+                    let known = |id: &WebGLContextId| -> bool {
+                        let known = live
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .contains(&id.0);
+                        if !known {
+                            bogus.fetch_add(1, Ordering::SeqCst);
+                        }
+                        known
+                    };
+                    match message {
+                        WebGLMsg::CreateContext(_, _, size, _, reply) => {
+                            let id = next.fetch_add(1, Ordering::SeqCst);
+                            live.lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(id);
+                            note(id, "CreateContext");
+                            let _ = reply.send(Ok(WebGLCreateContextResult {
+                                sender: WebGLMsgSender::new(
+                                    WebGLContextId(id),
+                                    WebGLChan(thread_sender.clone()),
+                                ),
+                                limits: limits(),
+                                glsl_version: WebGLSLVersion { major: 1, minor: 0 },
+                                api_type: GlType::Gl,
+                                size,
+                            }));
+                        },
+                        WebGLMsg::SetImageKey(id, _) => {
+                            if known(&id) {
+                                note(id.0, "SetImageKey");
+                            }
+                        },
+                        WebGLMsg::ResizeContext(id, size, reply, size_returner) => {
+                            if known(&id) {
+                                note(id.0, "ResizeContext");
+                            }
+                            let _ = reply.send(Ok(()));
+                            let _ = size_returner.send(size);
+                        },
+                        WebGLMsg::RemoveContext(id) => {
+                            if known(&id) {
+                                live.lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .remove(&id.0);
+                                note(id.0, "RemoveContext");
+                            }
+                        },
+                        WebGLMsg::WebGLCommand(id, ..) => {
+                            if known(&id) {
+                                note(id.0, "WebGLCommand");
+                            }
+                        },
+                        WebGLMsg::SwapBuffers(ids, ..) => {
+                            for id in ids {
+                                if known(&id) {
+                                    note(id.0, "SwapBuffers");
+                                }
+                            }
+                        },
+                        WebGLMsg::FinishedRenderingToContext(_) => {
+                            note(0, "FinishedRenderingToContext")
+                        },
+                        WebGLMsg::ClearPainterResources(_, reply) => {
+                            note(0, "ClearPainterResources");
+                            let _ = reply.send(());
+                        },
+                        WebGLMsg::Exit => note(0, "Exit"),
+                        WebGLMsg::WebXRCommand(command) => {
+                            let manager_known = |manager: &WebXRLayerManagerId| -> bool {
+                                let known = managers
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .contains(&manager.get());
+                                if !known {
+                                    bogus.fetch_add(1, Ordering::SeqCst);
+                                }
+                                known
+                            };
+                            match command {
+                                WebXRCommand::CreateLayerManager(reply) => {
+                                    let id = next_manager.fetch_add(1, Ordering::SeqCst);
+                                    managers
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .insert(id);
+                                    note(u64::from(id), "CreateLayerManager");
+                                    let _ = reply.send(Ok(WebXRLayerManagerId::new(
+                                        NonZeroU32::new(id).expect("not zero"),
+                                    )));
+                                },
+                                WebXRCommand::DestroyLayerManager(manager) => {
+                                    if manager_known(&manager) {
+                                        managers
+                                            .lock()
+                                            .unwrap_or_else(PoisonError::into_inner)
+                                            .remove(&manager.get());
+                                        note(u64::from(manager.get()), "DestroyLayerManager");
+                                    }
+                                },
+                                WebXRCommand::CreateLayer(manager, context, _, reply) => {
+                                    if manager_known(&manager) &&
+                                        known(&WebGLContextId::from(context))
+                                    {
+                                        note(u64::from(manager.get()), "CreateLayer");
+                                    }
+                                    let _ = reply.send(Ok(LayerId::default()));
+                                },
+                                WebXRCommand::DestroyLayer(manager, context, _) => {
+                                    if manager_known(&manager) &&
+                                        known(&WebGLContextId::from(context))
+                                    {
+                                        note(u64::from(manager.get()), "DestroyLayer");
+                                    }
+                                },
+                                WebXRCommand::BeginFrame(manager, layers, reply) => {
+                                    if manager_known(&manager) &&
+                                        layers.iter().all(|(context, _)| {
+                                            known(&WebGLContextId::from(*context))
+                                        })
+                                    {
+                                        note(u64::from(manager.get()), "BeginFrame");
+                                    }
+                                    let _ = reply.send(Ok(Vec::new()));
+                                },
+                                WebXRCommand::EndFrame(manager, layers, reply) => {
+                                    if manager_known(&manager) &&
+                                        layers.iter().all(|(context, _)| {
+                                            known(&WebGLContextId::from(*context))
+                                        })
+                                    {
+                                        note(u64::from(manager.get()), "EndFrame");
+                                    }
+                                    let _ = reply.send(Ok(()));
+                                },
+                            }
+                        },
+                    }
+                }
+            });
+        }
+        gl
+    }
+
+    fn pipeline(&self) -> WebGLPipeline {
+        WebGLPipeline(WebGLChan(self.sender.clone()))
+    }
+
+    fn count(&self, id: u64, name: &str) -> usize {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|seen| seen.0 == id && seen.1 == name)
+            .count()
+    }
+
+    fn total(&self, name: &str) -> usize {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|seen| seen.1 == name)
+            .count()
+    }
+
+    fn live(&self, id: u64) -> bool {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&id)
+    }
+
+    fn bogus(&self) -> usize {
+        self.bogus.load(Ordering::SeqCst)
+    }
+}
+
+/// One content process that holds one page, with the gate that the first process gives it.
+struct Process {
+    record: Arc<ProcessRecord>,
+    gate: GenericSender<WebGLMsg>,
+    painter: PainterId,
+}
+
+thread_local! {
+    static NAMESPACE_INSTALLED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn process(gl: &Gl, namespace: u32) -> Process {
+    // The namespace of ids is one for each thread, and each test runs on a thread of its own.
+    if !NAMESPACE_INSTALLED.replace(true) {
+        PipelineNamespace::install(PipelineNamespaceId(9));
+    }
+    let record = ProcessRecord::quiet(format!("test {namespace}"));
+    let painter = PainterId::from(IdNamespace(namespace));
+    record.hold_url(&own());
+    record.hold_pipeline(
+        PipelineId {
+            namespace_id: PipelineNamespaceId(namespace),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        },
+        WebViewId::new(painter),
+        &own(),
+    );
+    let gate = admit_webgl(&record, &gl.pipeline()).0.0;
+    Process {
+        record,
+        gate,
+        painter,
+    }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "waited for {what} for 20 seconds"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+impl Process {
+    /// The process asks for a context of `width` by `height` for `painter`.
+    fn ask(
+        &self,
+        painter: PainterId,
+        width: u32,
+        height: u32,
+    ) -> Result<WebGLCreateContextResult, String> {
+        let (reply, answers) = channel().expect("a channel");
+        self.gate
+            .send(WebGLMsg::CreateContext(
+                painter,
+                WebGLVersion::WebGL1,
+                Size2D::new(width, height),
+                attributes(),
+                reply,
+            ))
+            .expect("the gate is there");
+        answers.recv().expect("an answer")
+    }
+
+    fn context(&self) -> WebGLCreateContextResult {
+        self.ask(self.painter, 300, 150).expect("a context")
+    }
+
+    /// Send `messages`, then a marker that the process may send for `marker`, and wait until the
+    /// thread has seen it: what the gate passed on has reached the thread by then.
+    fn send_all(&self, gl: &Gl, marker: WebGLContextId, messages: Vec<WebGLMsg>) {
+        let before = gl.count(marker.0, "WebGLCommand");
+        for message in messages {
+            self.gate.send(message).expect("the gate is there");
+        }
+        self.gate
+            .send(WebGLMsg::WebGLCommand(
+                marker,
+                WebGLCommand::ActiveTexture(0),
+                backtrace(),
+            ))
+            .expect("the gate is there");
+        wait_until("the marker", || gl.count(marker.0, "WebGLCommand") > before);
+    }
+}
+
+fn resize(id: WebGLContextId, width: u32, height: u32) -> WebGLMsg {
+    let (reply, _) = channel().expect("a channel");
+    let (size_returner, _) = channel().expect("a channel");
+    WebGLMsg::ResizeContext(id, Size2D::new(width, height), reply, size_returner)
+}
+
+/// One message of each kind that names a context, for `id`.
+fn messages_for(id: WebGLContextId, key: ImageKey) -> Vec<WebGLMsg> {
+    vec![
+        WebGLMsg::SetImageKey(id, key),
+        resize(id, 10, 10),
+        WebGLMsg::WebGLCommand(id, WebGLCommand::SetViewport(0, 0, 1, 1), backtrace()),
+        WebGLMsg::SwapBuffers(vec![id], None, 0),
+    ]
+}
+
+fn name_of(message: &WebGLMsg) -> &'static str {
+    match message {
+        WebGLMsg::SetImageKey(..) => "SetImageKey",
+        WebGLMsg::ResizeContext(..) => "ResizeContext",
+        WebGLMsg::WebGLCommand(..) => "WebGLCommand",
+        WebGLMsg::SwapBuffers(..) => "SwapBuffers",
+        _ => unreachable!("not a message of this table"),
+    }
+}
+
+#[test]
+fn check_34_every_message_is_for_a_context_that_the_first_process_made_for_the_process() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let theirs = process(&gl, 4);
+    let own_context = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let their_context = theirs.context().sender.context_id();
+    assert_ne!(own_context, their_context);
+    let key = ImageKey::new(IdNamespace(3), 1);
+
+    for index in 0..messages_for(own_context, key).len() {
+        let name = name_of(&messages_for(own_context, key)[index]);
+        // Another process's context, and a number that was never made.
+        for named in [their_context, WebGLContextId(9_999)] {
+            let before = gl.count(named.0, name);
+            mine.send_all(
+                &gl,
+                marker,
+                vec![messages_for(named, key).swap_remove(index)],
+            );
+            assert_eq!(
+                gl.count(named.0, name),
+                before,
+                "{name} for {named:?} reached the thread"
+            );
+        }
+        // The process's own.
+        let before = gl.count(own_context.0, name);
+        mine.send_all(
+            &gl,
+            marker,
+            vec![messages_for(own_context, key).swap_remove(index)],
+        );
+        assert_eq!(
+            gl.count(own_context.0, name),
+            before + 1,
+            "{name} for its own context did not arrive"
+        );
+    }
+    assert_eq!(gl.bogus(), 0, "the WebGL thread would have panicked");
+    // A swap of several contexts passes the process's own and refuses the others (the page's
+    // script may still list a context that it has removed).
+    let before = gl.count(own_context.0, "SwapBuffers");
+    mine.send_all(
+        &gl,
+        marker,
+        vec![WebGLMsg::SwapBuffers(
+            vec![their_context, own_context, WebGLContextId(9_999)],
+            None,
+            0,
+        )],
+    );
+    assert_eq!(gl.count(own_context.0, "SwapBuffers"), before + 1);
+    assert_eq!(gl.count(their_context.0, "SwapBuffers"), 0);
+    assert_eq!(gl.bogus(), 0);
+    assert_eq!(
+        theirs.record.refused(),
+        0,
+        "the other process was refused something"
+    );
+    // `check` itself refuses the swap that names a context that is not the process's.
+    assert!(
+        check(
+            &mine.record,
+            &WebGLMsg::SwapBuffers(vec![own_context, their_context], None, 0)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn check_34_what_only_the_first_process_sends_is_refused() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let (clear_reply, cleared) = channel().expect("a channel");
+    mine.send_all(
+        &gl,
+        id,
+        vec![
+            WebGLMsg::Exit,
+            WebGLMsg::FinishedRenderingToContext(id),
+            WebGLMsg::ClearPainterResources(mine.painter, clear_reply),
+        ],
+    );
+    assert_eq!(
+        gl.total("Exit"),
+        0,
+        "a content process ended the WebGL thread"
+    );
+    assert_eq!(gl.total("FinishedRenderingToContext"), 0);
+    assert_eq!(gl.total("ClearPainterResources"), 0);
+    assert!(
+        cleared.recv().is_err(),
+        "nothing answers a refused ClearPainterResources"
+    );
+    assert_eq!(mine.record.refused(), 3);
+    assert!(gl.live(id.0));
+}
+
+#[test]
+fn check_34_a_context_is_for_a_window_that_the_process_holds_a_page_of() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let other_window = PainterId::from(IdNamespace(4));
+    let answer = mine.ask(other_window, 300, 150);
+    assert!(answer.is_err(), "a context was made for another window");
+    assert_eq!(gl.total("CreateContext"), 0);
+    assert_eq!(mine.record.contexts_held(), 0);
+    assert!(mine.ask(mine.painter, 300, 150).is_ok());
+}
+
+#[test]
+fn check_34_a_removed_context_is_not_named_again() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    mine.send_all(&gl, marker, vec![WebGLMsg::RemoveContext(id)]);
+    assert!(!gl.live(id.0));
+    assert!(!mine.record.holds_context(id.0));
+    mine.send_all(
+        &gl,
+        marker,
+        vec![
+            WebGLMsg::RemoveContext(id),
+            WebGLMsg::SetImageKey(id, ImageKey::new(IdNamespace(3), 1)),
+            WebGLMsg::WebGLCommand(id, WebGLCommand::ActiveTexture(0), backtrace()),
+            WebGLMsg::SwapBuffers(vec![id, marker], None, 0),
+        ],
+    );
+    assert_eq!(gl.count(id.0, "WebGLCommand"), 0);
+    assert_eq!(
+        gl.count(marker.0, "SwapBuffers"),
+        1,
+        "the context that is held is swapped"
+    );
+    assert_eq!(gl.bogus(), 0);
+}
+
+#[test]
+fn check_34_the_answer_carries_the_gate_of_the_process_and_not_the_threads_sender() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let first = mine.context();
+    let id = first.sender.context_id();
+    let marker = mine.context().sender.context_id();
+    mine.send_all(&gl, marker, vec![WebGLMsg::RemoveContext(id)]);
+    // The sender in the answer sends `RemoveContext` for a context that the process removed:
+    // the thread's own sender would reach the thread and panic it, the gate refuses.
+    first.sender.send_remove().expect("the sender is there");
+    mine.send_all(&gl, marker, Vec::new());
+    assert_eq!(gl.bogus(), 0, "the answer carried the thread's own sender");
+    assert!(mine.record.refused() >= 1);
+}
+
+#[test]
+fn check_34_the_size_and_the_number_of_contexts_are_bounded() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    // One context may not be larger than 8192 by 8192.
+    const { assert!(MOST_WEBGL_AREA == 8192 * 8192) };
+    assert!(mine.ask(mine.painter, 8193, 8192).is_err());
+    assert!(mine.ask(mine.painter, u32::MAX, u32::MAX).is_err());
+    assert_eq!(gl.total("CreateContext"), 0);
+    // The pixels of all of them together.
+    let each = 8192u32;
+    let contexts = (MOST_WEBGL_PIXELS / (u64::from(each) * u64::from(each))) as usize;
+    let mut made = Vec::new();
+    for _ in 0..contexts {
+        made.push(
+            mine.ask(mine.painter, each, each)
+                .expect("a context within the bound"),
+        );
+    }
+    assert!(
+        mine.ask(mine.painter, 1, 1).is_err(),
+        "past the pixels that a process may hold"
+    );
+    assert_eq!(
+        gl.total("CreateContext"),
+        contexts,
+        "the first process asked the thread for too many"
+    );
+    // A resize past it, and one that gives room back.
+    let id = made[0].sender.context_id();
+    let marker = made[1].sender.context_id();
+    mine.send_all(&gl, marker, vec![resize(id, 8192, 8193)]);
+    assert_eq!(gl.count(id.0, "ResizeContext"), 0);
+    mine.send_all(&gl, marker, vec![resize(id, 100, 100)]);
+    assert_eq!(gl.count(id.0, "ResizeContext"), 1);
+    assert!(
+        mine.ask(mine.painter, 1, 1).is_ok(),
+        "room that a resize gave back"
+    );
+
+    // The number of contexts.
+    let other = process(&gl, 5);
+    for _ in 0..MOST_WEBGL_CONTEXTS {
+        other
+            .ask(other.painter, 1, 1)
+            .expect("a context within the bound");
+    }
+    assert_eq!(other.record.contexts_held(), MOST_WEBGL_CONTEXTS);
+    assert!(
+        other.ask(other.painter, 1, 1).is_err(),
+        "more contexts than a process may have"
+    );
+}
+
+#[test]
+fn check_34_a_process_waits_for_a_bounded_number_of_answers_and_a_late_one_is_removed() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    // The WebGL thread of this test is not asked: the replies that the gate put in are kept here.
+    let mut replies: Vec<(Created, _)> = Vec::new();
+    let (to_nowhere, never_read) = channel::<WebGLMsg>().expect("a channel");
+    let nowhere = WebGLPipeline(WebGLChan(to_nowhere));
+    let record = ProcessRecord::quiet("unanswered");
+    record.hold_url(&own());
+    record.hold_pipeline(
+        PipelineId {
+            namespace_id: PipelineNamespaceId(7),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        },
+        WebViewId::new(mine.painter),
+        &own(),
+    );
+    let gate = admit_webgl(&record, &nowhere).0.0;
+    for _ in 0..MOST_PENDING_REPLIES {
+        let (reply, answers) = channel().expect("a channel");
+        gate.send(WebGLMsg::CreateContext(
+            mine.painter,
+            WebGLVersion::WebGL1,
+            Size2D::new(1, 1),
+            attributes(),
+            reply,
+        ))
+        .expect("the gate");
+        let WebGLMsg::CreateContext(.., interposed) = never_read.recv().expect("the message")
+        else {
+            panic!("the same message");
+        };
+        replies.push((interposed, answers));
+    }
+    assert_eq!(record.pending_replies(), MOST_PENDING_REPLIES);
+    let (reply, answers) =
+        channel::<Result<WebGLCreateContextResult, String>>().expect("a channel");
+    gate.send(WebGLMsg::CreateContext(
+        mine.painter,
+        WebGLVersion::WebGL1,
+        Size2D::new(1, 1),
+        attributes(),
+        reply,
+    ))
+    .expect("the gate");
+    // Refused at the gate, answered with an error, and never passed on.
+    assert!(answers.recv().expect("an answer").is_err());
+    assert!(
+        never_read.try_recv().is_err(),
+        "a request past the bound was passed on"
+    );
+    assert_eq!(record.pending_replies(), MOST_PENDING_REPLIES);
+
+    // The process is collected while the thread makes its contexts: each is removed at once.
+    record.close();
+    for (index, (interposed, answers)) in replies.into_iter().enumerate() {
+        let id = 1_000 + index as u64;
+        gl.live.lock().unwrap().insert(id);
+        let _ = interposed.send(Ok(WebGLCreateContextResult {
+            sender: WebGLMsgSender::new(WebGLContextId(id), gl.pipeline().0),
+            limits: limits(),
+            glsl_version: WebGLSLVersion { major: 1, minor: 0 },
+            api_type: GlType::Gl,
+            size: Size2D::new(1, 1),
+        }));
+        assert!(
+            answers.recv().expect("an answer").is_err(),
+            "a gone process was given a context"
+        );
+        wait_until("the context to be removed", || !gl.live(id));
+    }
+    assert_eq!(record.contexts_held(), 0);
+    wait_until("the threads to end", || record.pending_replies() == 0);
+    assert_eq!(gl.bogus(), 0);
+}
+
+#[test]
+fn check_34_what_the_process_held_is_removed_when_the_process_ends() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let theirs = process(&gl, 4);
+    let first = mine.context().sender.context_id();
+    let second = mine.context().sender.context_id();
+    let their_context = theirs.context().sender.context_id();
+    // A WebXR layer manager as well.
+    let (reply, answers) = channel().expect("a channel");
+    mine.gate
+        .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+            reply,
+        )))
+        .expect("the gate");
+    let manager = answers.recv().expect("an answer").expect("a manager");
+    assert!(gl.managers.lock().unwrap().contains(&manager.get()));
+
+    mine.record.close();
+    let Process { gate, .. } = mine;
+    drop(gate);
+    wait_until("the contexts of the process to be removed", || {
+        !gl.live(first.0) &&
+            !gl.live(second.0) &&
+            !gl.managers.lock().unwrap().contains(&manager.get())
+    });
+    assert!(
+        gl.live(their_context.0),
+        "another process's context was removed"
+    );
+    assert_eq!(gl.bogus(), 0, "something was removed twice");
+}
+
+#[test]
+fn check_34_a_layer_manager_and_the_contexts_of_its_layers_are_the_processs_own() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let theirs = process(&gl, 4);
+    let own_context = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let their_context = theirs.context().sender.context_id();
+    let manager = |process: &Process| -> WebXRLayerManagerId {
+        let (reply, answers) = channel().expect("a channel");
+        process
+            .gate
+            .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+                reply,
+            )))
+            .expect("the gate");
+        answers.recv().expect("an answer").expect("a manager")
+    };
+    let own_manager = manager(&mine);
+    let their_manager = manager(&theirs);
+    assert_ne!(own_manager, their_manager);
+    let layer = || LayerInit::WebGLLayer {
+        antialias: false,
+        depth: false,
+        stencil: false,
+        alpha: true,
+        ignore_depth_values: false,
+        framebuffer_scale_factor: 1.0,
+    };
+    let create = |manager, context: WebGLContextId| {
+        let (reply, answers) = channel().expect("a channel");
+        (
+            WebGLMsg::WebXRCommand(WebXRCommand::CreateLayer(
+                manager,
+                ContextId(context.0),
+                layer(),
+                reply,
+            )),
+            answers,
+        )
+    };
+
+    // Its own manager and its own context.
+    let (message, answers) = create(own_manager, own_context);
+    mine.send_all(&gl, marker, vec![message]);
+    assert!(answers.recv().expect("an answer").is_ok());
+    assert_eq!(gl.count(u64::from(own_manager.get()), "CreateLayer"), 1);
+    // Another process's manager, a manager that was never made, another process's context.
+    for (named_manager, named_context) in [
+        (their_manager, own_context),
+        (
+            WebXRLayerManagerId::new(NonZeroU32::new(9_999).expect("not zero")),
+            own_context,
+        ),
+        (own_manager, their_context),
+    ] {
+        let (message, answers) = create(named_manager, named_context);
+        mine.send_all(&gl, marker, vec![message]);
+        assert!(
+            matches!(
+                answers.recv().expect("an answer"),
+                Err(WebXRError::CommunicationError)
+            ),
+            "a refused layer is answered with an error"
+        );
+    }
+    assert_eq!(gl.count(u64::from(own_manager.get()), "CreateLayer"), 1);
+    assert_eq!(gl.count(u64::from(their_manager.get()), "CreateLayer"), 0);
+
+    // A frame of layers of its own contexts, and of one that is not its own.
+    let (begin, begun) = channel().expect("a channel");
+    mine.send_all(
+        &gl,
+        marker,
+        vec![WebGLMsg::WebXRCommand(WebXRCommand::BeginFrame(
+            own_manager,
+            vec![(ContextId(own_context.0), LayerId::default())],
+            begin,
+        ))],
+    );
+    assert!(begun.recv().expect("an answer").is_ok());
+    assert_eq!(gl.count(u64::from(own_manager.get()), "BeginFrame"), 1);
+    let (end, ended) = channel().expect("a channel");
+    mine.send_all(
+        &gl,
+        marker,
+        vec![WebGLMsg::WebXRCommand(WebXRCommand::EndFrame(
+            own_manager,
+            vec![(ContextId(their_context.0), LayerId::default())],
+            end,
+        ))],
+    );
+    assert!(ended.recv().expect("an answer").is_err());
+    assert_eq!(gl.count(u64::from(own_manager.get()), "EndFrame"), 0);
+
+    // Destroying another's, then its own, and not its own again.
+    mine.send_all(
+        &gl,
+        marker,
+        vec![
+            WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(their_manager)),
+            WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(own_manager)),
+            WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(own_manager)),
+        ],
+    );
+    assert!(gl.managers.lock().unwrap().contains(&their_manager.get()));
+    assert!(!gl.managers.lock().unwrap().contains(&own_manager.get()));
+    assert_eq!(gl.bogus(), 0);
+
+    // The number of managers.
+    for _ in 0..MOST_LAYER_MANAGERS {
+        let (reply, answers) = channel().expect("a channel");
+        mine.gate
+            .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+                reply,
+            )))
+            .expect("the gate");
+        assert!(answers.recv().expect("an answer").is_ok());
+    }
+    let (reply, answers) = channel().expect("a channel");
+    mine.gate
+        .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+            reply,
+        )))
+        .expect("the gate");
+    assert!(
+        answers.recv().expect("an answer").is_err(),
+        "more managers than a process may have"
+    );
+}
