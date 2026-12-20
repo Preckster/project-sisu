@@ -259,19 +259,12 @@ impl ConstellationWebView {
             update_hovered_browsing_context(Some(pipeline.browsing_context_id), true);
         }
 
-        // The first process records that the user did something to this content process: it
-        // lets the process read the clipboard for a while (docs/design/process-broker.md).
-        if matches!(
-            &event.event.event,
-            InputEvent::EditingAction(_) |
-                InputEvent::Ime(_) |
-                InputEvent::Keyboard(_) |
-                InputEvent::MouseButton(_) |
-                InputEvent::Touch(_)
-        ) {
-            pipeline.event_loop.note_user_action();
-        }
-
+        // The first process records what kind of act of the user this is, for this page: it lets
+        // the page write to the clipboard for a while, and read it once (docs/design/
+        // process-broker.md, checks 5 and 28).
+        pipeline
+            .event_loop
+            .note_input_event(pipeline.id, &event.event.event);
         let _ = pipeline
             .event_loop
             .send(ScriptThreadMessage::SendInputEvent(

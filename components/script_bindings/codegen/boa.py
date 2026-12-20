@@ -136,6 +136,23 @@ UNION_NAME_ISSUES = {
 ALWAYS_STUBBED: dict[str, set[str]] = {}
 
 
+# A buffer source of a dictionary member, as the generator writes the type and the conversion: `typedarray::ArrayBuffer`,
+# `typedarray::Float32Array`, ... but not the `Heap...` forms that a union has.
+BUFFER_SOURCE_MEMBER = re.compile(r"\btypedarray::(?!Heap)([A-Z]\w*)")
+
+
+def heap_buffer_members(text: str) -> str:
+    """The text of a dictionary with each buffer-source member held as the `Heap...` form of its type.
+
+    SpiderMonkey writes a member as `typedarray::ArrayBuffer`, a pointer that the dictionary's trace reports to
+    the tracer. On Boa that type is a bare pointer for what is rooted on the stack (`CustomTrace`, no `Trace`), and
+    a dictionary is not on the stack: it is on the heap whenever a callee keeps it (a `RootedTraceableBox`), and a
+    bare pointer in it would not keep the buffer alive. `typedarray::HeapArrayBuffer` holds the object in a
+    `Heap`, which reports it with the dictionary, as a union's member does and as the `any` and `object` members
+    of a dictionary do (`docs/design/boa-swap/milestone-4.md`, issue 2)."""
+    return BUFFER_SOURCE_MEMBER.sub(r"typedarray::Heap\1", text)
+
+
 def load_missing_names(path: str = MISSING_NAMES) -> frozenset[str]:
     """The names that generated code uses and that are not on Boa: one name for each line, `#` begins a comment."""
     names = set()
@@ -204,7 +221,10 @@ class BoaConversions(CGThing):
             waits = dictionary_issue(getattr(self.thing, "dictionary"))
             if waits is not None:
                 forced = {"new": issue_name(waits), "to_jsobject": issue_name(waits)}
-        text = stub_conversions(self.thing.define(), self.kind, self.name, self.backend.missing, forced)
+        text = self.thing.define()
+        if self.kind == "dictionary":
+            text = heap_buffer_members(text)
+        text = stub_conversions(text, self.kind, self.name, self.backend.missing, forced)
         return drop_missing_imports(text, self.backend.missing)
 
 
@@ -409,11 +429,13 @@ class CGBoaIdentity(CGThing):
         name = interface.identifier.name
         first, last = codegen._proto_ranges[name]
         parts = []
-        if not self.generic:
-            if descriptor.concrete:
-                parts.append(codegen.CGAssertInheritance(descriptor, generic=False).define())
-            parts.append(f"""
-impl IDLInterface for {name} {{
+        decl, ty = ("<D: DomTypes>", f"{name}<D>") if self.generic else ("", name)
+        if descriptor.concrete:
+            parts.append(codegen.CGAssertInheritance(descriptor, generic=self.generic).define())
+        # The sub-crates' version is the same text with the type generic over `D` (what `CGIDLInterface` writes for a
+        # sub-crate on SpiderMonkey, with the interface chain's check in place of the class's: Boa has no class).
+        parts.append(f"""
+impl{decl} IDLInterface for {ty} {{
     #[inline]
     fn derives(class: &'static DOMClass) -> bool {{
         class.interface_chain[{descriptor.prototypeDepth}] == PrototypeList::ID::{name}
@@ -425,7 +447,24 @@ impl IDLInterface for {name} {{
     const PROTO_LAST: u16 = {last};
 }}
 """)
-        decl, ty = ("<D: DomTypes>", f"{name}<D>") if self.generic else ("", name)
+        # What `#[dom_struct]` wrote for the interface (`script_bindings::reflector::HasPrototype`) must say the same id.
+        # A free `const` has no `D`, so a sub-crate's version is checked where it is made for a `D`: in `set_proto_id`,
+        # which every object that is made calls.
+        prototype_check = (
+            f"<{ty} as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16"
+            f" == PrototypeList::ID::{name} as u16"
+        )
+        if self.generic:
+            set_proto_check = f"        const {{ assert!({prototype_check}) }};\n"
+            const_check = ""
+        else:
+            set_proto_check = ""
+            const_check = f"""
+// What `#[dom_struct]` wrote for `{name}` (`script_bindings::reflector::HasPrototype`) says the same id.
+const _: () = assert!(
+    {prototype_check}
+);
+"""
         parts.append(f"""
 // SAFETY: `#[dom_struct]` makes `{name}` `#[repr(C)]` with its parent, or the reflector, first; the check above
 // (`__assert_parent_type`) makes the compiler say if that is not so. The ids `{first}..={last}` are `{name}` and
@@ -452,18 +491,13 @@ impl{decl} js::dom::HasPrototype for {ty} {{
 impl{decl} js::dom::PrototypeInitializer for {ty} {{
     #[inline]
     fn set_proto_id(&mut self, id: u16) {{
-        <{ty} as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
+{set_proto_check}        <{ty} as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
             self,
             PrototypeList::proto_id_to_id(id),
         );
     }}
 }}
-
-// What `#[dom_struct]` wrote for `{name}` (`script_bindings::reflector::HasPrototype`) says the same id.
-const _: () = assert!(
-    <{ty} as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 == PrototypeList::ID::{name} as u16
-);
-""")
+{const_check}""")
         return "".join(parts)
 
 
@@ -2551,9 +2585,10 @@ class BoaBackend(Backend):
 
     def identity_in_bindings(self, generic: bool) -> bool:
         # The identity of an interface is in `ConcreteInheritTypes.rs`, where the test build can compile it (the
-        # files of `ConcreteBindings/` need `Wrap`, which is issue 9). The sub-crates' versions (`generic`) keep
-        # `CGAssertInheritance` and `CGIDLInterface` where they were: what they import is theirs.
-        return generic
+        # files of `ConcreteBindings/` need `Wrap`, which is issue 9), and so is the sub-crates' (`generic`): the
+        # `CGIDLInterface` that the bindings of a sub-crate would have names the interface's `Class`, which Boa does
+        # not have (milestone 4, issue 2).
+        return False
 
     def iterator_derives_required(self) -> bool:
         return False
@@ -2594,6 +2629,17 @@ class BoaBackend(Backend):
                 "use script_bindings::utils::DOMClass;\n\n"
             )
         ]
+        if generic:
+            # A sub-crate includes this file in the module of its generated bindings (`script_webgpu/lib.rs`), which
+            # already has `IDLInterface`, `PrototypeList`, `Reflector` and `DOMClass`, so a second import of any of them
+            # is an error (E0252). What it lacks is what `Castable` and `DerivedFrom` are.
+            things = [
+                CGGeneric(
+                    "use crate::dom::bindings::conversions::DerivedFrom;\n"
+                    "use crate::dom::bindings::inheritance::Castable;\n"
+                    "use crate::dom::types::*;\n\n"
+                )
+            ]
         if typeIdCode:
             things.insert(0, CGGeneric("use script_bindings::codegen::InheritTypes::*;\n"))
             things += boa_type_ids(config, only_interfaces, generic)

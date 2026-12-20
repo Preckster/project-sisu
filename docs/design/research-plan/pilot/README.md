@@ -1,0 +1,79 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# A walk through the tasks by machine
+
+Part of [the research plan](../../research-plan.md) (issue #81). Before a person is asked to do a task, somebody has to know that the task can be done. The script here does the seven tasks of [the test script](../test-script.md) in the built browser window, with a real pointer and real keys, and keeps a record. [Section 7.4 of the plan](../../research-plan.md#74-what-a-walk-through-the-window-showed) says what it showed.
+
+It is not a usability test. It shows that a way through each task exists, and what the window says on that way. It cannot show whether a person finds the way.
+
+## What is here
+
+| File | What it is |
+| --- | --- |
+| `walk.py` | Starts the window, carries out the steps of a steps file one by one, and prints each step with the title the window had after it. It can keep pictures of the screen. |
+| `round-1.txt` | The steps for the seven tasks of the first round, in the way that works. |
+| `tabs.txt` | Four clicks on two tabs, for W10 of the plan. |
+| `tabs-drag.txt` | Three clicks with a wobble of two pixels, a drag of the first tab to the second place, and two clicks that show the order the tabs are in then. It shows that the mending of W10 (issue #471) took nothing from the drag. |
+| `results/tabs.log` | What `walk.py` printed for `tabs.txt` after issue #471 was mended, on 19 December 2026. The titles after the four clicks are Example Domain, Settings, Example Domain, Settings, as they should be. |
+| `results/tabs-before-fix.log` | What it printed before: the record of W10. The titles were Example Domain, Example Domain, Settings, Settings. |
+| `results/tabs-drag.log` | What `walk.py` printed for `tabs-drag.txt`, after the same mending. The titles of the last four steps are Example Domain (the first tab, dragged to the second place and in front), Settings, Example Domain. |
+| `results/round-1.log` | What `walk.py` printed for `round-1.txt` on 19 December 2026, at commit `5a52e5988c`: the record. |
+| `results/round-1-first-run.log` | What it printed for the first form of the steps, at commit `5f42eca16e`, which went wrong in two places (see below). |
+| `results/*.png` | Eight pictures of the screen from the walks, named in the table below. The screen is larger than the window, so each has a black margin. |
+
+## Running it
+
+On Linux, in the root of a clone in which the window has been built (`./mach build -p preck-shell`). It needs `xvfb-run`, `xdotool`, `scrot` and Python 3, and a connection to the internet, because the tasks open four sites.
+
+```sh
+out=$(mktemp -d)
+timeout 600 xvfb-run -a -s "-screen 0 1280x1024x24" \
+    env WALK_SECONDS=420 python3 docs/design/research-plan/pilot/walk.py \
+    docs/design/research-plan/pilot/round-1.txt "$out"
+ls "$out"        # the pictures, one for each "shot" step
+```
+
+The walk ends the window itself, after `WALK_SECONDS` seconds at the latest (240 if it is not set). This walk took a little under four minutes when it was recorded, so the line above gives it seven. It uses a profile in a temporary folder and removes it.
+
+`tabs.txt` and `tabs-drag.txt` are run in the same way and take half a minute each. Two steps of `walk.py` are for them: `wobble X Y` (as `click`, but the pointer moves two pixels while the button is down, all within a few thousandths of a second) and `drag X Y X2 Y2` (press there, move to the second place in ten steps, let go).
+
+**What to compare.** The printed lines, against `results/round-1.log`. A line is a step and, in square brackets, the title of the window after it, which is the title of the page that is shown. The titles of the window's own pages must be the same. The titles of the four sites are theirs and may change. One title may differ without anything being wrong with the steps: the page for the site that fails, near the end, was not the same in every walk (W4 of the plan). A title in the line straight after Enter was pressed can also differ: it is what the window showed in passing. The last line of the record, "walk exit 0", was added by the command that ran the walk.
+
+**What to look at.** The pictures. The log shows that the right page was reached; only a picture shows what the page said. These carry the "done when" of each task; the ones in bold are kept in `results/`.
+
+| Picture | Shows, when the task was done |
+| --- | --- |
+| **`00-welcome`** | The welcome page of a new profile, neither box ticked |
+| **`01-import-form`** | The form that asks to type where the file is (W2) |
+| `01-imported` | The line "Imported 9 bookmarks into the folder Imported from bookmarks.html." |
+| `02-map` | Two tabs, the second with the map |
+| `03-panel` | The panel of the site button, with "Blocking is turned off for all sites." |
+| **`04-question`** | The question with its three answers, and the sentence that no place has been chosen |
+| `04-allowed-no-place` | The label "No place chosen" beside the address field, and the page's button in red |
+| **`04-settings-at-place`** | What the label "No place chosen" opens: the top of the page; the row for the place is out of sight (W6) |
+| **`04-town-typed`** | The town typed into the field, and the list of towns at the window's lower edge |
+| `04-green` | The page's "Location" button in green |
+| `05a-search-update` | The settings that match "update" |
+| `05b-switched` | "Privacy first" ticked |
+| **`06-question-names-place`** | The question, naming the town chosen in task 4 |
+| **`07-failed`** | The page for the site that fails; in this run, the page that offers to open it without encryption |
+| `07-report` | The page "Report a site that does not work" |
+
+The eighth picture in `results/`, **`w4-other-page`**, is from another walk on the same day: the other page that the same site got, the warning about the certificate (W4).
+
+## The first run
+
+The first form of `round-1.txt` went from tab to tab by three clicks, and emptied the settings' search field with Ctrl+A and Backspace. `results/round-1-first-run.log` is its record. Two things went wrong:
+
+- **The tabs changed places** (W10, mended by issue #471; see `results/tabs.log`). After `click 340 27`, a click on the second tab, the title is still Wikipedia's, and after the next click on the first tab it is the map's. The picture taken then showed the map's tab in the first place. This is W10 of the plan. The steps now use a click for the first change of tab and keys for the next two.
+- **The mode was not switched.** Ctrl+A did not select the text of the search field, so Backspace took one letter away and the page stayed a list of matches, in which the two modes stand lower. The click meant for "Privacy first" fell between them. This was a mistake of the steps. They now press Backspace six times. That Ctrl+A did not select the text was seen this once and has not been looked into.
+
+## When the window has changed
+
+The steps click at fixed places of a window of 1100 by 800 pixels, which is the size the window opens in. When a button has moved, a step clicks beside it, and the titles that follow in the log are no longer those of `results/round-1.log`. To mend the steps: run the walk, open the last picture before the first title that differs, read off the place of the button in the picture, and put it into the step. A picture's pixels are the screen's, so a place in the picture is the place to click.
+
+The steps use the pointer wherever a person would, and keys only where the window offers nothing to click or where a click went wrong: Ctrl+comma for the settings, Enter for the button of the place's row, which is out of sight when the settings open, and the Down and Enter keys for the list of towns, Ctrl+Tab between tabs, and Tab to the button "Report this site", whose place differs between the two pages. All of these are among the things that [section 7.4 of the plan](../../research-plan.md#74-what-a-walk-through-the-window-showed) lists.

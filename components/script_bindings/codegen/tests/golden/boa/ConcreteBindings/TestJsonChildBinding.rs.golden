@@ -18,14 +18,3 @@ impl DomObjectWrap<crate::DomTypeHolder> for TestJsonChild {
 }
 
 
-
-impl Drop for TestJsonChild {
-    fn drop(&mut self) {
-    }
-}
-
-
-pub(crate) use self::TestJsonChild_Binding::TestJsonChildMethods as TestJsonChildMethods;
-
-pub(crate) use self::TestJsonChild_Binding::Wrap;
-

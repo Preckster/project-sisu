@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Fonts</title>
+<style>
+  /* A font named by `local()`: the page's process asks the first process for the system's font of
+     that name, and then for its bytes. */
+  @font-face { font-family: "Local Face"; src: local("DejaVu Sans"), local("Liberation Sans"); }
+  #probe { display: inline-block; white-space: nowrap; }
+</style>
+<h1>Fonts</h1>
+<p id="out">Waiting</p>
+<span id="probe">Hamburgefonstiv 0123456789 Käse, naïve</span>
+<script>
+  // What the first process lets a content process ask the font service (issue #400, check 32). A
+  // page lays the same line of text out in many families, sizes and weights (each size of each
+  // font is a different instance, each family a request for the system's fonts) and then changes
+  // the size of a font sixty times, as an animation does. None of it may be refused: the smoke
+  // test fails if the first process logs a refusal.
+  var out = document.getElementById("out");
+  var probe = document.getElementById("probe");
+  var families = [
+    "serif", "sans-serif", "monospace", "system-ui", "cursive", "fantasy", "Local Face",
+    "DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", "Liberation Serif", "no-such-font",
+  ];
+  var measured = 0;
+  var failed = 0;
+  families.forEach(function (family) {
+    [400, 700].forEach(function (weight) {
+      for (var size = 10; size <= 40; size += 6) {
+        probe.style.fontFamily = '"' + family + '", sans-serif';
+        probe.style.fontWeight = weight;
+        probe.style.fontSize = size + "px";
+        if (probe.getBoundingClientRect().width > 0) {
+          measured++;
+        } else {
+          failed++;
+        }
+      }
+    });
+  });
+  probe.style.fontFamily = "sans-serif";
+  probe.style.fontWeight = 400;
+  for (var step = 0; step < 60; step++) {
+    probe.style.fontSize = 12 + step * 0.25 + "px";
+    if (probe.getBoundingClientRect().width > 0) {
+      measured++;
+    } else {
+      failed++;
+    }
+  }
+  out.textContent = failed === 0
+    ? "fonts: all measured (" + measured + " layouts)"
+    : "fonts: a measurement failed (" + failed + ")";
+</script>

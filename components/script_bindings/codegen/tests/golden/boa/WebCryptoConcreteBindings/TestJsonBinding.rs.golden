@@ -2,3 +2,20 @@
 
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestJsonBinding::TestJson_Binding as TestJson_Binding;
 
+
+    impl<D: DomTypes> Drop for TestJson<D> {
+        fn drop(&mut self) {
+        }
+    }
+
+
+pub(crate) use self::TestJson_Binding::TestJsonMethods as TestJsonMethods;
+
+
+pub(crate) fn GetConstructorObject(
+    cx: &mut JSContext, global: HandleObject, rval: MutableHandleObject
+) {
+    self::TestJson_Binding::GetConstructorObject::<crate::DomTypeHolder>(cx, global, rval)
+}
+
+

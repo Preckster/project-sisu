@@ -4,7 +4,7 @@
 
 use std::borrow::ToOwned;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 
 use app_units::Au;
@@ -70,6 +70,13 @@ pub struct SystemFontService {
     /// [`SystemFontServiceMessage::GetFontData`], read once. With more than one process they
     /// are shared memory, so that every content process maps the same pages.
     local_font_data: HashMap<LocalFontIdentifier, Option<FontDataAndIndex>>,
+    /// The system fonts that this service has named in an answer to
+    /// [`SystemFontServiceMessage::GetFontTemplates`]. A process is given the identifier of a
+    /// font only that way, so it is the only set of fonts that the service reads the file of
+    /// ([`SystemFontServiceMessage::GetFontData`]) or asks `Paint` to load
+    /// ([`SystemFontServiceMessage::GetFontInstance`]). On most systems an identifier holds the
+    /// path of the font's file, and a process that has been taken over can write any path in one.
+    known_local_fonts: HashSet<LocalFontIdentifier>,
     generic_fonts: ResolvedGenericFontFamilies,
 
     /// This is an optimization that allows the [`SystemFontService`] to send font data to
@@ -104,6 +111,7 @@ impl SystemFontService {
                     webrender_fonts: HashMap::new(),
                     font_instances: HashMap::new(),
                     local_font_data: HashMap::new(),
+                    known_local_fonts: HashSet::new(),
                     generic_fonts: Default::default(),
                     free_font_keys: Default::default(),
                     free_font_instance_keys: Default::default(),
@@ -146,6 +154,19 @@ impl SystemFontService {
                     variations,
                     result,
                 ) => {
+                    // Only a system font that this service named is loaded, and only a system
+                    // font is: a web font's instance is made by the page's own process. A
+                    // request that is not that is dropped, and the sender is let go with it.
+                    let FontIdentifier::Local(identifier) = identifier else {
+                        log::warn!(
+                            "SystemFontService: an instance of a font that is not a system font"
+                        );
+                        continue;
+                    };
+                    if !self.known_local_fonts.contains(&identifier) {
+                        log::warn!("SystemFontService: an instance of a font that it never named");
+                        continue;
+                    }
                     let _ = result.send(self.get_font_instance(
                         painter_id,
                         identifier,
@@ -156,7 +177,14 @@ impl SystemFontService {
                     ));
                 },
                 SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
-                    let _ = result_sender.send(self.get_font_data(identifier));
+                    // Not a font that this service named: there is no file of it to read.
+                    let data = if self.known_local_fonts.contains(&identifier) {
+                        self.get_font_data(identifier)
+                    } else {
+                        log::warn!("SystemFontService: the bytes of a font that it never named");
+                        None
+                    };
+                    let _ = result_sender.send(data);
                 },
                 SystemFontServiceMessage::GetFontKey(painter_id, result_sender) => {
                     self.fetch_font_keys_if_needed(painter_id);
@@ -232,10 +260,17 @@ impl SystemFontService {
         font_family: SingleFontFamily,
     ) -> Vec<FontTemplate> {
         let templates = self.find_font_templates(font_descriptor.as_ref(), &font_family);
-        templates
+        let templates: Vec<FontTemplate> = templates
             .into_iter()
             .map(|template| template.borrow().clone())
-            .collect()
+            .collect();
+        // This is how a process is given the identifier of a system font.
+        for template in &templates {
+            if let FontIdentifier::Local(identifier) = &template.identifier {
+                self.known_local_fonts.insert(identifier.clone());
+            }
+        }
+        templates
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -301,7 +336,7 @@ impl SystemFontService {
     fn get_font_instance(
         &mut self,
         painter_id: PainterId,
-        identifier: FontIdentifier,
+        identifier: LocalFontIdentifier,
         pt_size: Au,
         font_instance_options: FontInstanceOptions,
         font_instance_platform_options: FontInstancePlatformOptions,
@@ -313,7 +348,7 @@ impl SystemFontService {
         let webrender_fonts = &mut self.webrender_fonts;
 
         let font_key = *webrender_fonts
-            .entry((identifier.clone(), painter_id))
+            .entry((FontIdentifier::Local(identifier.clone()), painter_id))
             .or_insert_with(|| {
                 let font_key = self
                     .free_font_keys
@@ -321,10 +356,7 @@ impl SystemFontService {
                     .expect("We just filled the keys")
                     .pop()
                     .unwrap();
-                let FontIdentifier::Local(local_font_identifier) = identifier else {
-                    unreachable!("Should never have a web font in the system font service");
-                };
-                paint_api.add_system_font(font_key, local_font_identifier.native_font_handle());
+                paint_api.add_system_font(font_key, identifier.native_font_handle());
                 font_key
             });
 

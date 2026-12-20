@@ -18,14 +18,3 @@ impl DomObjectWrap<crate::DomTypeHolder> for TestMemberExtras {
 }
 
 
-
-impl Drop for TestMemberExtras {
-    fn drop(&mut self) {
-    }
-}
-
-
-pub(crate) use self::TestMemberExtras_Binding::TestMemberExtrasMethods as TestMemberExtrasMethods;
-
-pub(crate) use self::TestMemberExtras_Binding::Wrap;
-

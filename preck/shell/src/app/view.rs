@@ -48,6 +48,7 @@ impl App {
                 &tab_view::Handlers {
                     moved: Message::TabsMoved,
                     pressed: Message::TabsPressed,
+                    released: Message::PointerReleased,
                     middle: Message::TabsMiddle,
                     close: Message::CloseTab,
                     scrolled: Message::TabsScrolled,

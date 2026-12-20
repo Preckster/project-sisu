@@ -19,12 +19,20 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::date::Date;
 use super::kind::{Feature, Form, Kind, Route};
+use super::location::{Source, System};
 use super::question::Question;
 use crate::site::{Connection, Tls};
 use crate::strings::permission as words;
 
 /// How long a click or a key press on the page counts, in milliseconds (rule PG2).
 pub const GESTURE_MS: u64 = 5000;
+/// How long a click or a key press on the page counts for a read of the clipboard, in
+/// milliseconds, **and a read uses it up** (rule PG10): the standard's transient activation,
+/// which leaves its length to the browser, per document and consumed by use. A read that a click
+/// causes is made in the click's own handler or soon after it, so this is much less than
+/// [`GESTURE_MS`]: a page that reads in a timer four seconds after a click is refused. The first
+/// process holds a content process to the same length (`preck_broker::READ_WINDOW`).
+pub const CLIPBOARD_GESTURE_MS: u64 = 2000;
 /// How long the two answers that allow wait after the question appears (rule PQ10).
 pub const GUARD_MS: u64 = 500;
 /// How often a question may be closed without an answer before the host may not ask again until
@@ -95,6 +103,10 @@ pub struct Saved {
     pub answer: Stored,
     /// The day of last use: a day and not a time (rule PU5).
     pub last_use: Date,
+    /// Where the position came from when this was answered, for the location (rule LO5 of
+    /// `docs/design/location.md`). Only an "Always allow" is carried out for one source and no
+    /// other; every other kind has the usual source, and means nothing by it.
+    pub source: Source,
 }
 
 /// A note that an allowance was taken back, with the day it was (rule PU6).
@@ -109,6 +121,7 @@ pub struct TakenBack {
 struct Entry {
     answer: Stored,
     last_use: Date,
+    source: Source,
 }
 
 /// The host that a page of the web names, as the question names it: in lower case, with its port
@@ -242,8 +255,9 @@ impl Outcome {
                 "Refused without a question: the page is not from a site".to_owned()
             },
             Outcome::NoGesture => format!(
-                "Refused quietly: no click or key press on the page in the last {} seconds",
-                GESTURE_MS / 1000
+                "Refused quietly: no click or key press on the page in the last {} seconds (for a read of the clipboard: in the last {}, and one that no earlier read used)",
+                GESTURE_MS / 1000,
+                CLIPBOARD_GESTURE_MS / 1000
             ),
             Outcome::Background => "Refused quietly: the tab is not in front".to_owned(),
             Outcome::ClosedHere => {
@@ -260,8 +274,8 @@ impl Outcome {
                 "Refused without a question: a frame of another host".to_owned()
             },
             Outcome::AllowedNoGesture => format!(
-                "Refused this once: a read needs a click or key press in the last {} seconds, also when it is allowed",
-                GESTURE_MS / 1000
+                "Refused this once: a read needs a click or key press in the last {} seconds that no earlier read used, also when it is allowed",
+                CLIPBOARD_GESTURE_MS / 1000
             ),
             Outcome::AllowedBackground => {
                 "Refused this once: a page can start only while its tab is in front".to_owned()
@@ -350,6 +364,9 @@ struct Tab {
     /// The click or key press on the page, as the time `set_now` gave (rule PG5). None until
     /// there has been one in this document.
     gesture_at: Option<u64>,
+    /// Whether a read of the clipboard has used the click or key press up (rule PG10). A new click
+    /// or key press is a new activation.
+    read_used: bool,
     /// The kinds whose question was closed without an answer in this document (rule PG6).
     closed_here: BTreeSet<Kind>,
     /// The kinds whose request was refused quietly, or whose question was closed, in this
@@ -370,6 +387,7 @@ impl Tab {
             page,
             front,
             gesture_at: None,
+            read_used: false,
             closed_here: BTreeSet::new(),
             asked: BTreeSet::new(),
             blocked_label: None,
@@ -383,6 +401,7 @@ impl Tab {
     /// A new document has had no click or key press yet, and nothing has been asked of it.
     fn new_document(&mut self) -> Option<Vec<Kind>> {
         self.gesture_at = None;
+        self.read_used = false;
         self.closed_here.clear();
         self.asked.clear();
         self.blocked_label = None;
@@ -408,14 +427,19 @@ pub struct World {
     taken_back: BTreeMap<(String, Kind), Date>,
     /// Memory: what was answered in private windows (rule PA9).
     private_kept: BTreeMap<(String, Kind), Entry>,
-    /// Memory: "Allow this time", for a tab, a host and a kind (rule PA4).
-    once: BTreeSet<(TabId, String, Kind)>,
+    /// Memory: "Allow this time", for a tab, a host and a kind (rule PA4), with the source that
+    /// the position came from when it was given (rule LO5).
+    once: BTreeMap<(TabId, String, Kind), Source>,
     /// Memory: how often a question was closed without an answer, for private or not, host,
     /// kind (rule PG7).
     dismissals: BTreeMap<(bool, String, Kind), u32>,
     tabs: BTreeMap<TabId, Tab>,
     /// The place that the person chose, as the question shows it (rule LQ1): one for every tab.
     place: Option<String>,
+    /// Where the position comes from now (rule LO1), and the system whose service that is, if
+    /// the source is the system's (rule LS2: the question says it in the words of the system).
+    source: Source,
+    system: Option<System>,
     /// What the profile holds changed since [`World::take_changed`] was last asked.
     changed: bool,
 }
@@ -432,12 +456,44 @@ impl World {
             kept: BTreeMap::new(),
             taken_back: BTreeMap::new(),
             private_kept: BTreeMap::new(),
-            once: BTreeSet::new(),
+            once: BTreeMap::new(),
             dismissals: BTreeMap::new(),
             tabs: BTreeMap::new(),
             place: None,
+            source: Source::Place,
+            system: None,
             changed: false,
         }
+    }
+
+    /// Where the position comes from (rule LO1), and for the system's service, which system's it
+    /// is (rule LS2). An allowing answer holds for the source it was given under (rule LO5): for
+    /// asking, a site that was allowed under the other source is as a site with no answer, and
+    /// is asked again, with the other line. What the answer was is not deleted: it holds again
+    /// if the setting is changed back, until an answer given now takes its place. "Block" holds
+    /// under both. Whatever was in use under the old source is not any more (rule LO5: a page
+    /// that watches is told nothing more, as after "Stop"). Returns whether the source changed.
+    pub fn set_source(&mut self, source: Source, system: Option<System>) -> bool {
+        self.system = system;
+        if self.source == source {
+            return false;
+        }
+        self.source = source;
+        for tab in self.tabs.values_mut() {
+            tab.in_use.remove(&Kind::Location);
+        }
+        true
+    }
+
+    /// Where the position comes from now.
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// Whether an allowing answer that was given under `source` is carried out now (rule LO5).
+    /// Only the location has a source.
+    fn holds(&self, kind: Kind, source: Source) -> bool {
+        kind != Kind::Location || source == self.source
     }
 
     /// The place that the person chose, as it is shown in the question for the location (rule
@@ -538,7 +594,7 @@ impl World {
             return;
         };
         if tab.page.host != page.host {
-            self.once.retain(|(tab_id, _, _)| *tab_id != id);
+            self.once.retain(|(tab_id, _, _), _| *tab_id != id);
         }
         tab.page = page;
         self.visit(id);
@@ -548,7 +604,7 @@ impl World {
         let Some(tab) = self.tabs.remove(&id) else {
             return;
         };
-        self.once.retain(|(tab_id, _, _)| *tab_id != id);
+        self.once.retain(|(tab_id, _, _), _| *tab_id != id);
         // Rule PA9: the last private window takes the private answers with it.
         if tab.page.private && !self.tabs.values().any(|other| other.page.private) {
             self.private_kept.clear();
@@ -633,6 +689,7 @@ impl World {
         let now = self.now;
         if let Some(tab) = self.tabs.get_mut(&id) {
             tab.gesture_at = Some(now);
+            tab.read_used = false;
             tab.stopped.clear();
         }
     }
@@ -640,6 +697,14 @@ impl World {
     fn has_gesture(&self, tab: &Tab) -> bool {
         tab.gesture_at
             .is_some_and(|at| self.now.saturating_sub(at) < GESTURE_MS)
+    }
+
+    /// Whether the click or key press on the page can be used by a read of the clipboard: it is
+    /// no older than [`CLIPBOARD_GESTURE_MS`] and no read has used it (rule PG10).
+    fn has_read_activation(&self, tab: &Tab) -> bool {
+        !tab.read_used &&
+            tab.gesture_at
+                .is_some_and(|at| self.now.saturating_sub(at) < CLIPBOARD_GESTURE_MS)
     }
 
     fn store(&self, private: bool) -> &BTreeMap<(String, Kind), Entry> {
@@ -659,13 +724,20 @@ impl World {
     fn remembered_in(&self, id: TabId, tab: &Tab, kind: Kind) -> Option<Remembered> {
         let key = (tab.page.host.clone(), kind);
         if let Some(entry) = self.store(tab.page.private).get(&key) {
-            return Some(match entry.answer {
-                Stored::Always => Remembered::Always,
-                Stored::Block => Remembered::Block,
-            });
+            match entry.answer {
+                Stored::Block => return Some(Remembered::Block),
+                // An allowance that was given under the other source of the position is not
+                // carried out (rule LO5): the site is as one with no answer, and the answer is
+                // still there for the day the setting is changed back.
+                Stored::Always if self.holds(kind, entry.source) => {
+                    return Some(Remembered::Always);
+                },
+                Stored::Always => {},
+            }
         }
         self.once
-            .contains(&(id, tab.page.host.clone(), kind))
+            .get(&(id, tab.page.host.clone(), kind))
+            .is_some_and(|source| self.holds(kind, *source))
             .then_some(Remembered::Once)
     }
 
@@ -686,8 +758,26 @@ impl World {
     }
 
     /// What happens to a request for these kinds, from the page of the tab (a request for the
-    /// camera and the microphone together has both). Rules PQ2, PQ7, PQ8, PG1 to PG7, PA5, PA6.
+    /// camera and the microphone together has both). Rules PQ2, PQ7, PQ8, PG1 to PG7, PG10, PA5,
+    /// PA6.
     pub fn request(&mut self, id: TabId, kinds: &[Kind]) -> Outcome {
+        let outcome = self.decide(id, kinds);
+        // A read of the clipboard that got what the click or key press is for (it is allowed, or
+        // its question was put) uses the click or key press up (rule PG10). A read that was
+        // refused for another reason, or only waits, does not.
+        if kinds.contains(&Kind::Clipboard) &&
+            matches!(
+                outcome,
+                Outcome::Allowed | Outcome::Question(_) | Outcome::Joins | Outcome::Waits
+            ) &&
+            let Some(tab) = self.tabs.get_mut(&id)
+        {
+            tab.read_used = true;
+        }
+        outcome
+    }
+
+    fn decide(&mut self, id: TabId, kinds: &[Kind]) -> Outcome {
         if kinds.is_empty() || kinds.iter().any(|kind| !self.offers(*kind)) {
             return Outcome::NotOffered;
         }
@@ -713,7 +803,14 @@ impl World {
             .iter()
             .map(|kind| self.remembered_in(id, tab, *kind))
             .collect();
-        let has_gesture = self.has_gesture(tab);
+        // A read of the clipboard needs a click or key press that no earlier read used and that is
+        // no older than `CLIPBOARD_GESTURE_MS` (rule PG10); every other kind needs one in the
+        // last `GESTURE_MS` (rule PG2).
+        let has_gesture = if kinds.contains(&Kind::Clipboard) {
+            self.has_read_activation(tab)
+        } else {
+            self.has_gesture(tab)
+        };
         // Rule PA6: one blocked kind refuses the whole request.
         if states.contains(&Some(Remembered::Block)) {
             let blocked: Vec<Kind> = kinds
@@ -812,12 +909,15 @@ impl World {
             kinds
                 .iter()
                 .any(|kind| self.taken_back.contains_key(&(host.clone(), *kind)));
-        Some(Question::for_place(
+        Some(Question::for_source(
             kinds,
             host,
             tab.page.private,
             taken_back.then_some(self.weeks),
             self.place.as_deref(),
+            (self.source == Source::System)
+                .then_some(self.system)
+                .flatten(),
         ))
     }
 
@@ -834,12 +934,28 @@ impl World {
         let kinds = tab.open.clone()?;
         let host = tab.page.host.clone();
         let private = tab.page.private;
+        let source = self.source;
         for kind in &kinds {
             tab.asked.remove(kind);
             let key = (host.clone(), *kind);
             match answer {
                 Answer::Once => {
-                    self.once.insert((id, host.clone(), *kind));
+                    // An answer given now takes the place of the one that was waiting for its
+                    // source, whatever that was (rule LO5).
+                    let store = if private {
+                        &mut self.private_kept
+                    } else {
+                        &mut self.kept
+                    };
+                    if *kind == Kind::Location &&
+                        store.get(&key).is_some_and(|entry| entry.source != source)
+                    {
+                        store.remove(&key);
+                        if !private {
+                            self.changed = true;
+                        }
+                    }
+                    self.once.insert((id, host.clone(), *kind), source);
                 },
                 Answer::Block | Answer::Always => {
                     let entry = Entry {
@@ -849,6 +965,7 @@ impl World {
                             Stored::Block
                         },
                         last_use: today,
+                        source,
                     };
                     if private {
                         self.private_kept.insert(key.clone(), entry);
@@ -904,7 +1021,7 @@ impl World {
         self.once.remove(&(id, host.clone(), kind));
         // The answer was given for this tab and no other, but "Remove" is for the host.
         self.once
-            .retain(|(_, once_host, once_kind)| !(once_host == &host && *once_kind == kind));
+            .retain(|(_, once_host, once_kind), _| !(once_host == &host && *once_kind == kind));
         if !private && self.taken_back.remove(&key).is_some() {
             self.changed = true;
         }
@@ -953,9 +1070,11 @@ impl World {
             return;
         }
         let host = tab.page.host.clone();
+        let source = self.source;
         for kind in kinds {
             if let Some(entry) = self.kept.get_mut(&(host.clone(), *kind)) &&
                 entry.answer == Stored::Always &&
+                (*kind != Kind::Location || entry.source == source) &&
                 entry.last_use != self.today
             {
                 entry.last_use = self.today;
@@ -1081,6 +1200,7 @@ impl World {
                 kind: *kind,
                 answer: entry.answer,
                 last_use: entry.last_use,
+                source: entry.source,
             })
             .collect()
     }
@@ -1108,6 +1228,7 @@ impl World {
                     Entry {
                         answer: line.answer,
                         last_use: line.last_use,
+                        source: line.source,
                     },
                 )
             })

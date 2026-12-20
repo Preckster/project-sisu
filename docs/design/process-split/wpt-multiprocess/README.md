@@ -169,7 +169,7 @@ For the orchestrator to turn into tickets; none was created.
 6. **`fecomponenttransfer-tablevalues-crash.html` crashes in several processes** and passes in one; get the output of the content process that dies (design note G, the dead-process report of #88 should show it). **Recorded in [#355](https://github.com/Preckster/project-sisu/issues/355), not fixed:** no process dies; the runner gives up on a page that needs 28 s instead of 10 s in a debug build (`Browser not responding, setting status to CRASH`), and in a release build the test passes in both modes (1.0 s and 2.6 s): [`multiprocess-only/crash.md`](multiprocess-only/crash.md).
 7. **`./mach test-wpt --multiprocess` does nothing** (`python/wpt/run.py:112-113`): a fix is to add `-M` to the list whatever it holds, with a test that counts the content processes of a short run (design note G16). Servo's file, so not changed here. **Done in [#353](https://github.com/Preckster/project-sisu/issues/353):** `python/wpt/run.py` (the only Servo file changed) adds `-M` unless the list already has `-M` or `--multiprocess`, and [`test_multiprocess_option.py`](test_multiprocess_option.py) runs one short test with `--multiprocess` (at least one content process), without it (none) and with both the option and `--binary-arg=--multiprocess` (one `-M` on the command line). Before the fix the first of these failed with 0 content processes.
 8. **A longer limit for `storage_local_setitem_quotaexceedederr.window.html` in a debug build**, or a look in a release build; it needs about 10 s, which is its limit. **Done in [#355](https://github.com/Preckster/project-sisu/issues/355), nothing to change:** in a release build it needs 3.2 to 3.3 s in one process and 3.6 to 4.0 s in several, and it passes in both modes in a debug build too (6.8 s and 7.8 s): [`multiprocess-only/localstorage.md`](multiprocess-only/localstorage.md).
-9. **The sandbox is not covered.** Run the same suite with `--sandbox` (the lockdown of #92), the next comparison of section 6 of the design note.
+9. **The sandbox is not covered.** Run the same suite with `--sandbox` (the lockdown of #92), the next comparison of section 6 of the design note. **Done in [#357](https://github.com/Preckster/project-sisu/issues/357):** [`suite-sandbox/`](suite-sandbox/README.md).
 
 ## How to repeat it
 
@@ -206,7 +206,8 @@ python3 $M/wpt_window_counts.py $M/window-remeasure/win-ids.txt $OUT/logs   # or
 | File | What it is |
 | --- | --- |
 | [`run_slice.sh`](run_slice.sh) | one slice of a run: the tests (in a private `/dev/shm`), the sampler of content processes, the time limit, the cut-down compressed log |
-| [`slice_filter.py`](slice_filter.py) | cuts a raw log down to the test results and the panics |
+| [`slice_filter.py`](slice_filter.py) | cuts a raw log down to the test results, the panics, the lockdown's lines and what the servoshell of a test that did not end well wrote |
+| [`test_log_tools.py`](test_log_tools.py) | the test of `slice_filter.py`, `wpt_digest.py`, `wpt_lockdown.py` and the panic count of `wpt_mode_diff.py` on a small raw log (needs nothing built) |
 | [`wpt_digest.py`](wpt_digest.py) | cuts the logs of a run's slices down to one line per test (and its panics), 600 KB for the suite |
 | [`wpt_mode_diff.py`](wpt_mode_diff.py) | four runs against each other: directories, tests that differ in both pairs, noise, panics |
 | [`investigate.sh`](investigate.sh) | the question of whether `--multiprocess` starts content processes |
@@ -221,4 +222,4 @@ python3 $M/wpt_window_counts.py $M/window-remeasure/win-ids.txt $OUT/logs   # or
 
 `./mach test-wpt` exits with 1 whenever a test has an unexpected result, which Servo's tree always has. The raw logs of the whole suite were not kept (the cut-down logs of one run are 20 MB compressed; the digests are the form that is kept).
 
-**Not measured:** a release build; any platform but Linux; a run with `--sandbox`; the cause of any difference in the code (the reasons above are readings of the logs).
+**Not measured:** a release build; any platform but Linux; a run with `--sandbox` (done in [#357](suite-sandbox/README.md)); the cause of any difference in the code (the reasons above are readings of the logs).

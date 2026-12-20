@@ -9,18 +9,22 @@
 
 use std::sync::Arc;
 
+use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
+use fonts_traits::SystemFontServiceProxySender;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
-use servo_base::generic_channel::{GenericSend, SendError};
+use profile_traits::{mem, time};
+use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
+use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::ScriptToConstellationSender;
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
-use crate::gate::gate;
+use crate::gate::{gate, gate_direct};
 use crate::record::ProcessRecord;
-use crate::{Refused, constellation, embedder, paint, resource, storage};
+use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
 /// What a content process is given, and what the first process keeps to know it by.
 pub struct Admitted {
@@ -47,6 +51,11 @@ pub fn admit(
     waker: Box<dyn EventLoopWaker>,
 ) -> Admitted {
     let record = ProcessRecord::new(label);
+    // A test or WebDriver session lets a page's file input select the files at the paths that it
+    // names (check 25); WebDriver turns this preference on in the first process.
+    record.allow_file_selection_for_testing(servo_config::pref!(
+        dom_testing_html_input_element_select_files_enabled
+    ));
     admit_with(
         record,
         resource_threads,
@@ -149,6 +158,73 @@ pub fn admit_paint(
 ) -> CrossProcessPaintApi {
     let checked = Arc::clone(record);
     CrossProcessPaintApi::new_checked(sender, waker, move |message| paint::rule(&checked, message))
+}
+
+/// The process's own channel to the memory profiler (check 31): what it sends passes the rules of
+/// [`profilers::check_memory`], and then goes to `target`.
+pub fn admit_memory_profiler(
+    record: &Arc<ProcessRecord>,
+    target: &mem::ProfilerChan,
+) -> mem::ProfilerChan {
+    mem::ProfilerChan(gate(
+        record,
+        profilers::MEMORY_PROFILER,
+        target.0.clone(),
+        profilers::memory_rule,
+    ))
+}
+
+/// The process's own channel to the time profiler (check 31). There is none to gate when the
+/// browser was not started to profile.
+pub fn admit_time_profiler(
+    record: &Arc<ProcessRecord>,
+    target: &time::ProfilerChan,
+) -> time::ProfilerChan {
+    time::ProfilerChan(target.0.as_ref().map(|target| {
+        gate(
+            record,
+            profilers::TIME_PROFILER,
+            target.clone(),
+            profilers::time_rule,
+        )
+    }))
+}
+
+/// The process's own channel for the alerts of its hang monitor to the constellation (check 31).
+pub fn admit_hang_monitor(
+    record: &Arc<ProcessRecord>,
+    target: GenericSender<HangAlert>,
+) -> GenericSender<HangAlert> {
+    gate(
+        record,
+        profilers::HANG_MONITOR,
+        target,
+        profilers::hang_rule,
+    )
+}
+
+/// The process's own channel to the font service (check 32): what it sends passes the rules of
+/// [`fonts`], and then goes to `target`. The gate reads its channel itself ([`gate_direct`]): a
+/// font service that has fallen behind, or an answer that the process never reads, must not turn
+/// every request into a descriptor of the first process.
+pub fn admit_font_service(
+    record: &Arc<ProcessRecord>,
+    target: &SystemFontServiceProxySender,
+) -> SystemFontServiceProxySender {
+    SystemFontServiceProxySender(gate_direct(
+        record,
+        fonts::CHANNEL,
+        target.0.clone(),
+        fonts::rule,
+    ))
+}
+
+/// The process's own channel for its requests for a pipeline namespace (check 31).
+pub fn admit_namespace_requests(
+    record: &Arc<ProcessRecord>,
+    target: GenericSender<PipelineNamespaceRequest>,
+) -> GenericSender<PipelineNamespaceRequest> {
+    profilers::namespace_gate(record, target)
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process

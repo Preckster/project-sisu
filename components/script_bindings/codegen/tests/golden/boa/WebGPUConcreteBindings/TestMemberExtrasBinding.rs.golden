@@ -2,3 +2,12 @@
 
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestMemberExtrasBinding::TestMemberExtras_Binding as TestMemberExtras_Binding;
 
+
+    impl<D: DomTypes> Drop for TestMemberExtras<D> {
+        fn drop(&mut self) {
+        }
+    }
+
+
+pub(crate) use self::TestMemberExtras_Binding::TestMemberExtrasMethods as TestMemberExtrasMethods;
+

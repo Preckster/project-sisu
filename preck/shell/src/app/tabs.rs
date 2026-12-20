@@ -95,7 +95,7 @@ impl App {
         self.refresh_settings();
         self.refresh_bookmarks();
         self.suggestions = None;
-        self.drag = None;
+        self.hand.release();
         // An assistive tool that has asked for the page's tree is given the tree of this page.
         if self.access.page_tree.is_some() &&
             let Some(engine) = &self.engine
@@ -322,15 +322,13 @@ impl App {
 
     // ---------- the pointer on the row ----------
 
-    /// The pointer moved over the row: a tab that is pressed is dragged along it (rule TB7).
+    /// The pointer moved over the row: a tab that is held is dragged along it (rule TB7). While
+    /// no tab is held it moves nothing.
     pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
         self.tabs_pointer = Some(point.x);
         let row = self.tab_geometry();
         let scroll = self.tab_scroll;
-        let Some(drag) = self.drag.as_mut() else {
-            return Task::none();
-        };
-        match drag.pointer(&row, point.x, scroll) {
+        match self.hand.pointer(&row, point.x, scroll) {
             Some((from, to)) => self.move_tab(from, to),
             None => Task::none(),
         }
@@ -345,7 +343,7 @@ impl App {
             return Task::none();
         };
         let shown = self.show_tab(index);
-        self.drag = Some(Drag::begin(index, x));
+        self.hand.press(index, x);
         shown
     }
 
@@ -363,8 +361,8 @@ impl App {
     /// Escape while a tab is dragged puts it back where it was picked up (rule TB7). Says whether
     /// there was a drag to end.
     pub(super) fn cancel_drag(&mut self) -> Option<Task<Message>> {
-        let drag = self.drag.take()?;
-        drag.is_moving().then(|| self.move_tab(drag.at, drag.from))
+        let (at, from) = self.hand.cancel()?;
+        Some(self.move_tab(at, from))
     }
 
     // ---------- the tabs that are behind ----------

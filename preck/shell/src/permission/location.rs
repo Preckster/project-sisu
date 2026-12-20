@@ -12,6 +12,125 @@
 //! window's own settings (LO2). `engine/location.rs` hands what this says to the engine, and
 //! nothing here knows the engine, so the tables of the document (its sections 5.3 and 5.5) are
 //! tests of this file, which `cargo test -p preck-shell --no-default-features` runs.
+//!
+//! Since issue #376 the position can also come from the system's own location service (rule LO1,
+//! [`Source`]). What such a service answers is [`Found`]; the window asks it through a
+//! [`SystemService`] and only as rule LS3 says, and a stand-in for it ([`StandIn`]) is what the
+//! tests of rule LT6 supply.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Where a position comes from (rule LO1 of `docs/design/location.md`): the setting
+/// `location.source`.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Source {
+    /// A place that the person chose (the usual value, rule LO2): nothing is sent to find it.
+    #[default]
+    Place,
+    /// The location service of the system the browser runs on (rule LS1): the person turned it
+    /// on.
+    System,
+}
+
+impl Source {
+    /// The stored value of the setting.
+    pub fn id(self) -> &'static str {
+        match self {
+            Source::Place => "place",
+            Source::System => "system",
+        }
+    }
+
+    /// The source that a stored value names, if it names one.
+    pub fn from_id(id: &str) -> Option<Source> {
+        match id {
+            "place" => Some(Source::Place),
+            "system" => Some(Source::System),
+            _ => None,
+        }
+    }
+}
+
+/// The system that the window runs on, as far as the system's location service goes (rule LS2:
+/// the words differ by system). Other systems have no such service in this browser, and the
+/// setting is not shown on them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum System {
+    Windows,
+    Linux,
+}
+
+impl System {
+    /// The system that this copy of the browser was built for, if it has a service to ask.
+    pub fn this() -> Option<System> {
+        if cfg!(windows) {
+            Some(System::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(System::Linux)
+        } else {
+            None
+        }
+    }
+}
+
+/// What the system's location service answered when it was asked (rules LS3 and LS4). It is the
+/// system's answer and nothing else: nothing stands in for it (rule LO4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Found {
+    /// A position, as the system gave it.
+    Position(Position),
+    /// The system does not let this program use the location (rule LS4): the person turned the
+    /// service off for it, or for the computer.
+    Refused,
+    /// The system's service is on and found no position.
+    Nothing,
+}
+
+/// The system's location service, as the engine asks it. Asked from a thread of its own: the
+/// call may take as long as the system takes. It is asked only when a page that is allowed under
+/// the source `system` asks for a position (rule LS3): never when the browser starts, when the
+/// setting is changed, or to see whether it would work. The window never looks at Wi-Fi
+/// networks itself (LS3); the service is the system's.
+pub trait SystemService: Send + Sync {
+    /// Asks once for the position of this computer.
+    fn find(&self, high_accuracy: bool) -> Found;
+}
+
+/// A stand-in for the system's service, for the tests of rule LT6: it answers what it was told to
+/// and counts how often it was asked.
+#[derive(Debug)]
+pub struct StandIn {
+    answer: Mutex<Found>,
+    asked: AtomicUsize,
+}
+
+impl StandIn {
+    /// A stand-in that answers `answer`.
+    pub fn answering(answer: Found) -> StandIn {
+        StandIn {
+            answer: Mutex::new(answer),
+            asked: AtomicUsize::new(0),
+        }
+    }
+
+    /// What it answers from now on.
+    pub fn answer_with(&self, answer: Found) {
+        *self.answer.lock().expect("the stand-in's lock") = answer;
+    }
+
+    /// How often it was asked: a service that nothing asked was never reached (rule LS3).
+    pub fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl SystemService for StandIn {
+    fn find(&self, _high_accuracy: bool) -> Found {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        *self.answer.lock().expect("the stand-in's lock")
+    }
+}
 
 /// How accurate a town from the list is told to be, in metres (LP4).
 pub const LIST_ACCURACY: f64 = 10_000.0;
@@ -134,6 +253,10 @@ pub struct Position {
 pub enum Why {
     /// No place has been chosen (LP5).
     NoPlace,
+    /// The system does not let this program use the location (LS4).
+    SystemRefused,
+    /// The system's service found no position (LS4).
+    SystemNothing,
 }
 
 impl Why {
@@ -142,8 +265,42 @@ impl Why {
     pub fn message(self) -> &'static str {
         match self {
             Why::NoPlace => "No place has been chosen.",
+            Why::SystemRefused => "The system does not let this program use the location.",
+            Why::SystemNothing => "The system found no position.",
         }
     }
+}
+
+impl Found {
+    /// What a page is told of what the system answered: its position, or that no position is
+    /// available (rules LO4 and LS4). Nothing stands in for a service that gives nothing.
+    pub fn told(self) -> Told {
+        match self {
+            Found::Position(position) => Told::Position(position),
+            Found::Refused => Told::Unavailable(Why::SystemRefused),
+            Found::Nothing => Told::Unavailable(Why::SystemNothing),
+        }
+    }
+
+    /// What the person is told in the site button's panel (rule LS4), if the system gave no
+    /// position.
+    pub fn trouble(self) -> Option<Trouble> {
+        match self {
+            Found::Position(_) => None,
+            Found::Refused => Some(Trouble::Refused),
+            Found::Nothing => Some(Trouble::Nothing),
+        }
+    }
+}
+
+/// Why the system's service gave a page no position, as the site button's panel says it (rule
+/// LS4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Trouble {
+    /// The system does not let this program use the location.
+    Refused,
+    /// The system's service is on and found no position.
+    Nothing,
 }
 
 /// What a page is told when it asks for the location, or is told again (LP3, LP5).

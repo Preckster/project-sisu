@@ -372,6 +372,28 @@ jobs:
             exit 1
           fi
 
+      # Test LT2 of docs/design/location.md for the system's service (issue #376): the same
+      # under `strace` for `--check-system-location`, which chooses the system's service with a
+      # stand-in for it. Nothing may leave the computer but the pages of the loopback server, and
+      # no unix socket of D-Bus may be connected to: GeoClue is reached only through the engine's
+      # delegate, and the run arms the engine's own source with its test position so that it
+      # answers without asking GeoClue.
+      - name: The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          trace="$RUNNER_TEMP/preck-shell-system-location.strace"
+          strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-system-location
+          echo "system location: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.[12]"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::choosing the system's service made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::choosing the system's service connected to D-Bus: GeoClue was reached"
+            exit 1
+          fi
+
       # Test LT2 of docs/design/location.md for the list of towns (issue #374): the run of the step
       # "The place is chosen in Settings and a page that watches is told" (--check-place) types the
       # beginning of a town's name into the field of Settings and picks the town, and the page that
@@ -592,6 +614,20 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test location_question_page
+
+      # The page test of the system's location service (issue #376, test LT6 of
+      # docs/design/location.md, docs/checks.md): a stand-in for the service answers; a page asks
+      # after a click; the service is asked only after a site is allowed under that source; a
+      # refusal and a service that finds nothing give the page the answer that no position is
+      # available although a place is set; an answer holds for the source it was given under and
+      # again when the setting is changed back; with the usual value the stand-in is never
+      # asked. On Linux it also shows what the window does with an answer of the engine's own
+      # source (armed with its test position, so that GeoClue is not asked). It needs no display.
+      - name: The system's location service is a choice (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_system_page
 
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")

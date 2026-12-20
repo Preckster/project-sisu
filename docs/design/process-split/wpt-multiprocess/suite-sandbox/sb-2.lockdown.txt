@@ -1,0 +1,16 @@
+refused calls: 5269, in 34 tests; 0 with no test running
+  66819  note: content process: open, socket and exec are refused with EPERM and logged (a few files that describe the machine may be read); new machine code is not banned (this engine makes machine code)
+    549  note: worker process: open, socket and exec are refused with EPERM and logged (a few files that describe the machine may be read); new machine code is not banned (this engine makes machine code)
+      8  other preck-lockdown line: internal error: entered unreachable code: Unexpected FlexContext query during row flex intrinsic size calculation. (thre
+      2  other preck-lockdown line: internal error: entered unreachable code: Unsupported formats RGBA UnsignedInt2101010Rev (thread WebGL, at components/we
+      1  other preck-lockdown line: [2026-12-18T16:38:22Z ERROR servoshell::panic_hook] internal error: entered unreachable code: Unexpected FlexContext que
+      1  other preck-lockdown line: [2026-12-18T16:38:39Z ERROR servoshell::panic_hook] internal error: entered unreachable code: Unexpected FlexContext que
+      1  other preck-lockdown line: [2026-12-18T16:38:53Z ERROR servoshell::panic_hook] internal error: entered unreachable code: Unexpected FlexContext que
+
+count	tests	call	first tests
+5054	32	content process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM)	/_webgl/conformance2/programs/sampler-uniforms.html /_webgl/conformance2/textures/image/tex-2d-r11f_g11f_b10f-rgb-unsigned_int_10f_11f_11f_rev.html /_webgl/conformance2/textures/image/tex-2d-rgb10_a2-rgba-unsigned_int_2_10_10_10_rev.html
+114	23	content process: openat("/lib/x86_64-linux-gnu/libc.so.6") was refused (EPERM)	/css/css-flexbox/align-items-baseline-row-horz.html /css/css-flexbox/dynamic-orthogonal-flex-item.html /css/css-flexbox/flexbox-align-self-horiz-002.xhtml
+65	2	worker process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM)	/service-workers/service-worker/update-missing-import-scripts.https.html /trusted-types/TrustedType-AttributeNodes.html
+32	32	content process: openat("/proc/self/maps") was refused (EPERM)	/_webgl/conformance2/programs/sampler-uniforms.html /_webgl/conformance2/textures/image/tex-2d-r11f_g11f_b10f-rgb-unsigned_int_10f_11f_11f_rev.html /_webgl/conformance2/textures/image/tex-2d-rgb10_a2-rgba-unsigned_int_2_10_10_10_rev.html
+2	2	worker process: openat("/proc/self/maps") was refused (EPERM)	/service-workers/service-worker/update-missing-import-scripts.https.html /trusted-types/TrustedType-AttributeNodes.html
+2	1	worker process: openat("/lib/x86_64-linux-gnu/libc.so.6") was refused (EPERM)	/trusted-types/TrustedType-AttributeNodes.html

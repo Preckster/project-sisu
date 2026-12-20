@@ -55,6 +55,9 @@ pub struct Handlers<M> {
     pub moved: fn(Point) -> M,
     /// The left button was pressed on a tab (not on its button).
     pub pressed: M,
+    /// The left button was let go over the tabs. It reaches the window in the order of the
+    /// press, which the release that is heard anywhere does not (rule TB7).
+    pub released: M,
     /// The middle button was let go over the tabs.
     pub middle: M,
     /// The button that closes the tab with this number was pressed.
@@ -171,6 +174,7 @@ pub fn tab_row<'a, M: Clone + 'a>(
     let strip = mouse_area(strip)
         .on_move(moved)
         .on_press(handlers.pressed.clone())
+        .on_release(handlers.released.clone())
         .on_middle_release(handlers.middle.clone());
     let open = ring(
         paint,

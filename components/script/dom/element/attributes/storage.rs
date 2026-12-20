@@ -738,3 +738,4 @@ unsafe impl crate::dom::bindings::trace::JSTraceable for AttributeStorage {
         }
     });
 }
+js::impl_finalize!(AttributeStorage);

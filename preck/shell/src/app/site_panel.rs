@@ -104,13 +104,22 @@ impl App {
         let panel = self.site.panel(&self.page_address())?;
         Some(
             if self.tabs.active().content == Content::Web && self.ours().is_none() {
-                panel.with_permissions(
+                let panel = panel.with_permissions(
                     &self.permissions.rows(),
                     self.permissions.weeks(),
-                    self.engine
-                        .as_ref()
-                        .is_some_and(|engine| engine.place().is_none()),
-                )
+                    self.engine.as_ref().is_some_and(|engine| {
+                        engine.source() == crate::permission::location::Source::Place &&
+                            engine.place().is_none()
+                    }),
+                );
+                // The system's service gave the page no position (rule LS4): the panel says why.
+                match (
+                    self.engine.as_ref().and_then(Engine::system_trouble),
+                    crate::permission::location::System::this(),
+                ) {
+                    (Some(trouble), Some(system)) => panel.with_system_trouble(system, trouble),
+                    _ => panel,
+                }
             } else {
                 panel
             },

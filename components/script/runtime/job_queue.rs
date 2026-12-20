@@ -74,6 +74,7 @@ unsafe impl JSTraceable for JobQueue {
         // RustJobQueue does not contain any GC things.
     });
 }
+js::impl_finalize!(JobQueue);
 
 impl MallocSizeOf for JobQueue {
     fn size_of(&self, _ops: &mut malloc_size_of::MallocSizeOfOps) -> usize {

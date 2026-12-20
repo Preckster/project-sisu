@@ -1,0 +1,324 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The rules that the first process applies to what a content process asks the file manager for:
+//! the blobs and files of an origin, the tokens that give access to a file, and the file picker
+//! (F2 of `docs/design/process-broker.md`; checks 23 to 25).
+//!
+//! `check` has no wildcard arm: a new message of the file manager does not compile until someone
+//! has said which of the three it is.
+
+use std::sync::Arc;
+use std::thread;
+
+use embedder_traits::{EmbedderControlId, EmbedderControlResponse, FilePickerRequest};
+use net_traits::blob_url_store::BlobURLStoreError;
+use net_traits::filemanager_thread::{
+    FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply,
+};
+use net_traits::{BlobTokenRefreshRequest, BlobTokenRevocationRequest, CoreResourceMsg};
+use servo_base::generic_channel::{self, GenericSender};
+use servo_url::ImmutableOrigin;
+use uuid::Uuid;
+
+use crate::Refused;
+use crate::gate::gate;
+use crate::record::{ProcessRecord, TokenGates};
+
+/// The channel's name in the log, for the two that carry the revoking and the refreshing of file
+/// tokens (check 24). The messages that come in on the process's main channel to the network are
+/// logged as `resource`.
+pub const TOKEN_CHANNEL: &str = "file-token";
+
+/// **Check 23, blobs and files.** The file manager keeps each blob and file with the origin that
+/// made it, and answers only to that origin. The origin is the sender's to say, so a process may
+/// name only an origin whose site it holds: the blobs of another site's origin are not its to
+/// read, count, revoke or make. (A process that names a held origin still reaches only the
+/// entries that were made for that origin, and only by their numbers, which are random.) An
+/// opaque origin names no site.
+fn blob_of_a_held_origin(
+    record: &ProcessRecord,
+    message: &'static str,
+    origin: &ImmutableOrigin,
+) -> Result<(), Refused> {
+    if record.holds_site_of_origin(origin) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it named a blob or a file of {}, an origin whose site it does not hold (it holds {:?})",
+            origin.ascii_serialization(),
+            record.sites()
+        ),
+    ))
+}
+
+/// **Check 24, file tokens.** A token gives access to one file for one fetch of its blob URL. A
+/// process may revoke a token only if the first process gave it that one (in the answer to its
+/// request for a token, or to its request to refresh one), and may refresh only the tokens of a
+/// blob that it holds a token for: refreshing makes a new token for the blob, whatever its URL.
+fn token_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    blob: Uuid,
+    token: Uuid,
+) -> Result<(), Refused> {
+    if record.holds_token(blob, token) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it revoked token {token} of file {blob}, which the first process did not give it"),
+    ))
+}
+
+fn blob_with_a_token(
+    record: &ProcessRecord,
+    message: &'static str,
+    blob: Uuid,
+) -> Result<(), Refused> {
+    if record.holds_a_token_of(blob) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it refreshed the tokens of file {blob}, which the first process gave it none of"),
+    ))
+}
+
+/// A message on the channel that carries the revoking and refreshing of file tokens, which the
+/// network reads on one channel of its own and which a content process reaches **only** through
+/// the gates that it was given (`GetTokenForFile` hands them over). The same two messages on the
+/// process's main channel to the network are for the same rule: the network ignores them there.
+pub fn check_token_message(
+    record: &ProcessRecord,
+    message: &CoreResourceMsg,
+) -> Result<(), Refused> {
+    match message {
+        CoreResourceMsg::RevokeTokenForFile(BlobTokenRevocationRequest { blob_id, token }) => {
+            token_held(record, "RevokeTokenForFile", *blob_id, *token)
+        },
+        CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest { blob_id, .. }) => {
+            blob_with_a_token(record, "RefreshTokenForFile", *blob_id)
+        },
+        _ => Err(Refused::new(
+            "(other)",
+            "this channel carries only the revoking and refreshing of file tokens".to_owned(),
+        )),
+    }
+}
+
+/// **Check 25, the file picker.** A page's file input asks the file manager to show the picker
+/// for a control of the page, and the file manager makes an entry for each file that the person
+/// chose, for the origin that the request names. A process may ask only for a control of a page
+/// that the constellation put into it, and for an origin whose site it holds.
+///
+/// **The paths.** The request has a flag, `accept_current_paths_for_testing`, that makes the
+/// embedder answer at once with the files at the paths that the request names, without a picker:
+/// WebDriver's "send keys" to a file input, and the test bindings, use it. A process that sets it
+/// is given any file that it names, so it is passed on only when the first process runs a test or
+/// WebDriver session (`ProcessRecord::may_select_files_for_testing`): the first process says so
+/// when it admits the process, from the preference that WebDriver turns on.
+fn picker_of_a_page_of_the_process(
+    record: &ProcessRecord,
+    control: &EmbedderControlId,
+    request: &FilePickerRequest,
+) -> Result<(), Refused> {
+    if !record.holds_pipeline_of(control.pipeline_id, control.webview_id) {
+        return Err(Refused::new(
+            "SelectFiles",
+            format!(
+                "it asked for a file picker for {:?} of {:?}, a page that the first process did \
+                 not put in it",
+                control.pipeline_id, control.webview_id
+            ),
+        ));
+    }
+    blob_of_a_held_origin(record, "SelectFiles", &request.origin)?;
+    if request.accept_current_paths_for_testing && !record.may_select_files_for_testing() {
+        return Err(Refused::new(
+            "SelectFiles",
+            format!(
+                "it asked for the files at {:?} to be selected without a picker, and this is not \
+                 a test or WebDriver session",
+                request.current_paths
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the process that `record` stands for may send `message` to the file manager.
+pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(), Refused> {
+    match message {
+        FileManagerThreadMsg::SelectFiles(control, request, _) => {
+            picker_of_a_page_of_the_process(record, control, request)
+        },
+        FileManagerThreadMsg::ReadFile(_, _, origin) => {
+            blob_of_a_held_origin(record, "ReadFile", origin)
+        },
+        FileManagerThreadMsg::PromoteMemory(_, _, _, origin) => {
+            blob_of_a_held_origin(record, "PromoteMemory", origin)
+        },
+        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, origin) => {
+            blob_of_a_held_origin(record, "AddSlicedURLEntry", origin)
+        },
+        FileManagerThreadMsg::DecRef(_, origin, _) => {
+            blob_of_a_held_origin(record, "DecRef", origin)
+        },
+        FileManagerThreadMsg::ActivateBlobURL(_, _, origin) => {
+            blob_of_a_held_origin(record, "ActivateBlobURL", origin)
+        },
+        FileManagerThreadMsg::RevokeBlobURL(_, origin, _) => {
+            blob_of_a_held_origin(record, "RevokeBlobURL", origin)
+        },
+        // A token for a blob URL: the file manager gives it to whoever names the file, and the
+        // answer is what makes it the process's (see `interpose`). What the token may be used for
+        // is the origin that the request names (check 7 and 23) and the file manager's own check.
+        FileManagerThreadMsg::GetTokenForFile(..) => Ok(()),
+        // Nothing sends this one: a token is revoked through the network's channel for tokens, and
+        // the gate of that channel forgets the token (`pass_token_message`). Passed on here, the
+        // file manager would revoke a token that the record still holds, and a refresh of it
+        // would make the network panic. So it is refused, which keeps the record true.
+        FileManagerThreadMsg::RevokeTokenForFile(..) => Err(Refused::new(
+            "RevokeTokenForFile",
+            "it revoked a file token through the file manager; a token is revoked through the \
+             gate that the first process gave for it"
+                .to_owned(),
+        )),
+    }
+}
+
+/// Answer a message of the file manager that was not passed on, so that what waits for the answer
+/// does not wait for ever (or panic: some of the senders `expect` a reply).
+pub fn answer_refusal(message: FileManagerThreadMsg) {
+    let refused = || BlobURLStoreError::InvalidOrigin;
+    match message {
+        FileManagerThreadMsg::SelectFiles(_, _, callback) => {
+            let _ = callback.send(EmbedderControlResponse::FilePicker(None));
+        },
+        FileManagerThreadMsg::ReadFile(callback, ..) => {
+            let _ = callback.send(Err(FileManagerThreadError::BlobURLStoreError(refused())));
+        },
+        FileManagerThreadMsg::AddSlicedURLEntry(_, _, reply, _) => {
+            let _ = reply.send(Err(refused()));
+        },
+        FileManagerThreadMsg::DecRef(_, _, reply) |
+        FileManagerThreadMsg::ActivateBlobURL(_, reply, _) |
+        FileManagerThreadMsg::RevokeBlobURL(_, _, reply) => {
+            let _ = reply.send(Err(refused()));
+        },
+        // Dropped: the reply channel closes, and the one that waits for the token sees that.
+        FileManagerThreadMsg::GetTokenForFile(..) |
+        FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::RevokeTokenForFile(..) => {},
+    }
+}
+
+/// The gates for revoking and refreshing the tokens of this process's files. They are made when the
+/// first token is given, for the two channels that the file manager's reply names, and live as
+/// long as the process's record keeps them.
+fn token_gates(
+    record: &Arc<ProcessRecord>,
+    revoke: GenericSender<CoreResourceMsg>,
+    refresh: GenericSender<CoreResourceMsg>,
+) -> TokenGates {
+    record.token_gates_or_make(|| TokenGates {
+        revoke: gate(record, TOKEN_CHANNEL, revoke, token_rule),
+        refresh: gate(record, TOKEN_CHANNEL, refresh, token_rule),
+    })
+}
+
+/// Make the answer to a request for a token go through the first process once more. The answer
+/// holds the senders of the file manager's own channels for revoking and refreshing tokens, which
+/// the process would use without any gate, and the token, which is the one that the process may
+/// name from now on.
+pub(crate) fn interpose(
+    record: &Arc<ProcessRecord>,
+    blob: Uuid,
+    reply: GenericSender<GetTokenForFileReply>,
+) -> GenericSender<GetTokenForFileReply> {
+    let (sender, receiver) = generic_channel::channel::<GetTokenForFileReply>()
+        .expect("a channel for the answer about a file token");
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name("Gate:file-token".to_owned())
+        .spawn(move || {
+            let Ok(mut answer) = receiver.recv() else {
+                return;
+            };
+            if let Some(token) = answer.token {
+                record.grant_token(blob, token);
+            }
+            let gates = token_gates(&record, answer.revoke_sender, answer.refresh_sender);
+            answer.revoke_sender = gates.revoke;
+            answer.refresh_sender = gates.refresh;
+            let _ = reply.send(answer);
+        })
+        .expect("a thread for the answer about a file token");
+    sender
+}
+
+/// Make the answer to a request to refresh a token go through the first process once more, so
+/// that the new token is one that the process holds.
+fn interpose_refresh(
+    record: &Arc<ProcessRecord>,
+    blob: Uuid,
+    reply: GenericSender<Uuid>,
+) -> GenericSender<Uuid> {
+    let (sender, receiver) =
+        generic_channel::channel::<Uuid>().expect("a channel for the answer about a new token");
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name("Gate:file-token".to_owned())
+        .spawn(move || {
+            if let Ok(token) = receiver.recv() {
+                record.grant_token(blob, token);
+                let _ = reply.send(token);
+            }
+        })
+        .expect("a thread for the answer about a new token");
+    sender
+}
+
+/// The rule of the gates of file tokens, and what the process's main channel does with the same
+/// two messages: pass a revocation of a token that the process holds (and forget the token), and a
+/// refresh of the tokens of a blob that it holds one of (and hold the new token).
+pub(crate) fn token_rule(
+    record: &Arc<ProcessRecord>,
+    message: CoreResourceMsg,
+) -> Option<CoreResourceMsg> {
+    match check_token_message(record, &message) {
+        Ok(()) => Some(pass_token_message(record, message)),
+        Err(refused) => {
+            record.refuse(TOKEN_CHANNEL, refused.message, refused.reason);
+            None
+        },
+    }
+}
+
+/// What is done when a message about a token is passed on: a revoked token is forgotten, and the
+/// token that a refresh makes is the process's.
+pub(crate) fn pass_token_message(
+    record: &Arc<ProcessRecord>,
+    message: CoreResourceMsg,
+) -> CoreResourceMsg {
+    match message {
+        CoreResourceMsg::RevokeTokenForFile(request) => {
+            record.drop_token(request.blob_id, request.token);
+            CoreResourceMsg::RevokeTokenForFile(request)
+        },
+        CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
+            blob_id,
+            new_token_sender,
+        }) => CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
+            blob_id,
+            new_token_sender: interpose_refresh(record, blob_id, new_token_sender),
+        }),
+        other => other,
+    }
+}
