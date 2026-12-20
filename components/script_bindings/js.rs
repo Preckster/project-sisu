@@ -9,11 +9,9 @@ use std::ptr;
 use bitflags::bitflags;
 use js::context::JSContext;
 use js::jsapi::{
-    ExceptionStackBehavior, JSClass, JSObject, MutableHandleIdVector, PropertyDescriptor, jsid,
+    ExceptionStackBehavior, JSClass, JSObject, JSPROP_ENUMERATE, JSPROP_PERMANENT, JSPROP_READONLY,
+    MutableHandleIdVector, PropertyDescriptor, jsid,
 };
-// SpiderMonkey's: the attributes of its property API, which `as_jsprop_flags` writes.
-#[cfg(feature = "spidermonkey")]
-use js::jsapi::{JSPROP_ENUMERATE, JSPROP_PERMANENT, JSPROP_READONLY};
 use js::rust::{
     HandleId, HandleObject, HandleValue, MutableHandle, MutableHandleObject, MutableHandleValue,
 };
@@ -32,10 +30,8 @@ bitflags! {
 }
 
 impl PropertyFlags {
-    // SpiderMonkey's: the `JSPROP_*` attributes of its property API. Boa's interfaces define their properties with
-    // `js::dom::interface::define_value`, which takes a property descriptor.
-    #[cfg(feature = "spidermonkey")]
-    /// Convert the flags to the underlying SpiderMonkey `JSPROP_*` attributes.
+    /// Convert the flags to the underlying SpiderMonkey `JSPROP_*` attributes, which the stand-in on Boa has
+    /// under the same names.
     pub fn as_jsprop_flags(&self) -> u32 {
         let mut attrs: u32 = 0;
         if self.contains(Self::ENUMERABLE) {
@@ -51,8 +47,6 @@ impl PropertyFlags {
     }
 }
 
-// SpiderMonkey's: it defines a property through `JS_DefineProperty`. Its callers are the SpiderMonkey paths of `constant.rs`, `interface.rs` and `utils.rs` and some files of `script`, which is milestone 4's; Boa's generated glue does not use it.
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_DefineProperty`].
 #[allow(non_snake_case)]
 #[inline]
@@ -65,6 +59,19 @@ pub fn JS_DefineProperty(
 ) -> bool {
     let attrs = flags.as_jsprop_flags();
     unsafe { js::rust::wrappers2::JS_DefineProperty(cx, obj, name.as_ptr(), value, attrs) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::JS_HasOwnPropertyById`]: whether `obj` has the own property `id`, in
+/// `found`. False, with an exception pending, if asking fails.
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_HasOwnPropertyById(
+    cx: &mut JSContext,
+    obj: HandleObject,
+    id: HandleId,
+    found: &mut bool,
+) -> bool {
+    unsafe { js::rust::wrappers2::JS_HasOwnPropertyById(cx, obj, id, found) }
 }
 
 /// Safe wrapper around [`js::rust::wrappers2::JS_SetPendingException`].
@@ -243,13 +250,25 @@ pub fn JS_SetProperty(cx: &mut JSContext, obj: HandleObject, name: &CStr, v: Han
     unsafe { js::rust::wrappers2::JS_SetProperty(cx, obj, name.as_ptr(), v) }
 }
 
-// SpiderMonkey's: its proxy machinery (the prototype of an object, which its traps ask for); Boa's is `js::dom::proxy` (issue 20).
-#[cfg(feature = "spidermonkey")]
 /// Safe wrapper around [`js::rust::wrappers2::JS_GetPrototype`].
 #[allow(non_snake_case)]
 #[inline]
 pub fn JS_GetPrototype(cx: &mut JSContext, obj: HandleObject, result: MutableHandleObject) -> bool {
     unsafe { js::rust::wrappers2::JS_GetPrototype(cx, obj, result) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::JS_SetPrototype`].
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_SetPrototype(cx: &mut JSContext, obj: HandleObject, proto: HandleObject) -> bool {
+    unsafe { js::rust::wrappers2::JS_SetPrototype(cx, obj, proto) }
+}
+
+/// Safe wrapper around [`js::rust::wrappers2::JS_WrapObject`].
+#[allow(non_snake_case)]
+#[inline]
+pub fn JS_WrapObject(cx: &mut JSContext, obj: MutableHandleObject) -> bool {
+    unsafe { js::rust::wrappers2::JS_WrapObject(cx, obj) }
 }
 
 /// Safe wrapper around [`js::rust::wrappers2::GetPropertyKeys`].
@@ -326,8 +345,7 @@ pub fn JS_InitTestPrincipalsCallbacks(cx: &mut JSContext) {
     }
 }
 
-// SpiderMonkey's: the test of `as_jsprop_flags`.
-#[cfg(feature = "spidermonkey")]
+// The test of `as_jsprop_flags`.
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cmp::Ordering;
+use std::ops::Deref;
 
 use js::context::JSContext;
 use script_bindings::codegen::GenericBindings::RangeBinding::RangeMethods;
@@ -609,7 +610,7 @@ impl Selection {
                     .and_then(|child| child.GetParentNode())
                     .is_some_and(|parent_of_child| parent_of_child != start_block)
                 {
-                    split_the_parent(cx, children.as_ref_slice());
+                    split_the_parent(cx, Deref::deref(&children.as_ref_slice()));
                     continue;
                 }
                 break;

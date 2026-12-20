@@ -709,3 +709,41 @@ fn a_getter_of_the_traps_reads_through_a_receiver_that_is_another_object() {
         );
     });
 }
+
+#[test]
+fn the_conversions_see_a_proxy_as_a_dom_proxy_and_read_the_dom_object_behind_it() {
+    use script_bindings::conversions::{
+        get_dom_class, is_dom_proxy, native_from_object_static, private_from_object,
+    };
+
+    with_the_interfaces(|page| {
+        // `list` and `names` are the proxies in front of the wrappers of their DOM objects, held by the global.
+        let list = page.eval_object("list");
+        let names = page.eval_object("names");
+        let plain = page.eval_object("Object.prototype");
+        // SAFETY: the proxies are properties of the global, and `Object.prototype` is held by the world.
+        unsafe {
+            assert!(is_dom_proxy(list));
+            assert!(is_dom_proxy(names));
+            assert!(!is_dom_proxy(plain));
+
+            let class = get_dom_class(list).expect("a proxy of a DOM object");
+            assert_eq!(class.interface, PrototypeList::ID::TestIndexed);
+            let class = get_dom_class(names).expect("a proxy of a DOM object");
+            assert_eq!(class.interface, PrototypeList::ID::TestNamed);
+
+            // The DOM object behind the proxy, at the address that the private pointer gives.
+            let behind = native_from_object_static::<TestIndexed>(list)
+                .expect("the DOM object behind the proxy of `list`");
+            assert_eq!(behind as usize, private_from_object(list) as usize);
+            assert!(!private_from_object(list).is_null());
+            assert_ne!(
+                private_from_object(list) as usize,
+                private_from_object(names) as usize
+            );
+            // Not as the other interface.
+            assert!(native_from_object_static::<TestNamed>(list).is_err());
+            assert!(native_from_object_static::<TestIndexed>(names).is_err());
+        }
+    });
+}
