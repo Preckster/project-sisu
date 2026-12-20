@@ -6,70 +6,111 @@
 
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
+// SpiderMonkey's: the callbacks that its structured clone calls, with the reader and the writer that it passes in.
+// Writing and reading is milestone 6d's on Boa (the serialiser of 4.4 of the plan), so everything below that is
+// built on those is under `spidermonkey`, and Boa has the stubs at the end of the file.
+#[cfg(feature = "spidermonkey")]
 use std::ffi::CStr;
+#[cfg(feature = "spidermonkey")]
 use std::os::raw;
+#[cfg(feature = "spidermonkey")]
 use std::ptr::{self, NonNull};
 
-use js::context::{JSContext, NoGC};
+use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
+use js::context::NoGC;
+#[cfg(feature = "spidermonkey")]
 use js::conversions::ToJSValConvertible;
+#[cfg(feature = "spidermonkey")]
 use js::glue::{
     CopyJSStructuredCloneData, GetLengthOfJSStructuredCloneData, WriteBytesToJSStructuredCloneData,
 };
+use js::jsapi::JSObject;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     CloneDataPolicy, HandleObject as RawHandleObject, Heap, JS_ReadUint32Pair,
-    JS_STRUCTURED_CLONE_VERSION, JS_WriteUint32PairUnchecked, JSContext as RawJSContext, JSObject,
+    JS_STRUCTURED_CLONE_VERSION, JS_WriteUint32PairUnchecked, JSContext as RawJSContext,
     JSStructuredCloneCallbacks, JSStructuredCloneReader, JSStructuredCloneWriter,
     MutableHandleObject as RawMutableHandleObject, StructuredCloneScope, TransferableOwnership,
 };
+#[cfg(feature = "spidermonkey")]
 use js::jsval::UndefinedValue;
+#[cfg(feature = "spidermonkey")]
 use js::realm::CurrentRealm;
+#[cfg(feature = "spidermonkey")]
+use js::rust::JSAutoStructuredCloneBufferWrapper;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{JS_ReadStructuredClone, JS_WriteStructuredClone};
-use js::rust::{
-    CustomAutoRooterGuard, HandleValue, JSAutoStructuredCloneBufferWrapper, MutableHandleValue,
-};
+use js::rust::{CustomAutoRooterGuard, HandleValue, MutableHandleValue};
+#[cfg(feature = "spidermonkey")]
 use rustc_hash::FxHashMap;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::conversions::IDLInterface;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::js::JS_IsExceptionPending;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::serializable::Serializable;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::structuredclone::{
     StructuredData, StructuredDataReader, StructuredDataWriter,
 };
+#[cfg(feature = "spidermonkey")]
 use servo_base::id::{Index, NamespaceIndex, PipelineNamespaceId};
 use servo_constellation_traits::{
     Serializable as SerializableInterface, StructuredSerializedData,
     Transferrable as TransferrableInterface,
 };
+#[cfg(feature = "spidermonkey")]
 use strum::IntoEnumIterator;
 
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::conversions::root_from_object;
-use crate::dom::bindings::error::{Error, Fallible};
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::error::Error;
+use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::root::DomRoot;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::serializable::StorageKey;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::transferable::Transferable;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::blob::Blob;
-#[cfg(feature = "subtlecrypto")]
+#[cfg(all(feature = "spidermonkey", feature = "subtlecrypto"))]
 use crate::dom::cryptokey::CryptoKey;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::dompoint::DOMPoint;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::dompointreadonly::DOMPointReadOnly;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::file::File;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::filelist::FileList;
 use crate::dom::globalscope::GlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::imagebitmap::ImageBitmap;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::imagedata::ImageData;
 use crate::dom::messageport::MessagePort;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::offscreencanvas::OffscreenCanvas;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::stream::readablestream::ReadableStream;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::stream::writablestream::WritableStream;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::types::{
     DOMException, DOMMatrix, DOMMatrixReadOnly, DOMQuad, DOMRect, DOMRectReadOnly,
     QuotaExceededError, TransformStream,
 };
+#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 
 // TODO: Should we add Min and Max const to https://github.com/servo/rust-mozjs/blob/master/src/consts.rs?
 // TODO: Determine for sure which value Min and Max should have.
 // NOTE: Current values found at https://dxr.mozilla.org/mozilla-central/
 // rev/ff04d410e74b69acfab17ef7e73e7397602d5a68/js/public/StructuredClone.h#323
+// On Boa nothing writes the tags until 6d does (and `principals.rs`, which is issue 5's, stubs its use).
+#[cfg_attr(feature = "boa", allow(dead_code))]
 #[repr(u32)]
 pub(super) enum StructuredCloneTags {
     /// To support additional types, add new tags with values incremented from the last one before Max.
@@ -135,6 +176,7 @@ impl From<TransferrableInterface> for StructuredCloneTags {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 fn reader_for_type(
     val: SerializableInterface,
 ) -> unsafe fn(
@@ -163,6 +205,7 @@ fn reader_for_type(
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe fn read_object<T: Serializable<crate::DomTypeHolder>>(
     cx: &mut JSContext,
     owner: &GlobalScope,
@@ -205,6 +248,7 @@ unsafe fn read_object<T: Serializable<crate::DomTypeHolder>>(
     ptr::null_mut()
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe fn write_object<T: Serializable<crate::DomTypeHolder>>(
     no_gc: &NoGC,
     interface: SerializableInterface,
@@ -237,6 +281,7 @@ unsafe fn write_object<T: Serializable<crate::DomTypeHolder>>(
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn read_callback(
     cx: *mut RawJSContext,
     r: *mut JSStructuredCloneReader,
@@ -273,11 +318,13 @@ unsafe extern "C" fn read_callback(
     ptr::null_mut()
 }
 
+#[cfg(feature = "spidermonkey")]
 enum OperationError {
     InterfaceDoesNotMatch,
     Exception(Error),
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe fn try_serialize<T: Serializable<crate::DomTypeHolder> + IDLInterface>(
     cx: &mut JSContext,
     val: SerializableInterface,
@@ -293,6 +340,7 @@ unsafe fn try_serialize<T: Serializable<crate::DomTypeHolder> + IDLInterface>(
     Err(OperationError::InterfaceDoesNotMatch)
 }
 
+#[cfg(feature = "spidermonkey")]
 type SerializeOperation = unsafe fn(
     &mut JSContext,
     SerializableInterface,
@@ -302,6 +350,7 @@ type SerializeOperation = unsafe fn(
     &mut StructuredDataWriter,
 ) -> Result<bool, OperationError>;
 
+#[cfg(feature = "spidermonkey")]
 fn serialize_for_type(val: SerializableInterface) -> SerializeOperation {
     match val {
         SerializableInterface::File => try_serialize::<File>,
@@ -323,6 +372,7 @@ fn serialize_for_type(val: SerializableInterface) -> SerializeOperation {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn write_callback(
     cx: *mut RawJSContext,
     w: *mut JSStructuredCloneWriter,
@@ -348,6 +398,7 @@ unsafe extern "C" fn write_callback(
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 fn receiver_for_type(
     val: TransferrableInterface,
 ) -> fn(
@@ -367,6 +418,7 @@ fn receiver_for_type(
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 fn receive_object<T: Transferable>(
     cx: &mut JSContext,
     owner: &GlobalScope,
@@ -414,6 +466,7 @@ fn receive_object<T: Transferable>(
     Ok(())
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn read_transfer_callback(
     cx: *mut RawJSContext,
     _r: *mut JSStructuredCloneReader,
@@ -445,6 +498,7 @@ unsafe extern "C" fn read_transfer_callback(
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe fn try_transfer<T: Transferable + IDLInterface>(
     interface: TransferrableInterface,
     obj: RawHandleObject,
@@ -484,6 +538,7 @@ unsafe fn try_transfer<T: Transferable + IDLInterface>(
     Ok(())
 }
 
+#[cfg(feature = "spidermonkey")]
 type TransferOperation = unsafe fn(
     TransferrableInterface,
     RawHandleObject,
@@ -494,6 +549,7 @@ type TransferOperation = unsafe fn(
     *mut u64,
 ) -> Result<(), OperationError>;
 
+#[cfg(feature = "spidermonkey")]
 fn transfer_for_type(val: TransferrableInterface) -> TransferOperation {
     match val {
         TransferrableInterface::ImageBitmap => try_transfer::<ImageBitmap>,
@@ -506,6 +562,7 @@ fn transfer_for_type(val: TransferrableInterface) -> TransferOperation {
 }
 
 /// <https://html.spec.whatwg.org/multipage/#structuredserializewithtransfer>
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn write_transfer_callback(
     cx: *mut RawJSContext,
     obj: RawHandleObject,
@@ -551,6 +608,7 @@ unsafe extern "C" fn write_transfer_callback(
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn free_transfer_callback(
     _tag: u32,
     _ownership: TransferableOwnership,
@@ -560,6 +618,7 @@ unsafe extern "C" fn free_transfer_callback(
 ) {
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe fn can_transfer_for_type(
     cx: &mut JSContext,
     transferable: TransferrableInterface,
@@ -584,6 +643,7 @@ unsafe fn can_transfer_for_type(
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn can_transfer_callback(
     cx: *mut RawJSContext,
     obj: RawHandleObject,
@@ -603,6 +663,7 @@ unsafe extern "C" fn can_transfer_callback(
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn report_error_callback(
     _cx: *mut RawJSContext,
     _errorid: u32,
@@ -620,6 +681,7 @@ unsafe extern "C" fn report_error_callback(
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn sab_cloned_callback(
     _cx: *mut RawJSContext,
     _receiving: bool,
@@ -628,6 +690,7 @@ unsafe extern "C" fn sab_cloned_callback(
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 static STRUCTURED_CLONE_CALLBACKS: JSStructuredCloneCallbacks = JSStructuredCloneCallbacks {
     read: Some(read_callback),
     write: Some(write_callback),
@@ -640,6 +703,7 @@ static STRUCTURED_CLONE_CALLBACKS: JSStructuredCloneCallbacks = JSStructuredClon
 };
 
 /// Writes a structured clone. Returns a `DataClone` error if that fails.
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn write(
     cx: &mut JSContext,
     message: HandleValue,
@@ -713,6 +777,7 @@ pub(crate) fn write(
 
 /// Read structured serialized data, possibly containing transferred objects.
 /// Returns a vec of rooted transfer-received ports, or an error.
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn read(
     cx: &mut JSContext,
     global: &GlobalScope,
@@ -791,4 +856,31 @@ pub(crate) fn read(
         assert!(sc_reader.port_impls.is_none());
         Ok(message_ports)
     }
+}
+
+/// Writes a structured clone. Returns a `DataClone` error if that fails.
+///
+/// **A stub on Boa.** The serialiser of 4.4 of the plan is milestone 6d's; what this file has for SpiderMonkey is
+/// built on its callbacks and its reader and writer, which Boa has no counterpart of.
+#[cfg(feature = "boa")]
+pub(crate) fn write(
+    _cx: &mut JSContext,
+    _message: HandleValue,
+    _transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
+) -> Fallible<StructuredSerializedData> {
+    js::boa_stub!("writing a structured clone", "6d")
+}
+
+/// Read structured serialized data, possibly containing transferred objects.
+/// Returns a vec of rooted transfer-received ports, or an error.
+///
+/// **A stub on Boa**, as [`write`] is.
+#[cfg(feature = "boa")]
+pub(crate) fn read(
+    _cx: &mut JSContext,
+    _global: &GlobalScope,
+    _data: StructuredSerializedData,
+    _rval: MutableHandleValue,
+) -> Fallible<Vec<DomRoot<MessagePort>>> {
+    js::boa_stub!("reading a structured clone", "6d")
 }
