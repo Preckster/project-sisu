@@ -42,6 +42,27 @@ fn descriptors() -> usize {
         .count()
 }
 
+/// The number of descriptors once it has stood still for 100 milliseconds (it settles at most 20
+/// seconds after the last answer).
+fn settled_descriptors() -> usize {
+    let start = Instant::now();
+    let mut last = descriptors();
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_millis(100) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the descriptors did not settle for 20 seconds"
+        );
+        thread::sleep(Duration::from_millis(10));
+        let now = descriptors();
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+    }
+    last
+}
+
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -99,7 +120,10 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
             .try_recv_timeout(Duration::from_secs(5))
             .unwrap_or_else(|_| panic!("an answer"));
     }
-    let before = descriptors();
+    // The stand-in drops each way back after it has answered, so the count settles a moment
+    // after the answer: take it when it has stood still, not in between (it was 11 before and 12
+    // after in one run in ten, from a way back that had been counted open and was let go later).
+    let before = settled_descriptors();
 
     // A burst that keeps nothing: each request holds only the way back for its answer, and the
     // process has none of its own to give to it. A thread counts the descriptors all the while,
@@ -152,9 +176,6 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
         .try_recv_timeout(Duration::from_secs(20))
         .unwrap_or_else(|_| panic!("a request after the burst is answered"));
     assert_eq!(record.refused(), burst - MOST_HELD_NAMESPACE_REQUESTS);
-    let after = descriptors();
-    assert!(
-        after <= before,
-        "the descriptors are let go: {before} before, {after} after"
-    );
+    // The stand-in drops each way back after it has answered: they are let go a moment later.
+    wait_until("the descriptors are let go", || descriptors() <= before);
 }

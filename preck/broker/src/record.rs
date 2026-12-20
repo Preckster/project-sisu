@@ -13,7 +13,9 @@
 //! of the channel that a message came in on, and so there is a lock: the record is shared between
 //! the constellation's thread and the gates of the process.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, Hash};
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -122,6 +124,21 @@ pub const MOST_HANG_ALERTS: usize = 60;
 
 /// The time that [`MOST_HANG_ALERTS`] is counted in.
 pub const HANG_ALERT_WINDOW: Duration = Duration::from_secs(60);
+
+/// How many font keys, and how many font instance keys, the font service gives one process over
+/// its life (check 32). Each is a number of its painter's namespace, which is 32 bits and is made
+/// for every page of the browser; a page with a great many web fonts, over a long life, uses a few
+/// thousand.
+pub const MOST_FONT_KEYS: usize = 1 << 20;
+
+/// How many different instances of system fonts (a font, a size, its variations, a window) one
+/// process may ask the font service for over its life (check 32). The service keeps each, and
+/// `Paint` gives each to WebRender. An animation of the size of a font makes one for each size.
+pub const MOST_FONT_INSTANCES: usize = 1 << 18;
+
+/// How many variations (`wght`, `wdth`, …) one instance of a font may name (check 32). A font has
+/// a few axes, and a page that names a dozen is unusual.
+pub const MOST_FONT_VARIATIONS: usize = 128;
 
 /// How fast a process is given pipeline namespaces (check 31): at most `most` in `window`. Each
 /// thread of a process that makes numbers of its own asks for one (a worker's thread does), and
@@ -472,6 +489,14 @@ struct Held {
     namespaces_given: VecDeque<Instant>,
     /// The names of the memory reporters that the process registered (check 31).
     reporters: HashSet<String>,
+    /// How many font keys and font instance keys the font service has given the process
+    /// (check 32).
+    font_keys: usize,
+    font_instance_keys: usize,
+    /// The instances of system fonts that the font service has been asked for, each as a hash made
+    /// with a key of this record's own (check 32).
+    font_instances: HashSet<u64>,
+    font_hasher: RandomState,
     /// The number that the system gave the process (its `pid`), which the constellation learns
     /// when it starts the process (check 31).
     process_id: Option<u32>,
@@ -1501,6 +1526,51 @@ impl ProcessRecord {
         if take {
             held.namespaces_given.push_back(now);
         }
+        Ok(())
+    }
+
+    /// **Check 32.** Say that the font service gave the process a font key, if it has been given
+    /// fewer than [`MOST_FONT_KEYS`].
+    pub(crate) fn note_font_key(&self) -> Result<(), String> {
+        let mut held = self.held();
+        if held.font_keys >= MOST_FONT_KEYS {
+            return Err(format!(
+                "it has been given {MOST_FONT_KEYS} font keys already"
+            ));
+        }
+        held.font_keys += 1;
+        Ok(())
+    }
+
+    /// **Check 32.** As [`ProcessRecord::note_font_key`], for a font instance key.
+    pub(crate) fn note_font_instance_key(&self) -> Result<(), String> {
+        let mut held = self.held();
+        if held.font_instance_keys >= MOST_FONT_KEYS {
+            return Err(format!(
+                "it has been given {MOST_FONT_KEYS} font instance keys already"
+            ));
+        }
+        held.font_instance_keys += 1;
+        Ok(())
+    }
+
+    /// **Check 32.** Say that the process asked for the instance of a system font that `wanted`
+    /// stands for. An instance that it asked for before is not counted again; one more than
+    /// [`MOST_FONT_INSTANCES`] different ones is refused. The instances are kept as a 64-bit hash
+    /// made with a key that is the record's own and is not known to the process, so that it cannot
+    /// make two instances that the record takes for one.
+    pub(crate) fn note_font_instance(&self, wanted: impl Hash) -> Result<(), String> {
+        let mut held = self.held();
+        let hash = held.font_hasher.hash_one(wanted);
+        if held.font_instances.contains(&hash) {
+            return Ok(());
+        }
+        if held.font_instances.len() >= MOST_FONT_INSTANCES {
+            return Err(format!(
+                "it asked for {MOST_FONT_INSTANCES} different instances of fonts already"
+            ));
+        }
+        held.font_instances.insert(hash);
         Ok(())
     }
 
