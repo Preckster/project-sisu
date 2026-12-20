@@ -2,6 +2,16 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+//! SpiderMonkey's callbacks for principals: freeing, writing into and reading from a structured clone, and
+//! `subsumes`.
+//!
+//! **Not on Boa** (issue 5 of milestone 4, `docs/design/boa-swap/milestone-4.md`). A realm's principals are in its
+//! host data (`script_bindings::principals`, `js::dom::set_world_principals`), dropped with the realm, so there is
+//! no callback to free them. Boa has no compartments, so `subsumes` has nothing to be given to
+//! (`boa/runtime/script_runtime.rs` lists it among the security callbacks). Writing and reading principals in a
+//! structured clone is milestone 6d's: a Boa counterpart is written there, if the clone has a principal to carry.
+#![cfg(feature = "spidermonkey")]
+
 use std::ptr::NonNull;
 
 use js::glue::{DestroyRustJSPrincipals, GetRustJSPrincipalsPrivate, JSPrincipalsCallbacks};
