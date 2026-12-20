@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>WebXR requests and a frame that is closed</title>
+<!-- The smoke test's check that a page's WebXR registry is a gate of the first process
+     (issue #400, check 38): the page asks whether a session is supported and asks for an inline
+     session (the engine in the smoke test has no device, so each is answered with an error, which
+     is an answer); a frame of the page's own site makes its own `navigator.xr`, which gives the
+     registry a callback for the frame's page, and the page then removes the frame, which removes
+     the callback. The registry's answers come through the gate, which wakes the first process's
+     main thread when it has passed a request on. None of it may be refused. The test reads the
+     text. -->
+<pre id="state">xr: waiting</pre>
+<script>
+  var said = [];
+  function say(what) {
+    said.push(what);
+    document.getElementById("state").textContent = "xr: " + said.join("; ");
+  }
+
+  var pending = 2;
+  function answered(what) {
+    say(what + " answered");
+    pending--;
+    if (pending === 0) {
+      var frame = document.createElement("iframe");
+      frame.id = "frame";
+      frame.srcdoc = "<script>var xr = navigator.xr; parent.postMessage('frame had xr', '*');<\/script>";
+      document.body.appendChild(frame);
+    }
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.data !== "frame had xr") { return; }
+    say("the frame had xr");
+    var frame = document.getElementById("frame");
+    frame.parentNode.removeChild(frame);
+    say("the frame is removed");
+    // The frame's page exits some time after it was removed, and sends its removal of the
+    // callback then; the run must not end before.
+    setTimeout(function () { say("finished"); }, 2000);
+  });
+
+  if (!navigator.xr) {
+    say("not exposed");
+  } else {
+    navigator.xr.isSessionSupported("inline").then(
+      function () { answered("supports"); },
+      function () { answered("supports"); });
+    navigator.xr.requestSession("inline").then(
+      function () { answered("request"); },
+      function () { answered("request"); });
+  }
+</script>
