@@ -6,6 +6,7 @@
 
 //! The page of settings: opening it, its keyboard, and what a change in it does to the window.
 
+use super::reveal::Reveal;
 use super::*;
 
 impl App {
@@ -28,15 +29,20 @@ impl App {
         facts
     }
 
-    /// Shows the settings page in this tab (rule EL1).
-    pub(super) fn show_settings(&mut self, at: OpenAt) {
-        let page = SettingsPage::open(
+    /// The page of settings, opened at `at` (rule EL7).
+    fn settings_page_at(&self, at: OpenAt) -> SettingsPage {
+        SettingsPage::open(
             self.context.clone(),
             settings_window::keymap(),
             self.loaded.profile.clone(),
             self.settings_facts(),
             at,
-        );
+        )
+    }
+
+    /// Shows the settings page in this tab (rule EL1).
+    pub(super) fn show_settings(&mut self, at: OpenAt) {
+        let page = self.settings_page_at(at);
         let tab = self.tabs.active_mut();
         tab.content = Content::Settings;
         tab.address = strings::settings::ADDRESS.to_string();
@@ -46,19 +52,34 @@ impl App {
         self.refresh_settings();
     }
 
-    /// The command "Settings": the page is shown, with the keyboard on it.
+    /// The command "Settings": the page is shown, with the keyboard on it, and the part that
+    /// scrolls shows where the keyboard is (issue #472, W6: the label "No place chosen" opens
+    /// the page at the row for the place, which stands at the end of the page and was out of
+    /// sight in a window of 800 pixels).
     pub(super) fn open_settings(&mut self, at: OpenAt) -> Task<Message> {
         self.site.close_panel();
-        // There is one page of settings in a window: a tab that shows it is brought forward.
+        // There is one page of settings in a window: a tab that shows it is brought forward,
+        // and the page is opened again where it was asked for.
         if let Some(place) = self.settings_tab() &&
             place != self.tabs.active_index()
         {
-            return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
+            if at != OpenAt::Menu {
+                self.settings = Some(self.settings_page_at(at));
+                self.refresh_settings();
+            }
+            return Task::batch([
+                self.show_tab(place),
+                self.set_focus(Focus::Page),
+                self.scroll_settings_to_keyboard(),
+            ]);
         }
         if self.tabs.active().content != Content::Settings || self.settings.is_none() {
             self.show_settings(at);
         }
-        self.set_focus(Focus::Page)
+        Task::batch([
+            self.set_focus(Focus::Page),
+            self.scroll_settings_to_keyboard(),
+        ])
     }
 
     /// "Licences and notices" under About: the page that `--licences` opens is opened in this
@@ -259,7 +280,13 @@ impl App {
             return self.open_clearing();
         }
         self.refresh_settings();
-        // The part that scrolls shows the stop that has the keyboard (rule EO5).
+        self.scroll_settings_to_keyboard()
+    }
+
+    /// The part that scrolls shows the stop that has the keyboard (rule EO5). The row of the
+    /// place, with the form that opens under it and the list of towns under the form, is
+    /// brought into view whole (issue #472, W6).
+    pub(super) fn scroll_settings_to_keyboard(&self) -> Task<Message> {
         let Some(page) = &self.settings else {
             return Task::none();
         };
@@ -271,7 +298,7 @@ impl App {
         let at = main
             .iter()
             .position(|item| settings_describe::has_keyboard(page, item));
-        match at {
+        let snapped = match at {
             Some(at) if main.len() > 1 => operation::snap_to(
                 settings_view::MAIN_ID,
                 iced::widget::scrollable::RelativeOffset {
@@ -280,6 +307,18 @@ impl App {
                 },
             ),
             _ => Task::none(),
+        };
+        // The proportion is only near: the row of the place, with its form and its towns, is
+        // then measured and brought into view whole (issue #472, W6).
+        match settings_describe::place_group(&self.settings_items) {
+            Some((first, last)) if page.keyboard_is_on_place() => {
+                snapped.chain(widget::operate(Reveal::new(
+                    settings_view::item_id(first),
+                    settings_view::item_id(last),
+                    widget::Id::new(settings_view::MAIN_ID),
+                )))
+            },
+            _ => snapped,
         }
     }
 
