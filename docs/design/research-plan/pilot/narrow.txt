@@ -1,3 +1,9 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
 # The toolbar in narrower windows (issue #472, W1, review round 1). A half-screen window of a
 # 1366-pixel laptop is 680 pixels wide. The address field must keep its width (200 pixels or
 # more) and no button may be cut off at the window's edge; below 1000 pixels the buttons
