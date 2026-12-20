@@ -235,7 +235,7 @@ What it adds to the drawings is what a press does:
 - **A question does not take the keyboard.** "Use my location" in the pretend page opens the question of sketch 4; the two answers that allow wait half a second; a press elsewhere, or Escape in the question, closes it with nothing remembered. The answer then stands in the panel as a row with "Remove".
 - **Typing in the address field** shows the first line that says what Enter will do, and under it the pages that match, each with its kind in words (sketch 2). A name that does not exist gives the page of sketch 9.
 - **The downloads button is there only while the list has something in it** (sketch 8).
-- **Settings, Bookmarks, History and Downloads open in a tab, one of each in a window.** [Bookmarks](bookmarks.md) (rule BK5) and [history](history.md) say "one in a window" of their pages; the prototype does the same for Settings and Downloads, which is its guess. What is on the four pages is in sketches 7 and 8, not in the prototype.
+- **Settings, Bookmarks, History and Downloads open in a tab, one of each in a window.** Bookmarks, History and Settings each say that there is one in a window (rules BK5, HI4 and EL1); the prototype does the same for Downloads, which no rule says ([item 3 below](#where-specifications-disagree-or-something-is-undecided)). What is on the four pages is in sketches 7 and 8, not in the prototype.
 - **Tab stays inside an open panel and Escape leaves it in one press,** with the keyboard back on the button that opened it.
 
 A box under the window says in words what each press did. Those sentences are the prototype's explanations, not words of the browser, except where they repeat a line of the window as it is built ("Bookmark kept: …", "Allowed this time for …").
