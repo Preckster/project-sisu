@@ -8,7 +8,7 @@
 
 - **Status:** rough sketches for the owner and the team to look at. They are not a visual design and not a specification, and they decide nothing
 - **Date:** 20 December 2026
-- **Issue:** [#480](https://github.com/Preckster/project-sisu/issues/480)
+- **Issue:** [#480](https://github.com/Preckster/project-sisu/issues/480); the nine open points it found are settled by [#485](https://github.com/Preckster/project-sisu/issues/485)
 - **Builds on:** [the UX direction](../ux-direction.md) (#63) as the owner decided it on 10 December 2026; the specifications in this folder and [the first-run screen](../first-run.md); [the fresh look at the big browsers](fresh-look.md) of the same day as this page
 - **Files:** fourteen SVG files in [`sketches/`](sketches), written by a small program in [`sketches/make/`](sketches/make) ([How the files are made](#how-the-files-are-made)); and one page that can be pressed, [`sketches/prototype/main-window.html`](sketches/prototype/main-window.html) ([A sketch that can be pressed](#a-sketch-that-can-be-pressed))
 
@@ -22,7 +22,7 @@ The direction and the specifications say in words how the interface is meant to 
 | What do they follow? | The decided direction and the specifications. The words in a sketch are the specification's words. Where a sketch had to choose because no specification says, or two say different things, [the list of departures](#where-a-sketch-departs-from-a-specification) says so and why. |
 | Is this what the window looks like today? | No. The sketches show the intended design. Under each one, **Today** says where the window on the development branch differs much. |
 | Do the two protection modes look different? | Not in the main window. The mode is named in the site button's panel (sketch 3) and chosen in Settings (sketch 7) and on the first-run screen (sketch 10). What differs is what happens: in Privacy first a page without encryption opens only after the person agrees, and cookies go when the browser closes. |
-| What did drawing them show? | Nine places where two specifications say different things or nothing is decided, [for the team](#where-specifications-disagree-or-something-is-undecided), and two [questions for the owner](#questions-for-the-owner). |
+| What did drawing them show? | Nine places where two specifications said different things or nothing was decided. All nine are [settled](#where-specifications-disagreed-or-something-was-undecided) by issue #485 and written into the specifications, and two [questions for the owner](#questions-for-the-owner) remain. |
 
 ## How to read them
 
@@ -109,14 +109,14 @@ The direction and the specifications say in words how the interface is meant to 
 
 ### 6. The menu
 
-![Sketch 6. The menu hangs from the button at the right end of the toolbar, which carries a dot because an update is waiting. Its first line says that version 1.4.3 has been downloaded and is installed at the next start. Then four groups: Open a new tab, New window, New private window; Bookmarks, History, Downloads; Zoom with a minus button, 100% and a plus button, Find in page, Print; Settings, About. Commands that have keys show them at the right.](sketches/06-menu.svg)
+![Sketch 6. The menu hangs from the button at the right end of the toolbar, which carries a dot because an update is waiting. Its first line says that version 1.4.3 has been downloaded and is installed at the next start. Then four groups: Open a new tab, New window, New private window; Bookmarks, History, Downloads; Zoom with a minus button, 100% and a plus button, Find in page, Print; Settings, About. Commands that have keys show them at the right. The menu is drawn complete; an entry whose command is not built yet is left out until it is.](sketches/06-menu.svg)
 
-*The one menu. It follows the list in [the direction](../ux-direction.md#52-layout), section 5.2, with the labels and keys of [the commands](commands.md). No specification of the menu exists: see [the list of what is undecided](#where-specifications-disagree-or-something-is-undecided), item 1.*
+*The one menu. It follows [the menu's specification](menu.md), which takes its list from [the direction](../ux-direction.md#52-layout), section 5.2, and its labels and keys from [the commands](commands.md). The sketch is drawn complete: an entry whose command is not built yet is left out of the menu until it is (rule MN4).*
 
-1. The menu button. The dot means that an update is waiting ([the direction](../ux-direction.md#512-updates-and-attention), section 5.12).
-2. The line that says so, in the words of [the browser's own requests](../own-requests.md) (its string `about_waiting`). It is there only while an update waits.
-3. Commands with the labels and the keys of the one table. "New window", "New private window", "Print" and "About" have no command yet, so they show no keys.
-4. Zoom as one row: smaller, the number, larger ([find and zoom](find-and-zoom.md), rule PZ1).
+1. The menu button, the last of the toolbar (rule MN1). The dot means that an update has waited a few days, or is urgent (MN9; [the direction](../ux-direction.md#512-updates-and-attention), section 5.12).
+2. The line that says so, in the words of [the browser's own requests](../own-requests.md) (its string `about_waiting`), at the top of the menu (MN8). It is there only while there is a line to say, and at most one.
+3. Commands with the labels and the keys of the one table (MN2, MN3). "New window", "New private window", "Print" and "About" have no command yet, so they show no keys, and in the window they are left out until their commands are built (MN4).
+4. Zoom as one row: smaller, the number, larger ([find and zoom](find-and-zoom.md), rule PZ1; MN6).
 5. Settings and About. About is the last category of Settings ([settings](settings.md), section 5.7).
 
 **Today:** there is no menu. Settings, Bookmarks and History open by their keys or by a typed address only; [#472](https://github.com/Preckster/project-sisu/issues/472) is mending that (W1). A second window, a private window and printing are not built.
@@ -185,14 +185,14 @@ The direction and the specifications say in words how the interface is meant to 
 
 ### 11. A narrow window
 
-![Sketch 11. Two parts side by side. At the left, the window at a little over half its usual width: five tabs at their least width and the edge of a sixth, the button that opens a tab still at the end of the row, and a toolbar in which the address field has shrunk to its least width and shows the whole name of the site with the rest of the address cut. At the right, Settings in a window that is narrower still: the list of categories stands above the category, as one row that wraps.](sketches/11-narrow-window.svg)
+![Sketch 11. Two parts side by side. At the left, the window at a little over half its usual width: five tabs at their least width and the edge of a sixth, the button that opens a tab still at the end of the row, and a toolbar in which the address field has shrunk to its least width and shows the whole name of the site with the rest of the address cut, and the downloads button has lost its words and shows only its line and its share, 45%. At the right, Settings in a window that is narrower still: the list of categories stands above the category, as one row that wraps.](sketches/11-narrow-window.svg)
 
-*What gives way when the window is narrow, as far as the specifications say. The widths are those of the sketch and were not measured in the window.*
+*What gives way when the window is narrow, by [rule D12 of the address field](address-field.md#32-the-rules) (its part on the field's width). The widths are those of the sketch and were not measured in the window.*
 
 1. Tabs share the row and are never narrower than 96 pixels; past that the row scrolls sideways, and the tab that is shown is brought into sight (rule TB2).
-2. The button that opens a tab stays where it can be reached and does not scroll away (TB2).
-3. The address is cut from its end first, and the name of the site stays whole (rule D12). The field keeps room for at least 24 characters, which D12 calls a proposal.
-4. "Other buttons give way first", D12 says, and no specification says which. The sketch stops at the width where everything still fits: [item 7 of what is undecided](#where-specifications-disagree-or-something-is-undecided).
+2. The button that opens a tab follows the last tab until the row is full, and from then on is fixed at the end of the row and does not scroll away (TB1, TB2). The sketch has more tabs than room, so it is fixed.
+3. The address is cut from its end first, and the name of the site stays whole (rule D12). The field keeps room for at least 24 characters, about 200 pixels, down to the window's least width of 600 pixels.
+4. The downloads button has lost its words and shows its line and its share, which is the first thing to give way (D12). Nothing else leaves the toolbar: the other buttons are whole at 600 pixels. Until the menu is built, the three interim buttons (Bookmarks, History, Settings) stand in a row of their own under the toolbar below 1000 pixels, which the sketch, drawn with the menu, does not show; that row costs one line of height (D12, MN14). [Item 7 of the settled points](#where-specifications-disagreed-or-something-was-undecided).
 5. In Settings the list of categories stands above the category, as one row that wraps ([settings](settings.md), rule EL2).
 
 **Today:** not tried. No record says what the window does when it is this narrow.
@@ -201,12 +201,12 @@ The direction and the specifications say in words how the interface is meant to 
 
 ![Sketch 12. The window with every control that can be there: three tabs, the button that opens a tab, Back, Forward, Reload, the site button, the address field, the zoom button, the star, the downloads button and the menu button; under the toolbar a line with a Close button, and under that the find bar with its field and three buttons; then the page. Numbers from 1 to 18 give the order in which Tab visits them. Forward is greyed and has no number: it is skipped. A thick ring is drawn round the address field, which has the keyboard. An arrow at the right, marked F6, joins the toolbar and the page.](sketches/12-keyboard-focus.svg)
 
-*Here the numbers are the order in which Tab goes through the window. It follows [the commands](commands.md), section 4, and the stops that later specifications added.*
+*Here the numbers are the order in which Tab goes through the window. It follows [the commands](commands.md), section 4, which now holds the whole order (item 4 of the settled points).*
 
 - **1 to 4:** each tab, then the button that opens one.
 - **5 and 6:** Back and Reload. Forward cannot be pressed now, so Tab skips it, as a browser skips a greyed button.
 - **7 to 10:** the site button; the address field, here with the ring; the zoom button, which is there only while the page is not at its usual zoom ([find and zoom](find-and-zoom.md), rule PZ5); the star ([bookmarks](bookmarks.md), rule BK1).
-- **11 and 12:** the downloads button ([downloads](downloads.md), rule DL5), and the menu button, whose place in the order is a proposal of this sketch.
+- **11 and 12:** the downloads button ([downloads](downloads.md), rule DL5), and the menu button, which ends the toolbar ([the menu](menu.md), rule MN1).
 - **13:** the button of the line under the toolbar ([a broken site](broken-site.md), rule NK6).
 - **14 to 17:** the find bar: its field, "Previous match", "Next match", "Close find bar" ([find and zoom](find-and-zoom.md), rule FP3).
 - **18:** the page. From there Tab comes round to the first tab, and Shift+Tab goes the other way.
@@ -235,7 +235,7 @@ What it adds to the drawings is what a press does:
 - **A question does not take the keyboard.** "Use my location" in the pretend page opens the question of sketch 4; the two answers that allow wait half a second; a press elsewhere, or Escape in the question, closes it with nothing remembered. The answer then stands in the panel as a row with "Remove".
 - **Typing in the address field** shows the first line that says what Enter will do, and under it the pages that match, each with its kind in words (sketch 2). A name that does not exist gives the page of sketch 9.
 - **The downloads button is there only while the list has something in it** (sketch 8).
-- **Settings, Bookmarks, History and Downloads open in a tab, one of each in a window.** Bookmarks, History and Settings each say that there is one in a window (rules BK5, HI4 and EL1); the prototype does the same for Downloads, which no rule says ([item 3 below](#where-specifications-disagree-or-something-is-undecided)). What is on the four pages is in sketches 7 and 8, not in the prototype.
+- **Settings, Bookmarks, History and Downloads open in a tab, one of each in a window.** This is rule TB12 of [the tabs](tabs.md#2-what-we-do-and-why), which BK5, HI4, EL1 and DL7 share ([item 3 of the settled points](#where-specifications-disagreed-or-something-was-undecided)). What is on the four pages is in sketches 7 and 8, not in the prototype.
 - **Tab stays inside an open panel and Escape leaves it in one press,** with the keyboard back on the button that opened it.
 
 A box under the window says in words what each press did. Those sentences are the prototype's explanations, not words of the browser, except where they repeat a line of the window as it is built ("Bookmark kept: …", "Allowed this time for …").
@@ -244,33 +244,32 @@ It is not the browser and proves nothing about it: F6 and the keys with Ctrl bel
 
 ## Where a sketch departs from a specification
 
+Where a sketch had to choose because no specification said, or two said different things, this page said so. The nine open points are settled in the specifications ([next section](#where-specifications-disagreed-or-something-was-undecided)), and the sketches now follow them. What is left:
+
 | Sketch | What it does | Why |
 | --- | --- | --- |
-| 1, and every sketch with tabs | Draws the button that opens a tab after the last tab | The direction's drawing puts it there; rule TB1 says "at the end of the row", which can be read both ways ([item 5 below](#where-specifications-disagree-or-something-is-undecided)). |
-| 1 | Draws Back, Forward and Reload as shapes | The direction's drawing does; the shapes are stand-ins, not artwork ([item 8 below](#where-specifications-disagree-or-something-is-undecided)). |
 | 2 | Names Qwant in the Enter line | The address field's drawing says "Example Search", a stand-in; its section 6 and decision 2 name Qwant. |
 | 5 | Shows the site button as a page, and a greyed star | The direction's drawing of the new tab page has neither; rule SB5 of the site button and rule BK4 of bookmarks came later and say so. |
-| 6 | Draws a menu at all, and puts the line about an update at its top | No specification of the menu exists. The entries are the direction's list; where the line stands is this sketch's proposal. |
+| 6 | Draws the menu complete, with four entries whose commands are not built | The menu's specification leaves an entry out until its command is built (MN4); the sketch shows the finished menu. |
 | 7 | Puts the heading "Protection mode" above the two modes | Section 3.3 of the settings names the group so; its drawing in section 5.2 leaves the heading out. |
 | 8 | Shows two rows in the downloads panel, and the button "Remove from the list" | The panel holds up to five (DL6); two are enough to show a row. The button's words are the window's own; rule DL8 says "Remove". |
-| 11 | Chooses the widths | No specification gives a least width of the window. The sketch stops at a width at which everything still fits, by its own sizes. |
-| 12 | Gives the menu button a place in the order of Tab | There is no menu yet; after the downloads button is where the toolbar ends. |
+| 11 | Chooses the widths | The specification gives the least width of the window (600 pixels) and the field's least width (about 200 pixels), and the sketch's units are not pixels. |
 
-## Where specifications disagree, or something is undecided
+## Where specifications disagreed, or something was undecided
 
-For the team. None of these needs the owner; each has a recommendation, and none has been filed as an issue.
+All nine were settled by issue [#485](https://github.com/Preckster/project-sisu/issues/485), following the recommendations that this page first gave, and are written into the specification each belongs to. The table says where. Item 7 gives the order in which things give way as the specification now states it; the window's own issue ([#472](https://github.com/Preckster/project-sisu/issues/472)) builds it, as it builds item 8.
 
-| # | What | Where it shows | Recommendation |
-| --- | --- | --- | --- |
-| 1 | **The menu is named by four documents and specified by none.** [Settings](settings.md) says "Settings" in the menu opens the page (rule EL1); [the browser's own requests](../own-requests.md) and [the updater](../updater.md) put a line in the menu and a dot on its button; [the direction](../ux-direction.md#52-layout) lists what is in it. The window has none. | Sketch 6 | A short specification before it is built: the entries and their labels, what stands for the four that have no command, where the line about an update goes, the keys inside the menu, and whether an entry that does nothing yet is shown at all. The mending of W1 in #472 should follow it. |
-| 2 | **The star on a page that cannot be kept.** [Bookmarks](bookmarks.md) says the star is there, greyed (rule BK4), and is the stop of Tab after the field (BK1). The drawings of [the address field](address-field.md) (section 3.1) and of [the site button](site-button.md) (section 3.1) leave it out on such pages, and the address field's drawing leaves it out while the field has the keyboard. | Sketches 2, 5, 7 and 9 | Keep the star in every state, as the window does, and bring the two drawings into line. |
-| 3 | **Where a page of the browser's own opens.** Bookmarks, History and Settings each say there is one in a window, and that asking for it brings that tab forward (rules BK5, HI4 and EL1). [Downloads](downloads.md) says only that Ctrl+J opens it "in this tab" (DL7). | Sketch 6, where the four stand side by side | One sentence for all four. Read in the documents only; what the window does was not tried. |
-| 4 | **The order of Tab is written down in two lengths.** Section 4 of [the commands](commands.md) lists the tabs, the button that opens one, Back, Forward, Reload, the address field and the page. Later specifications add the site button, the zoom button, the star, the downloads button, the line's buttons and the find bar, and the window's code has them all. | Sketch 12 | Bring section 4 of the commands up to the order of the code, so that one page holds it. |
-| 5 | **Where the button that opens a tab stands.** After the last tab in the direction's drawing; "at the end of the row" in rule TB1; at the right edge of the row in the window of today. | Sketch 1 | After the last tab until the row is full, and from then on fixed at the end, which is what rule TB2 needs anyway. Say so in TB1. |
-| 6 | **The downloads button: a shape or words.** The direction draws a shape; rule DL5 gives it words and a share ("Downloads 45%"). | Sketches 1 and 11 | Words, as DL5 says: they need no artwork and say what the button is. It is then the widest thing in the toolbar after the field, which matters in item 7. |
-| 7 | **A narrow window.** Rule D12 keeps the address field at least 24 characters wide and says that "other buttons give way first". Which buttons, in which order, and how narrow the window may get, no specification says. | Sketch 11 | Decide it with the window in hand: the downloads button could lose its words first, since its line still shows the share. |
-| 8 | **Back, Forward and Reload: words or shapes.** The direction draws shapes, and its section 8 foresees buttons that are only a shape, each with a tooltip. The window of today has words. | Sketch 1 | Shapes drawn as plain lines, as the four shapes of the site button already are, each with its word as its name and its tooltip. That is not artwork and waits for nobody. |
-| 9 | **The bookmarks bar.** The direction shows it on the new tab page only (section 5.2); [bookmarks](bookmarks.md) says there is none yet and calls it a follow-up (rule BK10). | Sketch 5, which draws none | Leave it out until people ask for it: the page of bookmarks and the suggestions already find a bookmark. |
+| # | What | Where it showed | Settled | Written in |
+| --- | --- | --- | --- | --- |
+| 1 | **The menu was named by four documents and specified by none.** [Settings](settings.md) says "Settings" in the menu opens the page (rule EL1); [the browser's own requests](../own-requests.md) and [the updater](../updater.md) put a line in the menu and a dot on its button; [the direction](../ux-direction.md#52-layout) lists what is in it. The window has none. | Sketch 6 | **Settled.** The menu has a specification of its own: eleven entries in four groups, with the words and keys of the commands table; an entry whose command is not built is left out, not greyed; the line about an update stands at the top, at most one; the dot is for a waiting update after a few days and for an urgent one at once; and the keys inside the menu. | [The menu](menu.md), MN1 to MN14 |
+| 2 | **The star on a page that cannot be kept.** [Bookmarks](bookmarks.md) says the star is there, greyed (rule BK4), and is the stop of Tab after the field (BK1). The drawings of the address field and of the site button left it out on such pages, and the address field's drawing left it out while the field has the keyboard. | Sketches 2, 5, 7 and 9 | **Settled.** The star is kept in every state, greyed on a page that cannot be kept. Both drawings are brought into line. | [Address field, section 3.1](address-field.md#31-two-forms); [site button, section 3.1](site-button.md#31-four-appearances) |
+| 3 | **Where a page of the browser's own opens.** Bookmarks, History and Settings each said there is one in a window, and that asking for it brings that tab forward (rules BK5, HI4 and EL1). [Downloads](downloads.md) said only that Ctrl+J opens it "in this tab" (DL7). | Sketch 6, where the four stand side by side | **Settled.** One sentence for all four: each shows in the tab that is in front, or the tab that already shows it is brought forward; DL7 joins the other three. | [Tabs, TB12](tabs.md#2-what-we-do-and-why); [downloads, DL7](downloads.md#2-what-we-do-and-why) |
+| 4 | **The order of Tab was written down in two lengths.** Section 4 of [the commands](commands.md) listed the tabs, the button that opens one, Back, Forward, Reload, the address field and the page. Later specifications add the site button, the zoom button, the star, the downloads button, the line's buttons and the find bar, and the window's code has them all. | Sketch 12 | **Settled.** Section 4 of the commands holds the order of the window's code, with the menu button at the end of the toolbar, so that one page holds it. | [Commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard) |
+| 5 | **Where the button that opens a tab stands.** After the last tab in the direction's drawing; "at the end of the row" in rule TB1; at the right edge of the row in the window of today. | Sketch 1 | **Settled.** After the last tab until the row is full, and from then on fixed at the end; TB1 says so, in line with TB2. | [Tabs, TB1 and TB2](tabs.md#2-what-we-do-and-why) |
+| 6 | **The downloads button: a shape or words.** The direction draws a shape; rule DL5 gives it words and a share ("Downloads 45%"). | Sketches 1 and 11 | **Settled.** Words and its share, as DL5 says. | [Downloads, DL5](downloads.md#2-what-we-do-and-why) |
+| 7 | **A narrow window.** Rule D12 keeps the address field at least 24 characters wide and said that "other buttons give way first". Which buttons, in which order, and how narrow the window may get, no specification said. | Sketch 11 | **Settled.** The downloads button loses its words first, then what stands beside the site button gives way as PI8 says, then the address is cut; no button is left out, moved or cut off at the window's least width of 600 pixels, and the field keeps about 200 pixels. The figures are those that the mending of W1 of #472 (pull request [#481](https://github.com/Preckster/project-sisu/pull/481)) is held to: that pull request was not merged when this page was written, so the order is the one the issue gives, and the figures stay judgements until it is. Until the menu is built, the three interim buttons leave the toolbar together below 1000 pixels and stand in a row of their own under it. | [Address field, D12](address-field.md#32-the-rules) |
+| 8 | **Back, Forward and Reload: words or shapes.** The direction draws shapes, and its section 8 foresees buttons that are only a shape, each with a tooltip. The window of today has words. | Sketch 1 | **Settled.** Shapes drawn as plain lines, as the four shapes of the site button are, each with its word as its name and its tooltip. The window's own issue builds them. | [Commands, note 21](commands.md#3-what-the-notes-say) |
+| 9 | **The bookmarks bar.** The direction shows it on the new tab page only (section 5.2); [bookmarks](bookmarks.md) says there is none yet and calls it a follow-up (rule BK10). | Sketch 5, which draws none | **Settled.** No bookmarks bar until people ask for it; BK10 stays a follow-up. | [Bookmarks, BK10](bookmarks.md#2-what-we-do-and-why) |
 
 Not sketched, because nothing specifies them yet: the first page of a private window, and the mark on a tab that uses the camera or the microphone.
 
@@ -305,4 +304,4 @@ The page that can be pressed is written by hand, in one file with its style and 
 - **Words were copied by hand** from the specifications into the program. A specification that changes its words leaves a sketch behind, and nothing checks that.
 - **Today's window was read, not run:** the code at the commit named above, `docs/shell.md`, and the pictures of the pilot walk. `docs/shell.md` still lists as missing several things that have been built since, so the code was preferred where the two differ.
 - **No picture of another browser is here,** and none was copied from. What other browsers do is in words, in [the direction](../ux-direction.md) and in [the fresh look](fresh-look.md).
-- **The recommendations in the two tables are judgements.**
+- **The settled points are judgements.** They follow the recommendations that the first version of this page gave, and the questions for the owner are the same kind of thing.
