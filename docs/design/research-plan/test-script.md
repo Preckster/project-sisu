@@ -109,9 +109,9 @@ Write the answer down word for word. Then give card 3.
 
 - **Done when,** with the test build of today: the person has opened the panel that hangs from that picture and says, in their own words, that nothing is being blocked, or that blocking is off. The test build blocks nothing, because the lists it needs are not shipped yet; the panel says "Blocking is turned off for all sites."
 - **Done when,** with a build that blocks (a later round): the person says how many requests were blocked on the page, opens the list of them, and names one site on it.
-- **Watch for:** where the person looks first (the page, the address field, the new tab page, the settings); whether the panel is found; which lines of it are read aloud; what the person makes of "Blocking is turned off for all sites" after a welcome page that said the browser blocks ads and trackers.
+- **Watch for:** where the person looks first (the page, the address field, the new tab page, the settings); whether the panel is found; which lines of it are read aloud; what the person makes of "Blocking is turned off for all sites" after a welcome page that said "This browser does not block ads and trackers yet".
 - **Hint 1:** "Look at the left end of the address."
-- **Afterwards say** (to everyone, because the welcome page told them otherwise): "You read that correctly. This test version does not block anything yet; the first page describes the finished browser. Please do not rely on this version for protection." Then ask: "What did you think when the two did not agree?"
+- **Afterwards say** (to everyone): "You read that correctly. This test version does not block anything yet. Please do not rely on this version for protection." Then ask: "What did you make of the first page, which said so too, when you read it at the start?"
 
 ## Task 4: let a site use the location, this once (10 minutes)
 
@@ -173,7 +173,7 @@ Ask, and write the answers down:
 
 Then tell the person three things, because the session may have left a wrong impression:
 
-> This test version does not block advertising or tracking yet, although its first page says so. Please do not use it as your browser.
+> This test version does not block advertising or tracking yet. Please do not use it as your browser.
 >
 > About the location: as it is set at first, this browser does not find out where you are. It tells a site the place you chose, and only when you allow it. There is a setting that lets the computer's own location service find the place instead; it is off until you turn it on.
 >
