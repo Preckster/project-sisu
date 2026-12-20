@@ -97,7 +97,7 @@
 <text x="546.5" y="396.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Change mode</text>
 <line x1="149" y1="413" x2="617" y2="413" stroke="#bdbdbd" stroke-width="1"/>
 <text x="166" y="437" font-size="14" font-weight="700" fill="#1c1c1c" xml:space="preserve">What this site may do</text>
-<text x="178" y="463" font-size="14" fill="#1c1c1c" xml:space="preserve"><tspan>Use your location</tspan><tspan fill="#595959">   until you close the tab</tspan></text>
+<text x="178" y="463" font-size="14" fill="#1c1c1c" xml:space="preserve"><tspan>Use your location</tspan><tspan fill="#595959">   allowed this time, in this tab</tspan></text>
 <rect x="527" y="445" width="73" height="26" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
 <text x="563.5" y="462.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Remove</text>
 <line x1="149" y1="479" x2="617" y2="479" stroke="#bdbdbd" stroke-width="1"/>

@@ -204,7 +204,7 @@ function sitePanel() {
   y += 24;
   s.text(lx, y, "What this site may do", { size: 14, bold: true });
   y += 26;
-  s.text(lx + 12, y, [["Use your location", "plain"], ["   until you close the tab", "dim"]], { size: 14 });
+  s.text(lx + 12, y, [["Use your location", "plain"], ["   allowed this time, in this tab", "dim"]], { size: 14 });
   s.button(rx, y - 18, "Remove", { h: 26, right: true });
   y += 16;
   s.rule(px + 1, y, pw - 2);

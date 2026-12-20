@@ -10,7 +10,7 @@
 - **Date:** 20 December 2026
 - **Issue:** [#480](https://github.com/Preckster/project-sisu/issues/480)
 - **Builds on:** [the UX direction](../ux-direction.md) (#63) as the owner decided it on 10 December 2026; the specifications in this folder and [the first-run screen](../first-run.md); [the fresh look at the big browsers](fresh-look.md) of the same day as this page
-- **Files:** fourteen SVG files in [`sketches/`](sketches), written by a small program in [`sketches/make/`](sketches/make) ([How the files are made](#how-the-files-are-made))
+- **Files:** fourteen SVG files in [`sketches/`](sketches), written by a small program in [`sketches/make/`](sketches/make) ([How the files are made](#how-the-files-are-made)); and one page that can be pressed, [`sketches/prototype/main-window.html`](sketches/prototype/main-window.html) ([A sketch that can be pressed](#a-sketch-that-can-be-pressed))
 
 The direction and the specifications say in words how the interface is meant to be laid out. None of them shows the whole window, or its states side by side. This page does: fourteen sketches, in the order in which a person meets the things, each with what it shows, which specification it follows, and where the window of today differs much from it.
 
@@ -75,7 +75,7 @@ The direction and the specifications say in words how the interface is meant to 
 1. The site's name, and the host the person is on.
 2. The connection, in a sentence. "Encrypted" never says "safe" (rule SC4).
 3. Blocking: the switch for this site, which reloads the page and says so first (SW3); the count, with "Show" for the list; and the protection mode with "Change mode". The box at the right shows the same line in the other mode: this line is where the panel names the mode.
-4. What this site may do, each with how long it holds and "Remove".
+4. What this site may do, each with its state in words and "Remove". The words of the state are those of [permission prompts](permission-prompts.md#82-the-rows), section 8.2, which replaced the ones the site button's specification drew.
 5. "Site not working?", in two steps: turn blocking off here, and if that does not help, report it ([a broken site](broken-site.md), rule NR1).
 6. Clearing this site's cookies and data, which asks first inside the panel (SD3), and the way to the settings for all sites (SD8).
 
@@ -223,6 +223,25 @@ The direction and the specifications say in words how the interface is meant to 
 
 *For comparison only: the two alternatives of [section 6 of the direction](../ux-direction.md#6-two-alternatives), drawn small. **Sidebar first** (13) was rejected by decision 1, which rules out sidebars, side panels and tabs down the side. **Workbench** (14) was not chosen; its panels down the side fall under the same ruling. In the second sketch B, H, D and N stand for bookmarks, history, downloads and notes. Nothing on this page proposes either.*
 
+## A sketch that can be pressed
+
+[`sketches/prototype/main-window.html`](sketches/prototype/main-window.html) is the main window of sketch 1 as one page that can be pressed: tabs, the address field with what it suggests, the site button and its panel, a permission question, the downloads button, the menu, the zoom label, the find bar and the star. It is as rough as the sketches, in the same greys, and its words are theirs.
+
+GitHub shows the file as text. To try it, download it from its page there and open it in any browser; it is one file, fetches no font, picture, script or style, and sends nothing. Its pages are pretend pages: no address typed into it is ever loaded.
+
+What it adds to the drawings is what a press does:
+
+- **The site button changes with the site.** Turning blocking off for a site strikes the shield through and takes the count away (sketch 1, the six states); the tab "Sign in" shows the triangle and "Not secure".
+- **A question does not take the keyboard.** "Use my location" in the pretend page opens the question of sketch 4; the two answers that allow wait half a second; a press elsewhere, or Escape in the question, closes it with nothing remembered. The answer then stands in the panel as a row with "Remove".
+- **Typing in the address field** shows the first line that says what Enter will do, and under it the pages that match, each with its kind in words (sketch 2). A name that does not exist gives the page of sketch 9.
+- **The downloads button is there only while the list has something in it** (sketch 8).
+- **Settings, Bookmarks, History and Downloads open in a tab, one of each in a window.** [Bookmarks](bookmarks.md) (rule BK5) and [history](history.md) say "one in a window" of their pages; the prototype does the same for Settings and Downloads, which is its guess. What is on the four pages is in sketches 7 and 8, not in the prototype.
+- **Tab stays inside an open panel and Escape leaves it in one press,** with the keyboard back on the button that opened it.
+
+A box under the window says in words what each press did. Those sentences are the prototype's explanations, not words of the browser, except where they repeat a line of the window as it is built ("Bookmark kept: …", "Allowed this time for …").
+
+It is not the browser and proves nothing about it: F6 and the keys with Ctrl belong to the browser the file is opened in, so the order of sketch 12 cannot be tried in it; the list of suggestions is plain buttons reached with Tab, where [the address field](address-field.md) reaches it with the arrow keys, and the menu is plain buttons too; and no screen reader has been run on it.
+
 ## Where a sketch departs from a specification
 
 | Sketch | What it does | Why |
@@ -276,6 +295,8 @@ $ node docs/design/ux/sketches/make/make.mjs --check
 ```
 
 The first line writes the fourteen files; the second fails if a file is not what the program writes. It needs Node and nothing else, and asks no server for anything. [`kit.mjs`](sketches/make/kit.mjs) draws boxes, words and the window's frame; [`window.mjs`](sketches/make/window.mjs) and [`pages.mjs`](sketches/make/pages.mjs) hold the sketches. No check of the repository runs it: change the program, run it, and look at the pictures.
+
+The page that can be pressed is written by hand, in one file with its style and its script inside it. The program does not write it, so a word changed in a sketch has to be changed there too.
 
 ## Assumptions and limits
 
