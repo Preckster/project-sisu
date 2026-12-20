@@ -132,10 +132,25 @@ impl Drop for AutoRealm<'_> {
 }
 
 /// The realm that is current on the context: the top of the stack of entered realms.
+///
+/// It has no `Drop` of its own, as `mozjs`'s has none: the borrow of the context ends at the last use of the
+/// realm, so `script` can make one, read the global from it and go on with the context
+/// (`run_package_data_algorithm` of `fetch/body.rs`). What it owns is freed by its fields, which borrow
+/// nothing.
 pub struct CurrentRealm<'cx> {
     cx: &'cx mut JSContext,
-    realm: NonNull<Realm>,
+    realm: KeptRealm,
     global: GlobalSlot,
+}
+
+/// A realm in an allocation of its own, at an address that stays where it is when its owner moves.
+struct KeptRealm(NonNull<Realm>);
+
+impl Drop for KeptRealm {
+    fn drop(&mut self) {
+        // SAFETY: made by `Box::leak` in `CurrentRealm::assert`, and given back only here.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
 }
 
 impl<'cx> CurrentRealm<'cx> {
@@ -146,7 +161,7 @@ impl<'cx> CurrentRealm<'cx> {
         let global = GlobalSlot::current(cx);
         CurrentRealm {
             cx,
-            realm: NonNull::from(Box::leak(realm)),
+            realm: KeptRealm(NonNull::from(Box::leak(realm))),
             global,
         }
     }
@@ -165,7 +180,7 @@ impl<'cx> CurrentRealm<'cx> {
 
     /// The realm.
     pub fn realm(&self) -> &NonNull<Realm> {
-        &self.realm
+        &self.realm.0
     }
 }
 
@@ -186,12 +201,5 @@ impl<'cx> Deref for CurrentRealm<'cx> {
 impl<'cx> DerefMut for CurrentRealm<'cx> {
     fn deref_mut(&mut self) -> &mut JSContext {
         self.cx
-    }
-}
-
-impl Drop for CurrentRealm<'_> {
-    fn drop(&mut self) {
-        // SAFETY: made by `Box::leak` in `assert`, and given back only here.
-        drop(unsafe { Box::from_raw(self.realm.as_ptr()) });
     }
 }
