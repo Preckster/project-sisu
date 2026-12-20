@@ -6,5 +6,4 @@
 
 # Files that do not build on Boa yet and that issue 8 of milestone 4 owns (section 6 of
 # docs/design/boa-swap/milestone-4.md; the rule for editing this list is decision D2).
-components/script/dom/bindings/function.rs
-components/script/dom/promise/promise.rs
+# None: the pull request of issue 8 made its files build (`function.rs`, `promise.rs`; the rest of its list went with issues 3, 7 and 9).
