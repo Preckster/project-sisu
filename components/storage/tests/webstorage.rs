@@ -455,3 +455,141 @@ fn no_storage_type_conflict() {
     let result = test.get_item(WebStorageType::Session, &url.origin(), "key".into());
     assert_eq!(result, None);
 }
+
+/// Check 36 (#400, F9 and F34 (a)): a content process writes the sender for each answer, and a
+/// process that has been taken over may drop its receiving end at once. The thread answers into
+/// a sender that has no receiver; it used to `unwrap` that, and the thread, which every page's
+/// storage shares, ended. Each message that is answered is sent here with a dead sender, and the
+/// thread must still answer an ordinary request after all of them.
+#[test]
+fn an_answer_into_a_sender_with_no_receiver_does_not_end_the_thread() {
+    let test = WebStorageTest::new();
+    let url = ServoUrl::parse("https://example.com").unwrap();
+    let origin = url.origin();
+    // A sender with no receiver, of whatever type each message takes.
+    macro_rules! dead {
+        () => {{
+            let (sender, receiver) = base_channel::channel().unwrap();
+            drop(receiver);
+            sender
+        }};
+    }
+    let storage_type = WebStorageType::Local;
+    let threads = test.threads();
+
+    let messages = vec![
+        WebStorageThreadMsg::Length(dead!(), storage_type, TEST_WEBVIEW_ID, origin.clone()),
+        WebStorageThreadMsg::Key(dead!(), storage_type, TEST_WEBVIEW_ID, origin.clone(), 0),
+        WebStorageThreadMsg::Keys(dead!(), storage_type, TEST_WEBVIEW_ID, origin.clone()),
+        // A new item, one that is the same, one that goes over the quota, and one that is the
+        // first of a page that has no storage yet.
+        WebStorageThreadMsg::SetItem(
+            dead!(),
+            storage_type,
+            TEST_WEBVIEW_ID,
+            origin.clone(),
+            "a".into(),
+            "1".into(),
+        ),
+        WebStorageThreadMsg::SetItem(
+            dead!(),
+            storage_type,
+            TEST_WEBVIEW_ID,
+            origin.clone(),
+            "a".into(),
+            "1".into(),
+        ),
+        WebStorageThreadMsg::SetItem(
+            dead!(),
+            storage_type,
+            TEST_WEBVIEW_ID,
+            origin.clone(),
+            "b".into(),
+            "x".repeat(6 * 1024 * 1024),
+        ),
+        WebStorageThreadMsg::GetItem(
+            dead!(),
+            storage_type,
+            TEST_WEBVIEW_ID,
+            origin.clone(),
+            "a".into(),
+        ),
+        WebStorageThreadMsg::RemoveItem(
+            dead!(),
+            storage_type,
+            TEST_WEBVIEW_ID,
+            origin.clone(),
+            "a".into(),
+        ),
+        WebStorageThreadMsg::Clear(dead!(), storage_type, TEST_WEBVIEW_ID, origin.clone()),
+        WebStorageThreadMsg::Length(
+            dead!(),
+            WebStorageType::Session,
+            TEST_WEBVIEW_ID,
+            origin.clone(),
+        ),
+    ];
+    for message in messages {
+        threads.send(message).expect("the thread is running");
+    }
+
+    // The thread read every message above, and is still running: an ordinary request is
+    // answered.
+    let result = test.set_item(storage_type, &origin, "foo", "bar");
+    assert_eq!(result, Ok((true, None)));
+    assert_eq!(
+        test.get_item(storage_type, &origin, "foo"),
+        Some("bar".into())
+    );
+}
+
+/// Check 36 (#400, F9 and F34 (a)): the one answer that the test above does not reach, the
+/// refusal of a page whose storage cannot be opened. The place where the origin's database
+/// would be is a file here, so the storage cannot be created; the request is answered `Err(())`,
+/// and when the sender has no receiver the thread must still go on.
+#[test]
+fn an_answer_for_a_page_whose_storage_cannot_be_opened_does_not_end_the_thread() {
+    let test = WebStorageTest::new();
+    let url = ServoUrl::parse("https://nostorage.example").unwrap();
+    let origin = url.origin();
+    let name = uuid::Uuid::new_v5(
+        &uuid::Uuid::from_bytes([
+            0x37, 0x9e, 0x56, 0xb0, 0x1a, 0x76, 0x44, 0xc5, 0xa4, 0xdb, 0xe2, 0x18, 0xc5, 0xc8,
+            0xa3, 0x5d,
+        ]),
+        origin.ascii_serialization().as_bytes(),
+    )
+    .to_string();
+    for directory in [&test.data_directory, &test.private_data_directory] {
+        let directory = directory.as_ref().unwrap().path().join("webstorage");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(&name), b"not a directory").unwrap();
+    }
+
+    // Control: the storage of this origin cannot be made, so the answer is a refusal.
+    assert_eq!(
+        test.set_item(WebStorageType::Local, &origin, "a", "1"),
+        Err(())
+    );
+
+    // The same request with a sender that has no receiver.
+    let (sender, receiver) = base_channel::channel().unwrap();
+    drop(receiver);
+    test.threads()
+        .send(WebStorageThreadMsg::SetItem(
+            sender,
+            WebStorageType::Local,
+            TEST_WEBVIEW_ID,
+            origin.clone(),
+            "a".into(),
+            "1".into(),
+        ))
+        .expect("the thread is running");
+
+    // The thread is still running: another origin is answered.
+    let other = ServoUrl::parse("https://example.org").unwrap().origin();
+    assert_eq!(
+        test.set_item(WebStorageType::Local, &other, "foo", "bar"),
+        Ok((true, None))
+    );
+}

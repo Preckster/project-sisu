@@ -428,11 +428,21 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-putimagedata>
     pub(crate) fn put_image_data(&mut self, snapshot: Snapshot, rect: Rect<u32>) {
-        assert_eq!(rect.size, snapshot.size());
-        let source_surface = self
-            .draw_target
-            .create_source_surface_from_data(snapshot)
-            .unwrap();
+        // The script keeps these equal; a process that has been taken over does not, and the
+        // canvas thread, which every page shares, must not end at it (check 36, F39 (d)).
+        if rect.size != snapshot.size() {
+            log::warn!(
+                "PutImageData: the rectangle {:?} is not the size of its image {:?}",
+                rect.size,
+                snapshot.size()
+            );
+            return;
+        }
+        let Some(source_surface) = self.draw_target.create_source_surface_from_data(snapshot)
+        else {
+            log::warn!("PutImageData: no surface can be made of the image");
+            return;
+        };
         self.draw_target.copy_surface(
             source_surface,
             Rect::from_size(rect.size.to_i32()),
