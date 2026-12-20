@@ -44,7 +44,7 @@ use servo_canvas_traits::webgl::{
     WebGLCreateContextResult, WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg,
     WebGLMsgSender, WebGLProgramId, WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion,
     WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
-    YAxisTreatment,
+    YAxisTreatment, tex_upload_len,
 };
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{
@@ -1297,6 +1297,7 @@ impl WebGLImpl {
                 unsafe {
                     // We don't want any alignment padding on pixel rows.
                     gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                    Self::reset_pack_layout(gl);
                     gl.read_pixels(
                         rect.origin.x as i32,
                         rect.origin.y as i32,
@@ -1660,15 +1661,21 @@ impl WebGLImpl {
             WebGLCommand::VertexAttribU(attrib_id, x, y, z, w) => unsafe {
                 gl.vertex_attrib_4_u32(attrib_id, x, y, z, w)
             },
-            WebGLCommand::VertexAttribPointer2f(attrib_id, size, normalized, stride, offset) => unsafe {
-                gl.vertex_attrib_pointer_f32(
-                    attrib_id,
-                    size,
-                    gl::FLOAT,
-                    normalized,
-                    stride,
-                    offset as _,
-                )
+            WebGLCommand::VertexAttribPointer2f(attrib_id, size, normalized, stride, offset) => {
+                if !Self::attrib_pointer_is_a_buffer_offset(gl, offset) {
+                    debug!("VertexAttribPointer2f: no buffer is bound to ARRAY_BUFFER");
+                    return;
+                }
+                unsafe {
+                    gl.vertex_attrib_pointer_f32(
+                        attrib_id,
+                        size,
+                        gl::FLOAT,
+                        normalized,
+                        stride,
+                        offset as _,
+                    )
+                }
             },
             WebGLCommand::VertexAttribPointer(
                 attrib_id,
@@ -1677,18 +1684,30 @@ impl WebGLImpl {
                 normalized,
                 stride,
                 offset,
-            ) => unsafe {
-                gl.vertex_attrib_pointer_f32(
-                    attrib_id,
-                    size,
-                    data_type,
-                    normalized,
-                    stride,
-                    offset as _,
-                )
+            ) => {
+                if !Self::attrib_pointer_is_a_buffer_offset(gl, offset) {
+                    debug!("VertexAttribPointer: no buffer is bound to ARRAY_BUFFER");
+                    return;
+                }
+                unsafe {
+                    gl.vertex_attrib_pointer_f32(
+                        attrib_id,
+                        size,
+                        data_type,
+                        normalized,
+                        stride,
+                        offset as _,
+                    )
+                }
             },
-            WebGLCommand::VertexAttribIPointer(attrib_id, size, data_type, stride, offset) => unsafe {
-                gl.vertex_attrib_pointer_i32(attrib_id, size, data_type, stride, offset as _)
+            WebGLCommand::VertexAttribIPointer(attrib_id, size, data_type, stride, offset) => {
+                if !Self::attrib_pointer_is_a_buffer_offset(gl, offset) {
+                    debug!("VertexAttribIPointer: no buffer is bound to ARRAY_BUFFER");
+                    return;
+                }
+                unsafe {
+                    gl.vertex_attrib_pointer_i32(attrib_id, size, data_type, stride, offset as _)
+                }
             },
             WebGLCommand::SetViewport(x, y, width, height) => unsafe {
                 gl.viewport(x, y, width, height)
@@ -1718,9 +1737,21 @@ impl WebGLImpl {
                     pixel_format,
                     Cow::Borrowed(data),
                 );
+                let Some(pixels) = Self::upload_pixels(
+                    format,
+                    effective_data_type,
+                    size,
+                    depth,
+                    unpacking_alignment,
+                    pixels,
+                ) else {
+                    debug!("TexImage3D: the data is shorter than the texels it names");
+                    return;
+                };
 
                 unsafe {
                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
+                    Self::reset_unpack_layout(gl);
                     gl.tex_image_3d(
                         target,
                         level as i32,
@@ -1759,9 +1790,21 @@ impl WebGLImpl {
                     pixel_format,
                     Cow::Borrowed(data),
                 );
+                let Some(pixels) = Self::upload_pixels(
+                    format,
+                    effective_data_type,
+                    size,
+                    1,
+                    unpacking_alignment,
+                    pixels,
+                ) else {
+                    debug!("TexImage2D: the data is shorter than the texels it names");
+                    return;
+                };
 
                 unsafe {
                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
+                    Self::reset_unpack_layout(gl);
                     gl.tex_image_2d(
                         target,
                         level as i32,
@@ -1824,9 +1867,21 @@ impl WebGLImpl {
                     pixel_format,
                     Cow::Borrowed(data),
                 );
+                let Some(pixels) = Self::upload_pixels(
+                    format,
+                    effective_data_type,
+                    size,
+                    1,
+                    unpacking_alignment,
+                    pixels,
+                ) else {
+                    debug!("TexSubImage2D: the data is shorter than the texels it names");
+                    return;
+                };
 
                 unsafe {
                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
+                    Self::reset_unpack_layout(gl);
                     gl.tex_sub_image_2d(
                         target,
                         level as i32,
@@ -2162,15 +2217,25 @@ impl WebGLImpl {
                 count,
                 type_,
                 offset,
-            } => unsafe { gl.draw_elements(mode, count, type_, offset as _) },
+            } => {
+                if !Self::element_array_buffer_is_bound(gl) {
+                    debug!("DrawElements: no buffer is bound to ELEMENT_ARRAY_BUFFER");
+                    return;
+                }
+                unsafe { gl.draw_elements(mode, count, type_, offset as _) }
+            },
             WebGLCommand::DrawElementsInstanced {
                 mode,
                 count,
                 type_,
                 offset,
                 primcount,
-            } => unsafe {
-                gl.draw_elements_instanced(mode, count, type_, offset as i32, primcount)
+            } => {
+                if !Self::element_array_buffer_is_bound(gl) {
+                    debug!("DrawElementsInstanced: no buffer is bound to ELEMENT_ARRAY_BUFFER");
+                    return;
+                }
+                unsafe { gl.draw_elements_instanced(mode, count, type_, offset as i32, primcount) }
             },
             WebGLCommand::VertexAttribDivisor { index, divisor } => unsafe {
                 gl.vertex_attrib_divisor(index, divisor)
@@ -2647,6 +2712,109 @@ impl WebGLImpl {
                 );
             }
         }
+    }
+
+    /// Whether a buffer is bound to ELEMENT_ARRAY_BUFFER (of the vertex array that is bound). A
+    /// draw of elements without one reads the indices from the address that its offset names, in
+    /// the compatibility contexts that WebGL 1 gets on desktop GL: the first process's memory at
+    /// an address that the process chooses (check 34). WebGL requires a buffer (`INVALID_OPERATION`
+    /// at the script), so a page that is not taken over never draws without one.
+    fn element_array_buffer_is_bound(gl: &Gl) -> bool {
+        unsafe { gl.get_parameter_i32(gl::ELEMENT_ARRAY_BUFFER_BINDING) != 0 }
+    }
+
+    /// Whether an attribute pointer at `offset` is a place in a buffer. Without a buffer bound to
+    /// ARRAY_BUFFER the offset is a client pointer in a compatibility context, and the draws that
+    /// follow read the first process's memory at that address (check 34). An offset of 0 is
+    /// allowed (the script allows it too: the pointer stays null, and draws that use it read
+    /// nothing a process could choose).
+    fn attrib_pointer_is_a_buffer_offset(gl: &Gl, offset: u32) -> bool {
+        offset == 0 || unsafe { gl.get_parameter_i32(gl::ARRAY_BUFFER_BINDING) != 0 }
+    }
+
+    /// Set the row length and the skips of GL's pack state to 0, so that a read into memory
+    /// writes `width * height * bytes per pixel` bytes, which is what the vector that it reads
+    /// into holds. The state is the process's to set (`PixelStorei`), and a row length of 65,536
+    /// would make
+    /// GL write 16 MiB into a vector of 16 KiB: the first process's memory (check 34,
+    /// `docs/design/process-broker.md`). These names do not exist in OpenGL ES 2.
+    ///
+    /// # Safety
+    /// The context of `gl` must be current.
+    unsafe fn reset_pack_layout(gl: &Gl) {
+        let version = gl.version();
+        if version.is_embedded && version.major < 3 {
+            return;
+        }
+        unsafe {
+            gl.pixel_store_i32(gl::PACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(gl::PACK_SKIP_ROWS, 0);
+            gl.pixel_store_i32(gl::PACK_SKIP_PIXELS, 0);
+        }
+    }
+
+    /// The same for the unpack state, before a texture upload from memory: GL reads as many bytes
+    /// from the data as the row length, the image height and the skips make of the upload, which
+    /// is more than the data holds if they are set (check 34). The script never sends them (it
+    /// lays the data out itself); a process that was taken over can.
+    ///
+    /// # Safety
+    /// The context of `gl` must be current.
+    unsafe fn reset_unpack_layout(gl: &Gl) {
+        let version = gl.version();
+        if version.is_embedded && version.major < 3 {
+            return;
+        }
+        unsafe {
+            gl.pixel_store_i32(gl::UNPACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(gl::UNPACK_IMAGE_HEIGHT, 0);
+            gl.pixel_store_i32(gl::UNPACK_SKIP_ROWS, 0);
+            gl.pixel_store_i32(gl::UNPACK_SKIP_PIXELS, 0);
+            gl.pixel_store_i32(gl::UNPACK_SKIP_IMAGES, 0);
+        }
+    }
+
+    /// The pixels that GL is given for an upload, made as long as GL reads (`tex_upload_len`), or
+    /// `None` if the upload must not be made. GL reads that many bytes from the address whatever
+    /// the length of what it is given, so the memory of the first process behind a short message
+    /// would be read into a texture that the process can read back (check 34).
+    ///
+    /// What is shorter than the pixels of the texels themselves (the rows without their padding)
+    /// is refused. What lacks only the padding of the rows (an image that was made RGB or alpha
+    /// only, which is packed tight, for an alignment of 4) is made up with zeros, as it is what
+    /// GL read past the end before.
+    fn upload_pixels<'a>(
+        format: TexFormat,
+        effective_data_type: u32,
+        size: Size2D<u32>,
+        depth: u32,
+        alignment: u32,
+        mut pixels: Cow<'a, [u8]>,
+    ) -> Option<Cow<'a, [u8]>> {
+        let tight = tex_upload_len(
+            format,
+            effective_data_type,
+            size.width,
+            size.height,
+            depth,
+            1,
+        )?;
+        let wanted = tex_upload_len(
+            format,
+            effective_data_type,
+            size.width,
+            size.height,
+            depth,
+            alignment,
+        )?;
+        let held = pixels.len() as u64;
+        if held < tight {
+            return None;
+        }
+        if held < wanted {
+            pixels.to_mut().resize(wanted as usize, 0);
+        }
+        Some(pixels)
     }
 
     fn tex_bytes_per_pixel(format: TexFormat, data_type: TexDataType) -> usize {
@@ -3972,6 +4140,312 @@ mod tests {
                     .all(|bytes| f16::from_bits(NativeEndian::read_u16(bytes)) == f16::ONE),
                 "{format:?} HALF_FLOAT"
             );
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // What a content process that was taken over can make GL do with the first process's memory
+    // (check 34, F34 of docs/design/process-broker.md). These run the commands on a real GL
+    // context, Mesa's software renderer, in this process: an old head dies of SIGSEGV in the
+    // test binary, which is how the first process died.
+
+    #[cfg(target_os = "linux")]
+    mod on_a_context {
+        use servo_base::generic_channel::{GenericSharedMemory, channel};
+        use servo_canvas_traits::webgl::WebGLCommandBacktrace;
+        use surfman::Connection;
+
+        use super::*;
+
+        /// A GL context made as the thread makes one, current on this thread, with a drawing
+        /// buffer of 64 by 64 pixels.
+        struct SoftwareContext {
+            device: Device,
+            context: Context,
+            gl: Gl,
+            state: GLState,
+            attributes: GLContextAttributes,
+        }
+
+        impl SoftwareContext {
+            fn new(webgl_version: WebGLVersion) -> SoftwareContext {
+                let connection = Connection::new().expect("a connection");
+                let adapter = connection
+                    .create_software_adapter()
+                    .expect("a software adapter");
+                let device = connection.create_device(&adapter).expect("a device");
+                let api_type = match connection.gl_api() {
+                    surfman::GLApi::GL => GlType::Gl,
+                    surfman::GLApi::GLES => GlType::Gles,
+                };
+                let attributes = GLContextAttributes {
+                    alpha: true,
+                    depth: true,
+                    stencil: true,
+                    antialias: false,
+                    premultiplied_alpha: true,
+                    preserve_drawing_buffer: false,
+                };
+                let requested_flags =
+                    attributes.to_surfman_context_attribute_flags(webgl_version, api_type);
+                let descriptor = device
+                    .create_context_descriptor(&ContextAttributes {
+                        version: webgl_version.to_surfman_version(api_type),
+                        flags: requested_flags,
+                    })
+                    .expect("a context descriptor");
+                let mut context = device
+                    .create_context(&descriptor, None)
+                    .expect("a GL context");
+                let surface = device
+                    .create_surface(
+                        &context,
+                        SurfaceAccess::GPUOnly,
+                        SurfaceType::Generic {
+                            size: Size2D::new(64, 64),
+                        },
+                    )
+                    .expect("a surface");
+                device
+                    .bind_surface_to_context(&mut context, surface)
+                    .map_err(|(error, _)| error)
+                    .expect("a bound surface");
+                device
+                    .make_context_current(&context)
+                    .expect("a current context");
+                let gl = unsafe {
+                    glow::Context::from_loader_function(|name| {
+                        device.get_proc_address(&context, name)
+                    })
+                };
+                let framebuffer = device
+                    .context_surface_info(&context)
+                    .expect("surface info")
+                    .expect("a surface")
+                    .framebuffer_object;
+                unsafe {
+                    gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
+                    gl.viewport(0, 0, 64, 64);
+                }
+                let default_vao = WebGLImpl::create_vertex_array(&gl).map(|vao| {
+                    unsafe { gl.bind_vertex_array(Some(vao.glow())) };
+                    vao.glow()
+                });
+                SoftwareContext {
+                    device,
+                    context,
+                    gl,
+                    state: GLState {
+                        webgl_version,
+                        requested_flags,
+                        default_vao,
+                        ..Default::default()
+                    },
+                    attributes,
+                }
+            }
+
+            fn apply(&mut self, command: WebGLCommand) {
+                WebGLImpl::apply(
+                    &self.device,
+                    &self.context,
+                    &self.gl,
+                    &mut self.state,
+                    &self.attributes,
+                    command,
+                    WebGLCommandBacktrace {},
+                );
+            }
+
+            /// A buffer holding `bytes`, bound to `target`.
+            fn buffer(&mut self, target: u32, bytes: &[u8]) {
+                let (sender, receiver) = channel().expect("a channel");
+                self.apply(WebGLCommand::CreateBuffer(sender));
+                let id = receiver.recv().expect("an answer").expect("a buffer");
+                self.apply(WebGLCommand::BindBuffer(target, Some(id)));
+                let (sender, receiver) = channel().expect("a channel");
+                sender
+                    .send(GenericSharedMemory::from_vec(bytes.to_vec()))
+                    .expect("the data");
+                self.apply(WebGLCommand::BufferData(target, receiver, gl::STATIC_DRAW));
+            }
+
+            /// `ReadPixels` of the whole drawing buffer: the bytes the thread read.
+            fn read_pixels(&mut self) -> usize {
+                let (sender, receiver) = channel().expect("a channel");
+                self.apply(WebGLCommand::ReadPixels(
+                    euclid::default::Rect::new(
+                        euclid::default::Point2D::new(0, 0),
+                        Size2D::new(64, 64),
+                    ),
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    sender,
+                ));
+                receiver.recv().expect("the pixels").0.len()
+            }
+
+            fn error(&self) -> u32 {
+                unsafe { self.gl.get_error() }
+            }
+        }
+
+        impl Drop for SoftwareContext {
+            fn drop(&mut self) {
+                let _ = self.device.destroy_context(&mut self.context);
+            }
+        }
+
+        /// The read into memory is sized `width * height * bytes per pixel`, whatever pack state
+        /// the process has set: 16,384 bytes for 64 by 64 RGBA, where a row length of 65,536 would
+        /// make GL write 16 MiB.
+        #[test]
+        fn check_34_a_read_of_pixels_ignores_the_pack_state_that_the_process_set() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            assert_eq!(context.read_pixels(), 16_384, "the control");
+            for (name, value) in [
+                (gl::PACK_ROW_LENGTH, 65_536),
+                (gl::PACK_SKIP_ROWS, 30),
+                (gl::PACK_SKIP_PIXELS, 30),
+            ] {
+                context.apply(WebGLCommand::PixelStorei(name, value));
+                assert_eq!(context.read_pixels(), 16_384, "pack state {name:#x}");
+            }
+            for (name, value) in [
+                (gl::PACK_ROW_LENGTH, 65_536),
+                (gl::PACK_SKIP_ROWS, 65_536),
+                (gl::PACK_SKIP_PIXELS, 65_536),
+            ] {
+                context.apply(WebGLCommand::PixelStorei(name, value));
+            }
+            assert_eq!(context.read_pixels(), 16_384, "all three");
+            assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        /// An upload reads as many bytes as the size names, so what it names that the data does
+        /// not hold is refused, and the unpack state that the process set is not used.
+        #[test]
+        fn check_34_an_upload_does_not_read_past_its_data() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            let upload = |size: u32, bytes: usize| WebGLCommand::TexImage2D {
+                target: gl::TEXTURE_2D,
+                level: 0,
+                internal_format: TexFormat::RGBA,
+                size: Size2D::new(size, size),
+                format: TexFormat::RGBA,
+                data_type: TexDataType::UnsignedByte,
+                effective_data_type: gl::UNSIGNED_BYTE,
+                unpacking_alignment: 4,
+                alpha_treatment: None,
+                y_axis_treatment: YAxisTreatment::AsIs,
+                pixel_format: None,
+                data: GenericSharedMemory::from_vec(vec![7; bytes]).into(),
+            };
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::CreateTexture(sender));
+            let texture = receiver.recv().expect("an answer").expect("a texture");
+            context.apply(WebGLCommand::BindTexture(gl::TEXTURE_2D, Some(texture)));
+            // The data of 64 by 64 is 16,384 bytes. With a row length of 65,536 GL would read 16
+            // MiB from it.
+            for (name, value) in [
+                (gl::UNPACK_ROW_LENGTH, 65_536),
+                (gl::UNPACK_IMAGE_HEIGHT, 65_536),
+                (gl::UNPACK_SKIP_ROWS, 60),
+                (gl::UNPACK_SKIP_PIXELS, 60),
+            ] {
+                context.apply(WebGLCommand::PixelStorei(name, value));
+            }
+            context.apply(upload(64, 16_384));
+            // Short data is not uploaded (and does not crash the thread); an unknown type neither.
+            context.apply(upload(64, 16_383));
+            context.apply(upload(64, 0));
+            context.apply(upload(65_535, 16_384));
+            assert_eq!(context.error(), gl::NO_ERROR);
+            assert_eq!(context.read_pixels(), 16_384);
+        }
+
+        /// A draw that reads from the address that the process names, rather than from a buffer,
+        /// does not reach GL; nor does a pointer to such an address. The controls (a draw from
+        /// buffers, a pointer at an offset of a buffer) do.
+        #[test]
+        fn check_34_a_draw_or_a_pointer_without_a_buffer_does_not_reach_gl() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            // Three vertices of two floats in a buffer, three indices in another.
+            let vertices: Vec<u8> = [-1.0f32, -1.0, 1.0, -1.0, 0.0, 1.0]
+                .iter()
+                .flat_map(|value| value.to_ne_bytes())
+                .collect();
+            let indices: Vec<u8> = [0u16, 1, 2]
+                .iter()
+                .flat_map(|value| value.to_ne_bytes())
+                .collect();
+            context.buffer(gl::ARRAY_BUFFER, &vertices);
+            context.apply(WebGLCommand::VertexAttribPointer(
+                0,
+                2,
+                gl::FLOAT,
+                false,
+                0,
+                0,
+            ));
+            context.apply(WebGLCommand::EnableVertexAttribArray(0));
+            context.buffer(gl::ELEMENT_ARRAY_BUFFER, &indices);
+            let draw = |offset: u32| WebGLCommand::DrawElements {
+                mode: gl::TRIANGLES,
+                count: 3,
+                type_: gl::UNSIGNED_SHORT,
+                offset,
+            };
+            let draw_instanced = |offset: u32| WebGLCommand::DrawElementsInstanced {
+                mode: gl::TRIANGLES,
+                count: 3,
+                type_: gl::UNSIGNED_SHORT,
+                offset,
+                primcount: 1,
+            };
+            context.apply(draw(0));
+            assert_eq!(context.error(), gl::NO_ERROR, "the control draws");
+
+            // The pointer of the attribute: with no buffer bound to ARRAY_BUFFER, an offset is a
+            // client pointer. The attribute keeps its buffer if the pointer is refused, and the
+            // draw that follows reads from it.
+            context.apply(WebGLCommand::BindBuffer(gl::ARRAY_BUFFER, None));
+            context.apply(WebGLCommand::VertexAttribPointer(
+                0,
+                2,
+                gl::FLOAT,
+                false,
+                0,
+                0x7000_0010,
+            ));
+            context.apply(WebGLCommand::VertexAttribPointer2f(
+                0,
+                2,
+                false,
+                0,
+                0x7000_0010,
+            ));
+            context.apply(WebGLCommand::VertexAttribIPointer(
+                0,
+                2,
+                gl::INT,
+                0,
+                0x7000_0010,
+            ));
+            context.apply(draw(0));
+            context.apply(WebGLCommand::DrawArrays {
+                mode: gl::TRIANGLES,
+                first: 0,
+                count: 3,
+            });
+
+            // The indices: with no buffer bound to ELEMENT_ARRAY_BUFFER, the offset is the
+            // address that the indices are read from.
+            context.apply(WebGLCommand::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, None));
+            context.apply(draw(0x10));
+            context.apply(draw_instanced(0x10));
+            assert_eq!(context.error(), gl::NO_ERROR);
+            assert_eq!(context.read_pixels(), 16_384, "the thread is there");
         }
     }
 }

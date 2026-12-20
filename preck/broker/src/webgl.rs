@@ -35,8 +35,8 @@ use std::sync::Arc;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::PainterId;
 use servo_canvas_traits::webgl::{
-    WebGLChan, WebGLContextId, WebGLCreateContextResult, WebGLMsg, WebGLMsgSender, WebGLPipeline,
-    WebXRCommand, WebXRLayerManagerId,
+    WebGLChan, WebGLCommand, WebGLContextId, WebGLCreateContextResult, WebGLMsg, WebGLMsgSender,
+    WebGLPipeline, WebXRCommand, WebXRLayerManagerId, tex_upload_data_len,
 };
 use webxr_api::Error as WebXRError;
 
@@ -156,7 +156,10 @@ pub fn check(record: &ProcessRecord, message: &WebGLMsg) -> Result<(), Refused> 
             resize_allowed(record, *context, pixels)
         },
         WebGLMsg::RemoveContext(context) => context_held(record, "RemoveContext", *context),
-        WebGLMsg::WebGLCommand(context, ..) => context_held(record, "WebGLCommand", *context),
+        WebGLMsg::WebGLCommand(context, command, _) => {
+            context_held(record, "WebGLCommand", *context)?;
+            check_command(command)
+        },
         WebGLMsg::WebXRCommand(command) => check_webxr(record, command),
         WebGLMsg::SwapBuffers(contexts, ..) => {
             for context in contexts {
@@ -168,6 +171,141 @@ pub fn check(record: &ProcessRecord, message: &WebGLMsg) -> Result<(), Refused> 
         WebGLMsg::ClearPainterResources(..) => first_process_only("ClearPainterResources"),
         WebGLMsg::Exit => first_process_only("Exit"),
     }
+}
+
+/// The names of `PixelStorei` that the script sends to the thread: the pack state. The unpack names
+/// are not the script's to send to the thread: it lays out what it uploads itself, and
+/// `UNPACK_ROW_LENGTH`, `UNPACK_IMAGE_HEIGHT` and the skips make GL read more than the data of an
+/// upload holds.
+const PACK_ALIGNMENT: u32 = 0x0D05;
+const PACK_ROW_LENGTH: u32 = 0x0D02;
+const PACK_SKIP_ROWS: u32 = 0x0D03;
+const PACK_SKIP_PIXELS: u32 = 0x0D04;
+
+/// **Check 34, what a command does with the first process's memory.** A command for a context
+/// that the process holds is passed on, except the three kinds that make GL in the first process
+/// read memory that the process sizes (F34 covers the rest): `PixelStorei` for any name but the
+/// four pack names, and an upload (`TexImage2D`, `TexImage3D`, `TexSubImage2D`) whose data is
+/// shorter than what it names: GL reads as many bytes as the size, depth, format, type and
+/// alignment call for, however long the data is.
+///
+/// A wildcard arm is right here: 227 commands, and what these do inside a context that the
+/// process holds is for F34.
+fn check_command(command: &WebGLCommand) -> Result<(), Refused> {
+    match command {
+        WebGLCommand::PixelStorei(name, _) => {
+            if matches!(
+                *name,
+                PACK_ALIGNMENT | PACK_ROW_LENGTH | PACK_SKIP_ROWS | PACK_SKIP_PIXELS
+            ) {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "PixelStorei",
+                format!(
+                    "it set {name:#x}, and only the pack state is the script's to send (the \
+                     unpack state makes GL read more than an upload holds)"
+                ),
+            ))
+        },
+        WebGLCommand::TexImage2D {
+            format,
+            size,
+            effective_data_type,
+            unpacking_alignment,
+            pixel_format,
+            data,
+            ..
+        } => upload_held(
+            "TexImage2D",
+            tex_upload_data_len(
+                *format,
+                *effective_data_type,
+                size.width,
+                size.height,
+                1,
+                *unpacking_alignment,
+                *pixel_format,
+            ),
+            (size.width, size.height, 1),
+            data.len(),
+        ),
+        WebGLCommand::TexSubImage2D {
+            format,
+            size,
+            effective_data_type,
+            unpacking_alignment,
+            pixel_format,
+            data,
+            ..
+        } => upload_held(
+            "TexSubImage2D",
+            tex_upload_data_len(
+                *format,
+                *effective_data_type,
+                size.width,
+                size.height,
+                1,
+                *unpacking_alignment,
+                *pixel_format,
+            ),
+            (size.width, size.height, 1),
+            data.len(),
+        ),
+        WebGLCommand::TexImage3D {
+            format,
+            size,
+            depth,
+            effective_data_type,
+            unpacking_alignment,
+            pixel_format,
+            data,
+            ..
+        } => upload_held(
+            "TexImage3D",
+            tex_upload_data_len(
+                *format,
+                *effective_data_type,
+                size.width,
+                size.height,
+                *depth,
+                *unpacking_alignment,
+                *pixel_format,
+            ),
+            (size.width, size.height, *depth),
+            data.len(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// An upload of `(width, height, depth)` texels, for which GL reads `named` bytes (`None`: it would
+/// not take the upload, because of its type, its alignment or its pixel format), is passed on only
+/// if its `held` bytes of data are as many.
+fn upload_held(
+    message: &'static str,
+    named: Option<u64>,
+    (width, height, depth): (u32, u32, u32),
+    held: usize,
+) -> Result<(), Refused> {
+    let Some(named) = named else {
+        return Err(Refused::new(
+            message,
+            "it named an upload that GL would not take: a type, an alignment or a pixel format \
+             that it has no conversion for"
+                .to_owned(),
+        ));
+    };
+    if named > held as u64 {
+        return Err(Refused::new(
+            message,
+            format!(
+                "its data holds {held} bytes, and an upload of {width} by {height} by {depth} \
+                 texels of this format and type names {named}"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// **Check 34, WebXR.** A layer manager and the contexts that its layers draw into must be the

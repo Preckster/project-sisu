@@ -21,16 +21,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use euclid::default::Size2D;
+use pixels::PixelFormat;
 use preck_broker::webgl::check;
 use preck_broker::{
     MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
     MOST_WEBGL_PIXELS, ProcessRecord, admit_webgl,
 };
-use servo_base::generic_channel::{GenericSender, channel};
+use servo_base::generic_channel::{GenericSender, GenericSharedMemory, channel};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 use servo_canvas_traits::webgl::{
-    GlType, WebGLChan, WebGLCommand, WebGLContextId, WebGLCreateContextResult, WebGLMsg,
-    WebGLMsgSender, WebGLPipeline, WebGLSLVersion, WebGLVersion, WebXRCommand, WebXRLayerManagerId,
+    GlType, TexDataType, TexFormat, WebGLChan, WebGLCommand, WebGLContextId,
+    WebGLCreateContextResult, WebGLMsg, WebGLMsgSender, WebGLPipeline, WebGLSLVersion,
+    WebGLVersion, WebXRCommand, WebXRLayerManagerId, YAxisTreatment,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -492,6 +494,212 @@ fn check_34_a_context_is_for_a_window_that_the_process_holds_a_page_of() {
     assert_eq!(gl.total("CreateContext"), 0);
     assert_eq!(mine.record.contexts_held(), 0);
     assert!(mine.ask(mine.painter, 300, 150).is_ok());
+}
+
+#[test]
+fn check_34_only_the_pack_state_may_be_set_with_pixel_storei() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let store = |name: u32| WebGLCommand::PixelStorei(name, 1);
+    // PACK_ALIGNMENT, PACK_ROW_LENGTH, PACK_SKIP_ROWS and PACK_SKIP_PIXELS: the script's own.
+    for name in [0x0D05u32, 0x0D02, 0x0D03, 0x0D04] {
+        let before = gl.count(id.0, "WebGLCommand");
+        mine.send_all(
+            &gl,
+            marker,
+            vec![WebGLMsg::WebGLCommand(id, store(name), backtrace())],
+        );
+        assert_eq!(
+            gl.count(id.0, "WebGLCommand"),
+            before + 1,
+            "{name:#x} did not arrive"
+        );
+    }
+    // UNPACK_ROW_LENGTH, UNPACK_ALIGNMENT, UNPACK_SKIP_ROWS, UNPACK_SKIP_PIXELS,
+    // UNPACK_IMAGE_HEIGHT, UNPACK_SKIP_IMAGES and a name that is none: refused.
+    for name in [0x0CF2u32, 0x0CF5, 0x0CF3, 0x0CF4, 0x806E, 0x806D, 0x1234] {
+        let before = gl.count(id.0, "WebGLCommand");
+        mine.send_all(
+            &gl,
+            marker,
+            vec![WebGLMsg::WebGLCommand(id, store(name), backtrace())],
+        );
+        assert_eq!(
+            gl.count(id.0, "WebGLCommand"),
+            before,
+            "{name:#x} reached the thread"
+        );
+        assert!(
+            check(
+                &mine.record,
+                &WebGLMsg::WebGLCommand(id, store(name), backtrace())
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(gl.bogus(), 0);
+}
+
+/// A `TexImage2D` of `width` by `height` texels of `format` and `effective` (the type that GL is
+/// called with), with `bytes` bytes of data.
+fn tex_image_2d(
+    format: TexFormat,
+    effective: u32,
+    alignment: u32,
+    (width, height): (u32, u32),
+    pixel_format: Option<PixelFormat>,
+    bytes: usize,
+) -> WebGLCommand {
+    WebGLCommand::TexImage2D {
+        target: 0x0DE1,
+        level: 0,
+        internal_format: format,
+        size: Size2D::new(width, height),
+        format,
+        data_type: TexDataType::UnsignedByte,
+        effective_data_type: effective,
+        unpacking_alignment: alignment,
+        alpha_treatment: None,
+        y_axis_treatment: YAxisTreatment::AsIs,
+        pixel_format,
+        data: GenericSharedMemory::from_vec(vec![0; bytes]).into(),
+    }
+}
+
+#[test]
+fn check_34_an_upload_whose_data_is_shorter_than_it_names_is_refused() {
+    const UNSIGNED_BYTE: u32 = 0x1401;
+    const FLOAT: u32 = 0x1406;
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let message = |command| WebGLMsg::WebGLCommand(id, command, backtrace());
+    let rgba = |bytes| tex_image_2d(TexFormat::RGBA, UNSIGNED_BYTE, 4, (64, 64), None, bytes);
+
+    // 64 by 64 RGBA, UNSIGNED_BYTE: 16,384 bytes pass and 16,383 do not (through the gate, and by
+    // `check`).
+    let before = gl.count(id.0, "WebGLCommand");
+    mine.send_all(&gl, marker, vec![message(rgba(16_384))]);
+    assert_eq!(gl.count(id.0, "WebGLCommand"), before + 1, "16,384 bytes");
+    mine.send_all(&gl, marker, vec![message(rgba(16_383))]);
+    assert_eq!(gl.count(id.0, "WebGLCommand"), before + 1, "16,383 bytes");
+    assert!(check(&mine.record, &message(rgba(16_384))).is_ok());
+    assert!(check(&mine.record, &message(rgba(16_383))).is_err());
+    assert!(check(&mine.record, &message(rgba(0))).is_err());
+    // More data than it names is the process's own business.
+    assert!(check(&mine.record, &message(rgba(16_385))).is_ok());
+
+    // The type that GL is called with is what it reads by: FLOAT is four times as much.
+    let float = |bytes| tex_image_2d(TexFormat::RGBA, FLOAT, 4, (64, 64), None, bytes);
+    assert!(check(&mine.record, &message(float(16_384))).is_err());
+    assert!(check(&mine.record, &message(float(65_536))).is_ok());
+    // A type that is none of GL's, and an alignment that GL does not take.
+    let unknown = tex_image_2d(TexFormat::RGBA, 0x1234, 4, (64, 64), None, 1 << 20);
+    assert!(check(&mine.record, &message(unknown)).is_err());
+    for alignment in [0, 3, 16] {
+        let odd = tex_image_2d(
+            TexFormat::RGBA,
+            UNSIGNED_BYTE,
+            alignment,
+            (64, 64),
+            None,
+            1 << 20,
+        );
+        assert!(
+            check(&mine.record, &message(odd)).is_err(),
+            "alignment {alignment}"
+        );
+    }
+    // The last row has no padding: 3 by 3 RGB with an alignment of 4 is 2 * 12 + 9 bytes; of 8, 2 *
+    // 16 + 9.
+    let rgb = |alignment, bytes| {
+        tex_image_2d(
+            TexFormat::RGB,
+            UNSIGNED_BYTE,
+            alignment,
+            (3, 3),
+            None,
+            bytes,
+        )
+    };
+    assert!(check(&mine.record, &message(rgb(4, 33))).is_ok());
+    assert!(check(&mine.record, &message(rgb(4, 32))).is_err());
+    assert!(check(&mine.record, &message(rgb(8, 41))).is_ok());
+    assert!(check(&mine.record, &message(rgb(8, 40))).is_err());
+    assert!(check(&mine.record, &message(rgb(1, 27))).is_ok());
+    assert!(check(&mine.record, &message(rgb(1, 26))).is_err());
+    // Nothing to read, nothing to hold; and sizes that cannot be real are not small.
+    let empty = tex_image_2d(TexFormat::RGBA, UNSIGNED_BYTE, 4, (0, 64), None, 0);
+    assert!(check(&mine.record, &message(empty)).is_ok());
+    let huge = tex_image_2d(
+        TexFormat::RGBA,
+        UNSIGNED_BYTE,
+        4,
+        (u32::MAX, u32::MAX),
+        None,
+        16_384,
+    );
+    assert!(check(&mine.record, &message(huge)).is_err());
+    // An image (the thread makes its pixels what the upload names): its own four bytes a pixel,
+    // and only the formats that the thread can convert.
+    let image = |pixel_format, bytes| {
+        tex_image_2d(
+            TexFormat::RGB,
+            UNSIGNED_BYTE,
+            1,
+            (4, 4),
+            Some(pixel_format),
+            bytes,
+        )
+    };
+    assert!(check(&mine.record, &message(image(PixelFormat::RGBA8, 64))).is_ok());
+    assert!(check(&mine.record, &message(image(PixelFormat::BGRA8, 64))).is_ok());
+    assert!(check(&mine.record, &message(image(PixelFormat::RGBA8, 63))).is_err());
+    assert!(check(&mine.record, &message(image(PixelFormat::RGB8, 1 << 10))).is_err());
+    assert!(check(&mine.record, &message(image(PixelFormat::K8, 1 << 10))).is_err());
+
+    // The same for a sub-image and for a 3D image (one plane short).
+    let sub = |bytes| WebGLCommand::TexSubImage2D {
+        target: 0x0DE1,
+        level: 0,
+        xoffset: 0,
+        yoffset: 0,
+        size: Size2D::new(64, 64),
+        format: TexFormat::RGBA,
+        data_type: TexDataType::UnsignedByte,
+        effective_data_type: UNSIGNED_BYTE,
+        unpacking_alignment: 4,
+        alpha_treatment: None,
+        y_axis_treatment: YAxisTreatment::AsIs,
+        pixel_format: None,
+        data: GenericSharedMemory::from_vec(vec![0; bytes]).into(),
+    };
+    assert!(check(&mine.record, &message(sub(16_384))).is_ok());
+    assert!(check(&mine.record, &message(sub(16_383))).is_err());
+    let volume = |bytes| WebGLCommand::TexImage3D {
+        target: 0x806F,
+        level: 0,
+        internal_format: TexFormat::RGBA,
+        size: Size2D::new(8, 8),
+        depth: 4,
+        format: TexFormat::RGBA,
+        data_type: TexDataType::UnsignedByte,
+        effective_data_type: UNSIGNED_BYTE,
+        unpacking_alignment: 4,
+        alpha_treatment: None,
+        y_axis_treatment: YAxisTreatment::AsIs,
+        pixel_format: None,
+        data: GenericSharedMemory::from_vec(vec![0; bytes]).into(),
+    };
+    assert!(check(&mine.record, &message(volume(1_024))).is_ok());
+    assert!(
+        check(&mine.record, &message(volume(768))).is_err(),
+        "a plane short"
+    );
+    assert_eq!(gl.bogus(), 0);
 }
 
 #[test]
