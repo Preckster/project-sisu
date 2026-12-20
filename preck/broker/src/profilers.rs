@@ -393,11 +393,13 @@ pub fn namespace_gate_at(
                     None => None,
                     Some(_) => match record.namespace_wait(rate, true) {
                         Ok(()) => {
-                            if let Some(request) = held.pop_front() &&
-                                target.send(request).is_err()
-                            {
-                                // The constellation has gone: the first process is shutting down.
-                                return;
+                            if let Some(request) = held.pop_front() {
+                                if target.send(request).is_err() {
+                                    // The constellation has gone: the first process is shutting
+                                    // down.
+                                    return;
+                                }
+                                record.note_passed(NAMESPACE);
                             }
                             continue;
                         },
