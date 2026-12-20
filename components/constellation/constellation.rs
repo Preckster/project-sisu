@@ -305,15 +305,6 @@ struct ServiceWorkerPendingUpdate {
     origin: ImmutableOrigin,
 }
 
-/// The `Constellation` itself. In the servo browser, there is one
-/// constellation, which maintains all of the browser global data.
-/// In embedded applications, there may be more than one constellation,
-/// which are independent of each other.
-///
-/// The constellation may be in a different process from the pipelines,
-/// and communicates using IPC.
-///
-
 /// What the first process gave a shared worker manager's process, and what it knows of it
 /// (docs/design/process-broker.md, section 5.9 and check 37).
 #[cfg(feature = "multiprocess")]
@@ -326,6 +317,14 @@ struct SharedWorkerChannels {
     script_to_constellation: ScriptToConstellationSender,
 }
 
+/// The `Constellation` itself. In the servo browser, there is one
+/// constellation, which maintains all of the browser global data.
+/// In embedded applications, there may be more than one constellation,
+/// which are independent of each other.
+///
+/// The constellation may be in a different process from the pipelines,
+/// and communicates using IPC.
+///
 /// It is parameterized over a `LayoutThreadFactory` and a
 /// `ScriptThreadFactory` (which in practice are implemented by
 /// `LayoutThread` in the `layout` crate, and `ScriptThread` in
