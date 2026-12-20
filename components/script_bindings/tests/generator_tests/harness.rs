@@ -143,7 +143,12 @@ pub struct Page<'a> {
 /// it is what [`with_window_page`] starts from, and is the same.
 pub fn new_window(cx: &mut JSContext) -> DomRoot<Window> {
     let origin = MutableOrigin::new(ImmutableOrigin::new_opaque());
-    Wrap::<DomTypeHolder>(cx, &origin, Box::new(Window::for_a_test()))
+    new_window_in(cx, &origin)
+}
+
+/// [`new_window`] for a window of `origin`: two windows that are given the same origin are same-origin.
+pub fn new_window_in(cx: &mut JSContext, origin: &MutableOrigin) -> DomRoot<Window> {
+    Wrap::<DomTypeHolder>(cx, origin, Box::new(Window::for_a_test()))
 }
 
 /// Defines each interface object of the set that the page's global exposes, as `define_all_exposed_interfaces`
@@ -224,11 +229,20 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
 #[cfg(not(feature = "spidermonkey"))]
 #[track_caller]
 pub fn with_window_page(test: impl FnOnce(&mut Page, &Window) + Send + 'static) {
+    with_window_page_in(move |page, window, _| test(page, window));
+}
+
+/// [`with_window_page`] for a test that makes more windows of the page's origin: `test` is given the origin of the
+/// page's window as well, to pass to [`new_window_in`].
+#[cfg(not(feature = "spidermonkey"))]
+#[track_caller]
+pub fn with_window_page_in(test: impl FnOnce(&mut Page, &Window, &MutableOrigin) + Send + 'static) {
     on_a_thread_of_its_own(move || {
         let mut runtime = Runtime::new(engine_handle());
         {
             let cx = runtime.cx();
-            let window = new_window(cx);
+            let origin = MutableOrigin::new(ImmutableOrigin::new_opaque());
+            let window = new_window_in(cx, &origin);
             let global_object = window.reflector().get_jsobject().get();
             rooted!(&in(cx) let global = global_object);
             assert!(!global.get().is_null(), "the window has no global object");
@@ -237,7 +251,7 @@ pub fn with_window_page(test: impl FnOnce(&mut Page, &Window) + Send + 'static) 
                     cx,
                     global: global.handle(),
                 };
-                test(&mut page, &window);
+                test(&mut page, &window, &origin);
             }
             drop(window);
         }

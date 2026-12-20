@@ -30,8 +30,10 @@ use js::dom::{
     PAGE_WORLD, existing_wrapper, world_number, wrap_object, wrapper_realm, wrapper_world,
 };
 use js::interop::object_to_pointer;
+use js::jsapi::GetScriptedCallerGlobal;
 use js::realm::AutoRealm;
-use js::rooted;
+use js::rust::{get_object_class, is_dom_class};
+use js::{JSCLASS_IS_DOMJSCLASS, JSCLASS_IS_GLOBAL, rooted};
 use script_bindings::codegen::Globals::Globals;
 use script_bindings::principals::{ServoJSPrincipals, realm_principals, set_realm_principals};
 use script_bindings::reflector::{DomObject, reflect_dom_object};
@@ -40,7 +42,7 @@ use servo_url::{Host, ImmutableOrigin, MutableOrigin};
 
 use crate::DomTypeHolder;
 use crate::dom::types::{Document, Element, Node, Window};
-use crate::harness::{Page, new_window, with_window_page};
+use crate::harness::{Page, new_window, new_window_in, with_window_page, with_window_page_in};
 
 /// The global object of a window, as a pointer: what the window's wrapper is in the page world.
 fn global_of(window: &Window) -> NonNull<js::jsapi::JSObject> {
@@ -60,8 +62,9 @@ fn interface_prototype_in(
 
 #[test]
 fn two_same_origin_windows_are_both_the_page_world() {
-    with_window_page(|page, first| {
-        let second = new_window(page.cx());
+    with_window_page_in(|page, first, origin| {
+        // The second window is of the page's origin: one origin, two windows.
+        let second = new_window_in(page.cx(), origin);
         let cx = page.cx();
         let first_global = global_of(first);
         let second_global = global_of(&second);
@@ -95,13 +98,132 @@ fn two_same_origin_windows_are_both_the_page_world() {
         assert_eq!(wrapper_world(&second_object), Some(PAGE_WORLD));
         // Each is the wrapper in its own realm: the world's number is the same, the realm is not.
         assert_ne!(wrapper_realm(&first_object), wrapper_realm(&second_object));
+
+        // They are same-origin: principals that are made from the one origin say so for both, and a window of
+        // another origin is not.
+        let principals = ServoJSPrincipals::new::<DomTypeHolder>(origin);
+        let stranger = new_window(cx);
+        let stranger_global = global_of(&stranger);
+        let origin_in = |cx: &mut JSContext, global, principals: &ServoJSPrincipals| {
+            let mut realm = AutoRealm::new(cx, global);
+            set_realm_principals(&mut realm, principals);
+            realm_principals(&mut realm)
+                .expect("the realm has principals")
+                .origin()
+        };
+        let first_origin = origin_in(cx, first_global, &principals);
+        let second_origin = origin_in(cx, second_global, &principals);
+        let stranger_origin = origin_in(
+            cx,
+            stranger_global,
+            &ServoJSPrincipals::new::<DomTypeHolder>(&MutableOrigin::new(
+                ImmutableOrigin::new_opaque(),
+            )),
+        );
+        assert!(first_origin.same_origin(&second_origin));
+        assert!(first_origin.same_origin(origin));
+        assert!(!first_origin.same_origin(&stranger_origin));
+    });
+}
+
+/// The flags of the class that `get_object_class` gives for an object: `(is_dom_class, JSCLASS_IS_GLOBAL)`, and
+/// that `is_dom_class` agrees with the flag that it tests.
+fn class_flags(object: *mut js::jsapi::JSObject) -> (bool, bool) {
+    // SAFETY: the object is alive (every caller holds it), and nothing else uses the thread's context.
+    let class = unsafe { &*get_object_class(object) };
+    let dom = is_dom_class(class);
+    assert_eq!(dom, class.flags & JSCLASS_IS_DOMJSCLASS != 0);
+    (dom, class.flags & JSCLASS_IS_GLOBAL != 0)
+}
+
+/// The global of the current realm (`js::rust::wrappers2::CurrentGlobalOrNull`, which `GlobalScope::current`
+/// asks), null if the realm is not that of a DOM global.
+fn current_global(cx: &JSContext) -> *mut js::jsapi::JSObject {
+    // SAFETY: the thread's context is the one that `cx` is, and nothing else is using it.
+    unsafe { js::rust::wrappers2::CurrentGlobalOrNull(cx) }
+}
+
+#[test]
+fn the_class_of_an_object_says_if_it_is_a_dom_object_and_if_it_is_a_global() {
+    with_window_page(|page, window| {
+        let exposure = u32::from(Globals::WINDOW.bits());
+
+        // The window's global is both, as `global_scope_from_global` asserts of it.
+        let global = global_of(window).as_ptr();
+        assert_eq!(class_flags(global), (true, true));
+        assert_eq!(class_flags(page.global().get()), (true, true));
+
+        // A node's wrapper is a DOM object and not a global.
+        let node = reflect_dom_object::<DomTypeHolder, Node, Window>(
+            page.cx(),
+            Box::new(Node::for_a_test()),
+            window,
+        );
+        assert_eq!(
+            class_flags(node.reflector().get_jsobject().get()),
+            (true, false)
+        );
+
+        // A plain object of the page's script, and the interface object of `Node` (a function, not a wrapper of
+        // a DOM object), are neither.
+        assert_eq!(class_flags(page.eval_object("({})")), (false, false));
+        assert_eq!(class_flags(page.eval_object("Node")), (false, false));
+
+        // The global of a realm that is not a window's (no DOM object stands for it) is a global and not a DOM
+        // object; the objects of that realm are neither.
+        page.in_another_world(1, exposure, |other| {
+            assert_eq!(class_flags(other.global().get()), (false, true));
+            assert_eq!(class_flags(other.eval_object("({})")), (false, false));
+        });
+    });
+}
+
+#[test]
+fn the_current_global_is_the_window_of_the_realm_that_is_entered_and_null_in_any_other() {
+    with_window_page_in(|page, first, origin| {
+        let second = new_window_in(page.cx(), origin);
+        let exposure = u32::from(Globals::WINDOW.bits());
+        let first_global = global_of(first);
+        let second_global = global_of(&second);
+
+        // Outside the realm of a window's global (the runtime's own realm is the current one) there is none.
+        assert!(current_global(page.cx()).is_null());
+
+        // In a window's realm it is that window's global, whichever window it is, and it is null again once the
+        // realm is left.
+        for global in [first_global, second_global, first_global] {
+            {
+                let realm = AutoRealm::new(page.cx(), global);
+                assert_eq!(current_global(&realm), global.as_ptr());
+                // And what `GlobalScope::current` finds is a DOM global, as `class_flags` says.
+                assert_eq!(class_flags(global.as_ptr()), (true, true));
+            }
+            assert!(current_global(page.cx()).is_null());
+        }
+
+        // In the realm of a global that no DOM object stands for it is null, though that global is a global.
+        page.in_another_world(1, exposure, |other| {
+            assert!(other.in_the_realm(|realm| current_global(realm)).is_null());
+        });
+
+        // No script runs on Boa until milestone 5, so there is no scripted caller: its global is null. A
+        // collection that is asked for when nothing has lowered the threshold leaves the windows' wrappers alone.
+        // SAFETY: the thread's context is the page's, which nothing else is using; the windows are rooted by the
+        // test.
+        unsafe {
+            assert!(GetScriptedCallerGlobal(page.cx().raw_cx()).is_null());
+            js::rust::wrappers2::JS_MaybeGC(page.cx());
+        }
+        assert_eq!(global_of(first), first_global);
+        assert_eq!(global_of(&second), second_global);
+        assert_eq!(page.world_number(), Some(PAGE_WORLD));
     });
 }
 
 #[test]
 fn a_node_adopted_into_the_other_window_keeps_its_one_wrapper() {
-    with_window_page(|page, first| {
-        let second = new_window(page.cx());
+    with_window_page_in(|page, first, origin| {
+        let second = new_window_in(page.cx(), origin);
         let cx = page.cx();
         let first_global = global_of(first);
         let second_global = global_of(&second);
