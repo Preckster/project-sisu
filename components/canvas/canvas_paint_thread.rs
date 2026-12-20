@@ -302,9 +302,14 @@ impl CanvasPaintThread {
                 composition_options,
                 transform,
             ) => {
-                let snapshot = self
-                    .canvas(canvas_id)
-                    .read_pixels(Some(source_rect.to_u32()));
+                // The script clips the source rectangle to the canvas; a rectangle that is
+                // negative, not a number or too large for 32 bits was a panic of euclid's
+                // `to_u32` in this thread, which every page shares (check 36, F39 (d)).
+                let Some(source_in_pixels) = source_rect.try_cast::<u32>() else {
+                    warn!("DrawImageInOther was refused: its source rectangle is not in pixels");
+                    return;
+                };
+                let snapshot = self.canvas(canvas_id).read_pixels(Some(source_in_pixels));
                 self.canvas(other_canvas_id).draw_image(
                     snapshot,
                     dest_rect,
@@ -925,6 +930,62 @@ mod tests {
         }
         // The thread is still there, and so is the canvas.
         assert_eq!(read(&mut thread, 0, 0, 16, 16).size(), Size2D::new(16, 16));
+        assert_eq!(thread.canvases.len(), 1);
+    }
+
+    /// Check 36 (#400, F39 (d)): the source rectangle of `DrawImageInOther` is a rectangle of
+    /// numbers with a fraction that the thread turns into pixels. A negative one, one that is
+    /// not a number and one too large for 32 bits panicked in euclid's `to_u32`; they are
+    /// refused now, and a rectangle that does not lie inside the canvas draws nothing.
+    #[test]
+    fn check_36_a_source_rectangle_that_is_not_in_pixels_does_not_end_the_thread() {
+        let (mut thread, id) = thread_with_a_canvas();
+        let rect_of = |x: f64, y: f64, width: f64, height: f64| {
+            Rect::new(Point2D::new(x, y), Size2D::new(width, height))
+        };
+        let draw = |source: Rect<f64>| {
+            CanvasCommand::DrawImageInOther(
+                id,
+                rect(),
+                source,
+                false,
+                shadow(),
+                composition(),
+                Transform2D::identity(),
+            )
+        };
+        for source in [
+            rect_of(-1., 0., 8., 8.),
+            rect_of(0., -1., 8., 8.),
+            rect_of(-100., -100., 4., 4.),
+            rect_of(0., 0., -8., 8.),
+            rect_of(0., 0., 8., -8.),
+            rect_of(f64::NAN, 0., 8., 8.),
+            rect_of(0., 0., f64::NAN, 8.),
+            rect_of(f64::INFINITY, 0., 8., 8.),
+            rect_of(0., 0., f64::INFINITY, 8.),
+            rect_of(f64::NEG_INFINITY, 0., 8., 8.),
+            rect_of(1e12, 0., 8., 8.),
+            rect_of(0., 0., 1e12, 8.),
+            rect_of(0., 0., f64::MAX, f64::MAX),
+            // Whole numbers that do not lie inside the canvas: nothing is drawn.
+            rect_of(12., 12., 8., 8.),
+            rect_of(0., 0., 17., 16.),
+        ] {
+            thread.process_command(draw(source), id);
+        }
+        // The controls: the whole canvas, a part of it, a fraction.
+        for source in [
+            rect_of(0., 0., 16., 16.),
+            rect_of(4., 4., 8., 8.),
+            rect_of(0.5, 0.5, 4.5, 4.5),
+        ] {
+            thread.process_command(draw(source), id);
+        }
+        let (sender, receiver) = generic_channel::channel().expect("a channel");
+        thread.process_command(CanvasCommand::GetImageData(None, sender), id);
+        let image = receiver.recv().expect("the image");
+        assert_eq!(image.size(), Size2D::new(16, 16));
         assert_eq!(thread.canvases.len(), 1);
     }
 }
