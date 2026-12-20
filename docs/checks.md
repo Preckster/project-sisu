@@ -18,8 +18,8 @@ The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("Wha
 | `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock`; that no code that a content process on Windows could reach calls `OpenProcess`; and that the three licence pages are what `cargo-about` writes for the current `Cargo.lock` | 6 min 50 s (1 min 15 s of it before the licence pages; the pages add 5 min 30 s, see [Dependencies](#dependencies)) |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 | `Clippy` | `.github/workflows/clippy.yml` | Rust's lints (`./mach clippy`) over the whole workspace | 8 min |
-| `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests | 15 to 20 min |
-| `Windows build and test` | `.github/workflows/build-windows.yml` | A debug build of servoshell on Windows (without GStreamer), its smoke test and the unit tests | 21 to 35 min |
+| `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests, in four parts that run at the same time | 15 to 17 min (36 before issue #477) |
+| `Windows build and test` | `.github/workflows/build-windows.yml` | A debug build of servoshell on Windows (without GStreamer), its smoke test and the unit tests, in three parts that run at the same time | 24 to 25 min (40 before issue #477) |
 
 The names are the `name:` of each job. `Style`, `Dependencies`, `Sign-off` and `Clippy` are one job each. `Linux build and test` and `Windows build and test` are each the **last job of a workflow whose tests run in parts at the same time** ([The parts of the two build jobs](#the-parts-of-the-two-build-jobs), issue #477): the job with the name that the rulesets require only waits for the parts and passes when all of them passed, so the names of the six checks did not change with the split. Do not rename a job without changing the branch protection with it. The parts have names of their own (`Linux part (unit tests)` and so on) that are not required: the job that waits for them is.
 
@@ -685,6 +685,46 @@ Where the time goes in the two build jobs: the build itself is about half (46% o
 | 7. As 6, on the final head of pull request #30 (only documents changed) | 16 min 36 s | 26 min 20 s (build 11 min 41 s, tests 9 min 23 s) | 7 min 14 s |
 
 For the choice of line tables only, one more run measured the Windows build at 11 min 41 s and its unit tests at 9 min 31 s with that setting, on a separate copy of the workflow. The build of the same code on Windows has taken between 8 min 20 s and 18 min 9 s on different runners, so the figures above are not a promise. On Linux, expect 15 to 20 minutes, and on Windows 21 to 35.
+
+### Before and after issue #477
+
+Issue #477 asked for a pull request's checks to finish in about 20 minutes and not 40, without dropping a test, and set 25 minutes for the slowest check on three runs in a row. Measured as the time from the start of a run to the end of its last job, with the figures of the Actions API (it includes the wait for a runner, a few seconds here, and the last job that waits for the parts, about a minute and a half on a runner of its own).
+
+**Before.** The three last runs of each workflow on a pull request that were green before this change (pull request runs of the branch `mattias/400-gpu-media`, 20 December 2026):
+
+| Run (workflow run id) | Linux | Windows |
+| --- | --- | --- |
+| 1 (`50615395545`, `50615395613`) | 39.1 min | 40.4 min |
+| 2 (`50605555381`, `50605555321`) | 30.4 min | 38.2 min |
+| 3 (`50595213662`, `50595213597`) | 36.8 min | 39.5 min |
+| **Median** | **36.8 min** | **39.5 min** |
+
+**After.** Three runs of the changed workflows on pull request #478 (the runs `50625928633` and `50625928602`, then `50628971923` and `50628971971` and a repeat of the same runs; the changes between them are documents). Each is the same code and the same cache, so the differences are the runners':
+
+| Run | Linux, wall | Linux parts (build, unit, engines, pages) | Windows, wall | Windows parts (build, window, unit) |
+| --- | --- | --- | --- | --- |
+| 1 | 15.0 min | 12.1, 13.2, 12.3, 13.1 | 24.9 min | 15.4, 17.4, 24.8 |
+| 2 | 14.7 min | 12.4, 12.9, 14.2, 14.6 | 23.8 min | 11.5, 18.8, 23.6 |
+| 3 | 16.5 min | 7.4, 16.4, 15.3, 14.0 | 24.9 min | 11.8, 19.3, 24.7 |
+| **Median** | **15.0 min** | | **24.9 min** | |
+
+Linux went from 36.8 to 15.0 minutes and Windows from 39.5 to 24.9, and the slowest of the six checks is `Windows build and test` at 24.9, 23.8 and 24.9 minutes: under the 25 of the issue, with no margin. The part of Windows' unit tests is the long one (`.\mach test-unit` compiles about 1,200 tests in 73 programs and takes 15 to 19 minutes, and then runs for 3).
+
+**The build cache hit rate of each part** ("Report the build cache" of runs 1 and 2, which gave the same figures; the cache restored is the one that the old single job saved on the push to `dev` that merged pull request #476):
+
+| Part | Rust compiles that hit the cache | Misses |
+| --- | --- | --- |
+| Linux, build | 98.4% | 17 |
+| Linux, unit tests | 65.3% | 439 |
+| Linux, engine tests | 87.7% | 107 |
+| Linux, page tests | 53.1% | 368 |
+| Windows, build | 99.9% | 1 |
+| Windows, window | 70.0% | 242 |
+| Windows, unit tests | 61.1% | 350 |
+
+The job that ran everything had 240 misses in 2,071 Rust compiles on Linux and 196 in 1,683 on Windows, in a run of a pull request that changed code. The parts start with an empty `target` and so ask `sccache` for every crate they need, where the one job asked only for the crates that an earlier step had not already built (Cargo reuses what is in `target`): 3,981 compiles on Linux for the four parts, against 2,071. The crates that the build part compiles with `crown` are in the cache, and hit (98 and 99.9%). The likely reason for the misses of the others (this was not tested): the same crates compiled without `crown`, which is what the unit tests, the window and the page tests do, have another compiler for `sccache` (`crown` and `rustc`), so another hash, and the one job never asked for them, because Cargo took the crate that the build step had made. **The cache of a push to `dev` would then have no entry for them, and the runs above pay for that: they restore the cache of the old single job.** The job that saves the cache after a push to `dev` now keeps what every part compiled, so the first push to `dev` after this change should bring the unit, window, engine and page parts to the rate of the build part, and the Windows unit tests to about the 8 minutes that [the figures of issue #403](#the-figures-of-issue-403) have for a warm cache. That has **not** been measured: a pull request cannot save the cache, and the number above is the one that was measured. If the first pull requests after the first push to `dev` are not faster, the cause is in this paragraph.
+
+**What is not shorter.** The runner time of a run is longer, not shorter: Linux 50.7 minutes of parts (12 + 13 + 12 + 13) and Windows 57.6 (15 + 17 + 25), against 39 and 40 minutes in one job each, because each part checks out, restores the cache and installs the system packages or fetches the crates again. The repository is public, so GitHub-hosted runners are free for it, but on a Gitea runner that would count.
 
 ### Runner usage
 
