@@ -756,6 +756,16 @@ impl ProcessRecord {
         held.session_copies
             .retain(|(_, _, first)| *first != pipeline);
         if let Some(gone) = held.pipelines.remove(&pipeline) {
+            // Said for a worker's manager (`announce_passes`), whose record the page's own
+            // process's release does not reach: the line is how a test of the whole engine knows
+            // that the constellation let go of a page that connected to the manager.
+            if self.log && self.announce.load(std::sync::atomic::Ordering::Relaxed) {
+                let line = format!(
+                    "preck-broker: content process {}: released page {pipeline}\n",
+                    self.label
+                );
+                let _ = std::io::stderr().lock().write_all(line.as_bytes());
+            }
             // What was closed longer ago than the grace is forgotten here, and is not seen by the
             // readers either.
             let now = Instant::now();

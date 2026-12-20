@@ -56,8 +56,9 @@ pub fn take_refusals() -> Vec<String> {
 /// that nobody has taken yet (see [`take_broker_refusals`]).
 static BROKER_REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// The first messages that passed on each channel of a worker's manager, as the runs of this
-/// program have logged them and nobody has taken yet (see [`take_broker_passes`]).
+/// The first messages that passed on each channel of a worker's manager, and the pages that the
+/// first process let the manager forget, as the runs of this program have logged them and nobody
+/// has taken yet (see [`take_broker_passes`]).
 static BROKER_PASSES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The lines that say that a message of a worker's manager passed on a channel of its own
@@ -65,7 +66,9 @@ static BROKER_PASSES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// this program have logged since the last call, and forget them. A manager's channels are its
 /// own gates when the first process made them so (check 37); a gate that was never put in place
 /// refuses nothing and passes nothing under the manager's name, so these lines are how the smoke
-/// test tells that the manager's channels are the gates.
+/// test tells that the manager's channels are the gates. The lines that say that the manager let
+/// go of a closed page (`preck-broker: content process <name>: released page <pipeline>`) are
+/// taken with them.
 pub fn take_broker_passes() -> Vec<String> {
     BROKER_PASSES
         .lock()
@@ -74,12 +77,13 @@ pub fn take_broker_passes() -> Vec<String> {
 }
 
 /// The lines of a servoshell log that say that a message passed on a channel of a worker's
-/// manager for the first time.
+/// manager for the first time, or that the manager let go of a page that was closed.
 pub fn broker_passes_in(log: &str) -> Vec<String> {
     log.lines()
         .filter(|line| {
             line.starts_with("preck-broker: content process ") &&
-                line.contains(": first message passed on ")
+                (line.contains(": first message passed on ") ||
+                    line.contains(": released page "))
         })
         .map(str::to_owned)
         .collect()
@@ -1103,11 +1107,13 @@ mod tests {
         let log = "\
             preck-broker: content process SharedWorkerManager(http://a.example): first message passed on namespace\n\
             preck-broker: content process SharedWorkerManager(http://a.example): refused resource::Fetch: x\n\
+            preck-broker: content process SharedWorkerManager(http://a.example): released page 1,2\n\
             a line that mentions preck-broker: content process x: first message passed on y\n";
         assert_eq!(
             broker_passes_in(log),
             [
-                "preck-broker: content process SharedWorkerManager(http://a.example): first message passed on namespace"
+                "preck-broker: content process SharedWorkerManager(http://a.example): first message passed on namespace",
+                "preck-broker: content process SharedWorkerManager(http://a.example): released page 1,2"
             ]
         );
         assert!(broker_passes_in("").is_empty());

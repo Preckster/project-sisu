@@ -99,6 +99,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
+        report(check_shared_worker_forgets_a_closed_page(
+            &server,
+            &options.load,
+        ));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
         report(check_pages_say_what_they_hold(&server, &options.load));
@@ -493,6 +497,69 @@ fn check_shared_worker_is_refused(server: &Server, options: &LoadOptions) -> Che
                 "no message passed on the {channel} channel of the shared worker's manager: it is not its own gate (the manager's channel lines were {passes:?})"
             ));
         }
+    }
+    result
+}
+
+/// A page that connected to a shared worker and was closed is let go of by the worker's manager
+/// (check 37, the second review of round 1). The manager's record holds the page from the
+/// connection on; the constellation lets it go when the page exits
+/// (`Constellation::handle_pipeline_exited`, `release_pipeline_from_shared_worker_managers`), and
+/// the first process says so under the manager's name (`released page ...`). A frame of the page's
+/// own site connects to a shared worker and is removed. Without the call there is no such line,
+/// and nothing else that the page does shows it: the manager would name the closed page until the
+/// manager ended, and go on passing paint and port messages for its tab.
+fn check_shared_worker_forgets_a_closed_page(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a shared worker's manager lets go of a page that connected and was closed"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/shared-worker-frame.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("frame: gone")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("frame: gone") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page did not remove its frame after the worker answered: it says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    // The lines are in the log of the run, which the shell wrote when it was dropped. One page
+    // connected (the frame's), so one page is let go of.
+    let passes = take_broker_passes();
+    let released =
+        passes
+            .iter()
+            .filter(|line| {
+                line.starts_with(
+                    "preck-broker: content process SharedWorkerManager(http://127.0.0.1:",
+                ) && line.contains("): released page ")
+            })
+            .count();
+    if released != 1 {
+        result.problems.push(format!(
+            "expected the shared worker's manager to let go of the one page that connected (the frame) when it was closed, and the log says it {released} time(s): the constellation does not release a closed page from the managers' records (the manager's lines were {passes:?})"
+        ));
     }
     result
 }
