@@ -136,10 +136,10 @@ fn a_whole_run_passes() {
         script.screenshot_taken(Ok("saved".to_string())),
         Some(Action::Finish(Ok(())))
     );
-    // Seven steps of the pages loading and going back and forth, seventeen moves of the keyboard
-    // (ten of them with a picture), seven edits of the address field, four of the page's
+    // Seven steps of the pages loading and going back and forth, twenty moves of the keyboard
+    // (thirteen of them with a picture), seven edits of the address field, four of the page's
     // tree, and the last picture.
-    assert_eq!(script.report().len(), 7 + 17 + 10 + 7 + 4 + 1);
+    assert_eq!(script.report().len(), 7 + 20 + 13 + 7 + 4 + 1);
 }
 
 /// What the reader of the window's tree finds on the second test page.
@@ -488,7 +488,18 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
     assert_eq!(
         words,
         [
-            "tab", "new-tab", "back", "forward", "reload", "site", "address", "star", "page",
+            "tab",
+            "new-tab",
+            "back",
+            "forward",
+            "reload",
+            "site",
+            "address",
+            "star",
+            "bookmarks",
+            "history",
+            "settings",
+            "page",
             "panel"
         ]
     );

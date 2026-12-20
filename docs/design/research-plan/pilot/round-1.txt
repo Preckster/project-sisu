@@ -19,7 +19,7 @@ click 92 472
 wait 1.5
 shot 01-import-form
 type $KIT/bookmarks.html
-key Return
+click 97 384
 wait 1.5
 shot 01-imported
 click 164 425
@@ -77,17 +77,22 @@ click 762 278
 wait 3
 shot 04-green
 
-# Task 5a: the settings by the keys, and the search field.
-key ctrl+comma
+# Task 5a: the settings by the button at the right end of the toolbar (W1, issue #472), and the
+# search field.
+click 1047 72
 wait 2
 click 550 219
 type update
 wait 1.5
 shot 05a-search-update
 
-# Task 5b: the other mode. The search field is emptied letter by letter first.
-key BackSpace BackSpace BackSpace BackSpace BackSpace BackSpace
-wait 1
+# Task 5b: the other mode. The settings are left by the button "Bookmarks" and entered again by
+# the button "Settings", so that the search field is empty and the categories stand where they
+# stood the first time. No key is pressed.
+click 844 72
+wait 1.5
+click 1047 72
+wait 2
 click 172 365
 wait 1
 click 370 428
