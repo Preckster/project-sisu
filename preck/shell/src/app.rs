@@ -89,7 +89,7 @@ use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, Row as Suggested};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
-use crate::tab_row::{Drag, Row as TabRow};
+use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
     appearance, bookmarks, bookmarks_view, check_tabs, download_view, history, history_view,
@@ -172,7 +172,7 @@ fn surveyed_parts(
             parts.push((site_view::control_id(control), Part::PanelControl(control)));
         }
     }
-    for command in access::BUTTONS {
+    for command in access::BUTTONS.into_iter().chain(access::PAGE_BUTTONS) {
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
     parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
@@ -458,12 +458,17 @@ enum Message {
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
+    /// The window was given this width, in logical pixels.
+    Width(f32),
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
     /// The adapter was attached to the window (`true`), there is none on this system (`false`),
     /// or attaching it failed.
     AccessAttached(Result<bool, String>),
+    /// The system's file window, opened by the form of import, was closed: with the place of the
+    /// file that was chosen, or with none.
+    FileChosen(Option<String>),
     /// Where the parts of the window are, and the address field's caret.
     Surveyed(Surveyed),
     /// The system's accessibility interface asked for something.
@@ -496,7 +501,8 @@ enum Message {
     TabsPressed,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
-    /// The left button was let go, wherever the pointer is: a drag of a tab ends.
+    /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
+    /// so in the order of the press): a drag of a tab ends.
     PointerReleased,
     /// The row of tabs scrolled, this far.
     TabsScrolled(f32),
@@ -563,6 +569,9 @@ struct App {
     /// How many times the window has been drawn, while the script runs.
     redraws: u64,
     scale: f32,
+    /// The width of the window in logical pixels: what it was opened with, then what Iced
+    /// reports when it changes.
+    window_width: f32,
     /// The size of the page area in logical pixels, once the window has reported it.
     page_size: Option<Size>,
     /// What the window tells screen readers.
@@ -667,8 +676,8 @@ struct App {
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
     /// middle click and a drag).
     tabs_pointer: Option<f32>,
-    /// A tab that is pressed, and perhaps being dragged.
-    drag: Option<Drag>,
+    /// The left button, and the tab it holds while it is down: perhaps being dragged.
+    hand: Hand,
     /// How far the row of tabs is scrolled.
     tab_scroll: f32,
     /// The addresses of the tabs of last time that are not opened yet, after the first (rule
@@ -843,7 +852,7 @@ impl App {
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsMiddle => self.tabs_middle(),
             Message::PointerReleased => {
-                self.drag = None;
+                self.hand.release();
                 Task::none()
             },
             Message::TabsScrolled(offset) => {
@@ -1036,6 +1045,12 @@ impl App {
                 }
                 Task::none()
             },
+            Message::Width(width) => {
+                // Only the toolbar depends on it (the three buttons to the window's own pages
+                // move to a row of their own in a narrow window), and Iced draws it again.
+                self.window_width = width;
+                Task::none()
+            },
             Message::Screenshot(screenshot) => {
                 if let Some(bench) = self.bench.take() {
                     return self.bench_round(bench, Some(&screenshot));
@@ -1057,6 +1072,7 @@ impl App {
                 self.access.window = Some(id);
                 window::run(id, |window| bridge::install(window)).map(Message::AccessAttached)
             },
+            Message::FileChosen(place) => self.file_chosen(place),
             Message::AccessAttached(result) => {
                 let attached = match result {
                     Ok(attached) => attached,

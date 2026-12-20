@@ -215,11 +215,10 @@ impl ProcessReports {
 pub struct ReportsChan(pub GenericSender<ProcessReports>);
 
 impl ReportsChan {
-    /// Send `report` on this `IpcSender`.
-    ///
-    /// Panics if the send fails.
+    /// Send `report` on this `IpcSender`. A profiler that has stopped waiting (its deadline has
+    /// passed) is not an error of the reporter.
     pub fn send(&self, reports: ProcessReports) {
-        self.0.send(reports).unwrap();
+        let _ = self.0.send(reports);
     }
 }
 
@@ -241,9 +240,11 @@ pub struct ReporterRequest {
 pub struct Reporter(pub GenericCallback<ReporterRequest>);
 
 impl Reporter {
-    /// Collect one or more memory reports. Returns true on success, and false on failure.
-    pub fn collect_reports(&self, reports_channel: ReportsChan) {
-        self.0.send(ReporterRequest { reports_channel }).unwrap()
+    /// Ask this reporter for its reports. Returns false when it cannot be reached: its receiving
+    /// end is gone (its process ended). The reporter is not trusted to be there: it may belong to
+    /// another process.
+    pub fn collect_reports(&self, reports_channel: ReportsChan) -> bool {
+        self.0.send(ReporterRequest { reports_channel }).is_ok()
     }
 }
 

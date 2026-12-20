@@ -211,6 +211,12 @@ pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
 /// number of the stop`; the buttons of the page are the nodes of [`ours_button_node`], since the
 /// keyboard goes through the stops of a page of the window's own in the same way (`Focus::Stop`).
 pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
+/// The three buttons at the right end of the toolbar that lead to the window's own pages
+/// ([`PAGE_BUTTONS`], issue #472, W1 of the research plan): the nodes of the bookmarks, the
+/// history and the settings.
+pub const BOOKMARKS_BUTTON: NodeId = NodeId(19);
+pub const HISTORY_BUTTON: NodeId = NodeId(28);
+pub const SETTINGS_BUTTON: NodeId = NodeId(29);
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
@@ -347,6 +353,17 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
 /// The buttons of the toolbar, in the order they are drawn. Each is sent by one [`Command`].
 pub const BUTTONS: [Command; 3] = [Command::Back, Command::Forward, Command::Reload];
 
+/// The buttons at the right end of the toolbar, after the downloads button, that open the
+/// window's own pages: the bookmarks, the history and the settings (issue #472, W1 of the
+/// research plan, `docs/design/research-plan.md`, section 7.4). Each is the button of a command
+/// that also has a key, so a person with a pointer and a person with the keys reach the same
+/// page. They are there on every page, the pages themselves included.
+pub const PAGE_BUTTONS: [Command; 3] = [
+    Command::ShowBookmarks,
+    Command::ShowHistory,
+    Command::OpenSettings,
+];
+
 /// The node of the button that sends a command. A command with no button of its own (it is a
 /// key, or the address field's, or the site button's, which has a node of its own) has none. The
 /// match is complete on purpose: a command that is added must be given a place here, or the
@@ -361,6 +378,9 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::FindNext => Some(FIND_NEXT),
         Command::FindClose => Some(FIND_CLOSE),
         Command::ZoomReset => Some(ZOOM),
+        Command::ShowBookmarks => Some(BOOKMARKS_BUTTON),
+        Command::ShowHistory => Some(HISTORY_BUTTON),
+        Command::OpenSettings => Some(SETTINGS_BUTTON),
         Command::GoToAddress |
         Command::FocusAddress |
         Command::Cancel |
@@ -370,10 +390,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::PressFocused |
         Command::ShowSiteInformation |
         Command::ToggleBlocking |
-        Command::OpenSettings |
         Command::BookmarkPage |
-        Command::ShowBookmarks |
-        Command::ShowHistory |
         Command::ClearBrowsingData |
         Command::CloseTab |
         Command::NextTab |
@@ -394,6 +411,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
 pub fn command_of(node: NodeId) -> Option<Command> {
     BUTTONS
         .into_iter()
+        .chain(PAGE_BUTTONS)
         .chain([
             Command::NewTab,
             Command::FindPrevious,
@@ -575,7 +593,10 @@ impl State {
             Command::Back => self.can_go_back,
             Command::Forward => self.can_go_forward,
             Command::Reload => self.can_reload,
-            Command::NewTab => true,
+            Command::NewTab |
+            Command::ShowBookmarks |
+            Command::ShowHistory |
+            Command::OpenSettings => true,
             Command::GoToAddress |
             Command::FocusAddress |
             Command::Cancel |
@@ -585,10 +606,7 @@ impl State {
             Command::PressFocused |
             Command::ShowSiteInformation |
             Command::ToggleBlocking |
-            Command::OpenSettings |
             Command::BookmarkPage |
-            Command::ShowBookmarks |
-            Command::ShowHistory |
             Command::ClearBrowsingData |
             Command::CloseTab |
             Command::NextTab |
@@ -748,6 +766,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .chain(state.zoom.map(|_| ZOOM))
         .chain([STAR])
         .chain(state.downloads.is_some().then_some(DOWNLOADS_BUTTON))
+        .chain(PAGE_BUTTONS.into_iter().filter_map(button_node))
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
@@ -778,7 +797,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     nodes.push((STAR, star));
 
-    for command in BUTTONS {
+    for command in BUTTONS.into_iter().chain(PAGE_BUTTONS) {
         let Some(id) = button_node(command) else {
             continue;
         };

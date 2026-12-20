@@ -106,6 +106,7 @@ impl Pipeline {
             new_pipeline_info.new_pipeline_id,
             new_pipeline_info.webview_state.id,
             &new_pipeline_info.load_data.url,
+            new_pipeline_info.parent_info.is_some(),
         );
         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
             new_pipeline_info.clone(),
@@ -123,6 +124,7 @@ impl Pipeline {
             constellation.paint_proxy.clone(),
             webview_hidden,
             new_pipeline_info.load_data,
+            new_pipeline_info.parent_info.is_some(),
         ))
     }
 
@@ -137,10 +139,11 @@ impl Pipeline {
         paint_proxy: PaintProxy,
         webview_hidden: bool,
         load_data: LoadData,
+        is_frame: bool,
     ) -> Self {
         // For a page that the process made in its own iframe, the pipeline was not sent by
         // `spawn`: it is the process's from the moment the constellation knows it.
-        event_loop.hold_pipeline(id, webview_id, &load_data.url);
+        event_loop.hold_pipeline(id, webview_id, &load_data.url, is_frame);
         let pipeline = Self {
             id,
             browsing_context_id,

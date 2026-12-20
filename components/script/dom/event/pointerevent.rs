@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::ops::Deref;
 
 use dom_struct::dom_struct;
 use embedder_traits::MouseButton;
@@ -269,8 +270,8 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
             *init.azimuthAngle.unwrap_or_default(),
             init.pointerType.clone(),
             init.isPrimary,
-            init.coalescedEvents.as_ref_slice(),
-            init.predictedEvents.as_ref_slice(),
+            Deref::deref(&init.coalescedEvents.as_ref_slice()),
+            Deref::deref(&init.predictedEvents.as_ref_slice()),
         )
     }
 

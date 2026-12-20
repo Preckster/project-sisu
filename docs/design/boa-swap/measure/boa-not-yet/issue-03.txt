@@ -6,22 +6,18 @@
 
 # Files that do not build on Boa yet and that issue 3 of milestone 4 owns (section 6 of
 # docs/design/boa-swap/milestone-4.md; the rule for editing this list is decision D2).
-components/script/dom/canvas/offscreencanvas.rs
 components/script/dom/css/cssrulelist.rs
 components/script/dom/document/document.rs
-components/script/dom/document/document_overlay_handler.rs
 components/script/dom/element/element.rs
 components/script/dom/encoding/textdecodercommon.rs
 components/script/dom/globalscope/auto_close_worker.rs
 components/script/dom/html/form_controls/text_input.rs
-components/script/dom/media/mediadevices.rs
 components/script/dom/servoparser/async_html.rs
 components/script/dom/servoparser/encoding.rs
 components/script/dom/servoparser/xml.rs
 components/script/dom/stream/byteteeunderlyingsource.rs
 components/script/dom/stream/defaultteeunderlyingsource.rs
 components/script/dom/stream/readablebytestreamcontroller.rs
-components/script/dom/stream/readablestream.rs
 components/script/dom/stream/readablestreamdefaultcontroller.rs
 components/script/dom/webgl/webgl2renderingcontext.rs
 components/script/dom/webgl/webglrenderingcontext.rs

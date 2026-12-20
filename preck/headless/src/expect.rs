@@ -14,6 +14,8 @@
 //! not-contains: did not run   the page text does not have these words
 //! pixel: 50 50 #336699        the screenshot has this colour at x=50, y=50 (each channel +-2)
 //! blank-ok                    the screenshot may have only one colour
+//! skip-on: windows            the page is not run on this operating system (a name of
+//!                             `std::env::consts::OS`), and the smoke test says so in its line
 //! ```
 //!
 //! Every page is also checked for what needs no rule: the screenshot is a PNG, and (unless
@@ -28,6 +30,8 @@ pub struct Expectation {
     pub not_contains: Vec<String>,
     pub pixels: Vec<(u32, u32, [u8; 3])>,
     pub blank_ok: bool,
+    /// Operating systems (`std::env::consts::OS`) on which the page is not run.
+    pub skip_on: Vec<String>,
 }
 
 impl Expectation {
@@ -55,6 +59,7 @@ impl Expectation {
                     parse_pixel(argument).ok_or_else(|| at("expected `pixel: X Y #RRGGBB`"))?,
                 ),
                 "blank-ok" => expectation.blank_ok = true,
+                "skip-on" if !argument.is_empty() => expectation.skip_on.push(argument.to_owned()),
                 _ => return Err(at(&format!("unknown or incomplete rule {line:?}"))),
             }
         }
@@ -64,6 +69,11 @@ impl Expectation {
             ));
         }
         Ok(expectation)
+    }
+
+    /// Whether the page is not to be run on this operating system.
+    pub fn skipped_here(&self) -> bool {
+        self.skip_on.iter().any(|os| os == std::env::consts::OS)
     }
 
     /// Checks a page against the rules. Returns what is wrong, empty when the page is right.
@@ -161,6 +171,17 @@ mod tests {
         assert_eq!(parsed.not_contains, ["oops"]);
         assert_eq!(parsed.pixels, [(1, 2, [10, 11, 12])]);
         assert!(parsed.blank_ok);
+        assert!(!parsed.skipped_here());
+    }
+
+    #[test]
+    fn skip_on_names_an_operating_system() {
+        let here = std::env::consts::OS;
+        let skipped = Expectation::parse(&format!("contains: x\nskip-on: {here}")).expect("parses");
+        assert!(skipped.skipped_here());
+        let other = Expectation::parse("contains: x\nskip-on: no-such-os").expect("parses");
+        assert!(!other.skipped_here());
+        assert!(Expectation::parse("contains: x\nskip-on").is_err());
     }
 
     #[test]

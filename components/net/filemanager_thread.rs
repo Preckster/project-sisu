@@ -166,7 +166,11 @@ impl FileManager {
                     let embedder_control_msg = store
                         .select_files(control_id, file_picker_request, embedder)
                         .await;
-                    response_sender.send(embedder_control_msg).unwrap();
+                    // The callback is one that the process wrote into the message: it may have
+                    // no receiver, and that does not end a task of the first process (check 36).
+                    if let Err(error) = response_sender.send(embedder_control_msg) {
+                        warn!("The answer to SelectFiles was not received ({error})");
+                    }
                 });
             },
             FileManagerThreadMsg::ReadFile(sender, id, origin) => {

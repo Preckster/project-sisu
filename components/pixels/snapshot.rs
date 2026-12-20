@@ -447,6 +447,21 @@ pub struct SharedSnapshot {
 }
 
 impl SharedSnapshot {
+    /// Whether the memory that this snapshot names holds the pixels that its size says: the byte
+    /// range lies within the memory, and is `width * height` pixels of four bytes. A snapshot
+    /// that a content process sent need not be: a range past the end of the memory or too short
+    /// for the size panics the thread that reads it (check 36, F39 (d)).
+    pub fn is_whole(&self) -> bool {
+        let range = &self.byte_range;
+        let pixels = u64::from(self.size.width) * u64::from(self.size.height);
+        let Some(bytes) = pixels.checked_mul(4) else {
+            return false;
+        };
+        range.start <= range.end &&
+            range.end <= self.data.len() &&
+            (range.end - range.start) as u64 == bytes
+    }
+
     pub fn to_owned(&self) -> Snapshot {
         Snapshot {
             size: self.size,
@@ -488,5 +503,56 @@ impl SharedSnapshot {
 
     pub fn shared_memory(&self) -> GenericSharedMemory {
         (*self.data).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared(width: u32, height: u32, bytes: usize, byte_range: Range<usize>) -> SharedSnapshot {
+        SharedSnapshot {
+            size: Size2D::new(width, height),
+            data: Arc::new(GenericSharedMemory::from_vec(vec![0; bytes])),
+            byte_range,
+            format: SnapshotPixelFormat::RGBA,
+            alpha_mode: SnapshotAlphaMode::Opaque,
+        }
+    }
+
+    /// Check 36 (#400, F39 (d)): a snapshot that a content process sent names its size and a
+    /// range of its shared memory, and both are the process's to write.
+    #[test]
+    fn check_36_a_shared_snapshot_is_whole_only_if_its_range_lies_in_its_memory() {
+        assert!(shared(2, 2, 16, 0..16).is_whole(), "the control");
+        assert!(
+            shared(2, 2, 32, 16..32).is_whole(),
+            "a frame of a longer memory"
+        );
+        assert!(
+            !shared(2, 2, 32, 24..40).is_whole(),
+            "a range past the end of its memory"
+        );
+        assert!(
+            !shared(2, 2, 16, 4..20).is_whole(),
+            "the same, at the right length"
+        );
+        assert!(
+            !shared(2, 2, 32, 0..32).is_whole(),
+            "a range longer than the size says"
+        );
+        assert!(
+            !shared(2, 2, 32, 0..8).is_whole(),
+            "a range shorter than the size says"
+        );
+        assert!(
+            !shared(2, 2, 32, Range { start: 20, end: 4 }).is_whole(),
+            "a range that ends before it starts"
+        );
+        assert!(
+            !shared(u32::MAX, u32::MAX, 16, 0..16).is_whole(),
+            "sizes that overflow"
+        );
+        assert!(shared(0, 5, 0, 0..0).is_whole(), "no pixels");
     }
 }

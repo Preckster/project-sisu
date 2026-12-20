@@ -48,6 +48,7 @@ impl App {
                 &tab_view::Handlers {
                     moved: Message::TabsMoved,
                     pressed: Message::TabsPressed,
+                    released: Message::PointerReleased,
                     middle: Message::TabsMiddle,
                     close: Message::CloseTab,
                     scrolled: Message::TabsScrolled,
@@ -188,6 +189,41 @@ impl App {
             )),
             None => toolbar,
         };
+        // The three buttons to the window's own pages, at the right end, on every page (issue
+        // #472, W1 of the research plan): without them the pages could be reached only by a key.
+        let pages = access::PAGE_BUTTONS
+            .into_iter()
+            .fold(row![].spacing(look::GAP), |pages, command| {
+                pages.push(watch(
+                    command_button(
+                        paint,
+                        command,
+                        state.enabled(command),
+                        focus == Focus::Button(command),
+                    ),
+                    outside.clone(),
+                ))
+            })
+            .align_y(iced::Center);
+        // In a window narrower than the toolbar needs, the three buttons would take the whole
+        // width of the address field (and, in a narrower one, go past the edge). They then stand
+        // in a row of their own under the toolbar, at the right, with their labels (review of
+        // W1): the field keeps its width, and no button is cut off. The toolbar is a column of
+        // two rows in either case (the second empty in a wide window), so that crossing the
+        // width does not make Iced forget the address field's state.
+        let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) =
+            if !crate::toolbar::is_one_row(self.window_width) {
+                (
+                    toolbar,
+                    container(pages)
+                        .width(Fill)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .into(),
+                )
+            } else {
+                (toolbar.push(pages), Space::new().into())
+            };
+        let toolbar: Element<'_, Message> = column![toolbar, second].into();
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
             .width(Fill)

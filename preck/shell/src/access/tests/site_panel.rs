@@ -30,7 +30,8 @@ fn the_site_button_has_its_name_and_its_description_and_nothing_beside_it() {
             "the words are not an element of their own"
         );
     }
-    // The toolbar's order: Back, Forward, Reload, the site button, the address field, the star.
+    // The toolbar's order: Back, Forward, Reload, the site button, the address field, the star,
+    // and at the right end the buttons to the bookmarks, the history and the settings.
     let toolbar = update
         .nodes
         .iter()
@@ -38,7 +39,17 @@ fn the_site_button_has_its_name_and_its_description_and_nothing_beside_it() {
         .expect("the toolbar");
     assert_eq!(
         toolbar.1.children(),
-        [BACK, FORWARD, RELOAD, SITE_BUTTON, ADDRESS, STAR]
+        [
+            BACK,
+            FORWARD,
+            RELOAD,
+            SITE_BUTTON,
+            ADDRESS,
+            STAR,
+            BOOKMARKS_BUTTON,
+            HISTORY_BUTTON,
+            SETTINGS_BUTTON
+        ]
     );
     // Whatever the page, the tree is one AccessKit's reader accepts.
     read(&state, &layout());

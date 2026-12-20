@@ -52,6 +52,7 @@
 //!   opened again.
 //! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
 //!   scroll, and what dragging one does.
+//! * [`toolbar`] is the width of the window as the toolbar counts it, and when it has two rows.
 //! * [`strings`] has every word the window shows.
 //! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
 //! * [`stats`] is the report of `--stats`.
@@ -116,6 +117,7 @@ pub mod suggest;
 pub mod switch;
 pub mod tab;
 pub mod tab_row;
+pub mod toolbar;
 pub mod zoom;
 
 #[cfg(feature = "window")]

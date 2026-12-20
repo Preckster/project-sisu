@@ -403,7 +403,11 @@ fn the_form_of_import_is_reached_by_tab_leaves_with_escape_and_says_why_it_refus
     let names_now: Vec<String> = describe(&page).iter().map(|i| i.name.clone()).collect();
     assert!(names_now.contains(&"Import bookmarks from a file".to_owned()));
     assert!(names_now.contains(&"Import file".to_owned()));
-    // The form's stops come straight after the buttons, in the order of Tab.
+    assert!(names_now.contains(&"Choose a file".to_owned()));
+    // The form's stops come straight after the buttons, in the order of Tab: the field, the
+    // button that opens the system's file window (W2), the button that imports, and Cancel.
+    page.press(Key::Tab);
+    assert_eq!(page.focus, Stop::Choose);
     page.press(Key::Tab);
     assert_eq!(page.focus, Stop::Go);
     page.press(Key::Tab);
@@ -449,4 +453,88 @@ fn the_form_of_import_is_reached_by_tab_leaves_with_escape_and_says_why_it_refus
         page.line.as_deref(),
         Some("Nothing can be imported while the file of bookmarks cannot be read.")
     );
+}
+
+/// W2 (issue #472): the form of import has a button that opens the system's file window. The
+/// window itself belongs to the system and is not driven here; what the page does is: ask for it
+/// once, put the chosen place in the field, and leave the typed place alone when none is chosen.
+#[test]
+fn the_button_that_chooses_a_file_asks_for_the_file_window_and_puts_the_place_in_the_field() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (_store, mut page) = start(folder.path());
+
+    // The form of export has no such button; the form of import has it, between the field and
+    // the button that imports.
+    assert_eq!(page.keep(Some("Mine"), GUIDE, 1), Outcome::New(vec![0]));
+    page.open(OpenAt::Top);
+    page.click(Stop::Export);
+    assert!(page.transfer.is_some());
+    assert!(!page.stops().contains(&Stop::Choose));
+    page.click(Stop::Import);
+    assert_eq!(page.focus, Stop::File);
+    let stops = page.stops();
+    let at = |stop: Stop| {
+        stops
+            .iter()
+            .position(|other| *other == stop)
+            .expect("a stop")
+    };
+    assert_eq!(at(Stop::Choose), at(Stop::File) + 1);
+    assert_eq!(at(Stop::Go), at(Stop::Choose) + 1);
+    let button = describe(&page)
+        .into_iter()
+        .find(|item| item.stop == Some(Stop::Choose))
+        .expect("the button is in what the window draws");
+    assert_eq!(
+        (button.kind, button.name.as_str()),
+        (Kind::Button, "Choose a file")
+    );
+
+    // Pressing it asks for the window, once, and a second press while it is open asks for
+    // nothing more.
+    type_into(&mut page, "typed.html");
+    assert!(!page.take_choose());
+    page.click(Stop::Choose);
+    assert!(page.choosing);
+    page.click(Stop::Choose);
+    assert!(page.take_choose());
+    assert!(!page.take_choose());
+
+    // The person closed the window without a file: what was typed is still there.
+    page.chosen(None);
+    assert!(!page.choosing);
+    assert_eq!(
+        page.transfer.as_ref().map(|t| t.file.as_str()),
+        Some("typed.html")
+    );
+
+    // With a file: its place replaces the field, the error of a try before is gone, the keyboard
+    // is on "Import file", and Enter reads it.
+    page.transfer_failed("There is no file there.");
+    page.click(Stop::Choose);
+    assert!(page.take_choose());
+    page.chosen(Some(FIREFOX_FILE));
+    let transfer = page.transfer.as_ref().expect("the form is open");
+    assert_eq!(transfer.file, FIREFOX_FILE);
+    assert_eq!(transfer.error, None);
+    assert_eq!(page.focus, Stop::Go);
+    assert!(page.press(Key::Enter));
+    transfer::run(&mut page, 1_800_000_000);
+    assert!(page.transfer.is_none(), "{:?}", page.transfer);
+    assert_eq!(page.bookmarks.count(), 6);
+
+    // Typing the place still works after the button was there.
+    page.open(OpenAt::Top);
+    through_the_form(&mut page, Stop::Import, CHROME_FILE);
+    assert!(page.transfer.is_none(), "{:?}", page.transfer);
+
+    // An answer that comes after the form was left changes nothing.
+    page.click(Stop::Import);
+    page.click(Stop::Choose);
+    assert!(page.take_choose());
+    page.press(Key::Escape);
+    assert!(page.transfer.is_none());
+    page.chosen(Some(FIREFOX_FILE));
+    assert!(page.transfer.is_none());
+    assert!(!page.choosing);
 }

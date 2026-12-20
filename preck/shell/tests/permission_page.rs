@@ -166,6 +166,23 @@ fn clip_read_page() -> String {
         .to_owned()
 }
 
+/// A page that reads the clipboard in the handler of the first press of the pointer on it, and
+/// again from a timer four seconds after that press (`/clipreadtimer`, issue #398, F12): the
+/// first is what the click is for, the second is not. Each later press reads once. The title says
+/// what each read came to: `first`, `four` or `again`, and the text or the name of the error.
+fn clip_read_timer_page() -> String {
+    "<!doctype html><html><head><title>ready</title></head>\
+     <body style=\"margin:0\"><div style=\"width:100vw;height:100vh\"></div><script>\
+     function read(tag) { navigator.clipboard.readText().then(function (t) { \
+     document.title = tag + ':' + t; }, function (e) { document.title = tag + ':error:' + e.name; }); }\
+     var presses = 0;\
+     document.addEventListener('mousedown', function () { presses++; \
+     if (presses === 1) { read('first'); setTimeout(function () { read('four'); }, 4000); } \
+     else { read('again'); } });\
+     </script></body></html>"
+        .to_owned()
+}
+
 fn answer(mut stream: TcpStream, port: u16) {
     let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
     let mut request_line = String::new();
@@ -198,6 +215,7 @@ fn answer(mut stream: TcpStream, port: u16) {
         "/clipwrite" => ("200 OK", clip_write_page()),
         "/clipwriteauto" => ("200 OK", clip_write_auto_page()),
         "/clipread" => ("200 OK", clip_read_page()),
+        "/clipreadtimer" => ("200 OK", clip_read_timer_page()),
         "/again" => ("200 OK", again_page()),
         "/frame" => ("200 OK", frame_page(port)),
         "/same" => ("200 OK", framed_page("same")),
@@ -833,5 +851,39 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     window.until("the refused read", |w| {
         w.title() == "click:error:NotAllowedError"
     });
+    window.remove(Kind::Clipboard);
+
+    // 19. A read needs the click that it follows, within two seconds, and uses it up (rule PG10,
+    // issue #398, F12). The page reads in the handler of its first press, and again from a
+    // timer four seconds after it. The first brings the question (nothing is remembered since
+    // step 18), and "Allow this time" gives the text; the second, four seconds after the click
+    // and in a timer, is refused with no question, though the click still counts for five seconds
+    // for any other kind and the read is allowed in this tab. A later press reads once more, with
+    // no question: a new click is a new activation.
+    window.load(&format!("http://127.0.0.1:{port}/clipreadtimer"));
+    window.wait(500);
+    window.click();
+    window.until("the question", |w| w.asked());
+    assert_eq!(
+        window.permissions.question().expect("the question").label,
+        "Read your clipboard?"
+    );
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(window.press(Answer::Once), Pressed::Answered(Answer::Once));
+    window.until("the text", |w| w.title() == "first:page-wrote");
+    window.until("the read in the timer", |w| {
+        w.title() == "four:error:NotAllowedError"
+    });
+    assert!(!window.asked(), "a question for a read in a timer");
+    assert!(
+        window.outcomes.contains(&Outcome::AllowedNoGesture),
+        "{:?}",
+        window.outcomes
+    );
+    window.click();
+    window.until("the read of the new click", |w| {
+        w.title() == "again:page-wrote"
+    });
+    assert!(!window.asked(), "a question for a read that is allowed");
     window.remove(Kind::Clipboard);
 }

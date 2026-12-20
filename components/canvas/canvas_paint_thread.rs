@@ -22,6 +22,10 @@ use webrender_api::ImageKey;
 
 use crate::canvas_data::*;
 
+/// How many messages wait for the thread at the most (the rest wait in the kernel's buffer of
+/// the channel, which costs this process nothing; see `GenericReceiver::route_bounded`).
+const MOST_QUEUED_CANVAS_MESSAGES: usize = 256;
+
 pub struct CanvasPaintThread {
     canvases: FxHashMap<CanvasId, Canvas>,
     next_canvas_id: CanvasId,
@@ -44,7 +48,11 @@ impl CanvasPaintThread {
         mem_profiler_chan: ProfilerChan,
     ) -> (Sender<ConstellationCanvasMsg>, GenericSender<CanvasMsg>) {
         let (ipc_sender, ipc_receiver) = generic_channel::channel::<CanvasMsg>().unwrap();
-        let msg_receiver = ipc_receiver.route_preserving_errors();
+        // Read one message at a time and not through the IPC router, whose queue has no end: each
+        // message that carries a sender (`GetImageData`) is a descriptor of this process while it
+        // waits, and a content process could fill the queue of a thread that is slow or blocked
+        // (docs/design/process-broker.md, check 33).
+        let msg_receiver = ipc_receiver.route_bounded(MOST_QUEUED_CANVAS_MESSAGES);
         let (create_sender, create_receiver) = unbounded();
         let registration = mem_profiler_chan.prepare_memory_reporting(
             "canvas".into(),
@@ -128,6 +136,13 @@ impl CanvasPaintThread {
         fields(message = message.to_string())
     )]
     fn process_command(&mut self, message: CanvasCommand, canvas_id: CanvasId) {
+        if !command_is_sound(&message) {
+            // A command of a page's script is always sound; one that a process that has been
+            // taken over sent is not, and would panic this thread, which every page shares
+            // (check 36, F39 (d)).
+            warn!("A canvas command was refused: its images do not hold the pixels they name");
+            return;
+        }
         match message {
             CanvasCommand::Recreate(size) => self.canvas(canvas_id).recreate(size),
             CanvasCommand::Destroy => {
@@ -324,6 +339,48 @@ impl CanvasPaintThread {
 
     fn canvas(&mut self, canvas_id: CanvasId) -> &mut Canvas {
         self.canvases.get_mut(&canvas_id).expect("Bogus canvas id")
+    }
+}
+
+/// The most pixels of the image that `DrawEmptyImage` draws: what the script allows a canvas.
+const MOST_EMPTY_IMAGE_PIXELS: u64 = 1 << 28;
+
+/// Whether the images that a command carries are whole: a snapshot holds the pixels that its size
+/// says (`SharedSnapshot::is_whole`), a pattern too, and an empty image is no larger than a
+/// canvas may be. The script's commands always are; a process that has been taken over can send
+/// a snapshot that names more memory than it has, and the thread, which every page shares,
+/// would panic reading it (check 36, F39 (d)).
+fn command_is_sound(command: &CanvasCommand) -> bool {
+    let style_is_whole = |style: &FillOrStrokeStyle| match style {
+        FillOrStrokeStyle::Surface(surface) => surface.surface_data.is_whole(),
+        FillOrStrokeStyle::Color(_) |
+        FillOrStrokeStyle::LinearGradient(_) |
+        FillOrStrokeStyle::RadialGradient(_) => true,
+    };
+    match command {
+        CanvasCommand::DrawImage(snapshot, ..) | CanvasCommand::PutImageData(_, snapshot) => {
+            snapshot.is_whole()
+        },
+        CanvasCommand::DrawEmptyImage(size, ..) => {
+            u64::from(size.width) * u64::from(size.height) <= MOST_EMPTY_IMAGE_PIXELS
+        },
+        CanvasCommand::FillPath(style, ..) |
+        CanvasCommand::FillText(_, _, style, ..) |
+        CanvasCommand::StrokeText(_, _, style, ..) |
+        CanvasCommand::FillRect(_, style, ..) |
+        CanvasCommand::StrokeRect(_, style, ..) |
+        CanvasCommand::StrokePath(_, style, ..) => style_is_whole(style),
+        // A batch is run command by command, and each is looked at as it is run.
+        CanvasCommand::ProcessBatchMessages(_) |
+        CanvasCommand::Recreate(_) |
+        CanvasCommand::Destroy |
+        CanvasCommand::SetImageKey(_) |
+        CanvasCommand::DrawImageInOther(..) |
+        CanvasCommand::ClearRect(..) |
+        CanvasCommand::ClipPath(..) |
+        CanvasCommand::PopClips(_) |
+        CanvasCommand::GetImageData(..) |
+        CanvasCommand::UpdateImage(_) => true,
     }
 }
 
@@ -546,5 +603,328 @@ impl Canvas {
         match self {
             Canvas::VelloCPU(canvas_data) => canvas_data.recreate(size),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euclid::default::{Point2D, Rect, Size2D, Transform2D};
+    use paint_api::CrossProcessPaintApi;
+    use pixels::{SharedSnapshot, Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
+    use style::color::AbsoluteColor;
+
+    use super::*;
+
+    fn snapshot(width: u32, height: u32, bytes: usize) -> SharedSnapshot {
+        Snapshot::from_vec(
+            Size2D::new(width, height),
+            SnapshotPixelFormat::RGBA,
+            SnapshotAlphaMode::Transparent {
+                premultiplied: true,
+            },
+            vec![255; bytes],
+        )
+        .into_shared()
+    }
+
+    fn rect() -> Rect<f64> {
+        Rect::new(Point2D::new(0., 0.), Size2D::new(8., 8.))
+    }
+
+    fn shadow() -> ShadowOptions {
+        ShadowOptions {
+            offset_x: 0.,
+            offset_y: 0.,
+            blur: 0.,
+            color: AbsoluteColor::TRANSPARENT_BLACK,
+        }
+    }
+
+    fn composition() -> CompositionOptions {
+        CompositionOptions {
+            alpha: 1.,
+            composition_operation: CompositionOrBlending::default(),
+        }
+    }
+
+    fn draw_image(snapshot: SharedSnapshot) -> CanvasCommand {
+        CanvasCommand::DrawImage(
+            snapshot,
+            rect(),
+            rect(),
+            false,
+            shadow(),
+            composition(),
+            Transform2D::identity(),
+        )
+    }
+
+    fn pattern(snapshot: SharedSnapshot) -> FillOrStrokeStyle {
+        FillOrStrokeStyle::Surface(SurfaceStyle::new(
+            snapshot,
+            Size2D::new(8, 8),
+            true,
+            true,
+            euclid::Transform2D::identity(),
+        ))
+    }
+
+    /// A thread with one canvas of 16 by 16 pixels, as the broker's gate leaves it.
+    fn thread_with_a_canvas() -> (CanvasPaintThread, CanvasId) {
+        let paint_api = CrossProcessPaintApi::dummy();
+        let mut thread = CanvasPaintThread::new(paint_api.clone());
+        let id = CanvasId(1);
+        let canvas = Canvas::new(Size2D::new(16, 16), paint_api).expect("a canvas");
+        thread.canvases.insert(id, canvas);
+        (thread, id)
+    }
+
+    /// Check 36 (#400, F39 (d)): a snapshot that a process sends names its size and a range of
+    /// shared memory, and `PutImageData`, `DrawImage` and a pattern read it as they say. One
+    /// that is short, or whose range is past the end of its memory, panicked the canvas thread
+    /// (which every page shares) in the conversion to a pixmap.
+    #[test]
+    fn check_36_a_snapshot_is_whole_only_if_its_memory_holds_its_pixels() {
+        assert!(snapshot(8, 8, 256).is_whole(), "the control");
+        assert!(snapshot(0, 0, 0).is_whole(), "an empty image");
+        assert!(!snapshot(8, 8, 255).is_whole(), "one byte short");
+        assert!(!snapshot(8, 8, 257).is_whole(), "one byte long");
+        assert!(
+            !snapshot(65_535, 65_535, 4).is_whole(),
+            "names more than it has"
+        );
+        assert!(
+            !snapshot(u32::MAX, u32::MAX, 4).is_whole(),
+            "sizes that overflow"
+        );
+        assert!(!snapshot(8, 8, 0).is_whole(), "no memory");
+    }
+
+    #[test]
+    fn check_36_only_a_command_whose_images_are_whole_is_run() {
+        let short = || snapshot(1_000, 1_000, 4);
+        assert!(command_is_sound(&draw_image(snapshot(8, 8, 256))));
+        assert!(!command_is_sound(&draw_image(short())));
+        assert!(command_is_sound(&CanvasCommand::PutImageData(
+            Rect::new(Point2D::new(0, 0), Size2D::new(8, 8)),
+            snapshot(8, 8, 256)
+        )));
+        assert!(!command_is_sound(&CanvasCommand::PutImageData(
+            Rect::new(Point2D::new(0, 0), Size2D::new(1_000, 1_000)),
+            short()
+        )));
+        // A pattern, in each command that takes a style.
+        let fill_rect = |style| {
+            CanvasCommand::FillRect(
+                Rect::new(Point2D::new(0., 0.), Size2D::new(8., 8.)),
+                style,
+                shadow(),
+                composition(),
+                Transform2D::identity(),
+            )
+        };
+        assert!(command_is_sound(&fill_rect(pattern(snapshot(8, 8, 256)))));
+        assert!(!command_is_sound(&fill_rect(pattern(short()))));
+        assert!(command_is_sound(&fill_rect(FillOrStrokeStyle::Color(
+            AbsoluteColor::BLACK
+        ))));
+        // The other commands that take a style look at it as well.
+        let line = || LineOptions {
+            width: 1.,
+            cap_style: LineCapStyle::Butt,
+            join_style: LineJoinStyle::Miter,
+            miter_limit: 10.,
+            dash: Vec::new(),
+            dash_offset: 0.,
+        };
+        let with_style = |style: &dyn Fn() -> FillOrStrokeStyle| {
+            vec![
+                (
+                    "FillPath",
+                    CanvasCommand::FillPath(
+                        style(),
+                        Path::default(),
+                        FillRule::Nonzero,
+                        shadow(),
+                        composition(),
+                        Transform2D::identity(),
+                    ),
+                ),
+                (
+                    "FillText",
+                    CanvasCommand::FillText(
+                        rect(),
+                        Vec::new(),
+                        style(),
+                        shadow(),
+                        composition(),
+                        Transform2D::identity(),
+                    ),
+                ),
+                (
+                    "StrokeText",
+                    CanvasCommand::StrokeText(
+                        rect(),
+                        Vec::new(),
+                        style(),
+                        line(),
+                        shadow(),
+                        composition(),
+                        Transform2D::identity(),
+                    ),
+                ),
+                (
+                    "StrokeRect",
+                    CanvasCommand::StrokeRect(
+                        Rect::new(Point2D::new(0., 0.), Size2D::new(8., 8.)),
+                        style(),
+                        line(),
+                        shadow(),
+                        composition(),
+                        Transform2D::identity(),
+                    ),
+                ),
+                (
+                    "StrokePath",
+                    CanvasCommand::StrokePath(
+                        Path::default(),
+                        style(),
+                        line(),
+                        shadow(),
+                        composition(),
+                        Transform2D::identity(),
+                    ),
+                ),
+            ]
+        };
+        for (name, command) in with_style(&|| pattern(snapshot(8, 8, 256))) {
+            assert!(command_is_sound(&command), "{name} with a whole pattern");
+        }
+        for (name, command) in with_style(&|| pattern(short())) {
+            assert!(!command_is_sound(&command), "{name} with a short pattern");
+        }
+        // An empty image is no larger than a canvas may be.
+        let empty = |width, height| {
+            CanvasCommand::DrawEmptyImage(
+                Size2D::new(width, height),
+                rect(),
+                rect(),
+                shadow(),
+                composition(),
+                Transform2D::identity(),
+            )
+        };
+        assert!(command_is_sound(&empty(16_384, 16_384)));
+        assert!(!command_is_sound(&empty(16_385, 16_384)));
+        assert!(!command_is_sound(&empty(u32::MAX, u32::MAX)));
+    }
+
+    /// The commands themselves, run by the thread: the ones that are not sound do nothing and
+    /// do not panic, in a batch too, and the next command is run.
+    #[test]
+    fn check_36_a_command_with_an_image_that_is_not_whole_does_not_end_the_thread() {
+        let (mut thread, id) = thread_with_a_canvas();
+        let short = || snapshot(1_000, 1_000, 4);
+        for command in [
+            draw_image(short()),
+            CanvasCommand::PutImageData(
+                Rect::new(Point2D::new(0, 0), Size2D::new(1_000, 1_000)),
+                short(),
+            ),
+            // The rectangle and the image do not agree, though the memory is whole.
+            CanvasCommand::PutImageData(
+                Rect::new(Point2D::new(0, 0), Size2D::new(8, 8)),
+                snapshot(2, 2, 16),
+            ),
+            CanvasCommand::FillRect(
+                Rect::new(Point2D::new(0., 0.), Size2D::new(8., 8.)),
+                pattern(short()),
+                shadow(),
+                composition(),
+                Transform2D::identity(),
+            ),
+            CanvasCommand::DrawEmptyImage(
+                Size2D::new(u32::MAX, u32::MAX),
+                rect(),
+                rect(),
+                shadow(),
+                composition(),
+                Transform2D::identity(),
+            ),
+            CanvasCommand::ProcessBatchMessages(vec![
+                draw_image(short()),
+                CanvasCommand::ClearRect(
+                    Rect::new(Point2D::new(0., 0.), Size2D::new(1., 1.)),
+                    Transform2D::identity(),
+                ),
+            ]),
+        ] {
+            thread.process_command(command, id);
+        }
+        // The controls run: a whole image is drawn, and the canvas is still there.
+        thread.process_command(draw_image(snapshot(8, 8, 256)), id);
+        thread.process_command(
+            CanvasCommand::PutImageData(
+                Rect::new(Point2D::new(0, 0), Size2D::new(2, 2)),
+                snapshot(2, 2, 16),
+            ),
+            id,
+        );
+        let (sender, receiver) = generic_channel::channel().expect("a channel");
+        thread.process_command(CanvasCommand::GetImageData(None, sender), id);
+        let image = receiver.recv().expect("the image");
+        assert_eq!(image.size(), Size2D::new(16, 16));
+        assert!(image.is_whole());
+        assert_eq!(thread.canvases.len(), 1);
+    }
+
+    /// Check 36 (#400, F39 (d)): `GetImageData` of a rectangle that does not lie inside the
+    /// canvas is answered with an empty image. The script clips the rectangle before it asks;
+    /// a process that has been taken over does not, and the canvas thread (which every page
+    /// shares) hit an assertion of the pixels crate for a rectangle that stuck out and an
+    /// overflow of euclid for one whose far corner does not fit in 32 bits.
+    #[test]
+    fn check_36_a_read_of_a_rectangle_that_is_not_inside_the_canvas_is_answered_empty() {
+        let (mut thread, id) = thread_with_a_canvas();
+        let read = |thread: &mut CanvasPaintThread, x: u32, y: u32, width: u32, height: u32| {
+            let (sender, receiver) = generic_channel::channel().expect("a channel");
+            let rect = Rect::new(Point2D::new(x, y), Size2D::new(width, height));
+            thread.process_command(CanvasCommand::GetImageData(Some(rect), sender), id);
+            receiver.recv().expect("an answer")
+        };
+        // The controls: the whole canvas, a part of it, the last pixel.
+        assert_eq!(read(&mut thread, 0, 0, 16, 16).size(), Size2D::new(16, 16));
+        assert_eq!(read(&mut thread, 4, 4, 8, 8).size(), Size2D::new(8, 8));
+        assert_eq!(read(&mut thread, 15, 15, 1, 1).size(), Size2D::new(1, 1));
+        let max = u32::MAX;
+        for (x, y, width, height) in [
+            // Sticking out on one side or the other.
+            (8, 8, 16, 16),
+            (0, 0, 17, 16),
+            (0, 0, 16, 17),
+            (16, 0, 1, 1),
+            (0, 16, 1, 1),
+            (20, 20, 4, 4),
+            // The far corner does not fit in 32 bits.
+            (max - 1, 0, 16, 16),
+            (0, max - 1, 16, 16),
+            (max, max, max, max),
+            (0, 0, max, max),
+            (1, 1, max, 1),
+            // Nothing is asked for.
+            (4, 4, 0, 4),
+            (4, 4, 4, 0),
+            (4, 4, 0, 0),
+        ] {
+            let image = read(&mut thread, x, y, width, height);
+            assert_eq!(
+                image.size(),
+                Size2D::new(0, 0),
+                "the rectangle {x}, {y}, {width} by {height}"
+            );
+        }
+        // The thread is still there, and so is the canvas.
+        assert_eq!(read(&mut thread, 0, 0, 16, 16).size(), Size2D::new(16, 16));
+        assert_eq!(thread.canvases.len(), 1);
     }
 }

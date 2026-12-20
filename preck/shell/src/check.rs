@@ -258,10 +258,13 @@ pub fn tour() -> Vec<TourStep> {
         tab(Focus::Site, "site"),
         tab(Focus::Address, "address"),
         tab(Focus::Star, "star"),
+        tab(Focus::Button(Command::ShowBookmarks), "bookmarks"),
+        tab(Focus::Button(Command::ShowHistory), "history"),
+        tab(Focus::Button(Command::OpenSettings), "settings"),
         tab(Focus::Page, "page"),
         TourStep {
             key: key(true, Key::Tab),
-            expect: Focus::Star,
+            expect: Focus::Button(Command::OpenSettings),
             shot: None,
         },
         TourStep {
