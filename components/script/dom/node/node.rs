@@ -2039,7 +2039,7 @@ impl Node {
             }
         }
 
-        Ok(DomRoot::upcast::<HTMLElement>(tr))
+        Ok(DomRoot::from_ref(tr.upcast::<HTMLElement>()))
     }
 
     /// Used by `HTMLTableSectionElement::DeleteRow` and `HTMLTableRowElement::DeleteCell`
@@ -2930,7 +2930,7 @@ impl Node {
                     .map(|node| Dom::from_ref(&**node)),
             );
             new_nodes_refs = new_nodes.as_ref_slice();
-            new_nodes_refs.deref()
+            Deref::deref(&new_nodes_refs)
         } else {
             from_ref(&node)
         };
@@ -3194,7 +3194,7 @@ impl Node {
             if let NodeTypeId::DocumentFragment(_) = node.type_id() {
                 added_nodes.extend(node.children().map(|child| Dom::from_ref(&*child)));
                 added_nodes_refs = added_nodes.as_ref_slice();
-                added_nodes_refs.deref()
+                Deref::deref(&added_nodes_refs)
             } else {
                 from_ref(node)
             }
@@ -3220,7 +3220,7 @@ impl Node {
             let removed_nodes_refs = removed_nodes.as_ref_slice();
             let mutation = LazyCell::new(|| Mutation::ChildList {
                 added: Some(added_nodes),
-                removed: Some(removed_nodes_refs.deref()),
+                removed: Some(Deref::deref(&removed_nodes_refs)),
                 prev: None,
                 next: None,
             });
@@ -4188,7 +4188,7 @@ impl NodeMethods<crate::DomTypeHolder> for Node {
         {
             nodes.extend(node.children().map(|node| Dom::from_ref(&*node)));
             nodes_refs = nodes.as_ref_slice();
-            nodes_refs.deref()
+            Deref::deref(&nodes_refs)
         } else {
             from_ref(&node)
         };

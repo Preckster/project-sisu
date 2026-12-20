@@ -74,7 +74,7 @@ impl XRInputSourceArray {
             false,
             true,
             session,
-            added.as_ref_slice().deref(),
+            Deref::deref(&added.as_ref_slice()),
             &[],
         );
         event.upcast::<Event>().fire(cx, session.upcast());
@@ -101,7 +101,7 @@ impl XRInputSourceArray {
             true,
             session,
             &[],
-            removed.as_ref_slice().deref(),
+            Deref::deref(&removed.as_ref_slice()),
         );
         self.input_sources
             .safe_borrow_mut(cx.no_gc())
@@ -144,7 +144,7 @@ impl XRInputSourceArray {
             true,
             session,
             &[&*input],
-            removed.as_ref_slice().deref(),
+            Deref::deref(&removed.as_ref_slice()),
         );
         event.upcast::<Event>().fire(cx, session.upcast());
     }

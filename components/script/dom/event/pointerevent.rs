@@ -270,8 +270,8 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
             *init.azimuthAngle.unwrap_or_default(),
             init.pointerType.clone(),
             init.isPrimary,
-            init.coalescedEvents.as_ref_slice().deref(),
-            init.predictedEvents.as_ref_slice().deref(),
+            Deref::deref(&init.coalescedEvents.as_ref_slice()),
+            Deref::deref(&init.predictedEvents.as_ref_slice()),
         )
     }
 

@@ -12,3 +12,4 @@ components/script/dom/encoding/textencoderstream.rs
 components/script/dom/fetch/response.rs
 components/script/dom/html/form_controls/htmlinputelement.rs
 components/script/event_loop/webdriver_handlers.rs
+components/script/fetch/body.rs
