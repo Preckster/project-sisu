@@ -64,6 +64,9 @@ fn the_find_bar_and_the_zoom_indicator_are_in_the_tree() {
         [
             Focus::Button(Command::NewTab),
             Focus::Button(Command::ZoomReset),
+            Focus::Button(Command::ShowBookmarks),
+            Focus::Button(Command::ShowHistory),
+            Focus::Button(Command::OpenSettings),
             Focus::Find,
             Focus::Button(Command::FindClose),
         ]

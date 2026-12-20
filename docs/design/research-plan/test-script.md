@@ -85,7 +85,7 @@ Give card 1. The welcome page is still on screen.
 - **Done when:** the page of bookmarks lists the folder "Imported from bookmarks.html" with nine bookmarks, and Wikipedia has been opened from the bookmarks, or from the address field's suggestions.
 - **Watch for:** whether the box on the welcome page is ticked, or the page is left without it; what the person does when the browser asks them to type where the file is; whether they look for a button that opens the file manager; what they type; whether they read the line that says what was imported; how they open the bookmark.
 - **Hint 1** (stuck at the field "File"): hand over the slip and say: "The browser wants to be told in writing where the file is. On this computer it is here."
-- **Hint 2** (left the welcome page without the tick and cannot find a way to the bookmarks): "Hold Ctrl and Shift and press the letter O."
+- **Hint 2** (left the welcome page without the tick and cannot find a way to the bookmarks): "Look at the right end of the row with the address."
 - **Afterwards ask:** "Where are your bookmarks now? How would you get to them tomorrow?"
 
 ## Task 2: open a site, and a second one beside it (5 minutes)
@@ -130,8 +130,8 @@ Open a new tab yourself and go to `permission.site`; say: "I am opening a page f
 Give card 5a.
 
 - **Done when:** the person has reached the switch "Check for updates automatically" in the settings, under About, and says that it is off, or that this copy does not check for updates. The switch for the blocking lists, under Privacy and protection, is a second right answer; write down which they found.
-- **Watch for:** where the person looks for the settings (top right, the right mouse button, the new tab page, the address field, keys); whether, once there, they use the search field, the button above the categories, or the categories; the words they type into the search field (write them down exactly); whether they read the note under the switch.
-- **Hint 1** (no way to the settings found): "Hold Ctrl and press the comma key."
+- **Watch for:** where the person looks for the settings (the right end of the toolbar, the top right of the window, the right mouse button, the new tab page, the address field, keys); whether, once there, they use the search field, the button above the categories, or the categories; the words they type into the search field (write them down exactly); whether they read the note under the switch.
+- **Hint 1** (no way to the settings found): "Look at the right end of the row with the address."
 - **Afterwards ask:** "It says that this copy does not check for updates. What does that mean for you if you keep using it for half a year?" Then: "The note says the server sees the internet address. What is that?"
 
 Then give card 5b.
