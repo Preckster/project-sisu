@@ -31,14 +31,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Four parts at the same time. Each runs the same set-up, build cache and report steps with its
-  # own row of the matrix, and each test step names the part that runs it in its `if:`. A new test
-  # step goes in the place its command takes in the alphabetical order (etc/ci/check_checks_doc.py)
-  # and names one part. `cache` names the build cache that the part restores, `save` says whether
-  # it saves it after a push to dev (the page tests restore the cache of the build part, because
-  # they build the same engine), and `cache-size` is the most that sccache keeps in it. The sizes
-  # of the three that are saved add up to 5 G, which is what the one cache was (docs/checks.md,
-  # "The build cache").
+  # Four parts at the same time. Each runs the same set-up, build cache and report steps, and each
+  # test step names the part that runs it in its `if:`. A new test step goes in the place its
+  # command takes in the alphabetical order (etc/ci/check_checks_doc.py) and names one part.
+  # Every part restores the same build cache. None of them saves it: after a push to dev each hands
+  # on what it added, and the job `linux-cache` below puts the four together and saves the one cache
+  # (docs/checks.md, "The build cache").
   parts:
     name: Linux part ${{ matrix.title }}
     runs-on: ubuntu-24.04
@@ -49,24 +47,12 @@ jobs:
         include:
           - group: build
             title: (build, smoke tests, window)
-            cache: build
-            cache-size: 2G
-            save: true
           - group: unit
             title: (unit tests)
-            cache: unit
-            cache-size: 1500M
-            save: true
           - group: engines
             title: (engine tests)
-            cache: engines
-            cache-size: 1500M
-            save: true
           - group: pages
             title: (page tests)
-            cache: build
-            cache-size: 2G
-            save: false
     env:
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
@@ -159,25 +145,24 @@ jobs:
             # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
-            echo "SCCACHE_CACHE_SIZE=${{ matrix.cache-size }}"
+            echo "SCCACHE_CACHE_SIZE=5G"
           } >> "$GITHUB_ENV"
           sccache --version
 
-      # Every run reads the cache. Only a push to dev writes it (the step at the end), so that a
+      # Every run reads the cache. Only a push to dev writes it (the job `linux-cache`), so that a
       # pull request cannot put anything into the cache that dev and its pull requests read.
-      # Each part has a cache of its own, because the parts compile different crates. The last two
-      # lines are the cache that was one for all the parts, which is there until a push to dev has
-      # saved the new ones.
       - name: Restore the build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: |
-            sccache-linux-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-${{ matrix.cache }}-
             sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             sccache-linux-
+
+      # What the cache holds now is older than this file; what sccache writes from here on is newer.
+      - name: Note when the build cache was restored
+        run: touch "$RUNNER_TEMP/cache-restored"
 
       # Step 6 of docs/building.md, less the lint tools (the Style job has
       # them) and nextest (installed above, at a version and sum we pin).
@@ -773,21 +758,93 @@ jobs:
           du -sh target || true
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
 
-      # Only a push to dev saves the cache. A pull request restores it and never writes it. The
-      # build output (73 GB) has filled the runner's disk by now and the archive of the cache
-      # needs room, so `target` is deleted first: nothing after this step needs it.
-      - name: Make room for the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.save }}
+      # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
+      # `linux-cache`, which no pull request runs). What this part added is the files that sccache
+      # wrote after the cache was restored. The step and the one after it do not fail the run: the
+      # cache only makes it quicker.
+      - name: Collect what this part added to the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        continue-on-error: true
         run: |
-          rm -rf target
-          df -h / | tail -n 1
+          set -euo pipefail
+          cd "$SCCACHE_DIR"
+          find . -type f -newer "$RUNNER_TEMP/cache-restored" -print0 > "$RUNNER_TEMP/cache-added.list"
+          echo "Files added: $(tr -cd '\0' < "$RUNNER_TEMP/cache-added.list" | wc -c)"
+          if [ -s "$RUNNER_TEMP/cache-added.list" ]; then
+            tar --null -T "$RUNNER_TEMP/cache-added.list" -cf "$RUNNER_TEMP/cache-added.tar"
+            ls -l "$RUNNER_TEMP/cache-added.tar"
+          fi
+
+      - name: Hand on what this part added to the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sccache-added-linux-${{ matrix.group }}
+          path: ${{ runner.temp }}/cache-added.tar
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: ignore
+
+  # Saves the build cache after a push to dev (and only then): the cache that the parts restored,
+  # and what each of them added to it, less the oldest files so that it stays within 5 GB, as
+  # sccache's own limit kept it. A pull request does not run this job, so a pull request cannot
+  # write the cache (docs/checks.md, "The build cache").
+  linux-cache:
+    name: Linux build cache
+    needs: [parts]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-linux-
+
+      - name: Fetch what the parts added
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sccache-added-linux-*
+          path: ${{ runner.temp }}/added
+
+      - name: Put the cache together
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/sccache"
+          mkdir -p "$dir"
+          du -sh "$dir"
+          for archive in "$RUNNER_TEMP"/added/*/cache-added.tar; do
+            [ -f "$archive" ] || continue
+            echo "$archive: $(tar -tf "$archive" | wc -l) files"
+            tar -xf "$archive" -C "$dir"
+          done
+          du -sh "$dir"
+          # Over the limit, the oldest files go first.
+          limit=$((5 * 1024 * 1024 * 1024))
+          total=$(find "$dir" -type f -printf '%s\n' | awk '{ s += $1 } END { print s + 0 }')
+          echo "$total bytes, limit $limit"
+          if [ "$total" -gt "$limit" ]; then
+            find "$dir" -type f -printf '%T@ %s %p\n' | sort -n | awk -v total="$total" -v limit="$limit" '{ if (total > limit) { print $3; total -= $2 } }' | xargs -r rm -f --
+          fi
+          du -sh "$dir"
 
       - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.save }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
 
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
   # It passes when all four parts passed. It runs (and fails) also when a part has failed or was

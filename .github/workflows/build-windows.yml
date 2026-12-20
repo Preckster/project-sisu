@@ -34,10 +34,11 @@ jobs:
   # Three parts at the same time. Each runs the same set-up, build cache and report steps with its
   # own row of the matrix, and each test step names the part that runs it in its `if:`. A new test
   # step goes in the place its command takes in the alphabetical order (etc/ci/check_checks_doc.py)
-  # and names one part. `cache` names the build cache of the part, `cache-size` is the most that
-  # sccache keeps in it (the three add up to 3500M, which is what the one cache was; docs/checks.md,
-  # "The build cache"), and `gstreamer` says whether the part installs GStreamer (the unit tests
-  # build the engine's GStreamer back end; the programs are built without it).
+  # and names one part. `gstreamer` says whether the part installs GStreamer (the unit tests build
+  # the engine's GStreamer back end; the programs are built without it). Every part restores the
+  # same build cache. None of them saves it: after a push to dev each hands on what it added, and
+  # the job `windows-cache` below puts the three together and saves the one cache (docs/checks.md,
+  # "The build cache").
   parts:
     name: Windows part ${{ matrix.title }}
     runs-on: windows-2022
@@ -48,18 +49,12 @@ jobs:
         include:
           - group: build
             title: (build, smoke tests, crates)
-            cache: build
-            cache-size: 1500M
             gstreamer: false
           - group: window
             title: (browser window, UI Automation)
-            cache: window
-            cache-size: 1000M
             gstreamer: false
           - group: unit
             title: (unit tests)
-            cache: unit
-            cache-size: 1000M
             gstreamer: true
     env:
       # Each download is checked against a SHA-256 sum before it is unpacked.
@@ -147,24 +142,24 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_CACHE_SIZE=${{ matrix.cache-size }}'
+          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_CACHE_SIZE=3500M'
           & "$bin\sccache.exe" --version
 
-      # Every run reads the cache. Only a push to dev writes it (the step at the end), so that a
+      # Every run reads the cache. Only a push to dev writes it (the job `windows-cache`), so that a
       # pull request cannot put anything into the cache that dev and its pull requests read.
-      # Each part has a cache of its own, because the parts compile different crates. The last two
-      # lines are the cache that was one for all the parts, which is there until a push to dev has
-      # saved the new ones.
       - name: Restore the build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: |
-            sccache-windows-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-windows-${{ matrix.cache }}-
             sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             sccache-windows-
+
+      # What the cache holds now is older than this file; what sccache writes from here on is newer.
+      - name: Note when the build cache was restored
+        run: |
+          New-Item -ItemType File -Force "$env:RUNNER_TEMP\cache-restored" | Out-Null
 
       # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
       # which the runner does not have and does not need: it has all three.
@@ -415,6 +410,15 @@ jobs:
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
       # fails on that second build, so it is built without crown. Without GStreamer: the window's
       # `media-gstreamer` feature is off unless it is asked for (docs/building.md).
+      # The part of the window builds no servoshell, and `.\mach build` looks for `servoshell.exe`
+      # after any build, to copy the DLLs that the programs need next to it. An empty file of that
+      # name is enough for that (the part runs nothing but preck-shell and its checks).
+      - name: A stand-in for servoshell.exe, which this part does not build
+        if: ${{ matrix.group == 'window' }}
+        run: |
+          New-Item -ItemType Directory -Force target\debug | Out-Null
+          New-Item -ItemType File -Force target\debug\servoshell.exe | Out-Null
+
       - name: Build the browser window (.\mach build --media-stack dummy -p preck-shell)
         id: build-shell
         if: ${{ !cancelled() && (matrix.group == 'window' || (matrix.group == 'build' && env.PUBLISH == 'true' && steps.build.conclusion == 'success')) }}
@@ -1290,13 +1294,37 @@ jobs:
           '{0:N1} GiB in the cache folder' -f ((Get-ChildItem -Recurse -File $env:SCCACHE_DIR | Measure-Object Length -Sum).Sum / 1GB)
           sccache --stop-server
 
-      # Only a push to dev saves the cache. A pull request restores it and never writes it.
-      - name: Save the build cache
+      # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
+      # `windows-cache`, which no pull request runs). What this part added is the files that sccache
+      # wrote after the cache was restored. The step and the one after it do not fail the run: the
+      # cache only makes it quicker.
+      - name: Collect what this part added to the build cache
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = $env:SCCACHE_DIR
+          $mark = (Get-Item "$env:RUNNER_TEMP\cache-restored").LastWriteTime
+          $files = @(Get-ChildItem -Recurse -File $dir | Where-Object { $_.LastWriteTime -gt $mark } | ForEach-Object { $_.FullName.Substring($dir.Length + 1) })
+          "Files added: $($files.Count)"
+          if ($files.Count -gt 0) {
+            $files | Set-Content -Encoding ascii "$env:RUNNER_TEMP\cache-added.txt"
+            tar -cf "$env:RUNNER_TEMP\cache-added.tar" -C $dir -T "$env:RUNNER_TEMP\cache-added.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+            Get-Item "$env:RUNNER_TEMP\cache-added.tar" | Select-Object Name, Length
+          }
+
+      - name: Hand on what this part added to the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          name: sccache-added-windows-${{ matrix.group }}
+          path: ${{ runner.temp }}\cache-added.tar
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: ignore
 
       - name: Report disk and memory use
         if: ${{ always() }}
@@ -1333,3 +1361,66 @@ jobs:
         run: |
           echo "The result of the parts: $PARTS"
           test "$PARTS" = success
+
+  # Saves the build cache after a push to dev (and only then): the cache that the parts restored,
+  # and what each of them added to it, less the oldest files so that it stays within 3500 MB, as
+  # sccache's own limit kept it. A pull request does not run this job, so a pull request cannot
+  # write the cache (docs/checks.md, "The build cache").
+  windows-cache:
+    name: Windows build cache
+    needs: [parts]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      - name: Fetch what the parts added
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sccache-added-windows-*
+          path: ${{ runner.temp }}\added
+
+      - name: Put the cache together
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'sccache'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          foreach ($archive in @(Get-ChildItem -Recurse -File (Join-Path $env:RUNNER_TEMP 'added') -Filter cache-added.tar)) {
+            "$($archive.FullName)"
+            tar -xf $archive.FullName -C $dir
+            if ($LASTEXITCODE -ne 0) { throw "tar could not unpack $($archive.FullName)" }
+          }
+          # Over the limit, the oldest files go first.
+          $limit = 3500MB
+          $files = @(Get-ChildItem -Recurse -File $dir | Sort-Object LastWriteTime)
+          $total = ($files | Measure-Object Length -Sum).Sum
+          "$total bytes in $($files.Count) files, limit $limit"
+          foreach ($file in $files) {
+            if ($total -le $limit) { break }
+            Remove-Item -LiteralPath $file.FullName
+            $total -= $file.Length
+          }
+          "$total bytes after"
+
+      - name: Save the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
