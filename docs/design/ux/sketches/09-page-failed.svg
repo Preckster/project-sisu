@@ -1,0 +1,111 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+<!-- Written by docs/design/ux/sketches/make/make.mjs. Change the program, not this file. -->
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" width="960" height="640" role="img" aria-labelledby="sketch-9-title sketch-9-desc" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+<title id="sketch-9-title">Sketch 9: A page that failed to load, and the line under the toolbar</title>
+<desc id="sketch-9-desc">Two parts. Above, a window whose page is one of the browser's own: the heading example.org could not be found, two sentences on what happened and what to try, and the buttons Try again, Report this site and Details. The address field keeps the address that failed. Below, a window in which one line stands between the toolbar and the page: This browser cannot play protected video yet, with a Close button.</desc>
+<rect x="0" y="0" width="960" height="640" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="20" y="26" font-size="16" font-weight="700" fill="#1c1c1c" xml:space="preserve">9. A page that failed to load, and the line under the toolbar</text>
+<text x="940" y="26" font-size="12" text-anchor="end" fill="#595959" xml:space="preserve">Rough sketch: where things are, not how they look</text>
+<rect x="20" y="40" width="920" height="350" fill="#ffffff" stroke="#1c1c1c" stroke-width="1.4"/>
+<rect x="20" y="40" width="920" height="28" fill="#ffffff" stroke="#bdbdbd" stroke-width="1"/>
+<text x="32" y="59" font-size="12" fill="#595959" xml:space="preserve">example.org could not be found - (name of the browser)</text>
+<path d="M 848 55 H 858" fill="none" stroke="#595959" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="878" y="49" width="10" height="10" fill="none" stroke="#595959" stroke-width="1.3"/>
+<path d="M 910 49 L 920 59 M 920 49 L 910 59" fill="none" stroke="#595959" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="20" y="68" width="920" height="38" fill="#ececec" stroke="none" stroke-width="1"/>
+<rect x="30" y="73" width="220" height="33" rx="4" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="30" y="73" width="220" height="3" fill="#1c1c1c" stroke="none" stroke-width="1"/>
+<rect x="31" y="98" width="218" height="9" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="40" y="95" font-size="13" font-weight="700" fill="#1c1c1c" xml:space="preserve">example.org could not b…</text>
+<path d="M 230 86 L 238 94 M 238 86 L 230 94" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="254" y="73" width="220" height="33" rx="4" fill="#dcdcdc" stroke="#7a7a7a" stroke-width="1"/>
+<text x="264" y="95" font-size="13" fill="#1c1c1c" xml:space="preserve">The Rust Programming La…</text>
+<path d="M 454 86 L 462 94 M 462 86 L 454 94" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="480" y="75" width="28" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 489 89 H 499 M 494 84 V 94" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="20" y="106" width="920" height="46" fill="#ffffff" stroke="none" stroke-width="1"/>
+<line x1="20" y1="152" x2="940" y2="152" stroke="#bdbdbd" stroke-width="1"/>
+<rect x="30" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 52 129 H 40 M 45 124 L 40 129 L 45 134" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="66" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
+<path d="M 76 129 H 88 M 83 124 L 88 129 L 83 134" fill="none" stroke="#bdbdbd" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="102" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 124.5 129 A 6.5 6.5 0 1 1 121.2 123.4" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 121.6 119.6 V 123.8 H 117.4" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="898" y="113" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 907 124 H 921 M 907 129 H 921 M 907 134 H 921" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="142" y="113" width="750" height="32" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="148" y="116" width="26" height="26" rx="4" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
+<path d="M 156 121 H 163 L 167 125 V 137 H 156 Z" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 163 121 V 125 H 167" fill="none" stroke="#1c1c1c" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 874 121 L 876 126.2 L 881.6 126.5 L 877.2 130.1 L 878.7 135.5 L 874 132.4 L 869.3 135.5 L 870.8 130.1 L 866.4 126.5 L 872 126.2 Z" fill="none" stroke="#bdbdbd" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="182" y="134" font-size="14" fill="#1c1c1c" xml:space="preserve"><tspan font-weight="700" fill="#1c1c1c">example.org</tspan><tspan fill="#595959">/guide/start</tspan></text>
+<rect x="21" y="153" width="918" height="236" fill="#f6f6f6" stroke="none" stroke-width="1"/>
+<text x="90" y="207" font-size="20" font-weight="700" fill="#1c1c1c" xml:space="preserve">example.org could not be found</text>
+<text x="90" y="241" font-size="14" fill="#1c1c1c" xml:space="preserve">The name example.org could not be looked up. It may be misspelt, or this computer may</text>
+<text x="90" y="261" font-size="14" fill="#1c1c1c" xml:space="preserve">have no connection.</text>
+<text x="90" y="287" font-size="14" fill="#1c1c1c" xml:space="preserve">Check the address for typing mistakes, and check that this computer is connected to a</text>
+<text x="90" y="307" font-size="14" fill="#1c1c1c" xml:space="preserve">network. If the site opens in another browser on this computer, report the site.</text>
+<rect x="90" y="333" width="86" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="133" y="354" font-size="14" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Try again</text>
+<rect x="186" y="333" width="126" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="249" y="354" font-size="14" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Report this site</text>
+<rect x="322" y="333" width="71" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="357.5" y="354" font-size="14" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Details</text>
+<circle cx="372" cy="129" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
+<text x="372" y="133.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">1</text>
+<circle cx="161" cy="154" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
+<text x="161" y="158.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">2</text>
+<circle cx="68" cy="201" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
+<text x="68" y="205.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">3</text>
+<circle cx="415" cy="349" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
+<text x="415" y="353.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">4</text>
+<rect x="20" y="420" width="920" height="190" fill="#ffffff" stroke="#1c1c1c" stroke-width="1.4"/>
+<rect x="20" y="420" width="920" height="28" fill="#ffffff" stroke="#bdbdbd" stroke-width="1"/>
+<text x="32" y="439" font-size="12" fill="#595959" xml:space="preserve">Blue room - (name of the browser)</text>
+<path d="M 848 435 H 858" fill="none" stroke="#595959" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="878" y="429" width="10" height="10" fill="none" stroke="#595959" stroke-width="1.3"/>
+<path d="M 910 429 L 920 439 M 920 429 L 910 439" fill="none" stroke="#595959" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="20" y="448" width="920" height="38" fill="#ececec" stroke="none" stroke-width="1"/>
+<rect x="30" y="453" width="220" height="33" rx="4" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="30" y="453" width="220" height="3" fill="#1c1c1c" stroke="none" stroke-width="1"/>
+<rect x="31" y="478" width="218" height="9" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="40" y="475" font-size="13" font-weight="700" fill="#1c1c1c" xml:space="preserve">Blue room</text>
+<path d="M 230 466 L 238 474 M 238 466 L 230 474" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="254" y="453" width="220" height="33" rx="4" fill="#dcdcdc" stroke="#7a7a7a" stroke-width="1"/>
+<text x="264" y="475" font-size="13" fill="#1c1c1c" xml:space="preserve">The Rust Programming La…</text>
+<path d="M 454 466 L 462 474 M 462 466 L 454 474" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="480" y="455" width="28" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 489 469 H 499 M 494 464 V 474" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="20" y="486" width="920" height="46" fill="#ffffff" stroke="none" stroke-width="1"/>
+<line x1="20" y1="532" x2="940" y2="532" stroke="#bdbdbd" stroke-width="1"/>
+<rect x="30" y="493" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 52 509 H 40 M 45 504 L 40 509 L 45 514" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="66" y="493" width="32" height="32" rx="4" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
+<path d="M 76 509 H 88 M 83 504 L 88 509 L 83 514" fill="none" stroke="#bdbdbd" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="102" y="493" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 124.5 509 A 6.5 6.5 0 1 1 121.2 503.4" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 121.6 499.6 V 503.8 H 117.4" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="898" y="493" width="32" height="32" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<path d="M 907 504 H 921 M 907 509 H 921 M 907 514 H 921" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="142" y="493" width="750" height="32" rx="6" fill="#ffffff" stroke="#7a7a7a" stroke-width="1"/>
+<rect x="148" y="496" width="26" height="26" rx="4" fill="#ececec" stroke="#bdbdbd" stroke-width="1"/>
+<path d="M 155 502 H 167 V 510 L 161 517 L 155 510 Z" fill="none" stroke="#1c1c1c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 874 501 L 876 506.2 L 881.6 506.5 L 877.2 510.1 L 878.7 515.5 L 874 512.4 L 869.3 515.5 L 870.8 510.1 L 866.4 506.5 L 872 506.2 Z" fill="none" stroke="#1c1c1c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="182" y="514" font-size="14" fill="#1c1c1c" xml:space="preserve"><tspan font-weight="700" fill="#1c1c1c">meet.example.net</tspan><tspan fill="#595959">/room/blue</tspan></text>
+<rect x="21" y="533" width="918" height="40" fill="#ececec" stroke="none" stroke-width="1"/>
+<line x1="20" y1="573" x2="940" y2="573" stroke="#7a7a7a" stroke-width="1"/>
+<text x="36" y="558" font-size="14" fill="#1c1c1c" xml:space="preserve">This browser cannot play protected video yet.</text>
+<rect x="870" y="539" width="58" height="28" rx="4" fill="#ececec" stroke="#7a7a7a" stroke-width="1"/>
+<text x="899" y="557.7" font-size="13" text-anchor="middle" fill="#1c1c1c" xml:space="preserve">Close</text>
+<rect x="21" y="574" width="918" height="35" fill="#f6f6f6" stroke="none" stroke-width="1"/>
+<text x="923" y="597" font-size="12" font-style="italic" text-anchor="end" fill="#595959" xml:space="preserve">the page</text>
+<circle cx="370" cy="553" r="11" fill="#1c1c1c" stroke="#ffffff" stroke-width="2"/>
+<text x="370" y="557.5" font-size="13" font-weight="700" text-anchor="middle" fill="#ffffff" xml:space="preserve">5</text>
+</svg>

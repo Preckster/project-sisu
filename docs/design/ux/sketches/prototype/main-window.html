@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+   - This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<!-- A clickable rough sketch of the main window, for docs/design/ux/sketches.md (issue #480).
+     One file: no font, picture, script or style is fetched, and nothing is sent anywhere.
+     The pages in it are pretend pages; no address is ever loaded. Greys and boxes on purpose:
+     it shows where things are and what a press does, not how the browser will look. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rough prototype of the main window</title>
+<style>
+  :root {
+    --paper: #ffffff; --chrome: #ececec; --tab: #dcdcdc; --page: #f6f6f6;
+    --soft: #bdbdbd; --line: #7a7a7a; --dim: #595959; --ink: #1c1c1c;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 20px; background: var(--paper); color: var(--ink);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .lead { color: var(--dim); margin: 0 0 14px; max-width: 70em; }
+  button, input { font: inherit; color: inherit; }
+  button { background: var(--chrome); border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px;
+    min-height: 28px; cursor: pointer; }
+  button:disabled { color: var(--soft); border-color: var(--soft); cursor: default; }
+  button:disabled svg { stroke: var(--soft); }
+  :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  svg { width: 20px; height: 20px; fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round;
+    stroke-linejoin: round; display: block; }
+  .dim { color: var(--dim); }
+  .window { border: 1.5px solid var(--ink); max-width: 1000px; background: var(--paper); }
+  .titlebar { display: flex; justify-content: space-between; padding: 5px 12px; font-size: 12px;
+    color: var(--dim); border-bottom: 1px solid var(--soft); }
+  .tabrow { display: flex; gap: 4px; align-items: flex-end; background: var(--chrome); padding: 5px 10px 0;
+    overflow-x: auto; }
+  .tab { display: flex; align-items: center; flex: 1 1 220px; min-width: 96px; max-width: 220px;
+    background: var(--tab); border: 1px solid var(--line); border-bottom: 0; border-radius: 4px 4px 0 0;
+    border-top: 3px solid var(--tab); }
+  .tab.shown { background: var(--paper); border-top-color: var(--ink); }
+  .tab .name { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 6px 4px 6px 10px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  .tab.shown .name { font-weight: 700; }
+  .tab .close, .icon { padding: 3px; min-width: 28px; display: grid; place-items: center; }
+  .tab .close { background: none; border: 0; }
+  .newtab { margin: 0 0 4px 2px; flex: none; }
+  .toolbar { display: flex; gap: 6px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--soft); }
+  .toolbar > .icon { min-width: 32px; min-height: 32px; flex: none; }
+  .field { flex: 1; min-width: 180px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--line);
+    border-radius: 6px; padding: 2px 4px; background: var(--paper); }
+  .field:focus-within { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .field .site { display: flex; align-items: center; gap: 6px; padding: 2px 6px; font-weight: 700; font-size: 13px;
+    border-color: var(--soft); flex: none; }
+  .where { position: relative; flex: 1; min-width: 60px; }
+  .where input { width: 100%; border: 0; background: none; padding: 4px 2px; color: transparent; outline: none; }
+  .where.typing input { color: var(--ink); }
+  .where input::placeholder { color: var(--dim); }
+  .where .rest { position: absolute; inset: 0; padding: 4px 2px; pointer-events: none; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  .where .rest b { color: var(--ink); }
+  .where.typing .rest { visibility: hidden; }
+  .field .small { font-size: 12px; min-height: 24px; padding: 2px 8px; flex: none; }
+  .field .star { background: none; border: 0; flex: none; }
+  .field .star.kept svg { fill: var(--ink); }
+  #downloads { flex: none; min-height: 32px; border-bottom: 3px solid var(--ink); }
+  .bar { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+  .bar input { border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; width: 240px; max-width: 40%; }
+  .stage { position: relative; min-height: 650px; background: var(--page); }
+  .content { padding: 28px 60px 40px; max-width: 760px; }
+  .content h2 { font-size: 1.45em; margin: 0 0 12px; }
+  .pretend { border: 1px dashed var(--line); background: var(--paper); padding: 10px 12px; margin: 14px 0;
+    border-radius: 4px; }
+  .pretend p { margin: 0 0 8px; }
+  .greybar { height: 8px; background: var(--tab); margin: 10px 0; }
+  .panel { position: absolute; top: 6px; z-index: 2; background: var(--paper); border: 1.5px solid var(--ink);
+    border-radius: 6px; box-shadow: 4px 4px 0 var(--soft); width: min(440px, calc(100% - 16px));
+    max-height: calc(100% - 14px); overflow-y: auto; }
+  .panel.left { left: 118px; } .panel.right { right: 8px; } .panel.wide { left: 118px; right: 50px; width: auto; }
+  @media (max-width: 640px) { .panel.left, .panel.wide { left: 8px; right: 8px; } .content { padding: 20px; } }
+  .panel h2 { font-size: 17px; margin: 0; }
+  .panel section { padding: 10px 16px; border-top: 1px solid var(--soft); }
+  .panel section:first-child { border-top: 0; }
+  .panel p { margin: 4px 0; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 6px 0; }
+  .answers { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+  .answers button { flex: 1; min-height: 34px; }
+  .suggest button, .menu button { display: flex; justify-content: space-between; gap: 14px; width: 100%;
+    text-align: left; background: none; border: 0; border-radius: 0; padding: 8px 16px; }
+  .suggest button.enter { background: var(--chrome); border: 1px solid var(--line); border-radius: 4px;
+    margin: 6px; width: calc(100% - 12px); }
+  .suggest button + button { border-top: 1px solid var(--soft); }
+  .suggest .title { flex: 0 0 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .suggest .addr { flex: 1; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .suggest .addr b { color: var(--ink); }
+  .menu { width: 320px; padding: 6px 0; }
+  .menu hr { border: 0; border-top: 1px solid var(--soft); margin: 4px 0; }
+  .menu .zoomrow, .menu .zoomrow > span:last-child { display: flex; align-items: center; justify-content: space-between; }
+  .menu .zoomrow { padding: 4px 16px; }
+  .menu .zoomrow button { width: 30px; padding: 0; justify-content: center; align-items: center; border: 1px solid var(--line);
+    border-radius: 4px; background: var(--chrome); }
+  .said { max-width: 1000px; margin: 10px 0 0; padding: 8px 12px; border: 1px dashed var(--line); min-height: 38px; }
+  .try { max-width: 1000px; color: var(--dim); }
+  .try li { margin: 3px 0; }
+</style>
+</head>
+<body>
+<h1>Rough prototype of the main window</h1>
+<p class="lead">A sketch that can be pressed. The pages are pretend pages: nothing is loaded and nothing is sent.
+Greys and boxes on purpose: it shows where things are and what a press does, not how the browser will look.</p>
+
+<div class="window">
+  <div class="titlebar"><span id="wtitle"></span><span aria-hidden="true">_ &nbsp; [ ] &nbsp; X</span></div>
+  <div class="tabrow" id="tabrow" role="group" aria-label="Tabs"></div>
+  <div class="toolbar">
+    <button class="icon" id="back" aria-label="Back" title="Back"><svg viewBox="0 0 20 20"><path d="M16 10H4M9 5l-5 5 5 5"/></svg></button>
+    <button class="icon" id="forward" aria-label="Forward" title="Forward"><svg viewBox="0 0 20 20"><path d="M4 10h12M11 5l5 5-5 5"/></svg></button>
+    <button class="icon" id="reload" aria-label="Reload" title="Reload"><svg viewBox="0 0 20 20"><path d="M16.5 10a6.5 6.5 0 1 1-3.3-5.6M13.6 0.6v4.2H9.4"/></svg></button>
+    <div class="field">
+      <button class="site" id="site" aria-haspopup="dialog" aria-expanded="false" title="Site information">
+        <svg viewBox="0 0 20 20" id="shape"></svg><span id="beside"></span>
+      </button>
+      <button class="small" id="qlabel" hidden>Use your location?</button>
+      <div class="where">
+        <input id="address" aria-label="Address" placeholder="Search or enter an address" autocomplete="off" spellcheck="false">
+        <div class="rest" id="rest" aria-hidden="true"></div>
+      </div>
+      <button class="small" id="zoom" hidden></button>
+      <button class="star icon" id="star" title="Bookmark this page"><svg viewBox="0 0 20 20"><path d="M10 2l2.4 5 5.6.7-4.1 3.8 1 5.5-4.9-2.7L5.1 17l1-5.5L2 7.7 7.6 7z"/></svg></button>
+    </div>
+    <button id="downloads" hidden aria-haspopup="dialog" aria-expanded="false">Downloads</button>
+    <button class="icon" id="menu" aria-label="Menu" title="Menu" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
+  </div>
+  <div class="bar" id="line" hidden><span id="linetext"></span><span style="flex:1"></span><button id="lineclose">Close</button></div>
+  <div class="bar" id="findbar" hidden>
+    <input id="find" aria-label="Find in page" placeholder="Find in page" autocomplete="off">
+    <span id="findcount" role="status"></span>
+    <button id="findprev">Previous match</button><button id="findnext">Next match</button>
+    <button id="findclose">Close find bar</button>
+  </div>
+  <div class="stage" id="stage">
+    <div class="content" id="page"></div>
+    <div class="panel left" id="sitepanel" role="dialog" aria-label="Site information" hidden></div>
+    <div class="panel left" id="question" role="dialog" aria-label="A question from the site" hidden></div>
+    <div class="panel wide suggest" id="suggest" role="group" aria-label="Suggestions" hidden></div>
+    <div class="panel right menu" id="menupanel" role="dialog" aria-label="Menu" hidden></div>
+    <div class="panel right" id="dlpanel" role="dialog" aria-label="Downloads" hidden></div>
+  </div>
+</div>
+
+<p class="said" id="said" role="status">What a press did is said here.</p>
+
+<div class="try">
+<p><strong>Things to try.</strong> Everything works with the pointer, and with Tab, Shift+Tab, Enter, Space and Escape.</p>
+<ul>
+  <li>Press the shield at the left of the address field. Turn blocking off for the site and watch the shield.</li>
+  <li>On the first tab, press "Use my location" in the pretend page and answer the question.</li>
+  <li>Click in the address field and type <code>basket</code>, some other words, or <code>nowhere.example</code>.</li>
+  <li>Go to the tab "Sign in": its connection is not encrypted.</li>
+  <li>Press "Download report-2026.pdf" in the pretend page: a button appears in the toolbar.</li>
+  <li>Open the menu at the right. Open a new tab; zoom; find in the page; open Settings.</li>
+  <li>Press the star, then press it again. Close every tab. Make this window narrow.</li>
+</ul>
+<p>Left out: F6 and the keys with Ctrl belong to the browser that you opened this file in, so they are not tried here.
+What is behind Settings, Bookmarks, History and Downloads is drawn in the sketches of the index page.</p>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// The pretend pages of the web, and the pages of the browser's own.
+const WEB = {
+  guide: { title: "Example Domain", before: "www.", site: "example.org", path: "/guide/start", secure: true, blocked: 11 },
+  basket: { title: "Basket", before: "shop.", site: "example.net", path: "/basket", secure: true, blocked: 3 },
+  login: { title: "Sign in", before: "", site: "example.com", path: "/login", secure: false, blocked: 0 },
+};
+const OWN = {
+  newtab: { title: "New tab", address: "" },
+  settings: { title: "Settings", address: "about:settings", sketch: 7 },
+  bookmarks: { title: "Bookmarks", address: "about:bookmarks", sketch: 8 },
+  history: { title: "History", address: "about:history", sketch: 8 },
+  downloads: { title: "Downloads", address: "about:downloads", sketch: 8 },
+};
+const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+const SHAPES = {
+  shield: '<path d="M4 3h12v8l-6 7-6-7z"/>',
+  struck: '<path d="M4 3h12v8l-6 7-6-7z"/><path d="M1 1l18 18" stroke-width="2"/>',
+  warning: '<path d="M10 2l8.5 15h-17z"/><path d="M10 8v4M10 14.5v.5"/>',
+  page: '<path d="M5 2h7l4 4v12H5z"/><path d="M12 2v4h4"/>',
+};
+
+const view = (kind, more) => ({ kind, ...more });
+const newTab = (first) => ({ stack: [first], at: 0, zoom: 100 });
+const state = {
+  tabs: [newTab(view("web", { key: "guide" })), newTab(view("web", { key: "login" }))],
+  shown: 0,
+  off: new Set(),        // sites where blocking is off
+  may: new Map(),        // host -> "blocked" | "once" | "always"
+  kept: new Set(),       // addresses that are bookmarked
+  open: null,            // which panel is open, and the control that opened it
+  download: null,        // null, or a share from 0 to 100
+  line: null,
+  find: false,
+};
+
+const tab = () => state.tabs[state.shown];
+const now = () => tab().stack[tab().at];
+const say = (words) => { $("said").textContent = words; };
+
+// What the window shows for a view: title, address, shape of the site button.
+function facts(v) {
+  if (v.kind === "own") {
+    const own = OWN[v.key];
+    return { title: own.title, full: own.address, plain: own.address, shape: "page", web: false };
+  }
+  if (v.kind === "failed") {
+    return { title: `${v.host} could not be found`, full: `https://${v.host}/`, site: v.host, before: "", path: "/",
+      host: v.host, shape: "page", web: false, failed: true };
+  }
+  const page = v.kind === "search"
+    ? { title: `${v.text} - Qwant`, before: "www.", site: "qwant.com", path: `/?q=${encodeURIComponent(v.text)}`, secure: true, blocked: 0 }
+    : WEB[v.key];
+  const off = state.off.has(page.site);
+  const shape = !page.secure ? "warning" : off ? "struck" : "shield";
+  return { ...page, host: page.before + page.site, full: `${page.secure ? "https" : "http"}://${page.before}${page.site}${page.path}`,
+    shape, off, count: shape === "shield" && page.blocked > 0 ? page.blocked : null, web: true };
+}
+
+function close(focusBack = true) {
+  if (!state.open) return;
+  const { panel, opener } = state.open;
+  $(panel).hidden = true;
+  if (opener) opener.setAttribute("aria-expanded", "false");
+  state.open = null;
+  if (focusBack && opener) opener.focus();
+}
+
+function open(panel, opener, focusHeading = true) {
+  close(false);
+  state.open = { panel, opener };
+  $(panel).hidden = false;
+  if (opener) opener.setAttribute("aria-expanded", "true");
+  const head = $(panel).querySelector("[tabindex='-1']");
+  if (focusHeading && head) head.focus();
+}
+
+function go(v) {
+  // The keyboard goes to the page that is asked for, as in a browser.
+  if (document.activeElement === $("address")) $("address").blur();
+  const t = tab();
+  t.stack = t.stack.slice(0, t.at + 1).concat([v]);
+  t.at += 1;
+  state.line = null;
+  close(false);
+  draw();
+}
+
+// Enter in the address field: an address, a page of the browser's own, or a search.
+function enter(typed) {
+  const text = typed.trim();
+  if (!text) return;
+  const bare = text.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  for (const [key, page] of Object.entries(WEB)) {
+    const host = page.before + page.site;
+    if ([host, page.site, host + page.path, page.site + page.path].includes(bare)) return go(view("web", { key }));
+  }
+  for (const [key, own] of Object.entries(OWN)) {
+    if (own.address && own.address === text) return showOwn(key);
+  }
+  if (text.startsWith("?")) return text.length > 1 ? go(view("search", { text: text.slice(1).trim() })) : undefined;
+  if (!/\s/.test(text) && /\.[a-z]/i.test(bare)) return go(view("failed", { host: bare.split("/")[0] }));
+  go(view("search", { text }));
+}
+
+// A page of the browser's own is one in a window: asking for it brings its tab forward.
+function showOwn(key) {
+  const where = state.tabs.findIndex((t) => t.stack[t.at].kind === "own" && t.stack[t.at].key === key);
+  close(false);
+  if (where >= 0) state.shown = where;
+  else if (now().kind === "own" && now().key === "newtab") return go(view("own", { key }));
+  else { state.tabs.push(newTab(view("own", { key }))); state.shown = state.tabs.length - 1; }
+  draw();
+}
+
+function drawTabs() {
+  const row = $("tabrow");
+  row.innerHTML = state.tabs.map((t, i) => {
+    const f = facts(t.stack[t.at]);
+    return `<div class="tab${i === state.shown ? " shown" : ""}">
+      <button class="name" ${i === state.shown ? 'aria-current="page" ' : ""}data-tab="${i}">${esc(f.title)}</button>
+      <button class="close" aria-label="Close tab: ${esc(f.title)}" data-close="${i}"><svg viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></svg></button>
+    </div>`;
+  }).join("") + '<button class="icon newtab" id="plus" aria-label="Open a new tab" title="Open a new tab"><svg viewBox="0 0 20 20"><path d="M5 10h10M10 5v10"/></svg></button>';
+}
+
+function drawPage(f, v) {
+  const bars = '<div class="greybar"></div><div class="greybar" style="width:94%"></div><div class="greybar" style="width:60%"></div>';
+  let html;
+  if (v.kind === "own" && v.key === "newtab") {
+    html = `<h2>Your sites</h2><p>Nothing is here until you pin a site.</p>
+      <p>Blocked in the last 7 days: 214 requests on 37 sites.<br><span class="dim">Counted on this computer. Never sent anywhere.</span></p>`;
+  } else if (v.kind === "own") {
+    html = `<h2>${esc(f.title)}</h2><p>This page of the browser's own opens in a tab. Sketch ${OWN[v.key].sketch} on the index page draws what is on it.</p>`;
+  } else if (v.kind === "failed") {
+    html = `<h2>${esc(f.title)}</h2>
+      <p>The name ${esc(v.host)} could not be looked up. It may be misspelt, or this computer may have no connection.</p>
+      <p>Check the address for typing mistakes, and check that this computer is connected to a network. If the site opens in another browser on this computer, report the site.</p>
+      <p><button data-do="again">Try again</button> <button data-do="report">Report this site</button></p>`;
+  } else if (v.kind === "search") {
+    html = `<h2>Results for "${esc(v.text)}"</h2><p class="dim">A pretend page of the search engine. The prototype sent nothing.</p>${bars}${bars}`;
+  } else {
+    html = `<h2>${esc(f.title)}</h2>${bars}`;
+    if (v.key === "guide") {
+      html += `<div class="pretend"><p class="dim">Two things this pretend page can do:</p>
+        <p><button data-do="locate">Use my location</button> <button data-do="download">Download report-2026.pdf</button></p></div>`;
+    }
+    if (v.key === "login") html += '<div class="pretend"><p>Name <input aria-label="Name" size="14"> Password <input aria-label="Password" type="password" size="14"></p></div>';
+    html += bars + bars;
+  }
+  $("page").innerHTML = html;
+  $("page").style.fontSize = `${14 * tab().zoom / 100}px`;
+}
+
+// Drawing again rebuilds the row of tabs and the page; the keyboard stays on the control it was on.
+function keyOf(el) {
+  if (!el || el === document.body) return null;
+  if (el.id) return `#${el.id}`;
+  for (const name of ["do", "tab", "menu"]) if (el.dataset[name]) return `[data-${name}="${el.dataset[name]}"]`;
+  return null;
+}
+
+function draw() {
+  const v = now();
+  const f = facts(v);
+  const had = document.activeElement;
+  const key = keyOf(had);
+  drawTabs();
+  $("wtitle").textContent = `${f.title} - (name of the browser)`;
+  $("back").disabled = tab().at === 0;
+  $("forward").disabled = tab().at === tab().stack.length - 1;
+  $("reload").disabled = v.kind === "own";
+  $("shape").innerHTML = SHAPES[f.shape];
+  $("beside").textContent = f.shape === "warning" ? "Not secure" : f.count ? String(f.count) : "";
+  const blocking = f.off ? "Blocking is off for this site." : f.count ? `Blocking is on. ${f.count} requests blocked on this page.` : "Blocking is on.";
+  $("site").setAttribute("aria-label", "Site information. " + (!f.web ? "This page is not from a site."
+    : f.shape === "warning" ? "Not secure. The connection to this site is not encrypted." : blocking));
+  $("address").value = f.full;
+  typing(document.activeElement === $("address") && document.hasFocus());
+  $("rest").innerHTML = f.plain !== undefined ? `<b style="font-weight:400">${esc(f.plain)}</b>`
+    : `${esc(f.before)}<b>${esc(f.site)}</b>${esc(f.path === "/" ? "" : f.path)}`;
+  const canKeep = f.web;
+  const kept = state.kept.has(f.full);
+  $("star").disabled = !canKeep;
+  $("star").classList.toggle("kept", kept);
+  $("star").setAttribute("aria-label", !canKeep ? "Bookmark this page. This page cannot be bookmarked" : kept ? "Edit this bookmark" : "Bookmark this page");
+  $("zoom").hidden = tab().zoom === 100;
+  $("zoom").textContent = `${tab().zoom}%`;
+  $("zoom").setAttribute("aria-label", `Zoom ${tab().zoom}%. Press to go back to 100%`);
+  $("downloads").hidden = state.download === null;
+  $("downloads").textContent = state.download !== null && state.download < 100 ? `Downloads ${state.download}%` : "Downloads";
+  $("qlabel").hidden = !(state.open && state.open.panel === "question");
+  $("line").hidden = !state.line;
+  $("linetext").textContent = state.line || "";
+  $("findbar").hidden = !state.find;
+  drawPage(f, v);
+  if (state.find) countFind(0);
+  if (key && !document.contains(had)) {
+    const again = document.querySelector(key) || $("tabrow").querySelector("[aria-current]");
+    if (again) again.focus();
+  }
+}
+
+function drawSitePanel() {
+  const v = now();
+  const f = facts(v);
+  let html;
+  if (!f.web) {
+    html = `<section><h2 tabindex="-1">${f.failed ? "Page not loaded" : "Page of the browser"}</h2></section>
+      <section><p><b>${f.failed ? "This page could not be loaded." : "This page is part of the browser."}</b></p>
+      <p class="dim">${f.failed ? `Nothing from ${esc(f.host)} is on screen.` : "It was not loaded over a network."}</p></section>`;
+  } else {
+    const may = state.may.get(f.host);
+    const words = { blocked: "blocked", once: "allowed this time, in this tab", always: "always allowed" }[may];
+    html = `<section><h2 tabindex="-1">${esc(f.site)}</h2><p class="dim">You are on ${esc(f.host)}</p></section>
+      <section><p><b>${f.secure ? "The connection is encrypted." : "The connection is not encrypted."}</b></p>
+      <p class="dim">${f.secure ? "What you send and receive cannot be read or changed on the way. This says nothing about who runs the site."
+        : "Anyone on the network between you and this site can read and change what you send and receive. Do not type passwords or card numbers here."}</p></section>
+      <section><div class="row"><b id="swlabel">Block ads and trackers on this site</b>
+        <button role="switch" aria-checked="${!f.off}" aria-labelledby="swlabel" data-do="switch">${f.off ? "Off" : "On"}</button></div>
+      <p class="dim">Changing this reloads the page.</p>
+      ${f.off ? "<p>Nothing is blocked on this site.</p>" : f.blocked
+        ? `<div class="row"><span>${f.blocked} requests blocked on this page</span><button data-do="show">Show</button></div>`
+        : "<p>Nothing blocked on this page so far.</p>"}
+      <div class="row"><span>Protection mode: User-friendly</span><button data-do="mode">Change mode</button></div></section>
+      <section><p><b>What this site may do</b></p>${may
+        ? `<div class="row"><span>Use your location <span class="dim">&nbsp; ${words}</span></span><button data-do="forget">Remove</button></div>`
+        : '<p class="dim">Nothing beyond showing its pages. It has to ask first.</p>'}</section>
+      <section><p><b>Site not working?</b></p>
+      <p>${f.off ? "1. Blocking is already off for this site." : '<button data-do="switch">1. Turn blocking off for this site and reload</button>'}</p>
+      <p><button data-do="report">2. Still not working? Tell us about it</button></p></section>
+      <section><p><button data-do="clear">Clear this site's cookies and data</button></p>
+      <p><button data-do="mode">Settings for all sites</button></p></section>`;
+  }
+  $("sitepanel").innerHTML = html;
+}
+
+function drawQuestion() {
+  const f = facts(now());
+  $("question").innerHTML = `<section><p tabindex="-1">${esc(f.host)} wants to know your location.</p>
+    <div class="answers"><button data-answer="blocked">Block</button><button data-answer="once" disabled>Allow this time</button>
+    <button data-answer="always" disabled>Always allow</button></div>
+    <p class="dim">You can change your answer later, in Site information.</p></section>`;
+  // The two answers that allow wait half a second, so that a press meant for the page cannot give them.
+  setTimeout(() => $("question").querySelectorAll("button").forEach((b) => { b.disabled = false; }), 500);
+}
+
+function drawSuggestions(typed) {
+  const text = typed.trim();
+  if (!text) { if (state.open && state.open.panel === "suggest") close(false); return; }
+  const words = text.toLowerCase().split(/\s+/);
+  const address = !/\s/.test(text) && (/\.[a-z]/i.test(text) || text.startsWith("about:")) && !text.startsWith("?");
+  const rows = Object.entries(WEB).filter(([, p]) => {
+    const hay = `${p.title} ${p.before}${p.site}${p.path}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  }).map(([key, p]) => {
+    const full = `${p.secure ? "https" : "http"}://${p.before}${p.site}${p.path}`;
+    const openIn = state.tabs.findIndex((t, i) => i !== state.shown && t.stack[t.at].kind === "web" && t.stack[t.at].key === key);
+    const kind = openIn >= 0 ? "Switch to tab" : state.kept.has(full) ? "Bookmark" : "History";
+    return `<button data-row="${key}" data-tabto="${openIn}"><span class="title">${esc(p.title)}</span>
+      <span class="addr">${p.secure ? "" : "Not secure &nbsp;"}${esc(p.before)}<b>${esc(p.site)}</b>${esc(p.path)}</span><span class="dim">${kind}</span></button>`;
+  });
+  const what = address ? `go to ${esc(text)}` : `search with Qwant for "${esc(text.replace(/^\?/, ""))}"`;
+  $("suggest").innerHTML = `<button class="enter" data-row="enter"><span><b>Enter:</b> ${what}</span></button>` + rows.join("");
+  if (!state.open || state.open.panel !== "suggest") { close(false); state.open = { panel: "suggest", opener: null }; $("suggest").hidden = false; }
+}
+
+function drawMenu() {
+  const item = (words, keys, what) => `<button data-menu="${what}"><span>${words}</span><span class="dim">${keys}</span></button>`;
+  $("menupanel").innerHTML = item("Open a new tab", "Ctrl+T", "newtab") + item("New window", "", "none") + item("New private window", "", "none")
+    + "<hr>" + item("Bookmarks", "Ctrl+Shift+O", "bookmarks") + item("History", "Ctrl+H", "history") + item("Downloads", "Ctrl+J", "downloads")
+    + `<hr><div class="zoomrow"><span>Zoom</span><span><button data-menu="out" aria-label="Zoom out">-</button>
+      <span style="display:inline-block;width:52px;text-align:center">${tab().zoom}%</span><button data-menu="in" aria-label="Zoom in">+</button></span></div>`
+    + item("Find in page", "Ctrl+F", "find") + item("Print", "", "none") + "<hr>" + item("Settings", "Ctrl+,", "settings") + item("About", "", "settings");
+}
+
+function drawDownloads() {
+  const done = state.download >= 100;
+  $("dlpanel").innerHTML = `<section><p tabindex="-1"><b>report-2026.pdf</b></p><p class="dim">From www.example.org</p>
+    <p>${done ? "40 MB, finished" : `${Math.round(state.download * 0.4)} MB of 40 MB`}</p>
+    <p>${done ? '<button data-do="none">Open</button> <button data-do="none">Show in folder</button> <button data-do="undownload">Remove from the list</button>'
+      : '<button data-do="none">Pause</button> <button data-do="undownload">Cancel</button>'}</p></section>
+    <section><p><button data-menu="downloads">Show all downloads</button> <button data-do="undownload">Clear the list</button></p>
+    <p class="dim">The files stay where they are.</p></section>`;
+}
+
+function countFind(step) {
+  const needle = $("find").value.toLowerCase();
+  const hay = $("page").textContent.toLowerCase();
+  let total = 0;
+  for (let at = hay.indexOf(needle); needle && at >= 0; at = hay.indexOf(needle, at + 1)) total += 1;
+  state.findAt = total ? (((state.findAt || 0) + step) % total + total) % total : 0;
+  $("findcount").textContent = !needle ? "" : total ? `${state.findAt + 1} of ${total}` : "No matches";
+}
+
+function zoomBy(step) {
+  const at = ZOOMS.indexOf(tab().zoom) + step;
+  if (at >= 0 && at < ZOOMS.length) tab().zoom = ZOOMS[at];
+  draw();
+  drawMenu();
+  $("menupanel").querySelector(`[data-menu="${step > 0 ? "in" : "out"}"]`).focus();
+}
+
+// What the buttons inside pages and panels do.
+const DO = {
+  switch() {
+    const f = facts(now());
+    if (state.off.has(f.site)) state.off.delete(f.site); else state.off.add(f.site);
+    draw(); drawSitePanel();
+    say(`Blocking is now ${state.off.has(f.site) ? "off" : "on"} for ${f.site}, in every tab. The page was reloaded.`);
+    $("sitepanel").querySelector("[role=switch]").focus();
+  },
+  mode() { showOwn("settings"); say("Settings opens in a tab, at Privacy and protection."); },
+  forget() { state.may.delete(facts(now()).host); drawSitePanel(); say("The answer was removed. The site has to ask again."); },
+  report() { say("The report page opens in a tab. Nothing is sent by it: the person copies the report and posts it. Not in this prototype."); },
+  clear() { say("The panel would ask first: Clear cookies and data for this site? You will be signed out of it. Not in this prototype."); },
+  again() { say("Tried again. The name still could not be looked up."); },
+  none() { say("Not in this prototype."); },
+  show() { say("The panel would list what was blocked on this page, by the host it was asked from. Not in this prototype."); },
+  locate() {
+    const f = facts(now());
+    const may = state.may.get(f.host);
+    if (may === "blocked") return say(`${f.host} asked for your location and was refused without a question, because you chose Block.`);
+    if (may) return say(`${f.host} was given a location, because you allowed it.`);
+    drawQuestion();
+    open("question", $("site"), false);
+    draw();
+    say(`${f.host} wants to know your location. The question does not take the keyboard: Tab to it, or press the shield.`);
+  },
+  download() {
+    if (state.download !== null) return say("That file is in the list of downloads already.");
+    state.download = 0;
+    draw();
+    say("A download started. Its button is in the toolbar from now on.");
+    const tick = setInterval(() => {
+      if (state.download === null) return clearInterval(tick);
+      state.download = Math.min(100, state.download + 5);
+      if (state.download === 100) clearInterval(tick);
+      $("downloads").textContent = state.download < 100 ? `Downloads ${state.download}%` : "Downloads";
+      if (state.open && state.open.panel === "dlpanel" && !$("dlpanel").contains(document.activeElement)) drawDownloads();
+    }, 400);
+  },
+  undownload() { close(); state.download = null; draw(); say("The list of downloads is empty, so its button has gone. The file stays where it is."); },
+};
+
+const MENU = {
+  newtab() { close(false); state.tabs.push(newTab(view("own", { key: "newtab" }))); state.shown = state.tabs.length - 1; draw(); $("address").focus(); },
+  none() { say("Not built yet, and not in this prototype."); },
+  in() { zoomBy(1); }, out() { zoomBy(-1); },
+  find() { close(false); state.find = true; draw(); $("find").focus(); },
+  bookmarks() { showOwn("bookmarks"); }, history() { showOwn("history"); },
+  downloads() { showOwn("downloads"); }, settings() { showOwn("settings"); },
+};
+
+document.addEventListener("click", (event) => {
+  const el = event.target.closest("button");
+  const inside = event.target.closest(".panel");
+  if (!el) {
+    // A press elsewhere closes what hangs over the page; for a question that means no answer.
+    if (state.open && !inside && event.target.id !== "address") {
+      if (state.open.panel === "question") say(`Question closed for ${facts(now()).host}. Nothing was remembered.`);
+      close(false); draw();
+    }
+    return;
+  }
+  const d = el.dataset;
+  if (d.tab) { close(false); state.shown = Number(d.tab); draw(); }
+  else if (d.close) {
+    close(false);
+    state.tabs.splice(Number(d.close), 1);
+    if (!state.tabs.length) {
+      state.tabs.push(newTab(view("own", { key: "newtab" })));
+      say("That was the last tab. In the browser this closes the window; the prototype opens a new one in its place.");
+    }
+    state.shown = Math.min(state.shown > Number(d.close) ? state.shown - 1 : state.shown, state.tabs.length - 1);
+    draw();
+    $("tabrow").querySelector("[aria-current]").focus();
+  }
+  else if (d.do) DO[d.do]();
+  else if (d.menu) MENU[d.menu]();
+  else if (d.answer) {
+    const f = facts(now());
+    state.may.set(f.host, d.answer);
+    close(false); draw();
+    say({ blocked: `Blocked for ${f.host}: Use your location.`, once: `Allowed this time for ${f.host}: Use your location.`,
+      always: `Always allowed for ${f.host}: Use your location.` }[d.answer]);
+  }
+  else if (d.row) {
+    if (d.row === "enter") enter(state.typed || "");
+    else if (Number(d.tabto) >= 0) { close(false); state.shown = Number(d.tabto); draw(); }
+    else go(view("web", { key: d.row }));
+  }
+  else if (el.id === "plus") MENU.newtab();
+  else if (el.id === "back") { tab().at -= 1; close(false); draw(); }
+  else if (el.id === "forward") { tab().at += 1; close(false); draw(); }
+  else if (el.id === "reload") say("Reloaded.");
+  else if (el.id === "site" || el.id === "qlabel") {
+    if (state.open && state.open.panel === "question") $("question").querySelector("[tabindex='-1']").focus();
+    else if (state.open && state.open.panel === "sitepanel") close();
+    else { drawSitePanel(); open("sitepanel", $("site")); }
+  }
+  else if (el.id === "menu") { if (state.open && state.open.panel === "menupanel") close(); else { drawMenu(); open("menupanel", el, false); $("menupanel").querySelector("button").focus(); } }
+  else if (el.id === "downloads") { if (state.open && state.open.panel === "dlpanel") close(); else { drawDownloads(); open("dlpanel", el); } }
+  else if (el.id === "zoom") { tab().zoom = 100; draw(); $("address").focus(); say("The zoom is back at 100%."); }
+  else if (el.id === "star") {
+    const f = facts(now());
+    if (state.kept.has(f.full)) { showOwn("bookmarks"); say("Pressing the star of a kept page opens Bookmarks with that bookmark's form. Nothing is removed by a slip."); }
+    else { state.kept.add(f.full); draw(); $("star").focus(); say(`Bookmark kept: ${f.title}`); }
+  }
+  else if (el.id === "lineclose") { state.line = null; draw(); }
+  else if (el.id === "findclose") { state.find = false; draw(); }
+  else if (el.id === "findnext") countFind(1);
+  else if (el.id === "findprev") countFind(-1);
+});
+
+// In the field the whole address is shown and chosen; outside it, the site stands out and the rest is quiet.
+const typing = (on) => $("address").parentElement.classList.toggle("typing", on);
+$("address").addEventListener("focus", () => { typing(true); $("address").select(); });
+$("address").addEventListener("input", () => { typing(true); state.typed = $("address").value; drawSuggestions(state.typed); });
+// Leaving the field without choosing puts the page's address back and closes the list.
+$("address").addEventListener("blur", () => setTimeout(() => {
+  if (document.activeElement === $("address") || $("suggest").contains(document.activeElement)) return;
+  if (state.open && state.open.panel === "suggest") close(false);
+  $("address").value = facts(now()).full;
+  typing(false);
+}, 200));
+$("address").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") enter($("address").value);
+  if (event.key === "Escape") { close(false); draw(); $("address").select(); }
+});
+$("find").addEventListener("input", () => { state.findAt = 0; countFind(0); });
+$("find").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") countFind(event.shiftKey ? -1 : 1);
+  if (event.key === "Escape") { state.find = false; draw(); }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (!state.open || state.open.panel === "suggest") return;
+  const panel = $(state.open.panel);
+  if (event.key === "Escape" && (state.open.panel !== "question" || panel.contains(document.activeElement))) {
+    if (state.open.panel === "question") say(`Question closed for ${facts(now()).host}. Nothing was remembered.`);
+    close(); draw();
+  }
+  // While a panel has the keyboard, Tab stays inside it; Escape leaves it in one press.
+  if (event.key === "Tab" && panel.contains(document.activeElement)) {
+    const stops = [...panel.querySelectorAll("button:not(:disabled)")];
+    const at = stops.indexOf(document.activeElement);
+    event.preventDefault();
+    if (!stops.length) return;
+    stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + (event.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+  }
+});
+
+draw();
+</script>
+</body>
+</html>
