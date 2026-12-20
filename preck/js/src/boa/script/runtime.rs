@@ -37,8 +37,49 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// Names of `js::rust::wrappers2`. None of this issue's are there; the module is part of decision D4's layout.
-pub mod wrappers2 {}
+/// Names of `js::rust::wrappers2`: `JS_GetPromiseResult`, which `script`'s runtime calls when it reports rejected
+/// promises. It is not a name of issue 9 or of section 6.1 of the milestone's document, so it is this issue's.
+pub mod wrappers2 {
+    use std::ptr::NonNull;
+
+    use boa_engine::JsValue;
+    use boa_engine::builtins::promise::PromiseState;
+    use boa_engine::object::builtins::JsPromise;
+
+    use super::super::super::context::JSContext;
+    use super::super::super::gc::{HandleObject, MutableHandleValue};
+    use super::super::super::jsval::UndefinedValue;
+    use super::super::super::object::object_from_raw;
+    use super::super::super::value::to_jsval;
+
+    /// Puts a promise's result in `dest` (`js::rust::wrappers2::JS_GetPromiseResult`): the value that fulfilled it,
+    /// or the reason that rejected it. A promise that is still pending has no result: `dest` is `undefined`.
+    ///
+    /// A result that Boa has and the stand-in has no `JSVal` for (a symbol, a big integer) is not given: `dest` is
+    /// `undefined`, and a `TypeError` is pending, as for every conversion of this slice.
+    ///
+    /// # Safety
+    /// `promise` must hold a live object, and the thread's runtime must not be in use through another
+    /// `&mut JSContext` for the length of the call (it is the thread's own context that converts the value).
+    ///
+    /// # Panics
+    /// If the object is not a promise (SpiderMonkey asserts that it is one), or the thread has no runtime.
+    pub unsafe fn JS_GetPromiseResult(promise: HandleObject, mut dest: MutableHandleValue) {
+        let pointer = NonNull::new(promise.get()).expect("the promise is not null");
+        // SAFETY: the caller promises that the object is alive.
+        let object = unsafe { object_from_raw(pointer) };
+        let result = match JsPromise::from_object(object)
+            .expect("JS_GetPromiseResult is given a promise")
+            .state()
+        {
+            PromiseState::Pending => JsValue::undefined(),
+            PromiseState::Fulfilled(value) | PromiseState::Rejected(value) => value,
+        };
+        // SAFETY: the caller promises that no other `&mut JSContext` of the thread is in use.
+        let mut cx = unsafe { JSContext::get_from_thread() }.expect("the thread has a runtime");
+        dest.set(to_jsval(&mut cx, &result).unwrap_or_else(UndefinedValue));
+    }
+}
 /// Names of `js::glue`. None of this issue's are there; the module is part of decision D4's layout.
 pub mod glue {}
 /// Names of `js::jsval`. None of this issue's are there; the module is part of decision D4's layout.
@@ -410,7 +451,7 @@ mod tests {
 
     use boa_gc::{Finalize, Gc, Trace};
 
-    use super::super::super::context::JSContext;
+    use super::super::super::context::{JSContext, RawJSContext};
     use super::super::super::dom::testing;
     use super::super::super::jsapi::{JSObject, OnNewGlobalHookOption};
     use super::super::super::jsval::{JSVal, UndefinedValue};
@@ -420,8 +461,17 @@ mod tests {
         CompileOptionsWrapper, HandleObject, JSEngine, JSEngineHandle, RealmOptions, Runtime,
         SIMPLE_GLOBAL_CLASS, evaluate_script,
     };
+    use super::wrappers2::JS_GetPromiseResult;
     use super::{gc, heap, jsapi, limits, microtasks, rust};
     use crate::rooted;
+
+    /// The pointer that `rooted!(in(..))` takes. Clippy's `macro_metavars_in_unsafe` lint complains of the
+    /// `rooted!(&in(cx) ..)` form, so the tests use this one.
+    fn raw(cx: &JSContext) -> *mut RawJSContext {
+        // SAFETY: the roots that the tests make use the raw context for their own table and nothing else, and the
+        // result is not kept.
+        unsafe { cx.raw_cx_no_gc() }
+    }
 
     /// A handle to the engine, which starts once in a process: a thread of its own owns it for as long as the
     /// process lives, and every test thread takes a handle for its runtime.
@@ -473,7 +523,7 @@ mod tests {
 
     /// Runs `code` in `global` and gives what it returned, or `Err(())` if it threw.
     fn run(cx: &mut JSContext, global: HandleObject, code: &str) -> Result<JSVal, ()> {
-        rooted!(&in(cx) let mut rval = UndefinedValue());
+        rooted!(in(raw(cx)) let mut rval = UndefinedValue());
         let options = CompileOptionsWrapper::new(cx, CString::new("test").expect("no nul"), 1);
         if evaluate_script(cx, global, code, rval.handle_mut(), options).is_err() {
             if let Some(error) = cx.take_pending() {
@@ -502,7 +552,7 @@ mod tests {
     #[test]
     fn promise_jobs_and_tasks_run_at_the_checkpoint_in_the_order_they_were_enqueued() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let global = new_global(cx));
+            rooted!(in(raw(cx)) let global = new_global(cx));
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
             let cx = &mut *realm;
             check(
@@ -529,7 +579,7 @@ mod tests {
     #[test]
     fn a_job_that_enqueues_jobs_has_them_run_in_the_same_checkpoint_after_what_is_queued() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let global = new_global(cx));
+            rooted!(in(raw(cx)) let global = new_global(cx));
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
             let cx = &mut *realm;
             check(
@@ -564,7 +614,7 @@ mod tests {
     #[test]
     fn a_task_that_was_cleared_does_not_run_and_the_queue_still_works() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let global = new_global(cx));
+            rooted!(in(raw(cx)) let global = new_global(cx));
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
             let cx = &mut *realm;
             check(cx, global.handle(), "globalThis.log = []; true");
@@ -597,7 +647,7 @@ mod tests {
     #[test]
     fn a_task_that_throws_does_not_stop_the_ones_after_it() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let global = new_global(cx));
+            rooted!(in(raw(cx)) let global = new_global(cx));
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
             let cx = &mut *realm;
             check(cx, global.handle(), "globalThis.log = []; true");
@@ -632,7 +682,7 @@ mod tests {
     #[test]
     fn clear_kept_objects_lets_the_collector_free_what_a_weak_reference_kept() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let global = new_global(cx));
+            rooted!(in(raw(cx)) let global = new_global(cx));
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
             let cx = &mut *realm;
             check(
@@ -702,7 +752,7 @@ mod tests {
     /// Runs `code`, which must be stopped by one of the runtime's limits: Boa ends the script with an error that
     /// script cannot catch (SpiderMonkey's `RangeError` can be caught), and the context is left with it pending.
     fn assert_stopped_by_a_limit(cx: &mut JSContext, global: HandleObject, code: &str) {
-        rooted!(&in(cx) let mut rval = UndefinedValue());
+        rooted!(in(raw(cx)) let mut rval = UndefinedValue());
         let options = CompileOptionsWrapper::new(cx, CString::new("test").expect("no nul"), 1);
         assert!(
             evaluate_script(cx, global, code, rval.handle_mut(), options).is_err(),
@@ -724,7 +774,7 @@ mod tests {
     #[test]
     fn deep_recursion_stops_the_script_and_is_not_a_crash() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let global = new_global(cx));
+            rooted!(in(raw(cx)) let global = new_global(cx));
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
             let cx = &mut *realm;
             assert_eq!(
@@ -762,8 +812,8 @@ mod tests {
     #[test]
     fn the_global_of_an_object_is_the_global_of_its_realm() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let first = new_global(cx));
-            rooted!(&in(cx) let second = new_global(cx));
+            rooted!(in(raw(cx)) let first = new_global(cx));
+            rooted!(in(raw(cx)) let second = new_global(cx));
             // SAFETY: the globals are rooted, and nothing else uses the context.
             unsafe {
                 assert_eq!(jsapi::GetNonCCWObjectGlobal(first.get()), first.get());
@@ -771,7 +821,7 @@ mod tests {
                 assert!(jsapi::GetNonCCWObjectGlobal(ptr::null_mut()).is_null());
             }
             // An object that a realm made has that realm's global, also once another realm is current.
-            rooted!(&in(cx) let object = {
+            rooted!(in(raw(cx)) let object = {
                 let mut realm = AutoRealm::new_from_handle(cx, second.handle());
                 // SAFETY: the object is rooted at once.
                 unsafe { JS_NewObject(&mut realm, &SIMPLE_GLOBAL_CLASS) }
@@ -803,7 +853,7 @@ mod tests {
     #[test]
     fn a_child_runtime_of_another_thread_has_a_heap_of_its_own() {
         with_runtime(|cx| {
-            rooted!(&in(cx) let global = new_global(cx));
+            rooted!(in(raw(cx)) let global = new_global(cx));
             check(cx, global.handle(), "globalThis.parentOnly = 1; true");
             let parent = rust::ParentRuntime::new(engine_handle());
             // The worker's thread has its own runtime, started from the parent's handle, and does not see the
@@ -812,7 +862,7 @@ mod tests {
                 let mut child = Runtime::new(parent.into_engine_handle());
                 {
                     let cx = child.cx();
-                    rooted!(&in(cx) let global = new_global(cx));
+                    rooted!(in(raw(cx)) let global = new_global(cx));
                     let value = run(
                         cx,
                         global.handle(),
@@ -838,6 +888,40 @@ mod tests {
             }
             microtasks::run_jobs(cx, |_| panic!("no job throws"));
             assert_eq!(*seen.borrow(), (0..200).collect::<Vec<_>>());
+        });
+    }
+
+    /// The result that `JS_GetPromiseResult` gives for the promise that the global's property `name` holds.
+    fn promise_result(cx: &mut JSContext, global: HandleObject, name: &str) -> JSVal {
+        let promise = run(cx, global, name).expect("the property is readable");
+        rooted!(in(raw(cx)) let promise = promise.to_object());
+        rooted!(in(raw(cx)) let mut result = UndefinedValue());
+        // SAFETY: the promise is rooted, and nothing else uses the context.
+        unsafe { JS_GetPromiseResult(promise.handle(), result.handle_mut()) };
+        result.get()
+    }
+
+    #[test]
+    fn the_result_of_a_promise_is_what_fulfilled_or_rejected_it_and_undefined_while_it_is_pending() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            check(
+                cx,
+                global.handle(),
+                "globalThis.done = Promise.resolve(42);
+                 globalThis.failed = Promise.reject(7);
+                 failed.catch(() => {});
+                 globalThis.waiting = new Promise(() => {});
+                 globalThis.text = Promise.resolve('words');
+                 true",
+            );
+            microtasks::run_jobs(cx, |_| panic!("no job throws"));
+            assert_eq!(promise_result(cx, global.handle(), "done").to_int32(), 42);
+            assert_eq!(promise_result(cx, global.handle(), "failed").to_int32(), 7);
+            assert!(promise_result(cx, global.handle(), "waiting").is_undefined());
+            assert!(promise_result(cx, global.handle(), "text").is_string());
         });
     }
 }
