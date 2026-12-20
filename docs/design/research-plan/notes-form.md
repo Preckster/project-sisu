@@ -28,7 +28,7 @@ Part of [the research plan](../research-plan.md) (issue #81). Print it once for 
 
 ## Task 1: bring the bookmarks in
 
-Mark: **A  B  C  D**   Hint: none / H1 (the slip) / H2 (the keys)
+Mark: **A  B  C  D**   Hint: none / H1 (the button) / H2 (the way to the bookmarks) / H3 (the slip)
 
 | | |
 | --- | --- |

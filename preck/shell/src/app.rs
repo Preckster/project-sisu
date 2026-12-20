@@ -466,6 +466,9 @@ enum Message {
     /// The adapter was attached to the window (`true`), there is none on this system (`false`),
     /// or attaching it failed.
     AccessAttached(Result<bool, String>),
+    /// The system's file window, opened by the form of import, was closed: with the place of the
+    /// file that was chosen, or with none.
+    FileChosen(Option<String>),
     /// Where the parts of the window are, and the address field's caret.
     Surveyed(Surveyed),
     /// The system's accessibility interface asked for something.
@@ -1069,6 +1072,7 @@ impl App {
                 self.access.window = Some(id);
                 window::run(id, |window| bridge::install(window)).map(Message::AccessAttached)
             },
+            Message::FileChosen(place) => self.file_chosen(place),
             Message::AccessAttached(result) => {
                 let attached = match result {
                     Ok(attached) => attached,

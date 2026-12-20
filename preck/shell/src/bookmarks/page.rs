@@ -28,6 +28,9 @@ pub enum Stop {
     /// The fields and buttons of that form: where the file is, the button that does it, and the
     /// one that leaves the form.
     File,
+    /// The button of the form of import that opens the system's file window (rule BK13): the
+    /// place that is chosen there is put in the field.
+    Choose,
     Go,
     Leave,
     /// The button that takes back the last deletion.
@@ -137,9 +140,13 @@ pub struct Page {
     pub line: Option<String>,
     /// Why the file could not be read, if it could not (rule BK9): nothing is kept then.
     pub unreadable: Option<String>,
+    /// Whether the system's file window is open, asked for by [`Stop::Choose`] and not yet
+    /// answered by [`Page::chosen`]: a second press asks for nothing more.
+    pub choosing: bool,
     changed: bool,
     open: Option<String>,
     request: Option<Request>,
+    choose: bool,
 }
 
 impl Page {
@@ -153,9 +160,11 @@ impl Page {
             removed: None,
             line: None,
             unreadable,
+            choosing: false,
             changed: false,
             open: None,
             request: None,
+            choose: false,
         }
     }
 
@@ -187,6 +196,30 @@ impl Page {
     /// What the page asked of the window to do with a file, once ([`super::transfer::run`]).
     pub fn take_request(&mut self) -> Option<Request> {
         self.request.take()
+    }
+
+    /// Whether the page asked for the system's file window since the last call, once. The window
+    /// opens it and answers with [`Page::chosen`], whatever the person did there.
+    pub fn take_choose(&mut self) -> bool {
+        std::mem::take(&mut self.choose)
+    }
+
+    /// The system's file window was closed. With a place, it is put in the field of the form and
+    /// the keyboard goes to the button that imports it, so that Enter does it; the place is
+    /// still there to be edited. Without one (the person closed the window, or the system has
+    /// none) nothing changes: the field and what was typed in it stay.
+    pub fn chosen(&mut self, place: Option<&str>) {
+        self.choosing = false;
+        let Some(place) = place else {
+            return;
+        };
+        if let Some(transfer) = &mut self.transfer &&
+            transfer.mode == Mode::Import
+        {
+            transfer.file = place.to_owned();
+            transfer.error = None;
+            self.focus = Stop::Go;
+        }
     }
 
     /// Whether the bookmarks changed since this was last asked, so that they are written.
@@ -245,8 +278,12 @@ impl Page {
     /// Every stop of the keyboard, in the order of Tab.
     pub fn stops(&self) -> Vec<Stop> {
         let mut stops = vec![Stop::Search, Stop::NewFolder, Stop::Import, Stop::Export];
-        if self.transfer.is_some() {
-            stops.extend([Stop::File, Stop::Go, Stop::Leave]);
+        if let Some(transfer) = &self.transfer {
+            stops.push(Stop::File);
+            if transfer.mode == Mode::Import {
+                stops.push(Stop::Choose);
+            }
+            stops.extend([Stop::Go, Stop::Leave]);
         }
         if self.removed.is_some() {
             stops.push(Stop::Undo);
@@ -433,6 +470,12 @@ impl Page {
             Stop::NewFolder => self.new_folder(),
             Stop::Import => self.start_transfer(Mode::Import),
             Stop::Export => self.start_transfer(Mode::Export),
+            Stop::Choose => {
+                if !self.choosing {
+                    self.choosing = true;
+                    self.choose = true;
+                }
+            },
             Stop::Go => self.submit_transfer(),
             Stop::Leave => self.leave_transfer(),
             Stop::Undo => self.undo(),

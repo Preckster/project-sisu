@@ -105,6 +105,9 @@ pub fn describe(page: &Page) -> Vec<Item> {
         let mut file = Item::new(2, Kind::Field, words::FILE_FIELD).stop(Stop::File);
         file.value = transfer.file.clone();
         items.push(file);
+        if importing {
+            items.push(Item::new(2, Kind::Button, words::CHOOSE_FILE).stop(Stop::Choose));
+        }
         items.push(Item::new(2, Kind::Button, go).stop(Stop::Go));
         items.push(Item::new(2, Kind::Button, words::CANCEL).stop(Stop::Leave));
         if let Some(error) = &transfer.error {

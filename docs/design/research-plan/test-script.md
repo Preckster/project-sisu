@@ -16,7 +16,7 @@ Part of [the research plan](../research-plan.md) (issue #81). For five people, o
 2. Open the four sites of the tasks in the test build, to see that they are reachable and look as this script expects: `wikipedia.org`, `www.openstreetmap.org`, `permission.site` and `expired.badssl.com`. They are other people's sites and can change.
 3. Run the whole session once with a person who will not be counted, a friend or a colleague, with the clock. This is the rehearsal. Change nothing in the tasks afterwards without telling the team; write down what you would change.
 4. Print for each person: [the consent sheet](consent-sheet.md) twice, [the task cards](task-cards.md) once and cut apart, [the notes form](notes-form.md) once.
-5. Write the place of the bookmarks file on a slip of paper, exactly as it has to be typed. On Windows it looks like `C:\Users\your-name\Desktop\bookmarks.html`. The slip is hint 1 of task 1.
+5. Write the place of the bookmarks file on a slip of paper, exactly as it has to be typed. On Windows it looks like `C:\Users\your-name\Desktop\bookmarks.html`. The slip is hint 3 of task 1.
 
 ## Before each person
 
@@ -83,9 +83,10 @@ Do not let the person press anything yet. Write down which sentences they read a
 Give card 1. The welcome page is still on screen.
 
 - **Done when:** the page of bookmarks lists the folder "Imported from bookmarks.html" with nine bookmarks, and Wikipedia has been opened from the bookmarks, or from the address field's suggestions.
-- **Watch for:** whether the box on the welcome page is ticked, or the page is left without it; what the person does when the browser asks them to type where the file is; whether they look for a button that opens the file manager; what they type; whether they read the line that says what was imported; how they open the bookmark.
-- **Hint 1** (stuck at the field "File"): hand over the slip and say: "The browser wants to be told in writing where the file is. On this computer it is here."
+- **Watch for:** whether the box on the welcome page is ticked, or the page is left without it; whether the person finds the button "Choose a file" in the form or types where the file is (the form says both, and typing still works); where they look for the file in the system's file window; what they type; whether they read the line that says what was imported; how they open the bookmark.
+- **Hint 1** (stuck at the field "File"): "Look at the buttons under the field."
 - **Hint 2** (left the welcome page without the tick and cannot find a way to the bookmarks): "Look at the right end of the row with the address."
+- **Hint 3** (the file window is open and the person cannot find the file, or what they typed was refused twice): hand over the slip and say: "The file is called bookmarks.html. On this computer it is here."
 - **Afterwards ask:** "Where are your bookmarks now? How would you get to them tomorrow?"
 
 ## Task 2: open a site, and a second one beside it (5 minutes)
