@@ -62,6 +62,7 @@ impl SharedWorkerUnprivilegedContent {
         resource_threads: ResourceThreads,
         id: ScriptEventLoopId,
         exit_sender: Sender<ScriptEventLoopId>,
+        admit: impl FnOnce(&mut SharedWorkerManagerSenders),
     ) -> Result<
         (
             GenericSender<SharedWorkerManagerMessage>,
@@ -92,6 +93,10 @@ impl SharedWorkerUnprivilegedContent {
             },
             origin,
         };
+        let mut content = content;
+        // The first process's own channels become the manager's own gates, when the manager is a
+        // process (docs/design/process-broker.md, check 37).
+        admit(&mut content.senders);
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
             let process = spawn_multiprocess(UnprivilegedContent::SharedWorker(content))?;

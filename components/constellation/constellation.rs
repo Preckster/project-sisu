@@ -172,10 +172,11 @@ use servo_constellation_traits::{
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
     IFrameSizeMsg, LoadData, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
     PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
-    ScreenshotReadinessResponse, ScriptToConstellationMessage, ScrollStateUpdate,
-    ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
-    SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
-    SharedWorkerManagerMessage, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
+    ScreenshotReadinessResponse, ScriptToConstellationMessage, ScriptToConstellationSender,
+    ScrollStateUpdate, ServiceWorkerAlgorithm, ServiceWorkerManagerFactory,
+    ServiceWorkerManagerMsg, ServiceWorkerMsg, SessionHistoryTraversalRequest,
+    SharedWorkerClientMessage, SharedWorkerConnect, SharedWorkerManagerMessage,
+    SharedWorkerManagerSenders, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
     UserContentManagerAction, WindowSizeType, WorkerAnimationFrameTick,
 };
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
@@ -302,6 +303,18 @@ struct WorkerAnimationFrameProvider {
 struct ServiceWorkerPendingUpdate {
     pipelines: HashMap<PipelineId, usize>,
     origin: ImmutableOrigin,
+}
+
+/// What the first process gave a shared worker manager's process, and what it knows of it
+/// (docs/design/process-broker.md, section 5.9 and check 37).
+#[cfg(feature = "multiprocess")]
+struct SharedWorkerChannels {
+    /// The manager's record and its channel to the network.
+    admitted: preck_broker::AdmittedWorker,
+    /// Its channels to storage.
+    storage: StorageThreads,
+    /// Its channel to the constellation, which each worker that connects to it is given.
+    script_to_constellation: ScriptToConstellationSender,
 }
 
 /// The `Constellation` itself. In the servo browser, there is one
@@ -447,8 +460,7 @@ pub struct Constellation<STF, SWF> {
     /// it knows of the process (docs/design/process-broker.md, section 5.9). Empty unless the
     /// engine runs in several processes.
     #[cfg(feature = "multiprocess")]
-    shared_worker_channels:
-        HashMap<(ImmutableOrigin, bool), (preck_broker::AdmittedWorker, StorageThreads)>,
+    shared_worker_channels: HashMap<(ImmutableOrigin, bool), SharedWorkerChannels>,
     shared_worker_exit_sender: Sender<ScriptEventLoopId>,
     shared_worker_exit_receiver: Receiver<ScriptEventLoopId>,
     shared_worker_owner_activity: HashMap<PipelineId, bool>,
@@ -2346,7 +2358,8 @@ where
             self.shared_worker_threads(&key, &origin, is_private);
         request.creation.init.resource_threads = resource_threads.clone();
         request.creation.init.storage_threads = storage_threads;
-        request.creation.init.script_to_constellation_chan = self.script_sender.clone();
+        request.creation.init.script_to_constellation_chan =
+            self.shared_worker_script_sender(&key, pipeline_id, webview_id);
         request.creation.init.pipeline_id = pipeline_id;
         request.creation.init.online = self.online;
         request.creation.webview_id = webview_id;
@@ -2358,6 +2371,7 @@ where
                 resource_threads,
                 manager_id,
                 self.shared_worker_exit_sender.clone(),
+                |senders| self.admit_shared_worker_manager(&key, senders),
             ) {
                 Ok(manager) => manager,
                 Err(error) => {
@@ -2416,7 +2430,8 @@ where
         };
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
-            let (admitted, storage) = self
+            let script_sender = &self.script_sender;
+            let channels = self
                 .shared_worker_channels
                 .entry(key.clone())
                 .or_insert_with(|| {
@@ -2427,13 +2442,97 @@ where
                     );
                     let storage =
                         preck_broker::admit_storage_threads(&admitted.record, storage_threads);
-                    (admitted, storage)
+                    let script_to_constellation =
+                        preck_broker::admit_worker_script_to_constellation(
+                            &admitted.record,
+                            script_sender.clone(),
+                        );
+                    SharedWorkerChannels {
+                        admitted,
+                        storage,
+                        script_to_constellation,
+                    }
                 });
-            return (admitted.resource_threads.clone(), storage.clone());
+            return (
+                channels.admitted.resource_threads.clone(),
+                channels.storage.clone(),
+            );
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (key, origin);
         (resource_threads.clone(), storage_threads.clone())
+    }
+
+    /// The channel to the constellation that a worker of the manager of `key` is given, for the page
+    /// `pipeline_id` that connects to it. When the engine runs in several processes it is the
+    /// manager's own, which the first process checks (check 37; it was the constellation's own
+    /// sender), and the manager's record holds the page that connects, so that what the worker says
+    /// for it passes. Otherwise it is the constellation's own, as before.
+    fn shared_worker_script_sender(
+        &self,
+        key: &(ImmutableOrigin, bool),
+        pipeline_id: PipelineId,
+        webview_id: WebViewId,
+    ) -> ScriptToConstellationSender {
+        #[cfg(feature = "multiprocess")]
+        if let Some(channels) = self.shared_worker_channels.get(key) {
+            if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
+                channels.admitted.record.hold_pipeline(
+                    pipeline_id,
+                    webview_id,
+                    &pipeline.load_data.url,
+                );
+            }
+            return channels.script_to_constellation.clone();
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, pipeline_id, webview_id);
+        self.script_sender.clone()
+    }
+
+    /// Make the paint, font and namespace channels of the manager of `key` its own, when it is a
+    /// process (check 37): they were the first process's own senders, which every manager held a
+    /// copy of.
+    fn admit_shared_worker_manager(
+        &self,
+        key: &(ImmutableOrigin, bool),
+        senders: &mut SharedWorkerManagerSenders,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess &&
+            let Some(channels) = self.shared_worker_channels.get(key)
+        {
+            let record = &channels.admitted.record;
+            senders.paint_api = preck_broker::admit_paint(
+                record,
+                self.paint_proxy.sender.clone(),
+                self.paint_proxy.event_loop_waker.clone(),
+            );
+            senders.system_font_service_sender =
+                preck_broker::admit_font_service(record, &senders.system_font_service_sender);
+            senders.namespace_request_sender = preck_broker::admit_namespace_requests(
+                record,
+                senders.namespace_request_sender.clone(),
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, senders);
+    }
+
+    /// The page `pipeline_id` is closed: the shared worker managers that it connected to no longer
+    /// speak for it. Their records held it from the connection on (`shared_worker_script_sender`),
+    /// and the page's own process's record lets it go on `Drop for Pipeline`, which the managers'
+    /// records have no part in; without this a manager kept every tab that ever connected to it,
+    /// and so passed paint messages for the tab after it had gone to a page of another site
+    /// (check 37, the second review of round 1). The record keeps naming it for `RELEASED_GRACE`,
+    /// as a page's process does.
+    fn release_pipeline_from_shared_worker_managers(&self, pipeline_id: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        for channels in self.shared_worker_channels.values() {
+            channels.admitted.record.release_pipeline(pipeline_id);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline_id;
     }
 
     /// Let go of the channels of the shared worker managers that are gone, so that their gates end.
@@ -2441,10 +2540,10 @@ where
         #[cfg(feature = "multiprocess")]
         {
             let managers = &self.shared_worker_managers;
-            self.shared_worker_channels.retain(|key, (admitted, _)| {
+            self.shared_worker_channels.retain(|key, channels| {
                 let kept = managers.contains_key(key);
                 if !kept {
-                    admitted.record.close();
+                    channels.admitted.record.close();
                 }
                 kept
             });
@@ -3460,6 +3559,7 @@ where
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
         debug!("{}: Exited", pipeline_id);
+        self.release_pipeline_from_shared_worker_managers(pipeline_id);
         for (_, manager) in self.shared_worker_managers.values() {
             if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
                 warn!("Failed to remove SharedWorker owner: {error}");

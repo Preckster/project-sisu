@@ -56,6 +56,39 @@ pub fn take_refusals() -> Vec<String> {
 /// that nobody has taken yet (see [`take_broker_refusals`]).
 static BROKER_REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The first messages that passed on each channel of a worker's manager, and the pages that the
+/// first process let the manager forget, as the runs of this program have logged them and nobody
+/// has taken yet (see [`take_broker_passes`]).
+static BROKER_PASSES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The lines that say that a message of a worker's manager passed on a channel of its own
+/// (`preck-broker: content process <name>: first message passed on <channel>`) that the runs of
+/// this program have logged since the last call, and forget them. A manager's channels are its
+/// own gates when the first process made them so (check 37); a gate that was never put in place
+/// refuses nothing and passes nothing under the manager's name, so these lines are how the smoke
+/// test tells that the manager's channels are the gates. The lines that say that the manager let
+/// go of a closed page (`preck-broker: content process <name>: released page <pipeline>`) are
+/// taken with them.
+pub fn take_broker_passes() -> Vec<String> {
+    BROKER_PASSES
+        .lock()
+        .map(|mut passes| std::mem::take(&mut *passes))
+        .unwrap_or_default()
+}
+
+/// The lines of a servoshell log that say that a message passed on a channel of a worker's
+/// manager for the first time, or that the manager let go of a page that was closed.
+pub fn broker_passes_in(log: &str) -> Vec<String> {
+    log.lines()
+        .filter(|line| {
+            line.starts_with("preck-broker: content process ") &&
+                (line.contains(": first message passed on ") ||
+                    line.contains(": released page "))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Every refusal of the first process that the runs of this program have logged since the last
 /// call, as the lines of servoshell's log that say them
 /// (`preck-broker: content process <id>: refused <channel>::<message>: <why>`), and forget them.
@@ -409,6 +442,12 @@ impl Shell {
                 eprintln!("servoshell log: {line}");
                 if let Ok(mut refusals) = BROKER_REFUSALS.lock() {
                     refusals.push(line);
+                }
+            }
+            if let Ok(mut passes) = BROKER_PASSES.lock() {
+                for line in broker_passes_in(&text) {
+                    eprintln!("servoshell log: {line}");
+                    passes.push(line);
                 }
             }
         }
@@ -1061,5 +1100,22 @@ mod tests {
             ]
         );
         assert!(broker_refusals_in("").is_empty());
+    }
+
+    #[test]
+    fn the_first_messages_that_passed_are_found_in_a_log() {
+        let log = "\
+            preck-broker: content process SharedWorkerManager(http://a.example): first message passed on namespace\n\
+            preck-broker: content process SharedWorkerManager(http://a.example): refused resource::Fetch: x\n\
+            preck-broker: content process SharedWorkerManager(http://a.example): released page 1,2\n\
+            a line that mentions preck-broker: content process x: first message passed on y\n";
+        assert_eq!(
+            broker_passes_in(log),
+            [
+                "preck-broker: content process SharedWorkerManager(http://a.example): first message passed on namespace",
+                "preck-broker: content process SharedWorkerManager(http://a.example): released page 1,2"
+            ]
+        );
+        assert!(broker_passes_in("").is_empty());
     }
 }

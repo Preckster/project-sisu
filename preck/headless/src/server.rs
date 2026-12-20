@@ -33,6 +33,12 @@ const FILE_REQUEST_PAGE: &str = include_str!("../tests/broker/file-request.html"
 /// (issue #95).
 const SHARED_WORKER_PAGE: &str = include_str!("../tests/broker/shared-worker.html");
 const SHARED_WORKER_SCRIPT: &str = include_str!("../tests/broker/shared-worker.js");
+/// The page, the frame and the script of the check that a shared worker's manager lets go of a
+/// page that was closed (issue #400, check 37).
+const SHARED_WORKER_FRAME_PAGE: &str = include_str!("../tests/broker/shared-worker-frame.html");
+const SHARED_WORKER_FRAME_INNER: &str =
+    include_str!("../tests/broker/shared-worker-frame-inner.html");
+const SHARED_WORKER_QUIET_SCRIPT: &str = include_str!("../tests/broker/shared-worker-quiet.js");
 /// The page of the check of opaque response blocking (issue #395), and what it loads from another
 /// name of this server.
 const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
@@ -265,6 +271,27 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_PAGE.as_bytes(),
+        ),
+        "/shared-worker-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_FRAME_PAGE.as_bytes(),
+        ),
+        "/shared-worker-frame-inner.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_FRAME_INNER.as_bytes(),
+        ),
+        "/shared-worker-quiet.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_QUIET_SCRIPT.as_bytes(),
         ),
         "/cross-site-answers.html" => respond(
             &mut stream,

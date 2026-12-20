@@ -149,6 +149,20 @@ pub fn admit_script_to_constellation(
     gate(record, constellation::CHANNEL, target, constellation::rule)
 }
 
+/// The channel to the constellation of a worker's manager process (check 37): what it sends passes
+/// the rules of [`constellation::worker_rule`], and then goes to `target`, the constellation's own.
+pub fn admit_worker_script_to_constellation(
+    record: &Arc<ProcessRecord>,
+    target: ScriptToConstellationSender,
+) -> ScriptToConstellationSender {
+    gate(
+        record,
+        constellation::CHANNEL,
+        target,
+        constellation::worker_rule,
+    )
+}
+
 /// The process's own way to `Paint` (issue #396): what it sends passes the rules of [`paint`],
 /// and then goes to `sender` (the one that `PaintProxy` holds), and wakes the first process.
 pub fn admit_paint(
@@ -246,6 +260,9 @@ pub fn admit_worker(
     resource_threads: &ResourceThreads,
 ) -> AdmittedWorker {
     let record = ProcessRecord::for_origin(label, origin);
+    // The first message that passes on each channel of the manager is logged, so that the smoke
+    // test sees that the manager's channels are its own (check 37).
+    record.announce_passes();
     let resource_threads = admit_resource_threads(&record, resource_threads);
     AdmittedWorker {
         record,
