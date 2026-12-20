@@ -1,0 +1,34 @@
+# The toolbar in narrower windows (issue #472, W1, review round 1). A half-screen window of a
+# 1366-pixel laptop is 680 pixels wide. The address field must keep its width (200 pixels or
+# more) and no button may be cut off at the window's edge; below 1000 pixels the buttons
+# "Bookmarks", "History" and "Settings" stand in a row of their own under the toolbar, at the
+# right. Pointer only: the buttons of the second row are pressed where they are drawn.
+start --size 1100x500 --profile $TMP/a 'data:text/html,<title>Wide</title><p>hello'
+wait 4
+shot narrow-1100
+stop
+start --size 1000x500 --profile $TMP/b 'data:text/html,<title>Narrow</title><p>hello'
+wait 4
+shot narrow-1000
+stop
+start --size 680x500 --profile $TMP/c 'data:text/html,<title>Narrow</title><p>hello'
+wait 4
+shot narrow-680
+click 627 112
+wait 1.5
+shot narrow-680-settings
+click 424 112
+wait 1.5
+click 531 112
+wait 1.5
+stop
+start --size 600x500 --profile $TMP/d 'data:text/html,<title>Narrower</title><p>hello'
+wait 4
+shot narrow-600
+click 450 72
+type example.org
+shot narrow-600-typed
+click 547 112
+wait 1.5
+shot narrow-600-settings
+stop

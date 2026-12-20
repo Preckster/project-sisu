@@ -245,8 +245,15 @@ impl Focus {
             // The page of a window's own page, with no stop of it chosen, stands at the end of
             // the toolbar, after the buttons to the bookmarks, the history and the settings
             // (issue #472): Tab goes to its first stop (or to the line's buttons, if there is a
-            // line), and Shift+Tab to the button before the last.
-            Focus::Page if state.page_stops > 0 => Focus::Button(Command::OpenSettings),
+            // line), and Shift+Tab to what stands before the first stop, which is the settings
+            // button when nothing else is there.
+            Focus::Page if state.page_stops > 0 => {
+                if by > 0 {
+                    Focus::Button(Command::OpenSettings)
+                } else {
+                    Focus::Stop(0)
+                }
+            },
             here => here,
         };
         // With the downloads panel open the round is its buttons: from anywhere else Tab goes to
@@ -736,6 +743,16 @@ mod tests {
         assert_eq!(state.focus, Focus::Page);
         key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::Stop(0));
+    }
+
+    #[test]
+    fn shift_tab_from_a_window_page_with_no_stop_chosen_goes_to_the_settings_button() {
+        // The page stands after the three buttons to the window's own pages: the button before
+        // it is the last of them, not the one before that (issue #472, review of W1).
+        let mut state = welcome();
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Button(Command::OpenSettings));
     }
 
     #[test]

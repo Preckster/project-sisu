@@ -10,6 +10,13 @@ use iced::widget::column;
 
 use super::*;
 
+/// The width, in logical pixels, from which the toolbar is one row. The controls before the
+/// address field take about 325 px and the three buttons to the window's own pages about 320 px
+/// (at the default text size, with the downloads button not yet there); the field must keep at
+/// least about 200 px, and the downloads button needs about 100 px more. Below this width the
+/// three buttons stand in a row of their own (review of #472, W1).
+const TOOLBAR_ONE_ROW: f32 = 1000.0;
+
 impl App {
     /// Draws in the colours that `--colours` and the system now call for.
     pub(super) fn restyle(&mut self) {
@@ -191,10 +198,10 @@ impl App {
         };
         // The three buttons to the window's own pages, at the right end, on every page (issue
         // #472, W1 of the research plan): without them the pages could be reached only by a key.
-        let toolbar = access::PAGE_BUTTONS
+        let pages = access::PAGE_BUTTONS
             .into_iter()
-            .fold(toolbar, |toolbar, command| {
-                toolbar.push(watch(
+            .fold(row![].spacing(look::GAP), |pages, command| {
+                pages.push(watch(
                     command_button(
                         paint,
                         command,
@@ -203,7 +210,27 @@ impl App {
                     ),
                     outside.clone(),
                 ))
-            });
+            })
+            .align_y(iced::Center);
+        // In a window narrower than the toolbar needs, the three buttons would take the whole
+        // width of the address field (and, in a narrower one, go past the edge). They then stand
+        // in a row of their own under the toolbar, at the right, with their labels (review of
+        // W1): the field keeps its width, and no button is cut off. The toolbar is a column of
+        // two rows in either case (the second empty in a wide window), so that crossing the
+        // width does not make Iced forget the address field's state.
+        let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) =
+            if self.window_width < TOOLBAR_ONE_ROW {
+                (
+                    toolbar,
+                    container(pages)
+                        .width(Fill)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .into(),
+                )
+            } else {
+                (toolbar.push(pages), Space::new().into())
+            };
+        let toolbar: Element<'_, Message> = column![toolbar, second].into();
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
             .width(Fill)

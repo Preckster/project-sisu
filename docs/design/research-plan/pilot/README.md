@@ -24,7 +24,9 @@ It is not a usability test. It shows that a way through each task exists, and wh
 | `results/round-1.log` | What `walk.py` printed for `round-1.txt` on 20 December 2026, after issue #472 (W1): the record. Its steps for tasks 1 and 5 press no key. The development branch was at `462d218bd9`, with the pull request of W1 on top. |
 | `results/round-1-before-w1.log` | The record of 19 December 2026, at commit `5a52e5988c`, which has the keys that tasks 1 and 5 needed before the three buttons existed (Return after the path, Ctrl+comma, six presses of Backspace). The titles after the two runs are the same. |
 | `results/round-1-first-run.log` | What it printed for the first form of the steps, at commit `5f42eca16e`, which went wrong in two places (see below). |
-| `results/*.png` | Eight pictures of the screen from the walks, named in the table below. The screen is larger than the window, so each has a black margin. |
+| `narrow.txt` | The toolbar in windows of 1100, 1000, 680 and 600 pixels (issue #472, W1, review): the address field keeps its width, no button is cut off, and the three buttons of the second row are pressed with the pointer. |
+| `results/narrow.log` | What `walk.py` printed for `narrow.txt` on 20 December 2026. The titles after the clicks on "Settings", "Bookmarks" and "History" are Settings, Bookmarks, History, at 680 and at 600 pixels. |
+| `results/*.png` | Eleven pictures of the screen from the walks, named in the table below and, for the three named `narrow-…`, the toolbar at 680 pixels (the field from x=325 to x=670, the three buttons in a row under it) and at 600 (the field typed into; the page of the settings after a click on "Settings" in the second row). The screen is larger than the window, so each has a black margin. |
 
 ## Running it
 
