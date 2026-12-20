@@ -25,7 +25,7 @@
 //! | `SetDOMCallbacks(DOM_CALLBACKS)`, `SetPreserveWrapperCallbacks` | **None**: a DOM object's wrapper is made, kept and freed by the collector with the object (milestone 2, `dom-wrappers.md`), so there is no class to ask and no wrapper to preserve. |
 //! | `SetUpEventLoopDispatch(dispatch_to_event_loop)` (the engine runs a task on the event loop: the end of a stream that WebAssembly compiles) | **None**: Boa does nothing off the thread; WebAssembly is Wasmtime's (milestone 8). `RuntimeCallbackData` goes with it. |
 //! | `InitConsumeStreamCallback(consume_stream, report_stream_error)` | **None**: `WebAssembly.compileStreaming` is milestone 8's. [`StreamConsumer`] is here because `trace.rs` names the type. |
-//! | `JobQueue::new()`, `set_on_context`, `SetPromiseRejectionTrackerCallback(promise_rejection_tracker)` | The executor and the rejection hook that the context was made with (`js::jobs`): a job queue that [`job_queue`](super::job_queue) runs at a microtask checkpoint, and a hook that writes down what the engine tells the host about rejected promises. Reading the written-down rejections into the global's state is issue 8's (`promise.rs`). |
+//! | `JobQueue::new()`, `set_on_context`, `SetPromiseRejectionTrackerCallback(promise_rejection_tracker)` | The executor and the rejection hook that the context was made with (`js::jobs`): a job queue that [`job_queue`](super::job_queue) runs at a microtask checkpoint, and a hook that writes down what the engine tells the host about rejected promises. The promises it is told about are read into the global's state at each checkpoint (`start_rejection_tracker`, `notify_rejection_tracker`: issue 8, `boa/promise`). |
 //! | `RegisterScriptEnvironmentPreparer(invoke_script_environment_preparer)` (the engine runs a Rust closure in a script's settings) | **None**: Boa calls into Rust only from native functions, which are given the context and whose caller entered the settings (`run_a_script`). |
 //! | `EnsureModuleHooksInitialized` | **None** here: modules are milestone 6c's (`ModuleLoader` of the context). |
 //! | `set_gc_zeal_options` (`debugmozjs`) | `js_mem_gc_zeal_level` above 0 in a debug build: the collector collects at every allocation (`js::dom::collect_at_every_allocation`, milestone 2). SpiderMonkey's frequency has no counterpart: it is every allocation or none. |
@@ -53,6 +53,7 @@ use script_bindings::script_runtime::mark_runtime_dead;
 use servo_config::pref;
 
 use crate::ScriptThread;
+use crate::boa::promise::start_rejection_tracker;
 use crate::dom::bindings::refcounted::LivePromiseReferences;
 use crate::dom::globalscope::GlobalScope;
 use crate::engine::handle::current_js_engine_handle;
@@ -110,6 +111,9 @@ impl Runtime {
         let job_queue = JobQueue::new();
         let cx = rt.cx();
         job_queue.set_on_context(cx);
+        // `SetPromiseRejectionTrackerCallback`: the hook keeps the promises it is told about, and the checkpoint
+        // reads them (issue 8, `boa/promise`).
+        start_rejection_tracker(cx);
         limits::apply(cx);
         // SpiderMonkey's `set_gc_zeal_options`, with `debugmozjs`.
         if cfg!(debug_assertions) && pref!(js_mem_gc_zeal_level) > 0 {

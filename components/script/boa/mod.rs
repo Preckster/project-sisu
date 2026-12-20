@@ -29,7 +29,7 @@
 
 pub(crate) mod bindings;
 mod globals;
-mod promise;
+pub(crate) mod promise;
 pub(crate) mod runtime;
 mod scripting;
 mod window_proxy;
