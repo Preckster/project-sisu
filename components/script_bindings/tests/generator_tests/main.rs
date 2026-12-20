@@ -116,6 +116,11 @@ mod iterables;
 // `js_string_to_code_units` of `str.rs`, whose text is the same under both engines.
 #[cfg(not(feature = "spidermonkey"))]
 mod json_and_code_units;
+// The realm and the page world of a window (issue 5 of milestone 4, decision D6): two same-origin windows are both
+// `PAGE_WORLD`, a node has one wrapper for both, only an isolated world has a number of its own, and the principals
+// of a realm are in its host data.
+#[cfg(not(feature = "spidermonkey"))]
+mod page_world;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.

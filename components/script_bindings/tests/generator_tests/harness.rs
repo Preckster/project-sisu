@@ -141,7 +141,7 @@ pub struct Page<'a> {
 /// The page's global on SpiderMonkey is what the generated `Wrap` of the test set's `Window` makes (a global of
 /// the DOM, with the table of the interface objects that `define` fills), from a `Window` that does nothing. On Boa
 /// it is what [`with_window_page`] starts from, and is the same.
-fn new_window(cx: &mut JSContext) -> DomRoot<Window> {
+pub fn new_window(cx: &mut JSContext) -> DomRoot<Window> {
     let origin = MutableOrigin::new(ImmutableOrigin::new_opaque());
     Wrap::<DomTypeHolder>(cx, &origin, Box::new(Window::for_a_test()))
 }
