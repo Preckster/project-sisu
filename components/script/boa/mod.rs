@@ -30,6 +30,6 @@
 pub(crate) mod bindings;
 mod globals;
 mod promise;
-mod runtime;
+pub(crate) mod runtime;
 mod scripting;
 mod window_proxy;
