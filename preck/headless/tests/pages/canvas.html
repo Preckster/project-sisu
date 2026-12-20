@@ -100,7 +100,28 @@
     s.getImageData(0, 0, 1, 1);
   }
 
-  out.textContent = problems.length === 0
-    ? "canvas: all drawn and read back"
-    : "canvas: failed (" + problems.join("; ") + ")";
+  // Image keys (check 33): the first process gives a page the keys of the images that it shows, and a
+  // canvas is shown by one of them. A page that has loaded an image has been sent a batch of keys,
+  // and the canvases that it makes after that take theirs from the batch; the keys of the canvases
+  // above came from requests that the page made and waited for. A key of the batch that the first
+  // process did not record as the page's own would be refused (and the canvas not shown).
+  function finish() {
+    for (var index = 0; index < 5; index++) {
+      var later = document.createElement("canvas");
+      later.width = 30;
+      later.height = 30;
+      var l = later.getContext("2d");
+      l.fillStyle = "rgb(7, 8, 9)";
+      l.fillRect(0, 0, 30, 30);
+      expect("a canvas after an image", pixel(l, 5, 5) === "7,8,9,255");
+      document.body.appendChild(later);
+    }
+    out.textContent = problems.length === 0
+      ? "canvas: all drawn and read back"
+      : "canvas: failed (" + problems.join("; ") + ")";
+  }
+  var image = new Image();
+  image.onload = finish;
+  image.onerror = finish;
+  image.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 </script>

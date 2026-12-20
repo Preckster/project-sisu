@@ -280,12 +280,18 @@ thread_local! {
 }
 
 fn process(gl: &Gl, namespace: u32) -> Process {
+    process_in(gl, namespace, namespace)
+}
+
+/// A process that holds a page of the window `window` (the namespace of its painter), whose pages
+/// are numbered in `namespace`: two processes of one window are two of these with one `window`.
+fn process_in(gl: &Gl, window: u32, namespace: u32) -> Process {
     // The namespace of ids is one for each thread, and each test runs on a thread of its own.
     if !NAMESPACE_INSTALLED.replace(true) {
         PipelineNamespace::install(PipelineNamespaceId(9));
     }
     let record = ProcessRecord::quiet(format!("test {namespace}"));
-    let painter = PainterId::from(IdNamespace(namespace));
+    let painter = PainterId::from(IdNamespace(window));
     record.hold_url(&own());
     record.hold_pipeline(
         PipelineId {
@@ -393,6 +399,8 @@ fn check_34_every_message_is_for_a_context_that_the_first_process_made_for_the_p
     let their_context = theirs.context().sender.context_id();
     assert_ne!(own_context, their_context);
     let key = ImageKey::new(IdNamespace(3), 1);
+    // The key is one that the first process gave the process (the answer to its request for one).
+    mine.record.hold_image_keys([key]);
 
     for index in 0..messages_for(own_context, key).len() {
         let name = name_of(&messages_for(own_context, key)[index]);
@@ -494,6 +502,53 @@ fn check_34_a_context_is_for_a_window_that_the_process_holds_a_page_of() {
     assert_eq!(gl.total("CreateContext"), 0);
     assert_eq!(mine.record.contexts_held(), 0);
     assert!(mine.ask(mine.painter, 300, 150).is_ok());
+}
+
+#[test]
+fn check_34_an_image_key_is_one_that_the_first_process_gave_the_process() {
+    let gl = Gl::new();
+    // Two processes that hold pages of one window (a frame of another site is another process):
+    // they share a painter, and so the namespace of every key of the window.
+    let mine = process_in(&gl, 3, 3);
+    let theirs = process_in(&gl, 3, 5);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let their_id = theirs.context().sender.context_id();
+    let their_marker = theirs.context().sender.context_id();
+    let own_key = ImageKey::new(IdNamespace(3), 7);
+    let their_key = ImageKey::new(IdNamespace(3), 8);
+    let never_given = ImageKey::new(IdNamespace(3), 9);
+    let other_window = ImageKey::new(IdNamespace(4), 7);
+    mine.record.hold_image_keys([own_key]);
+    theirs.record.hold_image_keys([their_key]);
+
+    // On a context that the process holds, a key of the same window that is another process's,
+    // one that nobody was given and one of another window are refused.
+    for key in [their_key, never_given, other_window] {
+        mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, key)]);
+        assert!(check(&mine.record, &WebGLMsg::SetImageKey(id, key)).is_err());
+    }
+    assert_eq!(
+        gl.count(id.0, "SetImageKey"),
+        0,
+        "a key that is not the process's own was passed on"
+    );
+    // Its own passes, and the other process's own passes for the other process.
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, own_key)]);
+    assert_eq!(gl.count(id.0, "SetImageKey"), 1);
+    theirs.send_all(
+        &gl,
+        their_marker,
+        vec![WebGLMsg::SetImageKey(their_id, their_key)],
+    );
+    assert_eq!(gl.count(their_id.0, "SetImageKey"), 1);
+    theirs.send_all(
+        &gl,
+        their_marker,
+        vec![WebGLMsg::SetImageKey(their_id, own_key)],
+    );
+    assert_eq!(gl.count(their_id.0, "SetImageKey"), 1);
+    assert_eq!(gl.bogus(), 0);
 }
 
 #[test]
@@ -711,6 +766,8 @@ fn check_34_a_removed_context_is_not_named_again() {
     mine.send_all(&gl, marker, vec![WebGLMsg::RemoveContext(id)]);
     assert!(!gl.live(id.0));
     assert!(!mine.record.holds_context(id.0));
+    mine.record
+        .hold_image_keys([ImageKey::new(IdNamespace(3), 1)]);
     mine.send_all(
         &gl,
         marker,

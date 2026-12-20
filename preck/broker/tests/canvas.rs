@@ -21,11 +21,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use euclid::default::{Rect, Size2D, Transform2D};
+use paint_api::PaintMessage;
 use pixels::SharedSnapshot;
 use preck_broker::canvas::{CreateReply, check};
 use preck_broker::constellation::rule;
 use preck_broker::{
-    MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVASES, MOST_PENDING_REPLIES, ProcessRecord,
+    MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVASES, MOST_IMAGE_KEYS, MOST_PENDING_REPLIES,
+    ProcessRecord,
 };
 use servo_base::generic_channel::{GenericReceiver, GenericSender, channel};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
@@ -203,13 +205,19 @@ thread_local! {
 }
 
 fn process(namespace: u32) -> Process {
+    process_in(namespace, namespace)
+}
+
+/// A process that holds a page of the window `window` (the namespace of its painter), whose pages
+/// are numbered in `namespace`: two processes of one window are two of these with one `window`.
+fn process_in(window: u32, namespace: u32) -> Process {
     // The namespace of ids is one for each thread, and each test runs on a thread of its own: the
     // thread is the content process's, and makes the numbers of its own.
     if !NAMESPACE_INSTALLED.replace(true) {
         PipelineNamespace::install(PipelineNamespaceId(9));
     }
     let record = ProcessRecord::quiet(format!("test {namespace}"));
-    let own_painter = PainterId::from(IdNamespace(namespace));
+    let own_painter = PainterId::from(IdNamespace(window));
     let webview = WebViewId::new(own_painter);
     let pipeline = PipelineId {
         namespace_id: PipelineNamespaceId(namespace),
@@ -437,6 +445,8 @@ fn check_33_every_command_is_for_a_canvas_that_the_first_process_made_for_the_pr
     let (their_gate, their_id) = theirs.canvas(&thread);
     assert_ne!(own_id, their_id);
     let key = ImageKey::new(IdNamespace(3), 1);
+    // The key is one that the first process gave the process (the answer to its request for one).
+    mine.record.hold_image_keys([key]);
 
     let commands = every_command(own_id, key).len();
     for index in 0..commands {
@@ -657,24 +667,41 @@ fn check_33_a_batch_is_checked_command_by_command_and_may_not_hold_a_batch() {
 }
 
 #[test]
-fn check_33_an_image_key_is_of_a_window_that_the_process_holds_a_page_of() {
+fn check_33_an_image_key_is_one_that_the_first_process_gave_the_process() {
     let thread = Canvas::new();
-    let mine = process(3);
+    // Two processes that hold pages of one window (a frame of another site is another process):
+    // they share a painter, and so the namespace of every key of the window.
+    let mine = process_in(3, 3);
+    let theirs = process_in(3, 5);
+    assert_eq!(mine.own_painter, theirs.own_painter);
     let (gate, id) = mine.canvas(&thread);
+    let (their_gate, their_id) = theirs.canvas(&thread);
     let own_key = ImageKey::new(IdNamespace(3), 7);
-    let foreign_key = ImageKey::new(IdNamespace(4), 7);
+    let their_key = ImageKey::new(IdNamespace(3), 8);
+    let never_given = ImageKey::new(IdNamespace(3), 9);
+    let other_window = ImageKey::new(IdNamespace(4), 7);
     assert_eq!(PainterId::from(own_key.0), mine.own_painter);
-    send_all(
-        &gate,
-        &thread,
-        id,
-        vec![(id, CanvasCommand::SetImageKey(foreign_key))],
-    );
+    mine.record.hold_image_keys([own_key]);
+    theirs.record.hold_image_keys([their_key]);
+
+    // A key of the same window that is another process's, one that nobody was given, and one of
+    // another window: none reaches the thread. (The page of the other process would lose its
+    // image: the thread updates the key that a canvas holds, and deletes it with the canvas.)
+    for key in [their_key, never_given, other_window] {
+        send_all(
+            &gate,
+            &thread,
+            id,
+            vec![(id, CanvasCommand::SetImageKey(key))],
+        );
+        assert!(check(&mine.record, &(id, CanvasCommand::SetImageKey(key))).is_err());
+    }
     assert_eq!(
         thread.count(id.0, "SetImageKey"),
         0,
-        "a key of another window's painter was passed on"
+        "a key that is not the process's own was passed on"
     );
+    // Its own is passed on, and so is the other process's own for the other process.
     send_all(
         &gate,
         &thread,
@@ -682,7 +709,84 @@ fn check_33_an_image_key_is_of_a_window_that_the_process_holds_a_page_of() {
         vec![(id, CanvasCommand::SetImageKey(own_key))],
     );
     assert_eq!(thread.count(id.0, "SetImageKey"), 1);
-    assert!(check(&mine.record, &(id, CanvasCommand::SetImageKey(foreign_key))).is_err());
+    send_all(
+        &their_gate,
+        &thread,
+        their_id,
+        vec![(their_id, CanvasCommand::SetImageKey(their_key))],
+    );
+    assert_eq!(thread.count(their_id.0, "SetImageKey"), 1);
+    send_all(
+        &their_gate,
+        &thread,
+        their_id,
+        vec![(their_id, CanvasCommand::SetImageKey(own_key))],
+    );
+    assert_eq!(thread.count(their_id.0, "SetImageKey"), 1);
+    assert_eq!(thread.bogus(), 0);
+}
+
+#[test]
+fn check_33_a_key_that_painting_answers_a_request_with_is_recorded_as_the_processs_own() {
+    let mine = process(3);
+    let (reply, answers) = channel::<ImageKey>().expect("a channel");
+    let passed = preck_broker::paint::rule(
+        &mine.record,
+        PaintMessage::GenerateImageKey(mine.webview, reply),
+    )
+    .expect("the request is passed on");
+    let PaintMessage::GenerateImageKey(_, interposed) = passed else {
+        panic!("the message is the same one");
+    };
+    // Painting answers into the sender that the rule put in; the process is given the key after
+    // the record has it.
+    let key = ImageKey::new(IdNamespace(3), 42);
+    assert!(!mine.record.holds_image_key(key));
+    interposed.send(key).expect("painting answers");
+    assert_eq!(answers.recv().expect("the answer"), key);
+    assert!(
+        mine.record.holds_image_key(key),
+        "the key that the process was given is not on its record"
+    );
+    // A request for a web view that the process holds no page of is not passed on.
+    let (reply, _) = channel::<ImageKey>().expect("a channel");
+    let foreign = WebViewId::new(PainterId::from(IdNamespace(8)));
+    assert!(
+        preck_broker::paint::rule(&mine.record, PaintMessage::GenerateImageKey(foreign, reply))
+            .is_none()
+    );
+}
+
+#[test]
+fn check_33_the_keys_that_are_recorded_are_bounded_and_not_kept_when_the_process_ends() {
+    let mine = process(3);
+    mine.record.hold_image_keys(
+        (0..MOST_IMAGE_KEYS as u32 + 10).map(|n| ImageKey::new(IdNamespace(3), n)),
+    );
+    assert!(
+        mine.record
+            .holds_image_key(ImageKey::new(IdNamespace(3), 0))
+    );
+    assert!(
+        !mine
+            .record
+            .holds_image_key(ImageKey::new(IdNamespace(3), MOST_IMAGE_KEYS as u32 + 5)),
+        "keys past the bound were recorded"
+    );
+    mine.record.close();
+    assert!(
+        !mine
+            .record
+            .holds_image_key(ImageKey::new(IdNamespace(3), 0))
+    );
+    // Nothing is recorded for a process that has ended.
+    mine.record
+        .hold_image_keys([ImageKey::new(IdNamespace(3), 1)]);
+    assert!(
+        !mine
+            .record
+            .holds_image_key(ImageKey::new(IdNamespace(3), 1))
+    );
 }
 
 #[test]

@@ -44,6 +44,9 @@ pub mod resource;
 pub mod storage;
 pub mod webgl;
 
+/// What a record holds image keys of.
+pub use webrender_api::ImageKey;
+
 pub use crate::admit::{
     Admitted, AdmittedWorker, admit, admit_font_service, admit_hang_monitor, admit_memory_profiler,
     admit_namespace_requests, admit_paint, admit_resource_threads, admit_script_to_constellation,
@@ -53,8 +56,9 @@ pub use crate::admit::{
 pub use crate::gate::{gate, gate_direct, gate_direct_then};
 pub use crate::glplayer::admit as admit_gl_players;
 pub use crate::gpu::{
-    MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_LAYER_MANAGERS,
-    MOST_PENDING_REPLIES, MOST_PLAYERS, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS, MOST_WEBGL_PIXELS,
+    MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
+    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_PLAYERS, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
+    MOST_WEBGL_PIXELS,
 };
 pub use crate::record::{
     Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_FONT_INSTANCES,

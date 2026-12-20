@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericSender};
 use servo_canvas_traits::canvas::CanvasMsg;
 use servo_canvas_traits::webgl::WebGLMsg;
+use webrender_api::ImageKey;
 
 use crate::Refused;
 use crate::record::ProcessRecord;
@@ -71,11 +72,22 @@ pub const MOST_LAYER_MANAGERS: usize = 16;
 /// first process.
 pub const MOST_PLAYERS: usize = 64;
 
+/// How many image keys the first process records as given to one process (check 33). A key is
+/// one number of 8 bytes in the first process's memory; a page keeps one for each image, canvas
+/// and video frame that it shows, and keys that the process is given after this many are not
+/// recorded, so that the process cannot name them for a canvas.
+pub const MOST_IMAGE_KEYS: usize = 1 << 20;
+
 /// What the record keeps for these.
 #[derive(Default)]
 pub(crate) struct Gpu {
     /// The process is gone (or going): nothing more is granted, and the gates are let go.
     closed: bool,
+    /// The image keys that the first process gave this process: the answers to its
+    /// `GenerateImageKey` and the batches of `GenerateImageKeysForPipeline` that the constellation
+    /// sent to its pages. A canvas or a WebGL context may be given only one of these (checks 33
+    /// and 34): a key of the same window that is another process's is that process's image.
+    image_keys: HashSet<ImageKey>,
     /// How many threads of the first process wait for an answer for this process.
     pending_replies: usize,
     /// The 2D canvases that the canvas thread made for this process, with the pixels of each
@@ -108,6 +120,7 @@ impl ProcessRecord {
     pub(crate) fn close_gpu(&self) {
         let mut gpu = self.gpu();
         gpu.closed = true;
+        gpu.image_keys = HashSet::new();
         gpu.canvas_gate = None;
         gpu.webgl_gate = None;
     }
@@ -136,6 +149,26 @@ impl ProcessRecord {
     /// How many answers the first process is waiting for for this process.
     pub fn pending_replies(&self) -> usize {
         self.gpu().pending_replies
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Image keys (checks 33 and 34).
+
+    /// The first process gave the process these image keys (a pipeline's batch, or an answer to
+    /// its request). Keys past [`MOST_IMAGE_KEYS`] are not recorded.
+    pub fn hold_image_keys(&self, keys: impl IntoIterator<Item = ImageKey>) {
+        let mut gpu = self.gpu();
+        for key in keys {
+            if gpu.closed || gpu.image_keys.len() >= MOST_IMAGE_KEYS {
+                return;
+            }
+            gpu.image_keys.insert(key);
+        }
+    }
+
+    /// Whether the first process gave the process `key`.
+    pub fn holds_image_key(&self, key: ImageKey) -> bool {
+        self.gpu().image_keys.contains(&key)
     }
 
     // -----------------------------------------------------------------------------------------

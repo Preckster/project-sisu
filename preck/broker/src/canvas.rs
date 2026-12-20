@@ -260,21 +260,25 @@ impl Plan {
     }
 }
 
-/// **Check 33, an image key.** WebRender names an image by a key of its painter's namespace, and
-/// the canvas thread updates the key that a canvas was given with the canvas's pixels. A process
-/// may give a canvas only a key of a window that it holds a page of.
+/// **Check 33, an image key.** WebRender names an image by a key, and the canvas thread updates
+/// the key that a canvas was given with the canvas's pixels. A process may give a canvas only a
+/// key that the first process gave **that process**: the keys of a window are shared by every
+/// process that holds a page of it (a frame of another site is another process), and a key of
+/// another process's would replace or delete its image.
 pub fn image_key_held(
     record: &ProcessRecord,
     message: &'static str,
     key: ImageKey,
 ) -> Result<(), Refused> {
-    let painter = PainterId::from(key.0);
-    if record.holds_painter(painter) {
+    if record.holds_image_key(key) {
         return Ok(());
     }
     Err(Refused::new(
         message,
-        format!("it named an image key of {painter}, a window that it holds no page of"),
+        format!(
+            "it named the image key {key:?}, which the first process did not give it ({})",
+            PainterId::from(key.0)
+        ),
     ))
 }
 

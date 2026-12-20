@@ -400,6 +400,17 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// The first process is about to send this event loop's process a batch of image keys (the
+    /// answer to `GenerateImageKeysForPipeline`): the process may give a canvas or a WebGL context
+    /// one of these from now on, and no other (docs/design/process-broker.md, checks 33 and 34).
+    /// This must happen before the keys are sent.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn hold_image_keys(&self, keys: &[preck_broker::ImageKey]) {
+        if let Some(record) = &self.process_record {
+            record.hold_image_keys(keys.iter().copied());
+        }
+    }
+
     /// The constellation made `pipeline`, a page of this event loop at the top of its web view,
     /// the web view's page (`active_top_level_pipeline_id`), with the epoch of that change: the
     /// first process lets the page set the tab's title, icon and load status, and send the updates
