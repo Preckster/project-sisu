@@ -17,7 +17,6 @@ use euclid::default::Size2D;
 use glow::{
     self as gl, ActiveTransformFeedback, Context as Gl, HasContext, NativeTransformFeedback,
     NativeUniformLocation, NativeVertexArray, PixelUnpackData, ShaderPrecisionFormat,
-    bytes_per_type,
 };
 use half::f16;
 use itertools::Itertools;
@@ -374,30 +373,28 @@ impl WebGLThread {
             WebGLMsg::CreateContext(painter_id, version, size, attributes, result_sender) => {
                 let result = self.create_webgl_context(painter_id, version, size, attributes);
 
-                result_sender
-                    .send(result.map(|(id, limits, size)| {
-                        let data = self
-                            .make_current_if_needed(id)
-                            .expect("WebGLContext not found");
+                result_sender.send_or_warn(result.map(|(id, limits, size)| {
+                    let data = self
+                        .make_current_if_needed(id)
+                        .expect("WebGLContext not found");
 
-                        Self::ensure_point_sprite_and_program_point_size_enabled(data);
+                    Self::ensure_point_sprite_and_program_point_size_enabled(data);
 
-                        let glsl_version = Self::get_glsl_version(&data.gl);
-                        let api_type = if data.gl.version().is_embedded {
-                            GlType::Gles
-                        } else {
-                            GlType::Gl
-                        };
+                    let glsl_version = Self::get_glsl_version(&data.gl);
+                    let api_type = if data.gl.version().is_embedded {
+                        GlType::Gles
+                    } else {
+                        GlType::Gl
+                    };
 
-                        WebGLCreateContextResult {
-                            sender: WebGLMsgSender::new(id, webgl_chan.clone()),
-                            limits,
-                            glsl_version,
-                            api_type,
-                            size,
-                        }
-                    }))
-                    .unwrap();
+                    WebGLCreateContextResult {
+                        sender: WebGLMsgSender::new(id, webgl_chan.clone()),
+                        limits,
+                        glsl_version,
+                        api_type,
+                        size,
+                    }
+                }));
             },
             WebGLMsg::SetImageKey(ctx_id, image_key) => {
                 self.handle_set_image_key(ctx_id, image_key);
@@ -1106,7 +1103,7 @@ impl WebGLImpl {
         debug_assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR);
 
         match command {
-            WebGLCommand::GetContextAttributes(ref sender) => sender.send(*attributes).unwrap(),
+            WebGLCommand::GetContextAttributes(ref sender) => sender.send_or_warn(*attributes),
             WebGLCommand::ActiveTexture(target) => unsafe { gl.active_texture(target) },
             WebGLCommand::AttachShader(program_id, shader_id) => unsafe {
                 gl.attach_shader(program_id.glow(), shader_id.glow())
@@ -1126,11 +1123,15 @@ impl WebGLImpl {
             WebGLCommand::BlendFuncSeparate(src_rgb, dest_rgb, src_alpha, dest_alpha) => unsafe {
                 gl.blend_func_separate(src_rgb, dest_rgb, src_alpha, dest_alpha)
             },
-            WebGLCommand::BufferData(buffer_type, ref receiver, usage) => unsafe {
-                gl.buffer_data_u8_slice(buffer_type, &receiver.recv().unwrap(), usage)
+            WebGLCommand::BufferData(buffer_type, ref receiver, usage) => {
+                if let Some(data) = data_of_a_buffer_command(receiver, BUFFER_DATA_WAIT) {
+                    unsafe { gl.buffer_data_u8_slice(buffer_type, &data, usage) }
+                }
             },
-            WebGLCommand::BufferSubData(buffer_type, offset, ref receiver) => unsafe {
-                gl.buffer_sub_data_u8_slice(buffer_type, offset as i32, &receiver.recv().unwrap())
+            WebGLCommand::BufferSubData(buffer_type, offset, ref receiver) => {
+                if let Some(data) = data_of_a_buffer_command(receiver, BUFFER_DATA_WAIT) {
+                    unsafe { gl.buffer_sub_data_u8_slice(buffer_type, offset as i32, &data) }
+                }
             },
             WebGLCommand::CopyBufferSubData(src, dst, src_offset, dst_offset, size) => {
                 unsafe {
@@ -1144,16 +1145,30 @@ impl WebGLImpl {
                 };
             },
             WebGLCommand::GetBufferSubData(buffer_type, offset, length, ref sender) => unsafe {
-                let ptr = gl.map_buffer_range(
-                    buffer_type,
-                    offset as i32,
-                    length as i32,
-                    gl::MAP_READ_BIT,
-                );
-                let data: &[u8] = slice::from_raw_parts(ptr as _, length);
-                let buffer = GenericSharedMemory::from_bytes(data);
-                sender.send(buffer).unwrap();
-                gl.unmap_buffer(buffer_type);
+                // GL takes the range as 32-bit signed numbers. A range that does not fit is not
+                // one that GL could map: a cast would turn it into another range, and the slice
+                // below must be no longer than what GL mapped.
+                let range = i32::try_from(offset).ok().zip(i32::try_from(length).ok());
+                let ptr = match range {
+                    Some((offset, length)) => {
+                        gl.map_buffer_range(buffer_type, offset, length, gl::MAP_READ_BIT)
+                    },
+                    None => std::ptr::null_mut(),
+                };
+                if ptr.is_null() {
+                    // GL refused the range (the script checks it, a process that has been taken
+                    // over does not): nothing is mapped, so there is nothing to read or to
+                    // unmap, and the answer is empty.
+                    warn!("GetBufferSubData: GL mapped no range of {length} bytes at {offset}");
+                    sender.send_or_warn(GenericSharedMemory::from_bytes(&[]));
+                } else {
+                    // The slice is as long as what GL mapped (`length` fits an `i32` here).
+                    let mapped = range.map_or(0, |(_, length)| length as usize);
+                    let data: &[u8] = slice::from_raw_parts(ptr as _, mapped);
+                    let buffer = GenericSharedMemory::from_bytes(data);
+                    sender.send_or_warn(buffer);
+                    gl.unmap_buffer(buffer_type);
+                }
             },
             WebGLCommand::Clear(mask) => {
                 unsafe { gl.clear(mask) };
@@ -1291,8 +1306,21 @@ impl WebGLImpl {
                 gl.polygon_offset(factor, units)
             },
             WebGLCommand::ReadPixels(rect, format, pixel_type, ref sender) => {
-                let len =
-                    read_pixels_bytes_per_pixel(format, pixel_type) * rect.size.area() as usize;
+                let alpha_mode = match (attributes.alpha, attributes.premultiplied_alpha) {
+                    (true, premultiplied) => SnapshotAlphaMode::Transparent { premultiplied },
+                    (false, _) => SnapshotAlphaMode::Opaque,
+                };
+                let Some(len) = read_pixels_len(format, pixel_type, rect.size) else {
+                    // The script validates the format, the type and the rectangle; a process
+                    // that has been taken over does not, and neither the unknown names nor a
+                    // rectangle of billions of pixels may end the thread.
+                    warn!(
+                        "ReadPixels: refused {format:#x} {pixel_type:#x} {:?}",
+                        rect.size
+                    );
+                    sender.send_or_warn((GenericSharedMemory::from_bytes(&[]), alpha_mode));
+                    return;
+                };
                 let mut pixels = vec![0; len];
                 unsafe {
                     // We don't want any alignment padding on pixel rows.
@@ -1308,13 +1336,7 @@ impl WebGLImpl {
                         glow::PixelPackData::Slice(Some(&mut pixels)),
                     )
                 };
-                let alpha_mode = match (attributes.alpha, attributes.premultiplied_alpha) {
-                    (true, premultiplied) => SnapshotAlphaMode::Transparent { premultiplied },
-                    (false, _) => SnapshotAlphaMode::Opaque,
-                };
-                sender
-                    .send((GenericSharedMemory::from_vec(pixels), alpha_mode))
-                    .unwrap();
+                sender.send_or_warn((GenericSharedMemory::from_vec(pixels), alpha_mode));
             },
             WebGLCommand::ReadPixelsPP(rect, format, pixel_type, offset) => unsafe {
                 gl.read_pixels(
@@ -1388,9 +1410,7 @@ impl WebGLImpl {
             },
             WebGLCommand::CreateTransformFeedback(ref sender) => {
                 let value = unsafe { gl.create_transform_feedback() }.ok();
-                sender
-                    .send(value.map(|ntf| ntf.0.get()).unwrap_or_default())
-                    .unwrap()
+                sender.send_or_warn(value.map(|ntf| ntf.0.get()).unwrap_or_default())
             },
             WebGLCommand::DeleteTransformFeedback(id) => {
                 if let Some(tf) = NonZeroU32::new(id) {
@@ -1401,7 +1421,7 @@ impl WebGLImpl {
                 let value = NonZeroU32::new(id)
                     .map(|id| unsafe { gl.is_transform_feedback(NativeTransformFeedback(id)) })
                     .unwrap_or_default();
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::BindTransformFeedback(target, id) => {
                 unsafe {
@@ -1428,7 +1448,7 @@ impl WebGLImpl {
                     unsafe { gl.get_transform_feedback_varying(program.glow(), index) }.unwrap();
                 // We need to split, because the name starts with '_u' prefix.
                 let name = from_name_in_compiled_shader(&name);
-                sender.send((size, tftype, name)).unwrap();
+                sender.send_or_warn((size, tftype, name));
             },
             WebGLCommand::TransformFeedbackVaryings(program, ref varyings, buffer_mode) => {
                 let varyings: Vec<String> = varyings
@@ -1458,7 +1478,7 @@ impl WebGLImpl {
                 let location = unsafe {
                     gl.get_frag_data_location(program_id.glow(), &to_name_in_compiled_shader(name))
                 };
-                sender.send(location).unwrap();
+                sender.send_or_warn(location);
             },
             WebGLCommand::GetUniformLocation(program_id, ref name, ref chan) => {
                 Self::uniform_location(gl, program_id, name, chan)
@@ -1727,7 +1747,7 @@ impl WebGLImpl {
                 pixel_format,
                 ref data,
             } => {
-                let pixels = prepare_pixels(
+                let Some(pixels) = prepare_pixels(
                     format,
                     data_type,
                     size,
@@ -1736,7 +1756,10 @@ impl WebGLImpl {
                     y_axis_treatment,
                     pixel_format,
                     Cow::Borrowed(data),
-                );
+                ) else {
+                    debug!("the pixels cannot be made into what the upload names");
+                    return;
+                };
                 let Some(pixels) = Self::upload_pixels(
                     format,
                     effective_data_type,
@@ -1780,7 +1803,7 @@ impl WebGLImpl {
                 pixel_format,
                 ref data,
             } => {
-                let pixels = prepare_pixels(
+                let Some(pixels) = prepare_pixels(
                     format,
                     data_type,
                     size,
@@ -1789,7 +1812,10 @@ impl WebGLImpl {
                     y_axis_treatment,
                     pixel_format,
                     Cow::Borrowed(data),
-                );
+                ) else {
+                    debug!("the pixels cannot be made into what the upload names");
+                    return;
+                };
                 let Some(pixels) = Self::upload_pixels(
                     format,
                     effective_data_type,
@@ -1857,7 +1883,7 @@ impl WebGLImpl {
                 pixel_format,
                 ref data,
             } => {
-                let pixels = prepare_pixels(
+                let Some(pixels) = prepare_pixels(
                     format,
                     data_type,
                     size,
@@ -1866,7 +1892,10 @@ impl WebGLImpl {
                     y_axis_treatment,
                     pixel_format,
                     Cow::Borrowed(data),
-                );
+                ) else {
+                    debug!("the pixels cannot be made into what the upload names");
+                    return;
+                };
                 let Some(pixels) = Self::upload_pixels(
                     format,
                     effective_data_type,
@@ -1980,7 +2009,7 @@ impl WebGLImpl {
                     .unwrap()
                     .expect("Where's the front buffer?")
                     .size;
-                sender.send(size.width).unwrap()
+                sender.send_or_warn(size.width)
             },
             WebGLCommand::DrawingBufferHeight(ref sender) => {
                 let size = device
@@ -1988,7 +2017,7 @@ impl WebGLImpl {
                     .unwrap()
                     .expect("Where's the front buffer?")
                     .size;
-                sender.send(size.height).unwrap()
+                sender.send_or_warn(size.height)
             },
             WebGLCommand::Finish(ref sender) => Self::finish(gl, sender),
             WebGLCommand::Flush => unsafe { gl.flush() },
@@ -2009,26 +2038,26 @@ impl WebGLImpl {
                     webgl::ParameterBool::DepthWritemask => state.depth_write_mask,
                     _ => unsafe { gl.get_parameter_bool(param as u32) },
                 };
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::FenceSync(ref sender) => {
                 let value = unsafe { gl.fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0).unwrap() };
-                sender.send(WebGLSyncId::from_glow(value)).unwrap();
+                sender.send_or_warn(WebGLSyncId::from_glow(value));
             },
             WebGLCommand::IsSync(sync_id, ref sender) => {
                 let value = unsafe { gl.is_sync(sync_id.glow()) };
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::ClientWaitSync(sync_id, flags, timeout, ref sender) => {
                 let value = unsafe { gl.client_wait_sync(sync_id.glow(), flags, timeout as _) };
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::WaitSync(sync_id, flags, timeout) => {
                 unsafe { gl.wait_sync(sync_id.glow(), flags, timeout as u64) };
             },
             WebGLCommand::GetSyncParameter(sync_id, param, ref sender) => {
                 let value = unsafe { gl.get_sync_parameter_i32(sync_id.glow(), param) };
-                sender.send(value as u32).unwrap();
+                sender.send_or_warn(value as u32);
             },
             WebGLCommand::DeleteSync(sync_id) => {
                 unsafe { gl.delete_sync(sync_id.glow()) };
@@ -2037,7 +2066,7 @@ impl WebGLImpl {
                 let value = match param {
                     webgl::ParameterBool4::ColorWritemask => state.color_write_mask,
                 };
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterInt(param, ref sender) => {
                 // The core profiles used for WebGL 2 dropped the `*_BITS` queries.
@@ -2078,7 +2107,7 @@ impl WebGLImpl {
                     ),
                     _ => unsafe { gl.get_parameter_i32(param as u32) },
                 };
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterUInt(param, ref sender) => {
                 let value = match param {
@@ -2087,42 +2116,42 @@ impl WebGLImpl {
                     webgl::ParameterUInt::StencilValueMask => state.stencil_value_mask.0,
                     webgl::ParameterUInt::StencilBackValueMask => state.stencil_value_mask.1,
                 };
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterInt2(param, ref sender) => {
                 let mut value = [0; 2];
                 unsafe {
                     gl.get_parameter_i32_slice(param as u32, &mut value);
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterInt4(param, ref sender) => {
                 let mut value = [0; 4];
                 unsafe {
                     gl.get_parameter_i32_slice(param as u32, &mut value);
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterFloat(param, ref sender) => {
                 let mut value = [0.];
                 unsafe {
                     gl.get_parameter_f32_slice(param as u32, &mut value);
                 }
-                sender.send(value[0]).unwrap()
+                sender.send_or_warn(value[0])
             },
             WebGLCommand::GetParameterFloat2(param, ref sender) => {
                 let mut value = [0.; 2];
                 unsafe {
                     gl.get_parameter_f32_slice(param as u32, &mut value);
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterFloat4(param, ref sender) => {
                 let mut value = [0.; 4];
                 unsafe {
                     gl.get_parameter_f32_slice(param as u32, &mut value);
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterString(param, ref sender) => {
                 let gl_param = match param {
@@ -2130,14 +2159,16 @@ impl WebGLImpl {
                     webgl::ParameterString::UnmaskedRenderer => gl::RENDERER,
                 };
                 let value = unsafe { gl.get_parameter_string(gl_param) };
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
-            WebGLCommand::GetProgramValidateStatus(program, ref sender) => sender
-                .send(unsafe { gl.get_program_validate_status(program.glow()) })
-                .unwrap(),
-            WebGLCommand::GetProgramActiveUniforms(program, ref sender) => sender
-                .send(unsafe { gl.get_program_parameter_i32(program.glow(), gl::ACTIVE_UNIFORMS) })
-                .unwrap(),
+            WebGLCommand::GetProgramValidateStatus(program, ref sender) => {
+                sender.send_or_warn(unsafe { gl.get_program_validate_status(program.glow()) })
+            },
+            WebGLCommand::GetProgramActiveUniforms(program, ref sender) => {
+                sender.send_or_warn(unsafe {
+                    gl.get_program_parameter_i32(program.glow(), gl::ACTIVE_UNIFORMS)
+                })
+            },
             WebGLCommand::GetCurrentVertexAttrib(index, ref sender) => {
                 let mut value = [0.; 4];
                 unsafe {
@@ -2147,22 +2178,16 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetTexParameterFloat(target, param, ref sender) => {
-                sender
-                    .send(unsafe { gl.get_tex_parameter_f32(target, param as u32) })
-                    .unwrap();
+                sender.send_or_warn(unsafe { gl.get_tex_parameter_f32(target, param as u32) });
             },
             WebGLCommand::GetTexParameterInt(target, param, ref sender) => {
-                sender
-                    .send(unsafe { gl.get_tex_parameter_i32(target, param as u32) })
-                    .unwrap();
+                sender.send_or_warn(unsafe { gl.get_tex_parameter_i32(target, param as u32) });
             },
             WebGLCommand::GetTexParameterBool(target, param, ref sender) => {
-                sender
-                    .send(unsafe { gl.get_tex_parameter_i32(target, param as u32) } != 0)
-                    .unwrap();
+                sender.send_or_warn(unsafe { gl.get_tex_parameter_i32(target, param as u32) } != 0);
             },
             WebGLCommand::GetInternalFormatIntVec(target, internal_format, param, ref sender) => {
                 match param {
@@ -2187,7 +2212,7 @@ impl WebGLImpl {
                                 &mut values,
                             )
                         };
-                        sender.send(values).unwrap()
+                        sender.send_or_warn(values)
                     },
                 }
             },
@@ -2198,7 +2223,7 @@ impl WebGLImpl {
                 gl.tex_parameter_f32(target, param, value)
             },
             WebGLCommand::LinkProgram(program_id, ref sender) => {
-                sender.send(Self::link_program(gl, program_id)).unwrap()
+                sender.send_or_warn(Self::link_program(gl, program_id))
             },
             WebGLCommand::UseProgram(program_id) => unsafe {
                 gl.use_program(program_id.map(|p| p.glow()))
@@ -2265,7 +2290,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value[0] != 0).unwrap();
+                sender.send_or_warn(value[0] != 0);
             },
             WebGLCommand::GetUniformBool2(program_id, loc, ref sender) => {
                 let mut value = [0; 2];
@@ -2277,7 +2302,7 @@ impl WebGLImpl {
                     );
                 }
                 let value = [value[0] != 0, value[1] != 0];
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformBool3(program_id, loc, ref sender) => {
                 let mut value = [0; 3];
@@ -2289,7 +2314,7 @@ impl WebGLImpl {
                     );
                 }
                 let value = [value[0] != 0, value[1] != 0, value[2] != 0];
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformBool4(program_id, loc, ref sender) => {
                 let mut value = [0; 4];
@@ -2301,7 +2326,7 @@ impl WebGLImpl {
                     );
                 }
                 let value = [value[0] != 0, value[1] != 0, value[2] != 0, value[3] != 0];
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformInt(program_id, loc, ref sender) => {
                 let mut value = [0];
@@ -2312,7 +2337,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value[0]).unwrap();
+                sender.send_or_warn(value[0]);
             },
             WebGLCommand::GetUniformInt2(program_id, loc, ref sender) => {
                 let mut value = [0; 2];
@@ -2323,7 +2348,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformInt3(program_id, loc, ref sender) => {
                 let mut value = [0; 3];
@@ -2334,7 +2359,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformInt4(program_id, loc, ref sender) => {
                 let mut value = [0; 4];
@@ -2345,7 +2370,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformUint(program_id, loc, ref sender) => {
                 let mut value = [0];
@@ -2356,7 +2381,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value[0]).unwrap();
+                sender.send_or_warn(value[0]);
             },
             WebGLCommand::GetUniformUint2(program_id, loc, ref sender) => {
                 let mut value = [0; 2];
@@ -2367,7 +2392,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformUint3(program_id, loc, ref sender) => {
                 let mut value = [0; 3];
@@ -2378,7 +2403,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformUint4(program_id, loc, ref sender) => {
                 let mut value = [0; 4];
@@ -2389,7 +2414,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformFloat(program_id, loc, ref sender) => {
                 let mut value = [0.];
@@ -2400,7 +2425,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value[0]).unwrap();
+                sender.send_or_warn(value[0]);
             },
             WebGLCommand::GetUniformFloat2(program_id, loc, ref sender) => {
                 let mut value = [0.; 2];
@@ -2411,7 +2436,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformFloat3(program_id, loc, ref sender) => {
                 let mut value = [0.; 3];
@@ -2422,7 +2447,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformFloat4(program_id, loc, ref sender) => {
                 let mut value = [0.; 4];
@@ -2433,7 +2458,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformFloat9(program_id, loc, ref sender) => {
                 let mut value = [0.; 9];
@@ -2444,7 +2469,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformFloat16(program_id, loc, ref sender) => {
                 let mut value = [0.; 16];
@@ -2455,7 +2480,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformFloat2x3(program_id, loc, ref sender) => {
                 let mut value = [0.; 2 * 3];
@@ -2466,7 +2491,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetUniformFloat2x4(program_id, loc, ref sender) => {
                 let mut value = [0.; 2 * 4];
@@ -2477,7 +2502,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetUniformFloat3x2(program_id, loc, ref sender) => {
                 let mut value = [0.; 3 * 2];
@@ -2488,7 +2513,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetUniformFloat3x4(program_id, loc, ref sender) => {
                 let mut value = [0.; 3 * 4];
@@ -2499,7 +2524,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetUniformFloat4x2(program_id, loc, ref sender) => {
                 let mut value = [0.; 4 * 2];
@@ -2510,7 +2535,7 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetUniformFloat4x3(program_id, loc, ref sender) => {
                 let mut value = [0.; 4 * 3];
@@ -2521,13 +2546,13 @@ impl WebGLImpl {
                         &mut value,
                     );
                 }
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GetUniformBlockIndex(program_id, ref name, ref sender) => {
                 let name = to_name_in_compiled_shader(name);
                 let index = unsafe { gl.get_uniform_block_index(program_id.glow(), &name) };
                 // TODO(#34300): use Option<u32>
-                sender.send(index.unwrap_or(gl::INVALID_INDEX)).unwrap();
+                sender.send_or_warn(index.unwrap_or(gl::INVALID_INDEX));
             },
             WebGLCommand::GetUniformIndices(program_id, ref names, ref sender) => {
                 let names = names
@@ -2541,17 +2566,17 @@ impl WebGLImpl {
                         .map(|index| index.unwrap_or(gl::INVALID_INDEX))
                         .collect()
                 };
-                sender.send(indices).unwrap();
+                sender.send_or_warn(indices);
             },
             WebGLCommand::GetActiveUniforms(program_id, ref indices, pname, ref sender) => {
                 let results =
                     unsafe { gl.get_active_uniforms_parameter(program_id.glow(), indices, pname) };
-                sender.send(results).unwrap();
+                sender.send_or_warn(results);
             },
             WebGLCommand::GetActiveUniformBlockName(program_id, block_idx, ref sender) => {
                 let name =
                     unsafe { gl.get_active_uniform_block_name(program_id.glow(), block_idx) };
-                sender.send(name).unwrap();
+                sender.send_or_warn(name);
             },
             WebGLCommand::GetActiveUniformBlockParameter(
                 program_id,
@@ -2578,7 +2603,7 @@ impl WebGLImpl {
                         &mut result,
                     )
                 };
-                sender.send(result).unwrap();
+                sender.send_or_warn(result);
             },
             WebGLCommand::UniformBlockBinding(program_id, block_idx, block_binding) => unsafe {
                 gl.uniform_block_binding(program_id.glow(), block_idx, block_binding)
@@ -2600,15 +2625,15 @@ impl WebGLImpl {
             WebGLCommand::GenerateQuery(ref sender) => {
                 // TODO(#34300): use Option<WebGLQueryId>
                 let id = unsafe { gl.create_query().unwrap() };
-                sender.send(WebGLQueryId::from_glow(id)).unwrap()
+                sender.send_or_warn(WebGLQueryId::from_glow(id))
             },
             WebGLCommand::GetQueryState(ref sender, query_id, pname) => {
                 let value = unsafe { gl.get_query_parameter_u32(query_id.glow(), pname) };
-                sender.send(value).unwrap()
+                sender.send_or_warn(value)
             },
             WebGLCommand::GenerateSampler(ref sender) => {
                 let id = unsafe { gl.create_sampler().unwrap() };
-                sender.send(WebGLSamplerId::from_glow(id)).unwrap()
+                sender.send_or_warn(WebGLSamplerId::from_glow(id))
             },
             WebGLCommand::DeleteSampler(sampler_id) => {
                 unsafe { gl.delete_sampler(sampler_id.glow()) };
@@ -2624,11 +2649,11 @@ impl WebGLImpl {
             },
             WebGLCommand::GetSamplerParameterInt(sampler_id, pname, ref sender) => {
                 let value = unsafe { gl.get_sampler_parameter_i32(sampler_id.glow(), pname) };
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetSamplerParameterFloat(sampler_id, pname, ref sender) => {
                 let value = unsafe { gl.get_sampler_parameter_f32(sampler_id.glow(), pname) };
-                sender.send(value).unwrap();
+                sender.send_or_warn(value);
             },
             WebGLCommand::BindBufferBase(target, index, id) => {
                 // https://searchfox.org/mozilla-central/rev/13b081a62d3f3e3e3120f95564529257b0bf451c/dom/canvas/WebGLContextBuffers.cpp#208-210
@@ -3125,7 +3150,7 @@ impl WebGLImpl {
 
     fn finish(gl: &Gl, chan: &GenericSender<()>) {
         unsafe { gl.finish() };
-        chan.send(()).unwrap();
+        chan.send_or_warn(());
     }
 
     fn shader_precision_format(
@@ -3147,7 +3172,7 @@ impl WebGLImpl {
                     )
                 })
         };
-        chan.send((range_min, range_max, precision)).unwrap();
+        chan.send_or_warn((range_min, range_max, precision));
     }
 
     /// This is an implementation of `getSupportedExtensions()` from
@@ -3166,7 +3191,7 @@ impl WebGLImpl {
     ) {
         let parameter =
             unsafe { gl.get_framebuffer_attachment_parameter_i32(target, attachment, pname) };
-        chan.send(parameter).unwrap();
+        chan.send_or_warn(parameter);
     }
 
     /// Reads one component size of a draw framebuffer attachment, or 0 when
@@ -3188,7 +3213,7 @@ impl WebGLImpl {
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
     fn get_renderbuffer_parameter(gl: &Gl, target: u32, pname: u32, chan: &GenericSender<i32>) {
         let parameter = unsafe { gl.get_renderbuffer_parameter_i32(target, pname) };
-        chan.send(parameter).unwrap();
+        chan.send_or_warn(parameter);
     }
 
     fn uniform_location(
@@ -3201,59 +3226,59 @@ impl WebGLImpl {
             gl.get_uniform_location(program_id.glow(), &to_name_in_compiled_shader(name))
         };
         // (#34300): replace this with WebGLUniformId
-        chan.send(location.map(|l| l.0 as i32)).unwrap();
+        chan.send_or_warn(location.map(|l| l.0 as i32));
     }
 
     fn shader_info_log(gl: &Gl, shader_id: WebGLShaderId, chan: &GenericSender<String>) {
         let log = unsafe { gl.get_shader_info_log(shader_id.glow()) };
-        chan.send(log).unwrap();
+        chan.send_or_warn(log);
     }
 
     fn program_info_log(gl: &Gl, program_id: WebGLProgramId, chan: &GenericSender<String>) {
         let log = unsafe { gl.get_program_info_log(program_id.glow()) };
-        chan.send(log).unwrap();
+        chan.send_or_warn(log);
     }
 
     fn create_buffer(gl: &Gl, chan: &GenericSender<Option<WebGLBufferId>>) {
         let buffer = unsafe { gl.create_buffer() }
             .ok()
             .map(WebGLBufferId::from_glow);
-        chan.send(buffer).unwrap();
+        chan.send_or_warn(buffer);
     }
 
     fn create_framebuffer(gl: &Gl, chan: &GenericSender<Option<WebGLFramebufferId>>) {
         let framebuffer = unsafe { gl.create_framebuffer() }
             .ok()
             .map(WebGLFramebufferId::from_glow);
-        chan.send(framebuffer).unwrap();
+        chan.send_or_warn(framebuffer);
     }
 
     fn create_renderbuffer(gl: &Gl, chan: &GenericSender<Option<WebGLRenderbufferId>>) {
         let renderbuffer = unsafe { gl.create_renderbuffer() }
             .ok()
             .map(WebGLRenderbufferId::from_glow);
-        chan.send(renderbuffer).unwrap();
+        chan.send_or_warn(renderbuffer);
     }
 
     fn create_texture(gl: &Gl, chan: &GenericSender<Option<WebGLTextureId>>) {
         let texture = unsafe { gl.create_texture() }
             .ok()
             .map(WebGLTextureId::from_glow);
-        chan.send(texture).unwrap();
+        chan.send_or_warn(texture);
     }
 
     fn create_program(gl: &Gl, chan: &GenericSender<Option<WebGLProgramId>>) {
         let program = unsafe { gl.create_program() }
             .ok()
             .map(WebGLProgramId::from_glow);
-        chan.send(program).unwrap();
+        chan.send_or_warn(program);
     }
 
     fn create_shader(gl: &Gl, shader_type: u32, chan: &GenericSender<Option<WebGLShaderId>>) {
         let shader = unsafe { gl.create_shader(shader_type) }
             .ok()
             .map(WebGLShaderId::from_glow);
-        chan.send(shader).unwrap();
+        chan.send_or_warn(shader);
     }
 
     fn create_vertex_array(gl: &Gl) -> Option<WebGLVertexArrayId> {
@@ -3361,6 +3386,12 @@ fn map_dot_separated<F: Fn(&str, &mut String)>(s: &str, f: F) -> String {
     mapped
 }
 
+/// Prepares the pixels of an upload (alpha, conversion of an image, flip), or `None` if they
+/// cannot be made into what the upload names. The inputs come from a content process: a request
+/// that the conversion does not have (`Unmultiply` of data that is no image, a format that is not
+/// rgba8 or bgra8, an image whose length is no multiple of four, a (format, type) pair that the
+/// conversion lacks, an alignment that is no power of two, data shorter than the rows of the
+/// flip) was a panic, which ends the thread for every context that it serves (check 36).
 #[expect(clippy::too_many_arguments)]
 fn prepare_pixels(
     format: TexFormat,
@@ -3371,28 +3402,38 @@ fn prepare_pixels(
     y_axis_treatment: YAxisTreatment,
     pixel_format: Option<PixelFormat>,
     mut pixels: Cow<[u8]>,
-) -> Cow<[u8]> {
+) -> Option<Cow<[u8]>> {
+    if pixel_format.is_some() &&
+        (!matches!(pixel_format, Some(PixelFormat::BGRA8 | PixelFormat::RGBA8)) ||
+            !pixels.len().is_multiple_of(4))
+    {
+        return None;
+    }
     match alpha_treatment {
         Some(AlphaTreatment::Premultiply) => {
-            if let Some(pixel_format) = pixel_format {
-                match pixel_format {
-                    PixelFormat::BGRA8 | PixelFormat::RGBA8 => {},
-                    _ => unimplemented!("unsupported pixel format ({:?})", pixel_format),
-                }
+            if pixel_format.is_some() {
                 premultiply_inplace(TexFormat::RGBA, TexDataType::UnsignedByte, pixels.to_mut());
             } else {
+                if matches!(
+                    (format, data_type),
+                    (TexFormat::RGBA, TexDataType::UnsignedByte)
+                ) && !pixels.len().is_multiple_of(4)
+                {
+                    return None;
+                }
                 premultiply_inplace(format, data_type, pixels.to_mut());
             }
         },
         Some(AlphaTreatment::Unmultiply) => {
-            assert!(pixel_format.is_some());
+            // Only an image is unmultiplied: it is the one that was premultiplied.
+            pixel_format?;
             unmultiply_inplace::<false>(pixels.to_mut());
         },
         None => {},
     }
 
     if let Some(pixel_format) = pixel_format {
-        pixels = image_to_tex_image_data(pixel_format, format, data_type, pixels);
+        pixels = image_to_tex_image_data(pixel_format, format, data_type, pixels)?;
     }
 
     if y_axis_treatment == YAxisTreatment::Flipped {
@@ -3404,11 +3445,11 @@ fn prepare_pixels(
             size.height as usize,
             unpacking_alignment as usize,
             pixels.into_owned(),
-        )
+        )?
         .into();
     }
 
-    pixels
+    Some(pixels)
 }
 
 /// Translates an image in rgba8 (red in the first byte) format to
@@ -3418,17 +3459,18 @@ fn image_to_tex_image_data<'a>(
     format: TexFormat,
     data_type: TexDataType,
     mut pixels: Cow<'a, [u8]>,
-) -> Cow<'a, [u8]> {
+) -> Option<Cow<'a, [u8]>> {
     // hint for vector allocation sizing.
     let pixel_count = pixels.len() / 4;
 
     match pixel_format {
         PixelFormat::BGRA8 => pixels::rgba8_byte_swap_colors_inplace(pixels.to_mut()),
         PixelFormat::RGBA8 => {},
-        _ => unimplemented!("unsupported pixel format ({:?})", pixel_format),
+        // `prepare_pixels` refused the others already.
+        _ => return None,
     }
 
-    match (format, data_type) {
+    Some(match (format, data_type) {
         (TexFormat::RGBA, TexDataType::UnsignedByte) |
         (TexFormat::RGBAInteger, TexDataType::UnsignedByte) => pixels,
         (TexFormat::RGB, TexDataType::UnsignedByte) |
@@ -3680,11 +3722,10 @@ fn image_to_tex_image_data<'a>(
             pixels
         },
 
-        // Validation should have ensured that we only hit the
-        // above cases, but we haven't turned the (format, type)
-        // into an enum yet so there's a default case here.
-        _ => unreachable!("Unsupported formats {:?} {:?}", format, data_type),
-    }
+        // Validation should have ensured that we only hit the above cases, but the pair is
+        // the process's to name: the upload is refused (check 36).
+        _ => return None,
+    })
 }
 
 /// Converts an 8-bit normalized value to a float in `0.0..=1.0`.
@@ -3698,19 +3739,19 @@ fn premultiply_inplace(format: TexFormat, data_type: TexDataType, pixels: &mut [
             pixels::rgba8_premultiply_inplace(pixels);
         },
         (TexFormat::LuminanceAlpha, TexDataType::UnsignedByte) => {
-            for la in pixels.chunks_mut(2) {
+            for la in pixels.as_chunks_mut::<2>().0 {
                 la[0] = pixels::multiply_u8_color(la[0], la[1]);
             }
         },
         (TexFormat::RGBA, TexDataType::UnsignedShort5551) => {
-            for rgba in pixels.chunks_mut(2) {
+            for rgba in pixels.as_chunks_mut::<2>().0 {
                 if NativeEndian::read_u16(rgba) & 1 == 0 {
                     NativeEndian::write_u16(rgba, 0);
                 }
             }
         },
         (TexFormat::RGBA, TexDataType::UnsignedShort4444) => {
-            for rgba in pixels.chunks_mut(2) {
+            for rgba in pixels.as_chunks_mut::<2>().0 {
                 let pix = NativeEndian::read_u16(rgba);
                 let extend_to_8_bits = |val| (val | (val << 4)) as u8;
                 let r = extend_to_8_bits((pix >> 12) & 0x0f);
@@ -3731,7 +3772,8 @@ fn premultiply_inplace(format: TexFormat, data_type: TexDataType, pixels: &mut [
     }
 }
 
-/// Flips the pixels in the Vec on the Y axis.
+/// Flips the pixels in the Vec on the Y axis, or `None` if the rows do not fit in the data (or
+/// the alignment is not a power of two): the sizes are the process's to name (check 36).
 fn flip_pixels_y(
     format: TexFormat,
     data_type: TexDataType,
@@ -3739,23 +3781,38 @@ fn flip_pixels_y(
     height: usize,
     unpacking_alignment: usize,
     pixels: Vec<u8>,
-) -> Vec<u8> {
-    let cpp = (data_type.element_size() * format.components() / data_type.components_per_element())
-        as usize;
+) -> Option<Vec<u8>> {
+    if !unpacking_alignment.is_power_of_two() {
+        return None;
+    }
+    let cpp = ((data_type.element_size() * format.components())
+        .checked_div(data_type.components_per_element())?) as usize;
 
-    let stride = (width * cpp + unpacking_alignment - 1) & !(unpacking_alignment - 1);
+    let row = width.checked_mul(cpp)?;
+    let stride = row
+        .checked_add(unpacking_alignment - 1)?
+        .checked_div(unpacking_alignment)?
+        .checked_mul(unpacking_alignment)?;
+    // Nothing to move (a row of no bytes: no rows are read, whatever their number).
+    if row == 0 {
+        return Some(Vec::new());
+    }
 
     let mut flipped = Vec::<u8>::with_capacity(pixels.len());
 
+    // The first row that is read is the one that lies furthest in the data (the last row of
+    // the image comes first), so data that is too short is found at once, before the loop
+    // has run for the `height` that the process named.
     for y in 0..height {
         let flipped_y = height - 1 - y;
-        let start = flipped_y * stride;
+        let start = flipped_y.checked_mul(stride)?;
+        let end = start.checked_add(row)?;
 
-        flipped.extend_from_slice(&pixels[start..(start + width * cpp)]);
-        flipped.extend(vec![0u8; stride - width * cpp]);
+        flipped.extend_from_slice(pixels.get(start..end)?);
+        flipped.extend(vec![0u8; stride - row]);
     }
 
-    flipped
+    Some(flipped)
 }
 
 // Clamp a size to the current GL context's max viewport
@@ -3896,22 +3953,65 @@ impl FramebufferRebindingInfo {
     }
 }
 
+/// The most bytes that a `ReadPixels` makes the thread allocate: the largest drawing buffer that a
+/// process may have (8192 by 8192 pixels) with 16 bytes a pixel. The script reads a rectangle
+/// that lies in the drawing buffer; one that a process that has been taken over sends has no
+/// such bound.
+const MOST_READ_PIXELS_BYTES: usize = 8192 * 8192 * 16;
+
+/// How long the thread waits for the data of a `BufferData` or a `BufferSubData`, which the
+/// script sends right after the command on a channel of its own. A process that never sends it
+/// would otherwise keep the thread, which every page shares, waiting for ever (F39 (b)).
+const BUFFER_DATA_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The data of a `BufferData` or a `BufferSubData`: what the process sent, or nothing if it
+/// dropped its end, sent nothing in [`BUFFER_DATA_WAIT`], or sent what does not read. None of
+/// these may end the thread (check 36, F34 (a)).
+fn data_of_a_buffer_command(
+    receiver: &GenericReceiver<GenericSharedMemory>,
+    wait: std::time::Duration,
+) -> Option<GenericSharedMemory> {
+    match receiver.try_recv_timeout(wait) {
+        Ok(data) => Some(data),
+        Err(_) => {
+            warn!("A buffer command's data did not arrive (no data in time, or none to come)");
+            None
+        },
+    }
+}
+
+/// How many bytes `ReadPixels` of `size` pixels in `format` and `pixel_type` writes, or none if
+/// the format or the type is not one that `ReadPixels` takes, or the size is more than a drawing
+/// buffer holds (the script validates both; the thread must not rely on it).
+fn read_pixels_len(format: u32, pixel_type: u32, size: Size2D<u32>) -> Option<usize> {
+    let bytes_per_pixel = read_pixels_bytes_per_pixel(format, pixel_type)?;
+    let pixels = u64::from(size.width).checked_mul(u64::from(size.height))?;
+    let len = usize::try_from(pixels).ok()?.checked_mul(bytes_per_pixel)?;
+    (len <= MOST_READ_PIXELS_BYTES).then_some(len)
+}
+
 /// Returns the bytes per pixel of a `readPixels` format and type, including the integer
-/// formats and the packed types that glow's size helpers reject.
-fn read_pixels_bytes_per_pixel(format: u32, pixel_type: u32) -> usize {
+/// formats and the packed types that glow's size helpers reject; none for a format or a type
+/// that `readPixels` does not take (the thread does not rely on the script having checked).
+fn read_pixels_bytes_per_pixel(format: u32, pixel_type: u32) -> Option<usize> {
     let components = match format {
         gl::RED | gl::RED_INTEGER | gl::ALPHA | gl::LUMINANCE => 1,
         gl::RG | gl::RG_INTEGER | gl::LUMINANCE_ALPHA => 2,
         gl::RGB | gl::RGB_INTEGER => 3,
         gl::RGBA | gl::RGBA_INTEGER => 4,
-        _ => unreachable!("readPixels formats are validated on the script side"),
+        _ => return None,
     };
     match pixel_type {
-        gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 | gl::UNSIGNED_SHORT_5_6_5 => 2,
+        gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 | gl::UNSIGNED_SHORT_5_6_5 => {
+            Some(2)
+        },
         gl::UNSIGNED_INT_2_10_10_10_REV |
         gl::UNSIGNED_INT_10F_11F_11F_REV |
-        gl::UNSIGNED_INT_5_9_9_9_REV => 4,
-        _ => components * bytes_per_type(pixel_type),
+        gl::UNSIGNED_INT_5_9_9_9_REV => Some(4),
+        gl::BYTE | gl::UNSIGNED_BYTE => Some(components),
+        gl::SHORT | gl::UNSIGNED_SHORT | gl::HALF_FLOAT => Some(components * 2),
+        gl::INT | gl::UNSIGNED_INT | gl::FLOAT => Some(components * 4),
+        _ => None,
     }
 }
 
@@ -3920,6 +4020,210 @@ mod tests {
     use servo_canvas_traits::webgl::{TexDataType, TexFormat};
 
     use super::*;
+
+    /// `prepare_pixels` of a 2 by 2 upload with `len` bytes, aligned to 4 unless said.
+    fn prepare(
+        format: TexFormat,
+        data_type: TexDataType,
+        alpha: Option<AlphaTreatment>,
+        y_axis: YAxisTreatment,
+        pixel_format: Option<PixelFormat>,
+        len: usize,
+    ) -> Option<Vec<u8>> {
+        prepare_aligned(format, data_type, alpha, y_axis, pixel_format, len, 4)
+    }
+
+    fn prepare_aligned(
+        format: TexFormat,
+        data_type: TexDataType,
+        alpha: Option<AlphaTreatment>,
+        y_axis: YAxisTreatment,
+        pixel_format: Option<PixelFormat>,
+        len: usize,
+        alignment: u32,
+    ) -> Option<Vec<u8>> {
+        prepare_pixels(
+            format,
+            data_type,
+            Size2D::new(2, 2),
+            alignment,
+            alpha,
+            y_axis,
+            pixel_format,
+            Cow::Owned(vec![200; len]),
+        )
+        .map(Cow::into_owned)
+    }
+
+    /// Check 36 (#400, F39 (d)): what an upload asks of `prepare_pixels` is a process's to ask.
+    /// `Unmultiply` of data that is no image, an image that is not rgba8 or bgra8 or whose length
+    /// is no multiple of four, a (format, type) pair that the conversion lacks, and rows that the
+    /// data does not hold were panics (`assert!`, `unimplemented!`, `unreachable!`, a slice
+    /// index) in the one thread that every context of every page shares. They are refused.
+    #[test]
+    fn check_36_an_upload_that_the_preparation_does_not_have_is_refused() {
+        use AlphaTreatment::{Premultiply, Unmultiply};
+        use YAxisTreatment::{AsIs, Flipped};
+
+        // The controls.
+        let rgba = |alpha, y_axis, pixel_format, len| {
+            prepare(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                alpha,
+                y_axis,
+                pixel_format,
+                len,
+            )
+        };
+        assert_eq!(rgba(None, AsIs, None, 16).map(|p| p.len()), Some(16));
+        assert!(rgba(Some(Premultiply), Flipped, None, 16).is_some());
+        assert!(rgba(Some(Unmultiply), AsIs, Some(PixelFormat::RGBA8), 16).is_some());
+        assert!(rgba(Some(Premultiply), Flipped, Some(PixelFormat::BGRA8), 16).is_some());
+
+        // `Unmultiply` is for an image, the one that was premultiplied.
+        assert!(rgba(Some(Unmultiply), AsIs, None, 16).is_none());
+        assert!(rgba(Some(Unmultiply), Flipped, None, 0).is_none());
+
+        // An image that is not rgba8 or bgra8, or whose length is not a whole pixel.
+        for pixel_format in [PixelFormat::K8, PixelFormat::KA8, PixelFormat::RGB8] {
+            for alpha in [None, Some(Premultiply), Some(Unmultiply)] {
+                assert!(
+                    rgba(alpha, AsIs, Some(pixel_format), 16).is_none(),
+                    "{pixel_format:?}"
+                );
+            }
+        }
+        for pixel_format in [PixelFormat::RGBA8, PixelFormat::BGRA8] {
+            for len in [1, 3, 15, 17] {
+                for alpha in [None, Some(Premultiply), Some(Unmultiply)] {
+                    assert!(
+                        rgba(alpha, AsIs, Some(pixel_format), len).is_none(),
+                        "{pixel_format:?} of {len} bytes"
+                    );
+                }
+            }
+        }
+
+        // The pairs that the conversion of an image has, and some that it lacks.
+        let image_as = |format, data_type| {
+            prepare(format, data_type, None, AsIs, Some(PixelFormat::RGBA8), 16)
+        };
+        for (format, data_type) in [
+            (TexFormat::RGBA, TexDataType::UnsignedByte),
+            (TexFormat::RGB, TexDataType::UnsignedShort565),
+            (TexFormat::RGBA, TexDataType::UnsignedShort4444),
+            (TexFormat::RGBA, TexDataType::Float),
+            (TexFormat::LuminanceAlpha, TexDataType::HalfFloat),
+            (TexFormat::Red, TexDataType::UnsignedByte),
+        ] {
+            assert!(
+                image_as(format, data_type).is_some(),
+                "{format:?} {data_type:?}"
+            );
+        }
+        for (format, data_type) in [
+            (TexFormat::DepthComponent, TexDataType::UnsignedShort),
+            (TexFormat::DepthComponent, TexDataType::UnsignedInt),
+            (TexFormat::RGBA, TexDataType::Byte),
+            (TexFormat::RGBA, TexDataType::UnsignedShort565),
+            (TexFormat::RGB, TexDataType::UnsignedShort4444),
+            (TexFormat::RGBA, TexDataType::Float32UnsignedInt248Rev),
+            (TexFormat::RG, TexDataType::UnsignedShort5551),
+        ] {
+            assert!(
+                image_as(format, data_type).is_none(),
+                "{format:?} {data_type:?}"
+            );
+        }
+
+        // Data that is no image, premultiplied: a length that is not a whole texel.
+        let premultiplied =
+            |format, data_type, len| prepare(format, data_type, Some(Premultiply), AsIs, None, len);
+        assert!(premultiplied(TexFormat::RGBA, TexDataType::UnsignedByte, 15).is_none());
+        for data_type in [
+            TexDataType::UnsignedShort5551,
+            TexDataType::UnsignedShort4444,
+        ] {
+            assert!(premultiplied(TexFormat::RGBA, data_type, 15).is_some());
+        }
+        assert!(premultiplied(TexFormat::LuminanceAlpha, TexDataType::UnsignedByte, 15).is_some());
+
+        // The flip: an alignment that is no power of two, rows that the data does not hold,
+        // sizes that overflow.
+        let flipped = |len, alignment| {
+            prepare_aligned(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                None,
+                Flipped,
+                None,
+                len,
+                alignment,
+            )
+        };
+        assert_eq!(flipped(16, 4).map(|p| p.len()), Some(16));
+        for alignment in [0, 3, 5, 6, u32::MAX] {
+            assert!(flipped(16, alignment).is_none(), "alignment {alignment}");
+        }
+        assert!(flipped(15, 4).is_none());
+        assert!(flipped(0, 4).is_none());
+        for size in [
+            Size2D::new(u32::MAX, u32::MAX),
+            Size2D::new(u32::MAX, 2),
+            Size2D::new(2, u32::MAX),
+            Size2D::new(65_535, 65_535),
+        ] {
+            let pixels = prepare_pixels(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                size,
+                4,
+                None,
+                Flipped,
+                None,
+                Cow::Owned(vec![1; 16]),
+            );
+            assert!(pixels.is_none(), "size {size:?}");
+        }
+        // A row of no bytes has no rows to read, whatever their number: nothing is looped over
+        // (four billion rounds would hold the one thread that every context shares). The call
+        // is made in a thread of its own, so that a loop that is made is a failure, not a hang.
+        let (done, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let nothing = prepare_pixels(
+                TexFormat::RGBA,
+                TexDataType::UnsignedByte,
+                Size2D::new(0, u32::MAX),
+                4,
+                None,
+                Flipped,
+                None,
+                Cow::Owned(Vec::new()),
+            );
+            let _ = done.send(nothing.map(Cow::into_owned));
+        });
+        let nothing = answered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a row of no bytes was looped over for every row that the process named");
+        assert_eq!(nothing, Some(Vec::new()));
+        // The flip itself: two rows of two pixels change places.
+        let rows: Vec<u8> = (0..16).collect();
+        let pixels = prepare_pixels(
+            TexFormat::RGBA,
+            TexDataType::UnsignedByte,
+            Size2D::new(2, 2),
+            4,
+            None,
+            Flipped,
+            None,
+            Cow::Owned(rows),
+        );
+        assert_eq!(
+            pixels.map(Cow::into_owned),
+            Some(vec![8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7])
+        );
+    }
 
     #[test]
     fn test_tex_bytes_per_pixel() {
@@ -4180,7 +4484,8 @@ mod tests {
                 format,
                 TexDataType::Float,
                 white().into(),
-            );
+            )
+            .expect("the conversion");
             assert!(
                 float
                     .chunks(4)
@@ -4192,7 +4497,8 @@ mod tests {
                 format,
                 TexDataType::HalfFloat,
                 white().into(),
-            );
+            )
+            .expect("the conversion");
             assert!(
                 half.chunks(2)
                     .all(|bytes| f16::from_bits(NativeEndian::read_u16(bytes)) == f16::ONE),
@@ -4767,6 +5073,223 @@ mod tests {
                 ));
                 assert_eq!(stride_of_attribute_0(&context), kept, "stride {stride}");
             }
+            assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        // -----------------------------------------------------------------------------------
+        // Check 36 (#400, F9, F34 (a), F39 (a) to (c)): the senders and the arguments that a
+        // process writes into a command do not end the thread.
+
+        fn rectangle(width: u32, height: u32) -> euclid::default::Rect<u32> {
+            euclid::default::Rect::new(
+                euclid::default::Point2D::new(0, 0),
+                Size2D::new(width, height),
+            )
+        }
+
+        /// A command that is answered carries a sender that the process wrote, and the thread
+        /// used to `unwrap` the send: a process that dropped the receiving end at once ended the
+        /// thread, for every page. Each way that the thread answers (a send in the command, a
+        /// helper that is given the sender, a reply that is made from memory) is tried with a
+        /// sender that has no receiver, then the thread is shown to run an ordinary command.
+        #[test]
+        fn check_36_an_answer_into_a_sender_with_no_receiver_does_not_end_the_thread() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            // A sender with no receiver, of whatever type each command takes.
+            macro_rules! dead {
+                () => {{
+                    let (sender, receiver) = channel().expect("a channel");
+                    drop(receiver);
+                    sender
+                }};
+            }
+            context.buffer(gl::ARRAY_BUFFER, &[1, 2, 3, 4, 5, 6, 7, 8]);
+            context.apply(WebGLCommand::GetContextAttributes(dead!()));
+            context.apply(WebGLCommand::Finish(dead!()));
+            context.apply(WebGLCommand::GetExtensions(dead!()));
+            context.apply(WebGLCommand::CreateBuffer(dead!()));
+            context.apply(WebGLCommand::CreateTexture(dead!()));
+            context.apply(WebGLCommand::DrawingBufferWidth(dead!()));
+            context.apply(WebGLCommand::DrawingBufferHeight(dead!()));
+            context.apply(WebGLCommand::GetShaderPrecisionFormat(
+                gl::FRAGMENT_SHADER,
+                gl::HIGH_FLOAT,
+                dead!(),
+            ));
+            context.apply(WebGLCommand::GetBufferSubData(
+                gl::ARRAY_BUFFER,
+                0,
+                8,
+                dead!(),
+            ));
+            context.apply(WebGLCommand::ReadPixels(
+                rectangle(64, 64),
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                dead!(),
+            ));
+            // An answer into a sender that has no receiver does not stop the next one.
+            assert_eq!(context.read_pixels(), 16_384);
+            assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        /// The data of a `BufferData` and a `BufferSubData` is read from a receiver that the
+        /// process sent, and the thread used to `unwrap` that too. A process that drops its end
+        /// without sending the data changes no buffer and ends nothing.
+        #[test]
+        fn check_36_a_buffer_command_whose_data_never_comes_changes_nothing_and_ends_nothing() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            let contents = |context: &mut SoftwareContext| {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetBufferSubData(
+                    gl::ARRAY_BUFFER,
+                    0,
+                    8,
+                    sender,
+                ));
+                receiver.recv().expect("the contents").to_vec()
+            };
+            context.buffer(gl::ARRAY_BUFFER, &[1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(
+                contents(&mut context),
+                [1, 2, 3, 4, 5, 6, 7, 8],
+                "the control"
+            );
+
+            let (sender, receiver) = channel::<GenericSharedMemory>().expect("a channel");
+            drop(sender);
+            context.apply(WebGLCommand::BufferData(
+                gl::ARRAY_BUFFER,
+                receiver,
+                gl::STATIC_DRAW,
+            ));
+            let (sender, receiver) = channel::<GenericSharedMemory>().expect("a channel");
+            drop(sender);
+            context.apply(WebGLCommand::BufferSubData(gl::ARRAY_BUFFER, 0, receiver));
+            assert_eq!(contents(&mut context), [1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        /// A process that keeps its end and never sends the data keeps the thread waiting no
+        /// longer than the wait that the thread is given (5 seconds), and not for ever.
+        #[test]
+        fn check_36_the_thread_waits_a_bounded_time_for_the_data_of_a_buffer_command() {
+            use std::time::{Duration, Instant};
+
+            let (sender, receiver) = channel::<GenericSharedMemory>().expect("a channel");
+            let started = Instant::now();
+            assert!(data_of_a_buffer_command(&receiver, Duration::from_millis(200)).is_none());
+            assert!(started.elapsed() >= Duration::from_millis(200));
+            assert!(started.elapsed() < Duration::from_secs(5));
+            sender
+                .send(GenericSharedMemory::from_vec(vec![1, 2, 3]))
+                .expect("the data");
+            let data = data_of_a_buffer_command(&receiver, Duration::from_millis(200));
+            assert_eq!(data.expect("data that arrived").to_vec(), [1, 2, 3]);
+            assert_eq!(BUFFER_DATA_WAIT, Duration::from_secs(5));
+        }
+
+        /// `GetBufferSubData` of a range that the buffer does not have: GL maps nothing and
+        /// returns null, and the thread built a slice from it. The answer is empty, nothing is
+        /// unmapped, and the next command runs.
+        #[test]
+        fn check_36_a_range_of_a_buffer_that_it_does_not_have_is_answered_empty() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            context.buffer(gl::ARRAY_BUFFER, &[1, 2, 3, 4, 5, 6, 7, 8]);
+            // Ranges that do not fit the 32-bit signed numbers that GL takes are refused too (a
+            // cast would turn them into other ranges, and the answer was copied from a slice as
+            // long as the process said, whatever GL had mapped): values around the limits.
+            let past_32_bits = |value: u64| usize::try_from(value).ok();
+            let mut ranges = vec![
+                (0, 9),
+                (4, 8),
+                (9, 1),
+                (0, usize::MAX),
+                (usize::MAX, 4),
+                (0, i32::MAX as usize + 1),
+                (i32::MAX as usize + 1, 4),
+                (0, u32::MAX as usize),
+            ];
+            for extra in 0..=8u64 {
+                ranges.extend(past_32_bits((1 << 32) + extra).map(|length| (0, length)));
+                ranges.extend(past_32_bits((1 << 32) + extra).map(|offset| (offset, 4)));
+            }
+            for (offset, length) in ranges {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetBufferSubData(
+                    gl::ARRAY_BUFFER,
+                    offset,
+                    length,
+                    sender,
+                ));
+                let answer: GenericSharedMemory = receiver.recv().expect("an answer");
+                assert!(answer.is_empty(), "range {offset} + {length}");
+                // GL may leave an error of its own for the refusal (the script keeps its own).
+                let _ = context.error();
+            }
+            // The control: a range that it has.
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::GetBufferSubData(
+                gl::ARRAY_BUFFER,
+                2,
+                4,
+                sender,
+            ));
+            let answer: GenericSharedMemory = receiver.recv().expect("an answer");
+            assert_eq!(answer.to_vec(), [3, 4, 5, 6]);
+            assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        /// `ReadPixels` of a format or a type that the script does not send, or of more pixels
+        /// than a drawing buffer holds, was an `unreachable!` and an allocation of billions of
+        /// bytes. The answer is empty and the thread goes on.
+        #[test]
+        fn check_36_a_read_of_pixels_that_is_not_one_is_answered_empty() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            let read = |context: &mut SoftwareContext, width, height, format, pixel_type| {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::ReadPixels(
+                    rectangle(width, height),
+                    format,
+                    pixel_type,
+                    sender,
+                ));
+                let (pixels, _): (GenericSharedMemory, _) = receiver.recv().expect("an answer");
+                pixels.len()
+            };
+            assert_eq!(
+                read(&mut context, 64, 64, gl::RGBA, gl::UNSIGNED_BYTE),
+                16_384
+            );
+            assert_eq!(
+                read(&mut context, 8, 8, gl::RGB, gl::UNSIGNED_SHORT_5_6_5),
+                128
+            );
+            for (width, height, format, pixel_type) in [
+                (64, 64, 0x1234, gl::UNSIGNED_BYTE),
+                (64, 64, gl::DEPTH_COMPONENT, gl::UNSIGNED_BYTE),
+                (64, 64, gl::RGBA, 0x4321),
+                (u32::MAX, u32::MAX, gl::RGBA, gl::UNSIGNED_BYTE),
+                (65_536, 65_536, gl::RGBA, gl::FLOAT),
+                (1 << 30, 4, gl::RGBA, gl::UNSIGNED_BYTE),
+                (8193, 8192, gl::RGBA, gl::FLOAT),
+            ] {
+                assert_eq!(
+                    read(&mut context, width, height, format, pixel_type),
+                    0,
+                    "{width} x {height} {format:#x} {pixel_type:#x}"
+                );
+            }
+            // The most that is allowed is allowed (8192 by 8192 pixels of 16 bytes is not read
+            // here: what is checked is the size, not GL).
+            assert_eq!(
+                read_pixels_len(gl::RGBA, gl::FLOAT, Size2D::new(8192, 4096)),
+                Some(8192 * 4096 * 16)
+            );
+            assert_eq!(
+                read_pixels_len(gl::RGBA, gl::FLOAT, Size2D::new(8192, 8193)),
+                None
+            );
             assert_eq!(context.error(), gl::NO_ERROR);
         }
     }
