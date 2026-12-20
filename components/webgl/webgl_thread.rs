@@ -1662,7 +1662,7 @@ impl WebGLImpl {
                 gl.vertex_attrib_4_u32(attrib_id, x, y, z, w)
             },
             WebGLCommand::VertexAttribPointer2f(attrib_id, size, normalized, stride, offset) => {
-                if !Self::attrib_pointer_is_a_buffer_offset(gl, offset) {
+                if !Self::attrib_pointer_is_allowed(gl, stride, offset) {
                     debug!("VertexAttribPointer2f: no buffer is bound to ARRAY_BUFFER");
                     return;
                 }
@@ -1685,7 +1685,7 @@ impl WebGLImpl {
                 stride,
                 offset,
             ) => {
-                if !Self::attrib_pointer_is_a_buffer_offset(gl, offset) {
+                if !Self::attrib_pointer_is_allowed(gl, stride, offset) {
                     debug!("VertexAttribPointer: no buffer is bound to ARRAY_BUFFER");
                     return;
                 }
@@ -1701,7 +1701,7 @@ impl WebGLImpl {
                 }
             },
             WebGLCommand::VertexAttribIPointer(attrib_id, size, data_type, stride, offset) => {
-                if !Self::attrib_pointer_is_a_buffer_offset(gl, offset) {
+                if !Self::attrib_pointer_is_allowed(gl, stride, offset) {
                     debug!("VertexAttribIPointer: no buffer is bound to ARRAY_BUFFER");
                     return;
                 }
@@ -2203,23 +2203,36 @@ impl WebGLImpl {
             WebGLCommand::UseProgram(program_id) => unsafe {
                 gl.use_program(program_id.map(|p| p.glow()))
             },
-            WebGLCommand::DrawArrays { mode, first, count } => unsafe {
-                gl.draw_arrays(mode, first, count)
+            WebGLCommand::DrawArrays { mode, first, count } => {
+                if !Self::a_draw_reads_only_buffers(gl) {
+                    debug!("DrawArrays: no program, or an enabled array with no buffer");
+                    return;
+                }
+                unsafe { gl.draw_arrays(mode, first, count) }
             },
             WebGLCommand::DrawArraysInstanced {
                 mode,
                 first,
                 count,
                 primcount,
-            } => unsafe { gl.draw_arrays_instanced(mode, first, count, primcount) },
+            } => {
+                if !Self::a_draw_reads_only_buffers(gl) {
+                    debug!("DrawArraysInstanced: no program, or an enabled array with no buffer");
+                    return;
+                }
+                unsafe { gl.draw_arrays_instanced(mode, first, count, primcount) }
+            },
             WebGLCommand::DrawElements {
                 mode,
                 count,
                 type_,
                 offset,
             } => {
-                if !Self::element_array_buffer_is_bound(gl) {
-                    debug!("DrawElements: no buffer is bound to ELEMENT_ARRAY_BUFFER");
+                if !Self::element_array_buffer_is_bound(gl) || !Self::a_draw_reads_only_buffers(gl)
+                {
+                    debug!(
+                        "DrawElements: no element buffer, no program, or an array with no buffer"
+                    );
                     return;
                 }
                 unsafe { gl.draw_elements(mode, count, type_, offset as _) }
@@ -2231,8 +2244,11 @@ impl WebGLImpl {
                 offset,
                 primcount,
             } => {
-                if !Self::element_array_buffer_is_bound(gl) {
-                    debug!("DrawElementsInstanced: no buffer is bound to ELEMENT_ARRAY_BUFFER");
+                if !Self::element_array_buffer_is_bound(gl) || !Self::a_draw_reads_only_buffers(gl)
+                {
+                    debug!(
+                        "DrawElementsInstanced: no element buffer, no program, or an array with no buffer"
+                    );
                     return;
                 }
                 unsafe { gl.draw_elements_instanced(mode, count, type_, offset as i32, primcount) }
@@ -2723,13 +2739,55 @@ impl WebGLImpl {
         unsafe { gl.get_parameter_i32(gl::ELEMENT_ARRAY_BUFFER_BINDING) != 0 }
     }
 
-    /// Whether an attribute pointer at `offset` is a place in a buffer. Without a buffer bound to
-    /// ARRAY_BUFFER the offset is a client pointer in a compatibility context, and the draws that
-    /// follow read the first process's memory at that address (check 34). An offset of 0 is
-    /// allowed (the script allows it too: the pointer stays null, and draws that use it read
-    /// nothing a process could choose).
-    fn attrib_pointer_is_a_buffer_offset(gl: &Gl, offset: u32) -> bool {
-        offset == 0 || unsafe { gl.get_parameter_i32(gl::ARRAY_BUFFER_BINDING) != 0 }
+    /// Whether an attribute pointer with `stride` at `offset` may be made: the offset is a place
+    /// in a buffer, and the stride is one that WebGL allows (0 to 255; the script refuses the
+    /// rest, and a draw reads at `first * stride`, so a larger one only widens what a process can
+    /// name). Without a buffer bound to ARRAY_BUFFER the offset is a client pointer in a
+    /// compatibility context, and the draws that follow read the first process's memory at that
+    /// address (check 34). An offset of 0 is allowed (the script allows it too); a draw that uses
+    /// an attribute without a buffer is refused by [`Self::a_draw_reads_only_buffers`].
+    fn attrib_pointer_is_allowed(gl: &Gl, stride: i32, offset: u32) -> bool {
+        (0..=255).contains(&stride) &&
+            (offset == 0 || unsafe { gl.get_parameter_i32(gl::ARRAY_BUFFER_BINDING) != 0 })
+    }
+
+    /// Whether a draw reads from buffers only: a program is in use, and every vertex attribute
+    /// array that is enabled has a buffer (of the vertex array that is bound). An enabled array
+    /// with no buffer is a client array in a compatibility context, which the draw reads at
+    /// `first * stride` (or at the index times the stride) from the pointer that was set, null
+    /// if none: the first process's memory at an address that the process chooses (check 34).
+    /// WebGL makes both cases `INVALID_OPERATION` at the script, so a page that is not taken over
+    /// never sends such a draw. It is a query of GL for each attribute (at most
+    /// `MAX_VERTEX_ATTRIBS`, 16 on most devices; the buffer only for the enabled ones) rather
+    /// than state that the thread keeps, because the arrays belong to the vertex array object.
+    fn a_draw_reads_only_buffers(gl: &Gl) -> bool {
+        unsafe {
+            if gl.get_parameter_i32(gl::CURRENT_PROGRAM) == 0 {
+                return false;
+            }
+            let attributes = gl.get_parameter_i32(gl::MAX_VERTEX_ATTRIBS).clamp(0, 64) as u32;
+            for index in 0..attributes {
+                let mut value = [0f32; 4];
+                gl.get_vertex_attrib_parameter_f32_slice(
+                    index,
+                    gl::VERTEX_ATTRIB_ARRAY_ENABLED,
+                    &mut value,
+                );
+                if value[0] == 0. {
+                    continue;
+                }
+                value = [0f32; 4];
+                gl.get_vertex_attrib_parameter_f32_slice(
+                    index,
+                    gl::VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
+                    &mut value,
+                );
+                if value[0] == 0. {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Set the row length and the skips of GL's pack state to 0, so that a read into memory
@@ -4288,6 +4346,82 @@ mod tests {
             fn error(&self) -> u32 {
                 unsafe { self.gl.get_error() }
             }
+
+            /// A program that draws every fragment red from the vertices of attribute 0 (two
+            /// floats), put in use.
+            fn use_a_program(&mut self) {
+                unsafe {
+                    let gl = &self.gl;
+                    let program = gl.create_program().expect("a program");
+                    for (kind, source) in [
+                        (
+                            gl::VERTEX_SHADER,
+                            "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }",
+                        ),
+                        (
+                            gl::FRAGMENT_SHADER,
+                            "void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }",
+                        ),
+                    ] {
+                        let shader = gl.create_shader(kind).expect("a shader");
+                        gl.shader_source(shader, source);
+                        gl.compile_shader(shader);
+                        assert!(gl.get_shader_compile_status(shader), "{source}");
+                        gl.attach_shader(program, shader);
+                    }
+                    gl.bind_attrib_location(program, 0, "p");
+                    gl.link_program(program);
+                    assert!(gl.get_program_link_status(program));
+                    gl.use_program(Some(program));
+                }
+            }
+
+            /// Clear the drawing buffer to transparent black.
+            fn clear(&mut self) {
+                unsafe {
+                    self.gl.clear_color(0., 0., 0., 0.);
+                    self.gl.clear(gl::COLOR_BUFFER_BIT);
+                }
+            }
+
+            /// Whether anything was drawn since `clear`.
+            fn drawn(&mut self) -> bool {
+                let (sender, receiver) = channel().expect("a channel");
+                self.apply(WebGLCommand::ReadPixels(
+                    euclid::default::Rect::new(
+                        euclid::default::Point2D::new(0, 0),
+                        Size2D::new(64, 64),
+                    ),
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    sender,
+                ));
+                receiver
+                    .recv()
+                    .expect("the pixels")
+                    .0
+                    .iter()
+                    .any(|b| *b != 0)
+            }
+
+            /// The three vertices of a triangle that covers the middle, in a buffer bound to
+            /// ARRAY_BUFFER and used for attribute 0, which is enabled.
+            fn triangle(&mut self) {
+                let vertices: Vec<u8> = [-1.0f32, -1.0, 1.0, -1.0, 0.0, 1.0]
+                    .iter()
+                    .flat_map(|value| value.to_ne_bytes())
+                    .collect();
+                self.buffer(gl::ARRAY_BUFFER, &vertices);
+                self.apply(WebGLCommand::VertexAttribPointer(
+                    0,
+                    2,
+                    gl::FLOAT,
+                    false,
+                    0,
+                    0,
+                ));
+                self.apply(WebGLCommand::EnableVertexAttribArray(0));
+            }
         }
 
         impl Drop for SoftwareContext {
@@ -4403,9 +4537,14 @@ mod tests {
                 offset,
                 primcount: 1,
             };
+            context.use_a_program();
+            context.clear();
             context.apply(draw(0));
             assert_eq!(context.error(), gl::NO_ERROR, "the control draws");
-
+            assert!(context.drawn(), "the control draws");
+            context.clear();
+            context.apply(draw_instanced(0));
+            assert!(context.drawn(), "the control draws, instanced");
             // The pointer of the attribute: with no buffer bound to ARRAY_BUFFER, an offset is a
             // client pointer. The attribute keeps its buffer if the pointer is refused, and the
             // draw that follows reads from it.
@@ -4446,6 +4585,189 @@ mod tests {
             context.apply(draw_instanced(0x10));
             assert_eq!(context.error(), gl::NO_ERROR);
             assert_eq!(context.read_pixels(), 16_384, "the thread is there");
+        }
+
+        /// A draw reads from the buffers of the attributes that are enabled, so it is not made
+        /// while an enabled attribute has no buffer: in a compatibility context that array is a
+        /// client array, read at `first * stride` from the pointer (or from null), an address
+        /// that the process chooses. No program in use is refused too (WebGL refuses both at the
+        /// script). The pointers with a stride that WebGL does not allow are refused.
+        #[test]
+        fn check_34_a_draw_with_no_program_or_an_enabled_array_without_a_buffer_is_not_made() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            let draws = |first: u32| {
+                [
+                    WebGLCommand::DrawArrays {
+                        mode: gl::TRIANGLES,
+                        first: first as i32,
+                        count: 3,
+                    },
+                    WebGLCommand::DrawArraysInstanced {
+                        mode: gl::TRIANGLES,
+                        first: first as i32,
+                        count: 3,
+                        primcount: 1,
+                    },
+                ]
+            };
+
+            // No program in use, the arrays are in buffers: nothing is drawn (the fixed
+            // function pipeline would draw from them), and the control with a program does.
+            context.triangle();
+            context.clear();
+            for draw in draws(0) {
+                context.apply(draw);
+            }
+            assert!(!context.drawn(), "no program in use: nothing is drawn");
+            context.use_a_program();
+            context.clear();
+            for draw in draws(0) {
+                context.apply(draw);
+            }
+            assert!(context.drawn(), "the control: a program in use draws");
+
+            // The sequences that the second review gave: an array that is enabled and never had
+            // a buffer, and one whose pointer (at offset 0, which is allowed) has none bound; a
+            // draw reads at `first * stride`. With a program in use, and with none, whichever of
+            // the two rules a draw meets, the thread is still there.
+            for with_a_program in [true, false] {
+                let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+                if with_a_program {
+                    context.use_a_program();
+                }
+                context.apply(WebGLCommand::EnableVertexAttribArray(0));
+                for first in [0x0010_0000, 0x0100_0000, 0x4000_0000] {
+                    for draw in draws(first) {
+                        context.apply(draw);
+                    }
+                }
+                context.apply(WebGLCommand::BindBuffer(gl::ARRAY_BUFFER, None));
+                context.apply(WebGLCommand::VertexAttribPointer(
+                    0,
+                    4,
+                    gl::FLOAT,
+                    false,
+                    252,
+                    0,
+                ));
+                for first in [0x0010_0000, 0x0100_0000, 0x4000_0000] {
+                    for draw in draws(first) {
+                        context.apply(draw);
+                    }
+                }
+                context.buffer(
+                    gl::ELEMENT_ARRAY_BUFFER,
+                    &[0u16, 1, 2]
+                        .iter()
+                        .flat_map(|value| value.to_ne_bytes())
+                        .collect::<Vec<u8>>(),
+                );
+                for command in [
+                    WebGLCommand::DrawElements {
+                        mode: gl::TRIANGLES,
+                        count: 3,
+                        type_: gl::UNSIGNED_SHORT,
+                        offset: 0,
+                    },
+                    WebGLCommand::DrawElementsInstanced {
+                        mode: gl::TRIANGLES,
+                        count: 3,
+                        type_: gl::UNSIGNED_SHORT,
+                        offset: 0,
+                        primcount: 1,
+                    },
+                ] {
+                    context.apply(command);
+                }
+                assert_eq!(context.read_pixels(), 16_384, "the thread is there");
+            }
+
+            // The rule itself, asked of GL's state. With a program in use, a draw is read only
+            // from buffers while every enabled array has one, whichever attribute it is; where
+            // a draw that reaches Mesa's client arrays does not die (a null pointer is skipped),
+            // only this tells the rule from its absence.
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            context.use_a_program();
+            context.triangle();
+            assert!(
+                WebGLImpl::a_draw_reads_only_buffers(&context.gl),
+                "attribute 0 has a buffer, the others are disabled"
+            );
+            let attributes = unsafe { context.gl.get_parameter_i32(gl::MAX_VERTEX_ATTRIBS) };
+            assert!(attributes >= 8, "{attributes} attributes");
+            for index in 1..attributes as u32 {
+                context.apply(WebGLCommand::EnableVertexAttribArray(index));
+                assert!(
+                    !WebGLImpl::a_draw_reads_only_buffers(&context.gl),
+                    "attribute {index} is enabled and has no buffer"
+                );
+                context.apply(WebGLCommand::DisableVertexAttribArray(index));
+                assert!(
+                    WebGLImpl::a_draw_reads_only_buffers(&context.gl),
+                    "attribute {index} is disabled"
+                );
+            }
+            // Attribute 0 enabled with no buffer (a pointer at offset 0 that has none bound).
+            context.apply(WebGLCommand::BindBuffer(gl::ARRAY_BUFFER, None));
+            context.apply(WebGLCommand::VertexAttribPointer(
+                0,
+                2,
+                gl::FLOAT,
+                false,
+                0,
+                0,
+            ));
+            assert!(
+                !WebGLImpl::a_draw_reads_only_buffers(&context.gl),
+                "attribute 0 is enabled and has no buffer"
+            );
+            context.apply(WebGLCommand::DisableVertexAttribArray(0));
+            assert!(WebGLImpl::a_draw_reads_only_buffers(&context.gl));
+
+            // Another array that is enabled and has no buffer, while attribute 0 has one.
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            context.use_a_program();
+            context.triangle();
+            context.apply(WebGLCommand::EnableVertexAttribArray(1));
+            context.clear();
+            for draw in draws(0x0100_0000) {
+                context.apply(draw);
+            }
+            assert!(
+                !context.drawn(),
+                "an enabled array without a buffer: no draw"
+            );
+            context.apply(WebGLCommand::DisableVertexAttribArray(1));
+            for draw in draws(0) {
+                context.apply(draw);
+            }
+            assert!(context.drawn(), "the control, with it disabled, draws");
+
+            // A stride that WebGL does not allow (0 to 255) is not set: the pointer keeps the
+            // stride it had.
+            let stride_of_attribute_0 = |context: &SoftwareContext| {
+                let mut value = [0f32; 4];
+                unsafe {
+                    context.gl.get_vertex_attrib_parameter_f32_slice(
+                        0,
+                        gl::VERTEX_ATTRIB_ARRAY_STRIDE,
+                        &mut value,
+                    );
+                }
+                value[0] as i32
+            };
+            for (stride, kept) in [(8, 8), (255, 255), (256, 255), (-1, 255), (1 << 20, 255)] {
+                context.apply(WebGLCommand::VertexAttribPointer(
+                    0,
+                    2,
+                    gl::FLOAT,
+                    false,
+                    stride,
+                    0,
+                ));
+                assert_eq!(stride_of_attribute_0(&context), kept, "stride {stride}");
+            }
+            assert_eq!(context.error(), gl::NO_ERROR);
         }
     }
 }
