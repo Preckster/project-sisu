@@ -10,7 +10,7 @@
 
 Usage: run_sites.py OUT_DIR SITES_CSV FIRST LAST [--jobs N] [--modes a,b,c]
 
-Reads the sites of `compatibility-target-sites.csv` whose `position` is from
+Reads the sites of `docs/measurements/compatibility-target-sites.csv` whose `position` is from
 FIRST to LAST. For every site and every mode it starts a new `preck-headless
 load` (so a new engine and an empty profile), with servoshell started through a
 small wrapper that adds `--pref fonts_shaping_backend=<mode>` and appends what

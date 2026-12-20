@@ -118,6 +118,17 @@ impl Choices {
     }
 }
 
+/// The first sentence of the welcome page. The page says that the browser blocks ads and trackers
+/// only where something is blocked; a build without lists (or with blocking switched off, or whose
+/// blocker could not start) says that it does not (issue #472, W3).
+pub fn blocking_sentence(blocks: bool) -> &'static str {
+    if blocks {
+        strings::WELCOME_BLOCKS
+    } else {
+        strings::WELCOME_BLOCKS_NOT_YET
+    }
+}
+
 /// Something on a page that the keyboard can stop at, in the order Tab visits them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stop {
@@ -200,6 +211,18 @@ mod tests {
         assert_eq!(
             choices.cannot_yet().as_deref(),
             Some(strings::DEFAULT_NOT_YET)
+        );
+    }
+
+    #[test]
+    fn the_welcome_page_says_the_browser_blocks_only_where_it_does() {
+        assert_eq!(
+            blocking_sentence(true),
+            "This browser blocks ads and trackers."
+        );
+        assert_eq!(
+            blocking_sentence(false),
+            "This browser does not block ads and trackers yet."
         );
     }
 

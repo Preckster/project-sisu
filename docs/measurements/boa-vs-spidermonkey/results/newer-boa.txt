@@ -1,0 +1,11 @@
+Scripts ok on all three configurations in the matrix and ok on the newer Boa: 8,106
+Scripts that were ok in the matrix and are not ok on the newer Boa: 0
+Scripts that were not ok on Boa in the matrix and are ok on the newer Boa: 0
+Boa in the matrix, sum of medians of three runs: 439,197 ms
+Boa in the matrix, sum of the second run:        456,283 ms
+Newer Boa, one run:                              427,916 ms (0.94 times the second run)
+Per site (sites with more than 5 ms): median 0.97, smallest 0.52, largest 1.17, 162 sites
+Positions 1 to 50: 1.04 times the second run (60,962 ms against 58,838 ms)
+Positions 51 to 100: 0.92 times the second run (72,567 ms against 78,490 ms)
+Positions 101 to 150: 0.88 times the second run (84,683 ms against 96,198 ms)
+Positions 151 to 200: 0.94 times the second run (209,703 ms against 222,757 ms)

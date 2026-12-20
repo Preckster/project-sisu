@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>The frame that connects to a shared worker</title>
+<!-- The frame of shared-worker-frame.html (issue #400, check 37): it connects to a shared worker
+     of its own site and tells the page that holds it when the worker has answered. -->
+<script>
+  try {
+    var worker = new SharedWorker("/shared-worker-quiet.js");
+    worker.port.onmessage = function (event) {
+      parent.postMessage(event.data === "connected" ? "worker answered" : "worker said " + event.data, "*");
+    };
+    worker.port.start();
+  } catch (error) {
+    parent.postMessage("no worker: " + error, "*");
+  }
+</script>

@@ -299,7 +299,7 @@ All of them are in the folder [docs/design/](docs/design). The main ones:
 
 ## Roadmap
 
-The plan, the phases, the engine choice and the project's commitments are in [ROADMAP.md](ROADMAP.md). The websites the browser aims to work on are listed in [compatibility-target-sites.csv](compatibility-target-sites.csv).
+The plan, the phases, the engine choice and the project's commitments are in [ROADMAP.md](ROADMAP.md). The websites the browser aims to work on are listed in [docs/measurements/compatibility-target-sites.csv](docs/measurements/compatibility-target-sites.csv).
 
 ## Credit to Servo
 

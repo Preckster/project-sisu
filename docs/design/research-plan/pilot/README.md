@@ -52,7 +52,7 @@ The walk ends the window itself, after `WALK_SECONDS` seconds at the latest (240
 
 | Picture | Shows, when the task was done |
 | --- | --- |
-| **`00-welcome`** | The welcome page of a new profile, neither box ticked |
+| **`00-welcome`** | The welcome page of a new profile, neither box ticked. The first sentence says "This browser does not block ads and trackers yet.", because the walk starts the window without lists (W3) |
 | **`01-import-form`** | The form of import: the field, and the buttons "Choose a file", "Import file" and "Cancel" (W2) |
 | **`01-choose-file`** | After the click on "Choose a file". On the machine of the walk no window opens (it has no desktop portal, and no `zenity`), and the form is as it was, with the keyboard on the button; on a desktop, the system's file window is over the browser's, and the file chosen there is put in the field |
 | `01-imported` | The line "Imported 9 bookmarks into the folder Imported from bookmarks.html." |

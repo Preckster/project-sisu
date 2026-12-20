@@ -149,7 +149,7 @@ Each step can be built, tested and merged on its own. Steps 1 to 3 do not change
 **Step 1: compare the two back ends on real pages.** Build servoshell with both back ends (`./mach build --features harfbuzz`; no file changes) and:
 
 1. Run `css/css-text/shaping` (30 tests, 8 of them expected to fail, in `tests/wpt/meta/css/css-text/shaping/`), `css/css-text`, `css/css-fonts`, `css/css-writing-modes` and `css/css-counter-styles` with `--pref fonts_shaping_backend=harfrust` and again with `harfbuzz`, and list every test whose result differs.
-2. Load the sites in `compatibility-target-sites.csv` with `preck-headless` under `harfrust`, `harfbuzz` and `compare`; keep the screenshots and the "SHAPING DATA DIFFERENT" lines that `compare` prints.
+2. Load the sites in `docs/measurements/compatibility-target-sites.csv` with `preck-headless` under `harfrust`, `harfbuzz` and `compare`; keep the screenshots and the "SHAPING DATA DIFFERENT" lines that `compare` prints.
 3. Write the findings in a document under `docs/design/`.
 
 Check: the report. Pass: no WPT test that passes with HarfBuzz fails with HarfRust, and every `compare` difference is explained (a HarfBuzz 8.4.0 against 15.2.0 difference, a bug in HarfRust, or a bug in Servo's adapter). No Servo file changes.

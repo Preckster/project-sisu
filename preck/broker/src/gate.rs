@@ -66,6 +66,7 @@ where
                     // What the message was for has gone: the first process is shutting down.
                     break;
                 }
+                record.note_passed(channel);
             }
         })
         .expect("a thread for the content process's own gate");
@@ -154,6 +155,7 @@ where
                     // What the message was for has gone: the first process is shutting down.
                     break;
                 }
+                record.note_passed(channel);
             }
             finish(&record, &target);
         })

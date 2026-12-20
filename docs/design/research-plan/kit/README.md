@@ -53,7 +53,7 @@ Write on each notes form which of the two it was. Neither has been tried. The ch
 
 ## What the start file does not do
 
-- **It does not turn blocking on.** The browser blocks advertising and tracking only when it is given lists of what to block, and no lists are published with it yet. In the test the browser therefore blocks nothing, and says so in its panel and at the top of its settings. Task 3 is written for that.
+- **It does not turn blocking on.** The browser blocks advertising and tracking only when it is given lists of what to block, and no lists are published with it yet. In the test the browser therefore blocks nothing, and says so in its panel, at the top of its settings and on its welcome page. Task 3 is written for that.
 - **It does not record anything,** and neither does the browser: nothing about a session leaves the computer except what the pages that were opened ask for.
 - **It does not delete anything.** When the round is over, delete the folder `browser-test`, with the profile folders in it.
 

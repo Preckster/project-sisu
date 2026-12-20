@@ -519,6 +519,21 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-check -p preck-dom-check
 
+      # The program of the measurement of Boa against SpiderMonkey (issue #6,
+      # docs/measurements/boa-vs-spidermonkey.md): it runs files on one engine and prints the
+      # time of each. Built once with each engine; the tests run the program on small files.
+      - name: Unit tests of preck-js-measure with SpiderMonkey (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js-measure
+
+      - name: Unit tests of preck-js-measure with Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js-measure --no-default-features --features boa
+
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       - name: Unit tests of preck-process (cargo test)

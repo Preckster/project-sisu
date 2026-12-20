@@ -103,6 +103,10 @@ pub const NEW_TAB_NO_SITES: &str = "Nothing is here until you pin a site.";
 pub const WELCOME_TAB: &str = "Welcome";
 pub const WELCOME_HEADING: &str = "Welcome";
 pub const WELCOME_BLOCKS: &str = "This browser blocks ads and trackers.";
+/// Said in the place of `WELCOME_BLOCKS` where nothing is blocked: a build started without lists,
+/// with blocking switched off, or whose blocker could not start (issue #472, W3). The page says
+/// what is true of the build, as the site button's panel does.
+pub const WELCOME_BLOCKS_NOT_YET: &str = "This browser does not block ads and trackers yet.";
 pub const WELCOME_SENDS_NOTHING: &str = "It sends nothing about you to the people who make it.";
 pub const WELCOME_HONEST: &str = "It tells sites honestly what it is.";
 pub const WELCOME_BROKEN: &str =
@@ -116,12 +120,13 @@ pub const WELCOME_KEYS: &str = "Tab moves between the choices and Continue. Spac
 pub const DEFAULT_NOT_YET: &str = "Making this the default browser is not possible yet.";
 
 /// Every sentence of the two pages, so that a test can look at all of them at once.
-pub const START_PAGE_TEXT: [&str; 14] = [
+pub const START_PAGE_TEXT: [&str; 15] = [
     NEW_TAB_SITES,
     NEW_TAB_NO_SITES,
     WELCOME_TAB,
     WELCOME_HEADING,
     WELCOME_BLOCKS,
+    WELCOME_BLOCKS_NOT_YET,
     WELCOME_SENDS_NOTHING,
     WELCOME_HONEST,
     WELCOME_BROKEN,
