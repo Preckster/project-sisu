@@ -35,18 +35,22 @@ pub mod embedder;
 pub mod files;
 pub mod orb;
 pub mod paint;
+pub mod profilers;
 pub mod resource;
 pub mod storage;
 
 pub use crate::admit::{
-    Admitted, AdmittedWorker, admit, admit_paint, admit_resource_threads,
-    admit_script_to_constellation, admit_storage_threads, admit_with, admit_worker,
-    may_start_worker, worker_origin,
+    Admitted, AdmittedWorker, admit, admit_hang_monitor, admit_memory_profiler,
+    admit_namespace_requests, admit_paint, admit_resource_threads, admit_script_to_constellation,
+    admit_storage_threads, admit_time_profiler, admit_with, admit_worker, may_start_worker,
+    worker_origin,
 };
 pub use crate::gate::gate;
 pub use crate::record::{
-    Allowed, MOST_FILE_TOKENS, MOST_OPEN_QUESTIONS, MOST_REFUSALS_LOGGED, MOST_REQUESTS,
-    PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
+    Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_HANG_ALERTS,
+    MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS,
+    MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW,
+    RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
 };
 
 /// A message that a rule did not allow: its name and why, in a sentence that names what was asked
