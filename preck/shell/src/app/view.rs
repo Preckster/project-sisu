@@ -10,6 +10,11 @@ use iced::widget::column;
 
 use super::*;
 
+/// How far from the left edge of the page area the address field begins, as near as the window
+/// has it (the three buttons and the site button stand before it): the message about an address
+/// that was refused is put there, under the field (issue #472, W5).
+const ADDRESS_FIELD_LEFT: f32 = 312.0;
+
 impl App {
     /// Draws in the colours that `--colours` and the system now call for.
     pub(super) fn restyle(&mut self) {
@@ -385,17 +390,28 @@ impl App {
         }
         let find_bar = self.find_row(&state);
         if let Some(status) = state.status {
-            page = page.push(
-                container(
-                    container(text(status).size(look::SMALL_TEXT))
-                        .padding(look::PANEL_PADDING)
-                        .style(paint.panel())
-                        .id(widget::Id::new(STATUS_ID)),
-                )
-                .padding(look::GAP)
-                .align_left(Fill)
-                .align_bottom(Fill),
-            );
+            // The refusal of an address that was typed stands under the address field, where
+            // the person is looking; every other message stands at the lower left corner (issue
+            // #472, W5).
+            let at_field = tab.notice_is_refusal() && tab.notice.as_ref() == Some(&status);
+            let panel = container(text(status).size(look::SMALL_TEXT))
+                .padding(look::PANEL_PADDING)
+                .style(paint.panel())
+                .id(widget::Id::new(STATUS_ID));
+            page = page.push(if at_field {
+                container(panel)
+                    .padding(iced::Padding {
+                        left: ADDRESS_FIELD_LEFT,
+                        ..iced::Padding::new(look::GAP)
+                    })
+                    .align_left(Fill)
+                    .align_top(Fill)
+            } else {
+                container(panel)
+                    .padding(look::GAP)
+                    .align_left(Fill)
+                    .align_bottom(Fill)
+            });
         }
         if let Some(shown) = &state.notification {
             // The card that shows a notification stands over the lower right corner of the page,

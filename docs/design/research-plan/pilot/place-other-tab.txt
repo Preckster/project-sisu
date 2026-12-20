@@ -1,0 +1,37 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The label "No place chosen" when the settings are open in another tab already (issue #472, W6).
+# The tab with the settings is brought forward, and it shows the row for the place, as it does
+# in a tab of its own: the page is opened again at the place. Pointer only, but for the text.
+# The click places are those of round-1.txt (task 4): the button of the page, "Allow this time",
+# and the label.
+start --size 1100x800 --profile $TMP/p about:settings
+wait 4
+shot place-settings-first
+click 1074 27
+wait 1
+type permission.site
+key Return
+wait 15
+click 762 278
+wait 2
+shot place-question
+click 286 245
+wait 3
+shot place-label
+click 388 70
+wait 3
+shot place-other-tab
+click 429 662
+wait 1
+type Tampere
+wait 2
+shot place-town-typed
+click 456 693
+wait 1
+shot place-town-taken
+stop

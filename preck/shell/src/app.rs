@@ -111,6 +111,7 @@ mod page_input;
 mod permissions;
 mod pump;
 mod report;
+mod reveal;
 mod settings_page;
 mod site_panel;
 mod startup;

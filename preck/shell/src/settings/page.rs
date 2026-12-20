@@ -218,6 +218,13 @@ pub struct Page {
 }
 
 impl Page {
+    /// Whether the keyboard is on the row for the place of the location, the row that stands
+    /// at the end of Privacy and protection (issue #472, W6): the window then shows the end of
+    /// the page, so that the form under the row and its list of towns are in view.
+    pub fn keyboard_is_on_place(&self) -> bool {
+        self.focus == Stop::Thing(place::ID)
+    }
+
     /// Opens the page (rule EL3, EL7).
     pub fn open(
         context: Context,
