@@ -141,10 +141,7 @@ fn node_append_child() {
             "TypeError",
             "document.createElement('div').appendChild({});"
         ));
-        assert!(page.throws(
-            "TypeError",
-            "document.createElement('div').appendChild();"
-        ));
+        assert!(page.throws("TypeError", "document.createElement('div').appendChild();"));
         // A method of the interface on an object that is not a `Node`.
         assert!(page.throws(
             "TypeError",
@@ -206,7 +203,10 @@ fn element_set_attribute() {
             }
             ",
         );
-        assert!(page.throws("TypeError", "document.createElement('div').setAttribute('only-a-name');"));
+        assert!(page.throws(
+            "TypeError",
+            "document.createElement('div').setAttribute('only-a-name');"
+        ));
         assert!(page.throws(
             "TypeError",
             "Element.prototype.setAttribute.call(document, 'a', 'b');"
@@ -265,10 +265,7 @@ fn document_create_element() {
         // The names it refuses, and the call it refuses.
         for name in ["''", "'1a'", "'a b'", "'<div>'"] {
             assert!(
-                page.throws(
-                    "DOMException",
-                    &format!("document.createElement({name});")
-                ),
+                page.throws("DOMException", &format!("document.createElement({name});")),
                 "createElement({name}) does not throw a DOMException"
             );
         }
@@ -468,10 +465,7 @@ fn event_dispatched_and_is_trusted() {
             ",
         );
         assert!(page.throws("TypeError", "new Event();"));
-        assert!(page.throws(
-            "TypeError",
-            "document.dispatchEvent({});"
-        ));
+        assert!(page.throws("TypeError", "document.dispatchEvent({});"));
     });
 }
 
@@ -511,10 +505,7 @@ fn more_of_the_generated_surface() {
                 el.getElementsByTagName('p').length === 2 && el.querySelector('em') === null;
             ",
         );
-        assert!(page.throws(
-            "DOMException",
-            "document.querySelector('p[');"
-        ));
+        assert!(page.throws("DOMException", "document.querySelector('p[');"));
         // `[SameObject]` and the document's own collections.
         page.check(
             "

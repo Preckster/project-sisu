@@ -55,12 +55,10 @@ use script_bindings::reflector::DomObject;
 use script_traits::{InitialScriptState, NewPipelineInfo, ScriptThreadMessage, WebViewState};
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::{
-    BrowsingContextId, PipelineId, PipelineNamespace, PipelineNamespaceId, PipelineNamespaceRequest,
-    PainterId, ScriptEventLoopId, WebViewId,
+    BrowsingContextId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId,
+    PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
 };
-use servo_constellation_traits::{
-    LoadData, ScriptToConstellationMessage, TargetSnapshotParams,
-};
+use servo_constellation_traits::{LoadData, ScriptToConstellationMessage, TargetSnapshotParams};
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
 use storage_traits::cache_storage::CacheStorageThreadMessage;
@@ -82,7 +80,9 @@ use crate::realms::enter_auto_realm;
 
 /// What `docs/design/boa-swap/measure/define_interfaces_real.rs` sets to time the definition of a realm's interfaces
 /// inside a page load.
-pub use script_bindings::interface::{DefinitionPhase, observe_definition_of_all_interfaces as observe_definition};
+pub use script_bindings::interface::{
+    DefinitionPhase, observe_definition_of_all_interfaces as observe_definition,
+};
 
 /// Starts the engine the first time it is asked, in the process, as `script::init` does for the browser.
 fn start_the_engine() {
@@ -356,7 +356,6 @@ impl RealWindow<'_> {
         }
     }
 }
-
 
 /// A script thread of its own, made as the browser makes one, with no page loaded yet. `test` of
 /// [`with_a_script_thread`] is given it; [`with_a_window`] is the common case of one page.

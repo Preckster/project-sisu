@@ -69,8 +69,8 @@ fn main() {
     target_pointer_width = "64"
 ))]
 mod measure {
-    use std::cell::RefCell;
     use std::cell::Cell;
+    use std::cell::RefCell;
     use std::collections::HashMap;
     use std::process::Command;
     use std::sync::Arc;
@@ -335,10 +335,19 @@ mod measure {
         );
         println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
         for (label, what) in [
-            ("load", "the real Window: about:blank loaded (realm, document, layout, parser)"),
-            ("define", "**every interface of that realm defined** (`define_all_exposed_interfaces`, inside the load)"),
+            (
+                "load",
+                "the real Window: about:blank loaded (realm, document, layout, parser)",
+            ),
+            (
+                "define",
+                "**every interface of that realm defined** (`define_all_exposed_interfaces`, inside the load)",
+            ),
             ("second", "a second Window, loaded after the first"),
-            ("second_define", "every interface of the second realm defined"),
+            (
+                "second_define",
+                "every interface of the second realm defined",
+            ),
         ] {
             let column = |suffix: &str, scale: f64| {
                 let row: Vec<f64> = results
