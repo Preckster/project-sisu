@@ -54,11 +54,16 @@ use http::header::REFRESH;
 use hyper_serde::Serde;
 use jiff::ZonedDateTime;
 use js::context::{JSContext, NoGC};
+#[cfg(feature = "spidermonkey")]
 use js::glue::GetWindowProxyClass;
-use js::jsapi::{GCReason, JSContext as UnsafeJSContext};
+use js::jsapi::GCReason;
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::JSContext as UnsafeJSContext;
 use js::jsval::UndefinedValue;
 use js::rust::ParentRuntime;
-use js::rust::wrappers2::{JS_AddInterruptCallback, JS_GC, SetWindowProxyClass};
+use js::rust::wrappers2::JS_GC;
+#[cfg(feature = "spidermonkey")]
+use js::rust::wrappers2::{JS_AddInterruptCallback, SetWindowProxyClass};
 use layout_api::{LayoutConfig, LayoutFactory, RestyleReason, ScriptThreadFactory};
 use media::WindowGLContext;
 use metrics::MAX_TASK_NS;
@@ -457,6 +462,7 @@ impl BackgroundHangMonitorExitSignal for BHMExitSignal {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn interrupt_callback(_cx: *mut UnsafeJSContext) -> bool {
     let res = ScriptThread::can_continue_running();
@@ -464,6 +470,17 @@ unsafe extern "C" fn interrupt_callback(_cx: *mut UnsafeJSContext) -> bool {
         ScriptThread::prepare_for_shutdown();
     }
     res
+}
+
+/// The interrupt callback on Boa: **a stub, milestone 7's** (the fork's topic `interrupt`, section 5 of
+/// `docs/design/boa-swap/milestone-4.md`). It is not registered with the engine, which has no hook for it yet:
+/// `ThreadSafeJSContext::request_interrupt_callback` records the request (`js::rust`), and nothing that runs
+/// script reads it until script runs. When the interrupt is written this is what it calls, with the same body as
+/// SpiderMonkey's.
+#[cfg(not(feature = "spidermonkey"))]
+#[allow(dead_code)]
+fn interrupt_callback() -> bool {
+    js::boa_stub!("the interrupt callback of the script thread", "7")
 }
 
 /// In the event of thread panic, all data on the stack runs its destructor. However, there
@@ -886,6 +903,10 @@ impl ScriptThread {
         // This is the first one and the only one
         let mut cx = unsafe { runtime.cx() };
 
+        // SpiderMonkey's: its `WindowProxy` is a proxy of a class of its own, and the engine calls back to ask
+        // whether to interrupt script. On Boa the `WindowProxy` is a plain object (issue 6 of milestone 4) and
+        // the interrupt is milestone 7's: `interrupt_callback` above.
+        #[cfg(feature = "spidermonkey")]
         unsafe {
             SetWindowProxyClass(&cx, GetWindowProxyClass());
             JS_AddInterruptCallback(&cx, Some(interrupt_callback));

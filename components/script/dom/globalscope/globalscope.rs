@@ -27,12 +27,15 @@ use fonts::{FontContext, WebFontDocumentContext};
 use js::context::{JSContext, NoGC};
 use js::jsapi::{GetNonCCWObjectGlobal, HandleObject, Heap, JSObject};
 use js::jsval::UndefinedValue;
+#[cfg(feature = "spidermonkey")]
 use js::panic::maybe_resume_unwind;
 use js::realm::CurrentRealm;
-use js::rust::wrappers2::{Compile1, CurrentGlobalOrNull, JS_ExecuteScript};
-use js::rust::{
-    HandleValue, MutableHandleValue, ParentRuntime, get_object_class, transform_str_to_source_text,
-};
+#[cfg(feature = "spidermonkey")]
+use js::rust::transform_str_to_source_text;
+use js::rust::wrappers2::CurrentGlobalOrNull;
+#[cfg(feature = "spidermonkey")]
+use js::rust::wrappers2::{Compile1, JS_ExecuteScript};
+use js::rust::{HandleValue, MutableHandleValue, ParentRuntime, get_object_class};
 use js::{JSCLASS_IS_DOMJSCLASS, JSCLASS_IS_GLOBAL};
 use net_traits::blob_url_store::BlobBuf;
 use net_traits::filemanager_thread::{
@@ -94,8 +97,10 @@ use crate::dom::bindings::codegen::Bindings::WorkerGlobalScopeBinding::WorkerGlo
 use crate::dom::bindings::conversions::{root_from_object, root_from_object_static};
 #[cfg(feature = "js_backtrace")]
 use crate::dom::bindings::error::LAST_EXCEPTION_BACKTRACE;
+use crate::dom::bindings::error::{ErrorInfo, Fallible};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{
-    ErrorInfo, Fallible, report_pending_exception, take_and_report_pending_exception_for_api,
+    report_pending_exception, take_and_report_pending_exception_for_api,
 };
 use crate::dom::bindings::frozenarray::CachedFrozenArray;
 use crate::dom::bindings::inheritance::Castable;
@@ -158,8 +163,10 @@ use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoop
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::runtime::script_runtime::ThreadSafeJSContext;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::import_map::ImportMap;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::script_execution::{
     ScriptOptions, fill_compile_options, maybe_associate_with_script,
 };
@@ -2703,6 +2710,7 @@ impl GlobalScope {
     }
 
     /// Evaluate JS code on this global scope.
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn evaluate_js_on_global(
         &self,
@@ -2749,6 +2757,20 @@ impl GlobalScope {
             maybe_resume_unwind();
             Ok(())
         })
+    }
+
+    /// Evaluate JS code on this global scope: **a stub on Boa** (compiling and running a script is milestone 5's;
+    /// `Compile1` and `JS_ExecuteScript` have no Boa counterpart yet). A page with no script does not call it.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn evaluate_js_on_global(
+        &self,
+        _cx: &mut CurrentRealm,
+        _code: Cow<'_, str>,
+        _filename: &str,
+        _introduction_type: Option<&'static CStr>,
+        _rval: Option<MutableHandleValue>,
+    ) -> Result<(), JavaScriptEvaluationError> {
+        js::boa_stub!("evaluating script on a global", "5")
     }
 
     /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>

@@ -34,10 +34,11 @@ use fonts::{CspViolationHandler, FontContext, NetworkTimingHandler, WebFontSetDi
 use html5ever::LocalName;
 use js::context::{JSContext, NoGC};
 use js::conversions::ToJSValConvertible;
+#[cfg(feature = "spidermonkey")]
 use js::glue::DumpJSStack;
-use js::jsapi::{
-    GCReason, GetObjectRealmOrNull, JSContext as RawJSContext, JSObject, SetRealmPrincipals,
-};
+use js::jsapi::{GCReason, JSObject};
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::{GetObjectRealmOrNull, JSContext as RawJSContext, SetRealmPrincipals};
 use js::jsval::{NullValue, UndefinedValue};
 use js::realm::{AutoRealm, CurrentRealm};
 use js::rust::wrappers2::{JS_GC, JS_MaybeGC};
@@ -75,8 +76,9 @@ use script_bindings::domstring::TracedDOMString;
 use script_bindings::interfaces::{HasOrigin, WindowHelpers};
 use script_bindings::js::{JS_DefineProperty, PropertyFlags};
 use script_bindings::principals::ServoJSPrincipals;
+#[cfg(not(feature = "spidermonkey"))]
+use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_bindings::root::Root;
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
@@ -203,7 +205,9 @@ use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
 use crate::dom::window::scrolling_box::{ScrollingBox, ScrollingBoxSource};
 use crate::dom::window::useractivation::UserActivationTimestamp;
-use crate::dom::windowproxy::{WindowProxy, WindowProxyHandler};
+use crate::dom::windowproxy::WindowProxy;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::windowproxy::WindowProxyHandler;
 use crate::dom::worklet::Worklet;
 use crate::dom::workletglobalscope::WorkletGlobalScopeType;
 use crate::event_loop::script_thread::ScriptThread;
@@ -321,7 +325,9 @@ pub(crate) struct Window {
     layout: RefCell<Box<dyn Layout>>,
     navigator: MutNullableDom<Navigator>,
     crypto: MutNullableDom<crate::dom::crypto::Crypto>,
-    #[no_trace]
+    // On Boa `Sender<T>` is traceable (the `crossbeam-channel` feature of `boa_gc`: it holds no `T` that the
+    // collector must see), and `#[no_trace]` refuses a type that is, as `script_chan` below is written.
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     image_cache_sender: Sender<ImageCacheResponseMessage>,
     window_proxy: MutNullableDom<WindowProxy>,
     document: MutNullableDom<Document>,
@@ -2068,7 +2074,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     }
 
     fn WebdriverElement(&self, id: DOMString) -> Option<DomRoot<Element>> {
-        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(Root::downcast)
+        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(DomRoot::downcast)
     }
 
     fn WebdriverFrame(&self, browsing_context_id: DOMString) -> Option<DomRoot<WindowProxy>> {
@@ -2099,7 +2105,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     }
 
     fn WebdriverShadowRoot(&self, id: DOMString) -> Option<DomRoot<ShadowRoot>> {
-        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(Root::downcast)
+        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(DomRoot::downcast)
     }
 
     /// <https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle>
@@ -3601,11 +3607,29 @@ impl Window {
     /// [`Document`] with a different origin, the `JSPrincipals` stored inside the [`Window`]
     /// also needs to change. This ensures that same origin checks are done against the correct
     /// origin.
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn update_jsprincipals_from_document(&self, document: &Document) {
         let realm = unsafe { GetObjectRealmOrNull(self.reflector().get_jsobject().get()) };
         let new_principals = ServoJSPrincipals::new::<crate::DomTypeHolder>(&document.origin());
         unsafe { SetRealmPrincipals(realm, new_principals.as_raw()) };
+    }
+
+    /// The same on Boa: the principals are a value in the host data of the window's realm
+    /// (`script_bindings::principals`), which replaces the earlier one. It is the realm of the window's own global
+    /// object that is entered, whichever realm is current.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    pub(crate) fn update_jsprincipals_from_document(&self, document: &Document) {
+        // SAFETY: the context of this thread, as `GlobalScope::current` takes it; nothing else uses it meanwhile.
+        let Some(mut cx) = (unsafe { JSContext::get_from_thread() }) else {
+            return;
+        };
+        let global = NonNull::new(self.reflector().get_jsobject().get())
+            .expect("the window is reflected before its document is set");
+        let mut realm = AutoRealm::new(&mut cx, global);
+        let principals = ServoJSPrincipals::new::<crate::DomTypeHolder>(&document.origin());
+        set_realm_principals(&mut realm, &principals);
     }
 
     pub(crate) fn load_data_for_document(
@@ -3735,6 +3759,8 @@ impl Window {
         self.Document().url()
     }
 
+    // SpiderMonkey's: the proxy handler of the `WindowProxy` (issue 6 of milestone 4 makes it a plain object on Boa).
+    #[cfg(feature = "spidermonkey")]
     pub(crate) fn windowproxy_handler(&self) -> &'static WindowProxyHandler {
         self.dom_static.windowproxy_handler
     }
@@ -4410,7 +4436,21 @@ impl Window {
             close_watcher_manager: CloseWatcherManager::new(),
         });
 
-        WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win)
+        let window = WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win);
+        // `Wrap` of SpiderMonkey makes the realm's principals from the origin. On Boa it keeps none (the realm's
+        // host data has a place for them, `script_bindings::principals`), so they are put there from here, in the
+        // realm of the window's own global.
+        #[cfg(not(feature = "spidermonkey"))]
+        {
+            let global = NonNull::new(window.reflector().get_jsobject().get())
+                .expect("Wrap reflects the window as the global of its realm");
+            let mut realm = AutoRealm::new(cx, global);
+            set_realm_principals(
+                &mut realm,
+                &ServoJSPrincipals::new::<crate::DomTypeHolder>(&origin),
+            );
+        }
+        window
     }
 
     pub(crate) fn task_manager(&self) -> Rc<TaskManager> {
@@ -4652,6 +4692,7 @@ fn is_named_element_with_id_attribute(elem: &Element) -> bool {
     elem.is_html_element() || elem.is_svg_element()
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 /// Helper for interactive debugging sessions in lldb/gdb.

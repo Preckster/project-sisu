@@ -22,3 +22,4 @@ components/script/dom/bindings/function.rs
 components/script/dom/workers/workerglobalscope.rs
 components/script/engine/init.rs
 components/script_bindings/js.rs
+components/script_bindings/tests/generator_tests/page_world.rs

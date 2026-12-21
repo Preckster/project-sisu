@@ -93,8 +93,8 @@ pub mod permanent_root;
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "boa/permanent_root.rs"]
 pub mod permanent_root;
-// not yet ported: 6e
-#[cfg(feature = "spidermonkey")]
+// The principals of a realm: a `JSPrincipals` of the engine on SpiderMonkey, a value in the realm's host data on Boa
+// (milestone 4, issue 5).
 pub mod principals;
 // The proxies of interfaces with indexed or named properties (milestone 3, issue 20): the five functions that the
 // generated operations are written around; the traps are `js::dom::proxy`'s.
