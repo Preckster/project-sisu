@@ -103,6 +103,12 @@ pub fn soft_limit() -> Option<u64> {
     None
 }
 
+/// What the first process raises its limit on descriptors to on Linux, where the bounds of what it
+/// holds for a content process are worked out from it; the number that the bounds assume where
+/// the limit is not read.
+#[cfg(not(target_os = "linux"))]
+pub const FIRST_PROCESS_DESCRIPTORS: u64 = 8192;
+
 /// What a child is sent to run: everything it needs that the launcher knows (its channels, the
 /// options and preferences), as one value. It crosses the process boundary, so it is serialised
 /// by the launcher and deserialised in the child.
