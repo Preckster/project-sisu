@@ -144,7 +144,7 @@ mutant "a gate ignores that a message was turned away (the flood of a stopped th
 
 mutant "the messages for a port and the answers are one queue and one writer" \
     preck/broker/src/answers.rs \
-    's/outbox: Outbox::new(&answers.label, port, answers.log, answers.bounds.unsent_bytes),/outbox: { let _ = port; Arc::clone(\&answers.outbox) },/' \
+    '/^            outbox: Outbox::new($/,/^            ),$/c\            outbox: { let _ = port; Arc::clone(\&answers.outbox) },' \
     "${send[@]}" check_f31_a_full_port_does_not_stand_in_front_of_the_answer
 
 mutant "the constellation sends into a script port with a plain send" \
