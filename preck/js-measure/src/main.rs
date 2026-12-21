@@ -9,7 +9,8 @@
 //! the prelude files, which are the same text for both engines.
 //!
 //! ```text
-//! preck-js-measure [--no-jit] [--abort-ms N] [--loop-limit N] [--prelude FILE]... [--after EXPR] FILE...
+//! preck-js-measure [--no-jit] [--abort-ms N] [--loop-limit N] [--recursion-limit N] [--stack-limit N]
+//!                  [--error-chars N] [--prelude FILE]... [--after EXPR] FILE...
 //! ```
 //!
 //! - `--prelude FILE`: run before the timed files, not timed (the stand-in for the page).
@@ -22,6 +23,9 @@
 //! - `--abort-ms N`: SpiderMonkey stops a file that runs longer than N milliseconds (default
 //!   10,000). `--loop-limit N`: Boa stops a file that runs more than N loop iterations (default
 //!   10,000,000). Boa 0.22 has no way to stop on time. A file stopped by either is `aborted`.
+//! - `--recursion-limit N` and `--stack-limit N` (Boa only): how deep calls may nest, and how many values
+//!   the value stack may hold, before Boa throws a `RangeError`. Without them Boa's own defaults apply.
+//! - `--error-chars N` (default 100): how many characters of an error are printed on the `RESULT` line.
 //! - `--short NAME` (repeatable) and `--short-divisor N` (default 20): the file called NAME gets
 //!   both limits divided by N. For repeating a measurement, so that a file that an earlier pass
 //!   stopped on every engine is stopped again without waiting as long.
@@ -95,6 +99,12 @@ pub struct Config {
     pub no_jit: bool,
     pub abort_ms: u64,
     pub loop_limit: u64,
+    /// Boa's limit of nested calls; `None` leaves the engine's own default (issue #495).
+    pub recursion_limit: Option<usize>,
+    /// Boa's limit of the size of the VM stack, in values; `None` leaves the default.
+    pub stack_limit: Option<usize>,
+    /// How many characters of an error are printed (default 100).
+    pub error_chars: usize,
     /// Files (by name) that get the limits divided by `short_divisor`.
     pub short: Vec<String>,
     pub short_divisor: u64,
@@ -122,6 +132,9 @@ fn main() {
         no_jit: false,
         abort_ms: 10_000,
         loop_limit: 10_000_000,
+        recursion_limit: None,
+        stack_limit: None,
+        error_chars: 100,
         short: Vec::new(),
         short_divisor: 20,
     };
@@ -140,6 +153,15 @@ fn main() {
             "--no-jit" => config.no_jit = true,
             "--abort-ms" => config.abort_ms = value("--abort-ms").parse().expect("a number"),
             "--loop-limit" => config.loop_limit = value("--loop-limit").parse().expect("a number"),
+            "--recursion-limit" => {
+                config.recursion_limit = Some(value("--recursion-limit").parse().expect("a number"))
+            },
+            "--stack-limit" => {
+                config.stack_limit = Some(value("--stack-limit").parse().expect("a number"))
+            },
+            "--error-chars" => {
+                config.error_chars = value("--error-chars").parse().expect("a number")
+            },
             "--short" => config.short.push(value("--short")),
             "--short-divisor" => {
                 config.short_divisor = value("--short-divisor").parse().expect("a number")
@@ -205,7 +227,7 @@ fn main() {
             let error = if want_value || outcome.kind == Kind::Ok {
                 String::new()
             } else {
-                clean(&outcome.text, 100)
+                clean(&outcome.text, config.error_chars)
             };
             let _ = writeln!(
                 out,

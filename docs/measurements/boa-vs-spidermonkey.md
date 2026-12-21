@@ -74,6 +74,8 @@ The 9,440 timed steps (a site's scripts, and the `after` step of each site) ende
 
 The 1,166 steps that threw on all three are mostly scripts that need a real page (a measured size, a found element, a reply from the network): the stub gives them "nothing there", and they stop at the same place on every engine. They are left out of the ratios and they are a limit (section 9).
 
+**The Boa gaps, after issue #495.** The 46 scripts of the table's two Boa-only rows ("aborted / ok / ok", 32, and "threw / ok / ok", 14; the other rows are as recorded) were looked at again in [`gaps-495.md`](boa-vs-spidermonkey/gaps-495.md): the 32 sites were recorded and run again on 21 December 2026, which gave 27 steps on 15 sites that run on both SpiderMonkey configurations and not on Boa (pages change between two loads). With Boa's pull request [#20](https://github.com/Preckster/boa/pull/20) (the call-depth and stack limits throw a `RangeError` that script can catch; an arrow function in an arrow function reads the right `this`; the left operand of a binary operator is read before the right one assigns; assigning `length` of an array is not cached), **18 of the 27 run to the end on Boa and 9 are left**: six that need `Intl` (#516), one that reads `arguments.callee.caller` (#518), and two in the page of one of the `Intl` scripts. The 13 steps that ended at the limit on recursive calls all run. Test262: 43,760 passed, one more than before, none lost. The table above is the matrix as it was measured and is not rewritten.
+
 ## 4. Time on the comparable scripts
 
 | Configuration | Sum of medians (ms) | Median script (ms) | Slowest script (ms) |
@@ -261,7 +263,7 @@ python3 docs/measurements/boa-vs-spidermonkey/figures.py docs/measurements/boa-v
 
 Not done in this issue; each is for the owner or the orchestrator to turn into a ticket if wanted.
 
-- **Boa gaps.** The recursion limit (30 of the 46 scripts), `Intl` and the type errors in the list of Boa gaps; the numbers are in section 1 and the commonest messages come from `errors.py`.
+- **Boa gaps.** Issue #495 did the recursion limit (30 of the 46 scripts; on the second recording, 13 of 27 steps) and the type errors that came from three faults of Boa itself: see section 3 and [`gaps-495.md`](boa-vs-spidermonkey/gaps-495.md). What is left: `Intl` (#516: six scripts on six sites), `arguments.callee.caller` in a function that is not strict (#518: one), and a stack overflow on deeply nested script and data, which the 46 do not hit (#517).
 - **Does Boa parse more than it needs?** 45% of its time is parsing, and the gap grows with the size of the script; a measurement of lazy parsing in the fork would say how much of the gap is there.
 - **Measure again on the engine in the page.** When Boa is wired in as the page engine (milestone 4), the load time of the sites on Boa and on SpiderMonkey, with the DOM, is what the roadmap's question really asks. `preck-js-measure` and the scripts keep the standalone numbers to compare it with.
 - **Module scripts** are not run in this measurement (305 of them); Boa's module loader is needed first.
