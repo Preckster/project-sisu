@@ -1319,6 +1319,23 @@ impl ProcessRecord {
             })
     }
 
+    /// Whether the user activated a page of the window of `painter` that the process holds
+    /// within `window` before now (an activation only: a command of the window is not an act that
+    /// asks for a session). It is not used up by being read (check 38).
+    pub fn activated_in_painter(&self, painter: PainterId, window: Duration) -> bool {
+        let held = self.held();
+        let now = Instant::now();
+        held.pipelines
+            .iter()
+            .filter(|(_, info)| PainterId::from(info.webview_id) == painter)
+            .filter_map(|(id, _)| held.inputs.get(id))
+            .any(|inputs| {
+                inputs
+                    .activation
+                    .is_some_and(|stamp| stamp.is_within(window, now))
+            })
+    }
+
     /// A page's read of the clipboard: whether `pipeline`, a page of `webview` that the process
     /// holds, was activated within `window` before now by an act that no read has used yet, and
     /// then uses that act up (check 5). A pipeline that the process made for an iframe of its own

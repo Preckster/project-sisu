@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{self, Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,11 +23,11 @@ use embedder_traits::EventLoopWaker;
 use euclid::{Rect, RigidTransform3D, Transform3D};
 use preck_broker::webxr::{
     LONGEST_FEATURE, MOST_CALLBACKS, MOST_FEATURES, MOST_MOCK_DEVICES, MOST_REQUESTS,
-    REQUEST_WINDOW, State, check,
+    MOST_SESSIONS, Prefs, REQUEST_WINDOW, State, admit_with, check,
 };
-use preck_broker::{ProcessRecord, admit_webxr_registry_with};
+use preck_broker::{ProcessRecord, UserInput, WRITE_WINDOW};
 use profile_traits::generic_callback::GenericCallback;
-use servo_base::generic_channel::{self, GenericSender};
+use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -57,19 +57,39 @@ struct Main {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// How many times the main thread was woken.
     woken: Arc<AtomicUsize>,
+    /// How many times it was woken when no request was in its channel yet.
+    early: Arc<AtomicUsize>,
 }
 
-/// The waker of the stand-in: it counts.
+/// The waker of the stand-in. The stand-in reads **only when it is woken**, as the main thread
+/// does, and at each wake it reads what is in its channel: a wake that comes before the gate has
+/// put the request there (a lost wake, for a main thread that sleeps) finds nothing, and is
+/// counted as early. The waker runs on the gate's own thread (the channels are in this process's
+/// memory in this test), so what it finds is what the gate had put there when it woke it.
 #[derive(Clone)]
-struct CountingWaker(Arc<AtomicUsize>);
+struct ReadingWaker {
+    receiver: Arc<Mutex<GenericReceiver<RegistryMsg>>>,
+    read: mpsc::Sender<RegistryMsg>,
+    woken: Arc<AtomicUsize>,
+    early: Arc<AtomicUsize>,
+}
 
-impl EventLoopWaker for CountingWaker {
+impl EventLoopWaker for ReadingWaker {
     fn clone_box(&self) -> Box<dyn EventLoopWaker> {
         Box::new(self.clone())
     }
 
     fn wake(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.woken.fetch_add(1, Ordering::SeqCst);
+        let receiver = self.receiver.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut found = false;
+        while let Ok(message) = receiver.try_recv() {
+            found = true;
+            let _ = self.read.send(message);
+        }
+        if !found {
+            self.early.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -78,6 +98,7 @@ impl Main {
         let (sender, receiver) = generic_channel::channel::<RegistryMsg>().expect("a channel");
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let for_thread = Arc::clone(&seen);
+        let (read, handed) = mpsc::channel::<RegistryMsg>();
         thread::spawn(move || {
             // What was seen is written down before the answer is sent, so that a test that has
             // the answer has the note.
@@ -87,7 +108,8 @@ impl Main {
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(seen);
             };
-            while let Ok(message) = receiver.recv() {
+            // The stand-in handles what the waker has taken out of the channel.
+            while let Ok(message) = handed.recv() {
                 match message {
                     RegistryMsg::SupportsSession(_, dest) => {
                         note(Seen::Supports);
@@ -109,13 +131,20 @@ impl Main {
             }
         });
         // The main thread's registry as the first process has it: its sender is the stand-in's,
-        // and it wakes the stand-in's waker, which counts.
+        // and it wakes the stand-in's waker, which reads.
         let woken = Arc::new(AtomicUsize::new(0));
+        let early = Arc::new(AtomicUsize::new(0));
+        let waker = ReadingWaker {
+            receiver: Arc::new(Mutex::new(receiver)),
+            read,
+            woken: Arc::clone(&woken),
+            early: Arc::clone(&early),
+        };
         Main {
-            registry: Registry::with_waker(sender, Box::new(CountingWaker(Arc::clone(&woken))))
-                .expect("a registry"),
+            registry: Registry::with_waker(sender, Box::new(waker)).expect("a registry"),
             seen,
             woken,
+            early,
         }
     }
 
@@ -152,6 +181,18 @@ fn page(namespace: u32, index: u32) -> PipelineId {
 /// A process that holds one page of the window `namespace` (the namespace of its painter), whose
 /// registry is a gate to `main`; the test API is on where `test_api` says so.
 fn process(main: &Main, namespace: u32, test_api: bool) -> Process {
+    process_with(
+        main,
+        namespace,
+        Prefs {
+            test_api,
+            assume_user_intent: false,
+        },
+    )
+}
+
+/// As [`process`], with the first process's preferences as `prefs` says.
+fn process_with(main: &Main, namespace: u32, prefs: Prefs) -> Process {
     // The namespace of ids is one for each thread, and each test runs on a thread of its own.
     if !NAMESPACE_INSTALLED.replace(true) {
         PipelineNamespace::install(PipelineNamespaceId(9));
@@ -161,7 +202,7 @@ fn process(main: &Main, namespace: u32, test_api: bool) -> Process {
     record.hold_url(&own());
     let page = page(namespace, 1);
     record.hold_pipeline(page, WebViewId::new(painter), &own());
-    let registry = admit_webxr_registry_with(&record, &main.registry, move || test_api);
+    let registry = admit_with(&record, &main.registry, move || prefs);
     Process {
         record,
         registry,
@@ -243,6 +284,10 @@ impl Process {
     }
 
     fn request(&mut self, init: SessionInit) -> Receiver<Answer> {
+        self.request_in(SessionMode::Inline, init)
+    }
+
+    fn request_in(&mut self, mode: SessionMode, init: SessionInit) -> Receiver<Answer> {
         let (sender, receiver) = channel();
         let callback = GenericCallback::new(move |message: Result<Result<Session, Error>, _>| {
             let _ = sender.send(match message {
@@ -252,8 +297,7 @@ impl Process {
             });
         })
         .expect("a callback");
-        self.registry
-            .request_session(SessionMode::ImmersiveVR, init, callback);
+        self.registry.request_session(mode, init, callback);
         receiver
     }
 
@@ -338,19 +382,29 @@ fn check_38_a_session_is_for_a_window_that_the_process_holds_a_page_of() {
     assert_eq!(main.count(&Seen::Request), 1);
 }
 
+/// Ask `count` times and return the answers, with at most 16 requests unanswered at a time: a
+/// process may have `MOST_PENDING_REPLIES` (32) of its requests waiting for an answer, and a
+/// request past that is refused for that reason, which is not what these tests look at.
+fn ask_in_waves(count: usize, mut ask: impl FnMut() -> Receiver<Answer>) -> Vec<Answer> {
+    let mut answers = Vec::new();
+    let mut remaining = count;
+    while remaining > 0 {
+        let wave: Vec<Receiver<Answer>> = (0..remaining.min(16)).map(|_| ask()).collect();
+        remaining -= wave.len();
+        answers.extend(wave.iter().map(next));
+    }
+    answers
+}
+
 #[test]
 fn check_38_a_process_may_make_only_so_many_requests_in_a_minute() {
     let main = Main::new();
     let mut mine = process(&main, 3, false);
 
-    let mut answers = Vec::new();
-    for _ in 0..MOST_REQUESTS + 5 {
-        answers.push(mine.supports());
-    }
     let mut passed = 0;
     let mut refused = 0;
-    for receiver in &answers {
-        match next(receiver) {
+    for answer in ask_in_waves(MOST_REQUESTS + 5, || mine.supports()) {
+        match answer {
             Answer::Passed => passed += 1,
             Answer::Refused => refused += 1,
             other => panic!("an answer that nothing gives: {other:?}"),
@@ -387,13 +441,9 @@ fn check_38_a_mock_device_is_made_only_where_the_test_api_is_on() {
 fn check_38_a_process_makes_only_so_many_mock_devices() {
     let main = Main::new();
     let mut mine = process(&main, 3, true);
-    let mut answers = Vec::new();
-    for _ in 0..MOST_MOCK_DEVICES + 3 {
-        answers.push(mine.simulate(device_init()));
-    }
-    let passed = answers
-        .iter()
-        .filter(|receiver| next(receiver) == Answer::Passed)
+    let passed = ask_in_waves(MOST_MOCK_DEVICES + 3, || mine.simulate(device_init()))
+        .into_iter()
+        .filter(|answer| *answer == Answer::Passed)
         .count();
     assert_eq!(passed, MOST_MOCK_DEVICES);
     assert_eq!(main.count(&Seen::Simulate), MOST_MOCK_DEVICES);
@@ -452,6 +502,9 @@ fn check_38_a_process_names_only_its_own_pages_for_a_callback() {
 
 #[test]
 fn check_38_a_process_has_only_so_many_callbacks() {
+    // Each callback is a descriptor of the first process until the page is closed: as few as the
+    // pages of one process need, as for the reporters of check 31 (64).
+    const { assert!(MOST_CALLBACKS <= 64) };
     let main = Main::new();
     let mut mine = process(&main, 3, false);
     let webview = WebViewId::new(mine.painter);
@@ -532,20 +585,62 @@ fn check_38_the_count_of_requests_is_for_a_minute() {
     let mut state = State::default();
     let start = Instant::now();
     for _ in 0..MOST_REQUESTS {
-        assert!(check(&mine.record, &mut state, false, start, &supports()).is_ok());
+        assert!(
+            check(
+                &mine.record,
+                &mut state,
+                Prefs::default(),
+                start,
+                &supports()
+            )
+            .is_ok()
+        );
     }
-    let refused = check(&mine.record, &mut state, false, start, &supports())
-        .expect_err("a request over the limit");
+    let refused = check(
+        &mine.record,
+        &mut state,
+        Prefs::default(),
+        start,
+        &supports(),
+    )
+    .expect_err("a request over the limit");
     assert_eq!(refused.message, "SupportsSession");
     // Just before the requests leave the window it is still refused; when they have left, the
     // process may make as many again, and no more.
     let almost = start + REQUEST_WINDOW - Duration::from_millis(1);
-    assert!(check(&mine.record, &mut state, false, almost, &supports()).is_err());
+    assert!(
+        check(
+            &mine.record,
+            &mut state,
+            Prefs::default(),
+            almost,
+            &supports()
+        )
+        .is_err()
+    );
     let later = start + REQUEST_WINDOW;
     for _ in 0..MOST_REQUESTS {
-        assert!(check(&mine.record, &mut state, false, later, &supports()).is_ok());
+        assert!(
+            check(
+                &mine.record,
+                &mut state,
+                Prefs::default(),
+                later,
+                &supports()
+            )
+            .is_ok()
+        );
     }
-    assert!(check(&mine.record, &mut state, false, later, &supports()).is_err());
+    assert!(
+        check(
+            &mine.record,
+            &mut state,
+            Prefs::default(),
+            later,
+            &supports()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -582,4 +677,126 @@ fn check_38_the_main_thread_is_woken_for_a_request_that_was_passed_on_and_for_no
         main.count(&Seen::Remove(page)) == 1
     });
     wait_until("the wake at the end", || woken() == 5);
+    assert_eq!(
+        main.early.load(Ordering::SeqCst),
+        0,
+        "the main thread was woken before the request that it was woken for was in its channel"
+    );
+}
+
+fn act() -> UserInput {
+    UserInput {
+        activation: true,
+        ..UserInput::default()
+    }
+}
+
+#[test]
+fn check_38_an_immersive_session_needs_an_act_of_the_person_in_a_page_of_its_window() {
+    let main = Main::new();
+    let mut mine = process(&main, 3, false);
+    let immersive = |mine: &mut Process, mode| {
+        let init = session_init(mine.painter);
+        next(&mine.request_in(mode, init))
+    };
+
+    // No act at all, for either kind of immersive session; an inline one needs none.
+    assert_eq!(
+        immersive(&mut mine, SessionMode::ImmersiveVR),
+        Answer::Refused
+    );
+    assert_eq!(
+        immersive(&mut mine, SessionMode::ImmersiveAR),
+        Answer::Refused
+    );
+    assert_eq!(immersive(&mut mine, SessionMode::Inline), Answer::Passed);
+    assert_eq!(mine.record.refused(), 2);
+    assert_eq!(main.count(&Seen::Request), 1);
+
+    // A command of the window (copy, paste) is not an act that asks for a session.
+    mine.record.note_input(
+        mine.page,
+        UserInput {
+            command: true,
+            ..UserInput::default()
+        },
+    );
+    assert_eq!(
+        immersive(&mut mine, SessionMode::ImmersiveVR),
+        Answer::Refused
+    );
+
+    // An act on a page of another window (another painter) is not one on this window.
+    let other_webview = WebViewId::new(PainterId::from(IdNamespace(4)));
+    let other_page = page(4, 1);
+    mine.record.hold_pipeline(other_page, other_webview, &own());
+    mine.record.note_input(other_page, act());
+    assert_eq!(
+        immersive(&mut mine, SessionMode::ImmersiveVR),
+        Answer::Refused
+    );
+
+    // An act on a page of its own window: the request goes on.
+    mine.record.note_input(mine.page, act());
+    assert_eq!(
+        immersive(&mut mine, SessionMode::ImmersiveVR),
+        Answer::Passed
+    );
+    assert_eq!(
+        immersive(&mut mine, SessionMode::ImmersiveAR),
+        Answer::Passed
+    );
+
+    // When the window of the act is over, it is refused again.
+    mine.record.note_input_at(
+        mine.page,
+        act(),
+        Instant::now() - WRITE_WINDOW - Duration::from_secs(1),
+    );
+    assert_eq!(
+        immersive(&mut mine, SessionMode::ImmersiveVR),
+        Answer::Refused
+    );
+}
+
+#[test]
+fn check_38_an_immersive_session_needs_no_act_where_the_first_process_assumes_intent() {
+    let main = Main::new();
+    let mut mine = process_with(
+        &main,
+        3,
+        Prefs {
+            test_api: false,
+            assume_user_intent: true,
+        },
+    );
+    let init = session_init(mine.painter);
+    assert_eq!(
+        next(&mine.request_in(SessionMode::ImmersiveVR, init)),
+        Answer::Passed
+    );
+    assert_eq!(mine.record.refused(), 0);
+}
+
+#[test]
+fn check_38_a_process_has_only_so_many_sessions_at_once() {
+    // Through `check`: a request that passes is a session that the registry is making, until it
+    // answers.
+    let main = Main::new();
+    let mine = process(&main, 3, false);
+    let request = || {
+        RegistryMsg::RequestSession(
+            SessionMode::Inline,
+            session_init(mine.painter),
+            GenericCallback::new(|_: Result<Result<Session, Error>, _>| {}).expect("a callback"),
+        )
+    };
+    let mut state = State::default();
+    let now = Instant::now();
+    for _ in 0..MOST_SESSIONS {
+        assert!(check(&mine.record, &mut state, Prefs::default(), now, &request()).is_ok());
+    }
+    let refused = check(&mine.record, &mut state, Prefs::default(), now, &request())
+        .expect_err("a session over the limit");
+    assert_eq!(refused.message, "RequestSession");
 }
