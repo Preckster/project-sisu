@@ -86,7 +86,7 @@ None of this is written: the figure does not need it.
 
 ## Not written here
 
-`DefineDOMInterface` for a global and the global's own properties (issue 22); static members of the interface object, unscopables and the legacy window aliases on the global (issue 13); the constructor that `new` calls (issue 11); the realm creation that calls `define_all_exposed_interfaces` (milestone 4). Under SpiderMonkey nothing changes: `interface.rs`, `namespace.rs` and `constructor.rs` are what they were, `guard.rs` gains `expose_with` and `is_satisfied_with` (the same text, with the answer to `SecureContext()` as an argument) and makes `Guard` and `Condition` `pub`, `constant.rs` and `js.rs` differ in comments and markers only, and the digest of the generator's output is the same.
+`DefineDOMInterface` for a global and the global's own properties (issue 22); the constructor that `new` calls (issue 11); the realm creation that calls `define_all_exposed_interfaces` (milestone 4). Static members of the interface object, unscopables and the legacy window aliases on the global were issue 13's and are written since ([`small-members.md`](small-members.md)): `create_interface` returns the `InterfaceObjects` that `define_unscopables` and `define_legacy_window_aliases` take. Under SpiderMonkey nothing changes: `interface.rs`, `namespace.rs` and `constructor.rs` are what they were, `guard.rs` gains `expose_with` and `is_satisfied_with` (the same text, with the answer to `SecureContext()` as an argument) and makes `Guard` and `Condition` `pub`, `constant.rs` and `js.rs` differ in comments and markers only, and the digest of the generator's output is the same.
 
 Commands:
 

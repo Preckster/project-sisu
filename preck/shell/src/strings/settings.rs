@@ -104,18 +104,8 @@ pub const Q_OFFSITES_ALL_BODY: &str = "Blocking will be on again on these sites.
 pub const LISTS_FAILED: &str = "The lists could not be updated since {date}.";
 pub const G_CLEAR: &str = "Clear what has been stored";
 pub const CLEAR_NAME: &str = "Clear data";
-pub const CLEAR_SAYS: &str = "Deletes, now, what you choose in the question that opens.";
-pub const CLEAR_Q_HEADING: &str = "Clear what?";
-pub const CLEAR_SITES: &str = "Cookies and site data of every site";
-pub const CLEAR_SITES_NOTE: &str = "You will be signed out of every site, the sites on \"Sites to keep\" included. Open pages will be reloaded.";
-pub const CLEAR_HISTORY: &str = "History";
-pub const CLEAR_HISTORY_NOTE: &str = "The list of the pages you have visited.";
-pub const CLEAR_DOWNLOADS: &str = "The list of downloads";
-pub const CLEAR_DOWNLOADS_NOTE: &str = "The files themselves stay where they are.";
-pub const CLEAR_UNTOUCHED: &str = "Bookmarks, settings and your answers to sites are not touched.";
-pub const CLEAR_NONE: &str = "Choose what to clear.";
-pub const CLEAR_YES: &str = "Clear";
-pub const CLEAR_DONE: &str = "Cleared.";
+pub const CLEAR_SAYS: &str =
+    "Opens the form on the history page, where you choose the time and what to delete, now.";
 pub const G_PERM: &str = "What sites may ask for";
 pub const PERM_ASK: &str = "Sites ask first";
 pub const PERM_BLOCK: &str = "No site may ask";
@@ -200,6 +190,10 @@ pub const RESET_WARN_LISTS: &str =
     "This browser will again ask its makers' server about once a day for newer blocking lists.";
 pub const RESET_WARN_ENGINE: &str = "What you search for will be sent to {engine}.";
 pub const RESET_WARN_TABS: &str = "The pages of your tabs will be loaded again at every start.";
+/// What putting back `location.source` from the system's service to the place does to the answers
+/// of sites (rule LO5 of `docs/design/location.md`): an allowance holds for the source it was given
+/// under.
+pub const RESET_WARN_SOURCE: &str = "Sites that you allowed to know your location while it came from this computer's location service will be asked again.";
 pub const RESET_BOX: &str = "Also put back the text size and the settings under Accessibility";
 pub const RESET_UNTOUCHED: &str = "Not touched: your protection mode ({mode}), history, bookmarks, downloads, passwords, cookies and what sites have stored, your answers to sites, and the lists \"Sites to keep\" and \"Sites where blocking is off\".";
 pub const RESET_FIXED: &str =

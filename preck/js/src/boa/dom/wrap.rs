@@ -23,6 +23,16 @@
 //! script made with `new A()` for a `class A extends Foo {}` has `A.prototype` and not
 //! `Foo.prototype` (decision D4 of milestone 2, milestone 3 issue 11). `None` is `wrap`.
 //!
+//! # Unforgeable members (milestone 3, issue 16)
+//!
+//! An interface that has `[LegacyUnforgeable]` members (`Event.isTrusted`) gives each wrapper those members as
+//! own properties that are not configurable. The world has one holder for the interface, made once when the
+//! interface's objects are (`interface::create_unforgeable_holder`), and a new wrapper is given the holder's
+//! properties as it is made: the same getter and setter function objects for every wrapper of the interface in the
+//! world, and a property storage of the wrapper's own. The holder is the one of the object's own interface (its
+//! prototype id), not of the `new.target` that gave the prototype, as SpiderMonkey's
+//! `CopyLegacyUnforgeablePropertiesToInstance` takes the canonical prototype's.
+//!
 //! # The realm of a wrapper
 //!
 //! The stand-in cannot say which realm an object of Boa belongs to (`stand-in-slice-1.md`, row 7)
@@ -32,23 +42,27 @@
 //! asked for. The data of the wrapper holds the realm too ([`wrapper_realm`]), and the test of
 //! the second and third world compares the two.
 
+use std::cell::OnceCell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use boa_engine::Context;
-use boa_engine::object::JsObject;
+use boa_engine::context::intrinsics::Intrinsics;
+use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::realm::Realm;
 use boa_engine::value::JsValue;
-use boa_gc::{Finalize, Trace};
+use boa_gc::{Finalize, Trace, Tracer};
 
 use super::handle::{Dom, DomRoot};
 use super::live;
+use super::proxy::{make_proxy, proxy_target};
 use super::reflector::{DomObject, HasPrototype, PAGE_WORLD, PrototypeInitializer, ReflectorBase};
+use super::window_proxy::{ThisRequest, install_window_this};
 use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
 use crate::boa::jsapi::JSObject;
-use crate::boa::object::{object_from_raw, object_to_raw};
+use crate::boa::object::{object_from_raw, object_to_raw, register_realm};
 use crate::boa::realm::AutoRealm;
 
 /// The data of a wrapper.
@@ -56,12 +70,53 @@ use crate::boa::realm::AutoRealm;
 pub(super) struct WrapperData {
     /// The DOM object, as the start of every DOM object.
     base: Dom<ReflectorBase>,
-    /// The realm the wrapper was made in.
-    realm: Realm,
+    /// The realm the wrapper was made in. A global object is made before its realm exists (the engine asks the
+    /// host for the object and makes the realm around it), so the slot is filled afterwards.
+    realm: RealmSlot,
     #[unsafe_ignore_trace]
     world: u32,
     /// Counts the wrapper while it is alive.
     _counted: CountedWrapper,
+}
+
+/// The realm of a wrapper, set once. It is the size of a realm, so a wrapper pays nothing for the slot being
+/// fillable late (`docs/design/boa-swap/unforgeable-members.md` counts the bytes of a wrapper).
+struct RealmSlot(OnceCell<Realm>);
+
+impl RealmSlot {
+    fn new(realm: Realm) -> RealmSlot {
+        RealmSlot(OnceCell::from(realm))
+    }
+
+    fn empty() -> RealmSlot {
+        RealmSlot(OnceCell::new())
+    }
+}
+
+impl Finalize for RealmSlot {}
+
+// SAFETY: the only thing in the slot that the collector must know of is the realm, and each method hands the call
+// on to it, as the derived implementation of a struct with one field does.
+unsafe impl Trace for RealmSlot {
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        if let Some(realm) = self.0.get() {
+            // SAFETY: as for the caller, which is the collector.
+            unsafe { Trace::trace(realm, tracer) }
+        }
+    }
+
+    unsafe fn trace_non_roots(&self) {
+        if let Some(realm) = self.0.get() {
+            // SAFETY: as above.
+            unsafe { Trace::trace_non_roots(realm) }
+        }
+    }
+
+    fn run_finalizer(&self) {
+        if let Some(realm) = self.0.get() {
+            Trace::run_finalizer(realm);
+        }
+    }
 }
 
 /// Counts a wrapper from the time it is made until it is dropped. It is a field of its own,
@@ -92,7 +147,7 @@ impl WrapperData {
     fn new(base: Dom<ReflectorBase>, realm: Realm, world: u32) -> WrapperData {
         WrapperData {
             base,
-            realm,
+            realm: RealmSlot::new(realm),
             world,
             _counted: CountedWrapper::new(),
         }
@@ -109,12 +164,17 @@ fn wrapper_in<T: DomObject>(
     given: Option<&JsObject>,
 ) -> NonNull<JSObject> {
     let base: &ReflectorBase = dom.reflector().base();
-    let (number, prototype) = {
+    let (number, prototype, holder, handler) = {
         let host = ctx.realm().host_defined();
         let world = host.get::<WorldData>().expect(
             "the current realm is not a world: `install_world` makes a realm one, before an object is wrapped in it",
         );
-        (world.number, world.prototype(base.proto_id()))
+        (
+            world.number,
+            world.prototype(base.proto_id()),
+            world.unforgeable_holder(base.proto_id()),
+            world.proxy_handler(base.proto_id()),
+        )
     };
     if let Some(existing) = NonNull::new(base.wrapper(number)) {
         return existing;
@@ -134,14 +194,52 @@ fn wrapper_in<T: DomObject>(
     // (`DomObject`), both aligned to 8, and the allocation is traced as what it was made as.
     let base_handle = unsafe { Dom::cast_unchecked::<ReflectorBase>(handle) };
     let realm = ctx.realm().clone();
-    let object = JsObject::from_proto_and_data(
-        prototype,
+    // On a shared shape (the one of an ordinary object with this prototype), not on a shape of its own: a
+    // wrapper that has own properties, the unforgeable members of its interface or what script puts on it, then
+    // pays for their slots, and the key table of the shape is shared by every wrapper that has the same ones.
+    // `from_proto_and_data` makes a shape for each object, with a table that costs about 320 bytes once the
+    // first property is defined (`docs/design/boa-swap/unforgeable-members.md`).
+    let object = ObjectInitializer::with_native_data_and_proto(
         WrapperData::new(base_handle, realm.clone(), number),
-    );
-    // The object's own address is the pointer; its data records the world's realm (`object.rs`).
-    let pointer = object_to_raw(&object);
+        prototype,
+        ctx,
+    )
+    .build();
+    // The object's own address is the pointer; its data records the world's realm (`object.rs`). An interface
+    // with indexed or named properties has a proxy around the wrapper (issue 20): script sees the proxy, which
+    // is the pointer, and the wrapper is its target, which holds the DOM object, the unforgeable members and
+    // whatever script puts on the object.
+    if let Some(holder) = holder {
+        copy_unforgeable_properties(ctx, &holder, &object);
+    }
+    let pointer = match handler {
+        Some(handler) => object_to_raw(&make_proxy(ctx, &object, &handler)),
+        None => object_to_raw(&object),
+    };
     base.set_wrapper(number, pointer);
     NonNull::new(pointer).expect("an object's address is not null")
+}
+
+/// Gives `wrapper` the properties of `holder`, in the holder's order, each with the attributes that the holder
+/// has: what SpiderMonkey's `CopyLegacyUnforgeablePropertiesToInstance` does with
+/// `JS_InitializePropertiesFromCompatibleNativeObject`. The properties are not configurable, so script cannot
+/// delete or redefine them; the functions of an accessor are the holder's, so every wrapper of the interface in
+/// the world has the same getter object. The wrapper is new and ordinary, and the holder has only the properties
+/// that `create_unforgeable_holder` defined on it, so no step can fail.
+fn copy_unforgeable_properties(ctx: &mut Context, holder: &JsObject, wrapper: &JsObject) {
+    let keys = holder
+        .own_property_keys(ctx)
+        .expect("the holder is an ordinary object");
+    for key in keys {
+        let descriptor = holder
+            .borrow()
+            .properties()
+            .get(&key)
+            .expect("a key of the holder is a property of it");
+        wrapper
+            .define_property_or_throw(key, descriptor, ctx)
+            .expect("a new wrapper is an ordinary object that can have these properties");
+    }
 }
 
 /// The wrapper of `dom` for the world of the current realm, as the pointer that the rest of the
@@ -156,6 +254,12 @@ fn wrapper_in<T: DomObject>(
 /// object's prototype id (`set_world_prototype`).
 pub fn wrap<T: DomObject>(dom: &T, cx: &mut impl ContextAccess) -> *mut JSObject {
     wrapper_in(cx.boa_context(), dom, None).as_ptr()
+}
+
+/// The wrapper that `dom` has in the world `world`, if it has one: nothing is made. A global's wrapper in its own
+/// world is the global object, which is how a test finds the global of a realm that `reflect_as_global` made.
+pub fn existing_wrapper<T: DomObject>(dom: &T, world: u32) -> Option<NonNull<JSObject>> {
+    NonNull::new(dom.reflector().base().wrapper(world))
 }
 
 /// The same as [`wrap`], as Boa's own object, for code that is written for Boa.
@@ -193,8 +297,19 @@ pub fn wrap_object_with_proto<T: DomObject>(
 /// `T` can be an ancestor of the object's own interface: a `Node` method that is called on the
 /// wrapper of an `Element` gets the element as a `Node`.
 pub fn unwrap_dom<T: DomObject>(object: &JsObject) -> Option<DomRoot<T>> {
-    let base = object.downcast_ref::<WrapperData>()?.base.clone();
+    let base = with_wrapper_data(object, |data| data.base.clone())?;
     downcast_base(base)
+}
+
+/// Reads the data of the wrapper that `object` is, or of the wrapper that is the target of the proxy that it is
+/// (an interface with indexed or named properties, issue 20): no trap runs.
+fn with_wrapper_data<R>(object: &JsObject, read: impl FnOnce(&WrapperData) -> R) -> Option<R> {
+    if let Some(data) = object.downcast_ref::<WrapperData>() {
+        return Some(read(&data));
+    }
+    let target = proxy_target(object)?;
+    let data = target.downcast_ref::<WrapperData>()?;
+    Some(read(&data))
 }
 
 /// The same as [`unwrap_dom`], for a value that script passed.
@@ -203,14 +318,14 @@ pub fn unwrap_dom_value<T: DomObject>(value: &JsValue) -> Option<DomRoot<T>> {
     unwrap_dom(&object)
 }
 
-/// The number of the world that `object` was made a wrapper in, if it is a wrapper.
+/// The number of the world that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_world(object: &JsObject) -> Option<u32> {
-    Some(object.downcast_ref::<WrapperData>()?.world)
+    with_wrapper_data(object, |data| data.world)
 }
 
-/// The realm that `object` was made a wrapper in, if it is a wrapper.
+/// The realm that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_realm(object: &JsObject) -> Option<Realm> {
-    Some(object.downcast_ref::<WrapperData>()?.realm.clone())
+    with_wrapper_data(object, |data| data.realm.0.get().cloned()).flatten()
 }
 
 /// A DOM object that has been put into the collector and may not have a wrapper yet. Servo's
@@ -330,6 +445,160 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
     pub fn into_root(self) -> DomRoot<T> {
         self.dom.into()
     }
+
+    /// Makes a realm whose global object is this DOM object's wrapper, and makes the realm a world (issue 22 of
+    /// `docs/design/boa-swap/milestone-3.md`): `Context::create_realm` asks the host for the global object, and
+    /// the host (`js::jobs::Hooks`) gives it the data of a wrapper, which holds this object. SpiderMonkey's
+    /// `create_global_object` makes a `JSClass` that is a global and a DOM global, and keeps the object in a
+    /// reserved slot; here the global is the wrapper like any other, so `unwrap_dom` finds the object in it.
+    ///
+    /// The world's number is [`PAGE_WORLD`], for every page global and every worker's global (decision D6 of
+    /// `docs/design/boa-swap/milestone-4.md`): the `Window`s of one page, a same-origin frame's and the next
+    /// document's among them, share one wrapper for each DOM object (identity and expandos), as the frames of one
+    /// origin do in a browser, and `Reflector::get_jsobject`, which reads the page world's slot, is not null for
+    /// the objects of any of them. Two realms of one world have two sets of prototypes: a wrapper is made with the
+    /// prototypes of the realm that is current when it is made, which is the realm of the global that the object
+    /// was reflected in ([`MaybeUnreflectedDom::reflect_in`] enters it), and is then the object's one wrapper in
+    /// every realm of the world. A world's exposure (what `Exposed=` is checked against) is `exposure`. The
+    /// realm is left as it was found: the caller enters the new one (`AutoRealm`) to define what the global has.
+    /// Returns the object as a root and the global object, which the object's wrapper holds alive.
+    ///
+    /// # Panics
+    /// If the context is not a runtime's (`js::rust::Runtime`), whose host hooks make the global object.
+    pub fn reflect_as_global(
+        self,
+        cx: &mut impl ContextAccess,
+        exposure: u32,
+    ) -> (DomRoot<T>, JsObject) {
+        self.reflect_as_global_in_world(cx, exposure, PAGE_WORLD, false)
+    }
+
+    /// [`MaybeUnreflectedDom::reflect_as_global`] for the global of a `Window`: the realm's `this` is not the global
+    /// object but a plain object that points at it, which the `WindowProxy` of the window is made from
+    /// ([`window_proxy_object`](super::window_proxy::window_proxy_object); issue 6 of
+    /// `docs/design/boa-swap/milestone-4.md`). Boa takes a realm's `this` from the host's hook when the realm is
+    /// made, so the object is made with it.
+    ///
+    /// # Panics
+    /// As [`MaybeUnreflectedDom::reflect_as_global`].
+    pub fn reflect_as_window_global(
+        self,
+        cx: &mut impl ContextAccess,
+        exposure: u32,
+    ) -> (DomRoot<T>, JsObject) {
+        self.reflect_as_global_in_world(cx, exposure, PAGE_WORLD, true)
+    }
+
+    /// [`MaybeUnreflectedDom::reflect_as_global`] for the realm of an isolated world of the page (a content script's,
+    /// milestone 9): the world's number is the next that this thread has given to an isolated world, 1, 2 and so on,
+    /// and the DOM objects that the realm sees are wrapped again in it, with its own prototypes. It is the only way a
+    /// global gets a number other than [`PAGE_WORLD`].
+    ///
+    /// # Panics
+    /// As [`MaybeUnreflectedDom::reflect_as_global`].
+    pub fn reflect_as_isolated_global(
+        self,
+        cx: &mut impl ContextAccess,
+        exposure: u32,
+    ) -> (DomRoot<T>, JsObject) {
+        self.reflect_as_global_in_world(cx, exposure, next_isolated_world(), false)
+    }
+
+    fn reflect_as_global_in_world(
+        self,
+        cx: &mut impl ContextAccess,
+        exposure: u32,
+        world: u32,
+        window_proxy: bool,
+    ) -> (DomRoot<T>, JsObject) {
+        let ctx = cx.boa_context();
+        let base = {
+            let handle = Dom::from_ref(&*self.dom);
+            // SAFETY: as in `wrapper_in`: a DOM object starts with its `Reflector`, which starts with a
+            // `ReflectorBase`, and the allocation is traced as what it was made as.
+            unsafe { Dom::cast_unchecked::<ReflectorBase>(handle) }
+        };
+        let hooks = crate::boa::jobs::host_hooks(ctx)
+            .expect("the context is a runtime's, whose host hooks make a global object");
+        *hooks.pending_global.borrow_mut() = Some(PendingGlobal {
+            base: base.clone(),
+            world,
+        });
+        if window_proxy {
+            *hooks.window_this.borrow_mut() = ThisRequest::Wanted;
+        }
+        let created = ctx.create_realm();
+        let unused = hooks.pending_global.borrow_mut().take();
+        assert!(
+            unused.is_none(),
+            "the engine did not ask the host for the global object"
+        );
+        let this = match std::mem::take(&mut *hooks.window_this.borrow_mut()) {
+            ThisRequest::Wanted => panic!("the engine did not ask the host for the realm's this"),
+            ThisRequest::Made(this) => Some(this),
+            ThisRequest::Unwanted => None,
+        };
+        let realm = created.expect("the engine makes a realm");
+        let before = ctx.enter_realm(realm.clone());
+        let global = ctx.global_object();
+        {
+            let data = global
+                .downcast_ref::<WrapperData>()
+                .expect("the host made the global object, with the data of a wrapper");
+            assert!(
+                data.realm.0.set(realm.clone()).is_ok(),
+                "the global object has a realm already"
+            );
+        }
+        register_realm(ctx, &global, &realm);
+        if let Some(this) = this {
+            install_window_this(ctx, this, &global);
+        }
+        super::world::install_world(ctx, world);
+        super::world::set_world_exposure(ctx, exposure);
+        ctx.enter_realm(before);
+        base.set_wrapper(world, object_to_raw(&global));
+        self.dom.reflector().count_memory(&*self.dom);
+        (self.dom.into(), global)
+    }
+}
+
+/// What the host's `create_global_object` needs to make the global object of the realm that
+/// [`MaybeUnreflectedDom::reflect_as_global`] is making: the DOM object that the global object is the wrapper of,
+/// and the number of the world.
+pub(crate) struct PendingGlobal {
+    base: Dom<ReflectorBase>,
+    world: u32,
+}
+
+/// The global object of a realm that is made for a DOM object: an ordinary object with the data of a wrapper, whose
+/// realm is set when the engine has made it. The engine's own global object is the same, with no data.
+pub(crate) fn global_object(intrinsics: &Intrinsics, pending: PendingGlobal) -> JsObject {
+    JsObject::from_proto_and_data(
+        intrinsics.constructors().object().prototype(),
+        WrapperData {
+            base: pending.base,
+            realm: RealmSlot::empty(),
+            world: pending.world,
+            _counted: CountedWrapper::new(),
+        },
+    )
+}
+
+thread_local! {
+    /// How many isolated worlds this thread has made with `reflect_as_isolated_global`.
+    static ISOLATED_WORLDS_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of the next isolated world: the first is 1, because [`PAGE_WORLD`] (0) is the page's, which every page
+/// global and worker global is in (decision D6). A number is never given twice on a thread, so a DOM object that is
+/// wrapped in two isolated worlds has two wrappers.
+fn next_isolated_world() -> u32 {
+    ISOLATED_WORLDS_MADE.with(|made| {
+        let number = made.get() + 1;
+        made.set(number);
+        number
+    })
 }
 
 /// Reflects a new DOM object in the page world of `global`. Servo's `reflect_dom_object`, with the

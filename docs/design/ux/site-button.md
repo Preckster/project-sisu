@@ -70,10 +70,10 @@ Names such as `example.org`, `example.net`, `tracker.example` and `evil.test` ar
  blocking on, 11 blocked    (S) 11  example.org/guide/start                * |
  blocking off               (S/)    shop.example.net/basket                * |
  not secure                 (!) Not secure  example.com/login              * |
- not from a site            (p)     about:settings                           |
+ not from a site            (p)     about:settings                         * |
 ```
 
-`*` is the bookmark star. The number in the second line is made up to show the layout.
+`*` is the bookmark star, **there in every line**; on a page that is not from a site (the last line) it is greyed, because the page cannot be kept ([rule BK4 of the bookmarks](bookmarks.md)). The number in the second line is made up to show the layout.
 
 | In the drawing | Shape | Described so that it can be drawn |
 | --- | --- | --- |

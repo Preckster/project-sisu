@@ -1,0 +1,38 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-js-measure"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
+description = "Runs JavaScript files one after another on Boa or on SpiderMonkey, with no page around them, and times each one. The tool behind docs/measurements/boa-vs-spidermonkey.md."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "preck-js-measure"
+path = "src/main.rs"
+
+[features]
+# Exactly one of the two. SpiderMonkey is the default, as in `preck-js-check`; build the second
+# with `--no-default-features --features boa`. Both together do not compile.
+default = ["spidermonkey"]
+spidermonkey = ["dep:preck-js", "preck-js/spidermonkey"]
+boa = ["dep:boa_engine"]
+
+[dependencies]
+boa_engine = { workspace = true, optional = true }
+# Servo's own engine, through the seam crate (its library is named `js`, so the files say
+# `use js::...`), with the features the browser builds it with. `jit` is Servo's feature `js_jit`
+# (on by default in servoshell): without it SpiderMonkey is built with no compilers at all and
+# `--no-jit` would compare an engine with itself.
+preck-js = { workspace = true, optional = true, features = ["jit"] }
+
+[lints]
+workspace = true

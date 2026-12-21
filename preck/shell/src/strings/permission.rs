@@ -34,6 +34,22 @@ pub const Q_SENTENCE_NOTIFICATIONS: &str = "{host} wants to show you notificatio
 pub const Q_SENTENCE_CLIPBOARD: &str = "{host} wants to read your clipboard.";
 pub const Q_MORE_NOTIFICATIONS: &str = "They can appear while you are looking at another tab.";
 pub const Q_MORE_CLIPBOARD: &str = "The clipboard holds what you last copied, in any program.";
+/// The second line of the question for the location when a place is chosen (rule LQ1 of
+/// `docs/design/location.md`); `{place}` is the place as it is kept.
+pub const Q_MORE_LOCATION_PLACE: &str =
+    "It will be told the place you chose: {place}. You can change the place in Settings.";
+/// The same when no place is chosen (rule LQ2).
+pub const Q_MORE_LOCATION_NONE: &str = "You have not chosen a place yet. If you allow this, it will be told that your location is not known, until you choose a place in Settings.";
+/// The second line of the question for the location when the person chose the system's service,
+/// on Windows (rule LS2 of `docs/design/location.md`). It names Windows and Microsoft, which the
+/// rule PX3 of permission prompts allows for this string and for no other of the question
+/// (the exception of note 4 of section 9 of the location document): saying to whom something is
+/// sent needs the name. What is sent is Microsoft's own statement, as it stood on its page on the
+/// day of the pull request that added this line.
+pub const Q_MORE_LOCATION_WINDOWS: &str = "Windows will be asked where this computer is. Microsoft says that while its location service is on, this computer sends location information, nearby Wi-Fi networks and your internet address to Microsoft.";
+/// The same on Linux: it names no recipient and no thing that is sent, since it cannot (rule
+/// LS2).
+pub const Q_MORE_LOCATION_LINUX: &str = "This computer's location service will be asked where it is. It may ask services on the internet to do that; which ones is set on this computer.";
 pub const Q_TAKEN_BACK: &str =
     "You allowed this before. It was taken back after {weeks} weeks without use.";
 pub const Q_PRIVATE: &str =
@@ -50,6 +66,24 @@ pub const BLOCKED_LABEL: &str = "{what} blocked";
 /// The description of the label that stands beside the site button after a blocked request (rule
 /// PS6, table of section 12).
 pub const OPENS_SITE_INFORMATION: &str = "Opens Site information.";
+/// The description of the label "No place chosen", which stands in the same place (rule LQ3 of
+/// `docs/design/location.md`).
+pub const OPENS_SETTINGS_AT_PLACE: &str = "Opens Settings at the place.";
+/// The sentence in the site button's panel when the system's service does not let this program use
+/// the location (rule LS4 of `docs/design/location.md`); `{system}` is "Windows" or "This
+/// computer's location service" ([`SYS_NAME_WINDOWS`], [`SYS_NAME_LINUX`]).
+pub const SYS_REFUSED: &str = "{system} does not let this program use the location.";
+/// The sentence in the same place when the system's service is on and finds no position (the
+/// words for a service that finds nothing, which rule LS4 left for the piece of work that builds
+/// the source).
+pub const SYS_NOTHING: &str = "{system} found no position.";
+/// The button beside [`SYS_REFUSED`] on Windows: it opens Windows' settings at the page of the
+/// location. There is none on Linux, since there is no one place to open.
+pub const SYS_OPEN_SETTINGS: &str = "Open Windows settings";
+/// `{system}` for Windows.
+pub const SYS_NAME_WINDOWS: &str = "Windows";
+/// `{system}` for Linux.
+pub const SYS_NAME_LINUX: &str = "This computer's location service";
 /// Said of a row that is in use now, and the button of that row. Only the tests of the rules reach
 /// them: no use is reported to the window yet, so no row says it (rule PX5).
 pub const STATE_IN_USE: &str = "in use now";
@@ -124,6 +158,13 @@ pub const ALL: &[(&str, &str)] = &[
     ("q_sentence_camera_microphone", Q_SENTENCE_CAMERA_MICROPHONE),
     ("q_sentence_notifications", Q_SENTENCE_NOTIFICATIONS),
     ("q_sentence_clipboard", Q_SENTENCE_CLIPBOARD),
+    ("q_more_location_place", Q_MORE_LOCATION_PLACE),
+    ("q_more_location_none", Q_MORE_LOCATION_NONE),
+    ("q_more_location_windows", Q_MORE_LOCATION_WINDOWS),
+    ("q_more_location_linux", Q_MORE_LOCATION_LINUX),
+    ("sys_refused", SYS_REFUSED),
+    ("sys_nothing", SYS_NOTHING),
+    ("sys_open_settings", SYS_OPEN_SETTINGS),
     ("q_more_notifications", Q_MORE_NOTIFICATIONS),
     ("q_more_clipboard", Q_MORE_CLIPBOARD),
     ("q_taken_back", Q_TAKEN_BACK),
@@ -220,6 +261,23 @@ mod tests {
                 let words = text.split(' ').count();
                 assert!(words <= 12, "{name} has {words} words");
             }
+        }
+    }
+
+    /// Rule PX3 has one exception, for the second line of the question with the system's service
+    /// on Windows (rule LS2 of `docs/design/location.md`, note 4 of its section 9): saying to
+    /// whom something is sent needs the names of the system and of its maker. No other string
+    /// names either, and the one for Linux names neither a recipient nor anything sent.
+    #[test]
+    fn only_the_line_for_windows_names_the_system_and_its_maker() {
+        for (name, text) in ALL {
+            let names_them = text.contains("Windows") || text.contains("Microsoft");
+            let allowed = matches!(*name, "q_more_location_windows" | "sys_open_settings");
+            assert_eq!(names_them, allowed, "{name}");
+        }
+        assert!(Q_MORE_LOCATION_WINDOWS.contains("Microsoft says that"));
+        for word in ["Wi-Fi", "mast", "address", "sends", "sent"] {
+            assert!(!Q_MORE_LOCATION_LINUX.contains(word), "{word}");
         }
     }
 

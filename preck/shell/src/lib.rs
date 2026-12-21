@@ -26,7 +26,10 @@
 //! * [`commands`] is the list of what the window can be asked to do, and the keys for each.
 //! * [`counter`] counts what the blocker stopped on a page, and keeps the list behind "Show".
 //! * [`field`] is how the address field's text is counted, and where its caret is.
+//! * [`find`] is find in the page: the find bar as a machine, and the script that searches a page.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
+//! * [`history`] is the pages that were visited, the file in the profile and the history page as a
+//!   machine that takes keys.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`notice`] is what the window says when a site does not work: the page for a load that
@@ -49,8 +52,12 @@
 //!   opened again.
 //! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
 //!   scroll, and what dragging one does.
+//! * [`toolbar`] is the width of the window as the toolbar counts it, and when it has two rows.
+//! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
 //! * [`strings`] has every word the window shows.
+//! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
 //! * [`stats`] is the report of `--stats`.
+//! * [`zoom`] is the zoom of pages: the steps, what is kept for each site, and the file.
 //!
 //! The rest is built with the `window` feature, which is on by default:
 //!
@@ -76,6 +83,7 @@ pub mod bookmarks;
 pub mod broken;
 pub mod check;
 pub mod check_downloads;
+pub mod check_place;
 pub mod check_tabs;
 pub mod cli;
 pub mod commands;
@@ -85,7 +93,9 @@ pub mod download_list;
 pub mod download_page;
 pub mod download_transfer;
 pub mod field;
+pub mod find;
 pub mod focus;
+pub mod history;
 pub mod licences;
 pub mod loading;
 pub mod look;
@@ -96,6 +106,7 @@ pub mod page_tree;
 pub mod panel;
 pub mod permission;
 pub mod report_page;
+pub mod scroll;
 pub mod settings;
 pub mod shapes;
 pub mod site;
@@ -104,9 +115,12 @@ pub mod site_state;
 pub mod start_page;
 pub mod stats;
 pub mod strings;
+pub mod suggest;
 pub mod switch;
 pub mod tab;
 pub mod tab_row;
+pub mod toolbar;
+pub mod zoom;
 
 #[cfg(feature = "window")]
 pub mod app;
@@ -115,11 +129,17 @@ pub mod bookmarks_view;
 #[cfg(feature = "window")]
 pub mod bridge;
 #[cfg(feature = "window")]
+pub mod check_location;
+#[cfg(feature = "window")]
+pub mod check_system_location;
+#[cfg(feature = "window")]
 pub mod download_manager;
 #[cfg(feature = "window")]
 pub mod download_view;
 #[cfg(feature = "window")]
 pub mod engine;
+#[cfg(feature = "window")]
+pub mod history_view;
 #[cfg(feature = "window")]
 pub mod keys;
 #[cfg(feature = "window")]

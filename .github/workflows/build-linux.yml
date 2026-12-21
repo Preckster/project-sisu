@@ -41,12 +41,22 @@ jobs:
       # The version that `./mach bootstrap` installs (python/servo/platform/base.py).
       BINSTALL_VERSION: 1.27.0
       BINSTALL_SHA256: b2e4b70fcddc5bd6fd90c5cf8dc17b4cf0ea54a3db16c65ee0307f42c9bd3187
+      # sccache keeps the compiled crates between runs (docs/checks.md, "The build cache").
+      SCCACHE_VERSION: 0.21.0
+      SCCACHE_SHA256: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
       # Line tables are enough for backtraces. On Windows, full debug
       # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Two things that changed the compiled code on every run and so made the build cache miss for
+      # the engine's own crates (docs/checks.md, "The build cache"): the build script of the
+      # devtools crate writes the time of the build into the program unless it is given this date,
+      # and Python's order of sets, which the binding generator writes its output in, changes with
+      # each start unless the seed is fixed.
+      SOURCE_DATE_EPOCH: "1796083200"
+      PYTHONHASHSEED: "0"
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +68,15 @@ jobs:
       - name: Start measuring memory use
         run: |
           nohup sh -c 'while true; do free -m | awk "/^Mem:/ {print \$3}" >> "$RUNNER_TEMP/memory-used-mib.txt"; sleep 5; done' > /dev/null 2>&1 &
+
+      # The build output (`target`, 73 GB) and the build cache (up to 5 GB) together leave the
+      # runner's 145 GB disk almost full, so the programs that the image carries and the build
+      # does not use are deleted (docs/checks.md, "Disk").
+      - name: Make room on the disk
+        run: |
+          df -h / | tail -n 1
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -n 1
 
       - name: Install uv, cargo-nextest and cargo-binstall
         run: |
@@ -84,6 +103,40 @@ jobs:
           tar -xzf "$tmp/binstall.tgz" -C "$bin" cargo-binstall
 
           echo "$bin" >> "$GITHUB_PATH"
+
+      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate, and each
+      # file of SpiderMonkey, under a hash of its inputs, in a folder; the folder is kept between
+      # runs with GitHub's own `actions/cache`. No secret and no token is given to sccache.
+      - name: Install sccache and switch it on
+        run: |
+          set -euo pipefail
+          bin="$HOME/.local/bin"
+          tmp="$(mktemp -d)"
+          mkdir -p "$bin"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/sccache.tar.gz" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${SCCACHE_SHA256}  $tmp/sccache.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/sccache.tar.gz" -C "$bin" --strip-components=1 "sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache"
+          mkdir -p "$RUNNER_TEMP/sccache"
+          {
+            echo "RUSTC_WRAPPER=sccache"
+            # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
+            echo "CCACHE=sccache"
+            echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
+            echo "SCCACHE_CACHE_SIZE=5G"
+          } >> "$GITHUB_ENV"
+          sccache --version
+
+      # Every run reads the cache. Only a push to dev writes it (the step at the end), so that a
+      # pull request cannot put anything into the cache that dev and its pull requests read.
+      - name: Restore the build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-linux-
 
       # Step 6 of docs/building.md, less the lint tools (the Style job has
       # them) and nextest (installed above, at a version and sum we pin).
@@ -115,6 +168,17 @@ jobs:
       - name: Smoke test (./mach smoketest)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: xvfb-run ./mach smoketest
+
+      # The build-check page of docs/building.md without its script element, rendered to a PNG by this build, for the
+      # step "Build servoshell on Boa" at the end of the job to compare the Boa build's with (issue 15 of milestone 4,
+      # docs/design/boa-swap/milestone-4.md). The Boa build's step deletes `target`, so the picture is made here.
+      - name: The build-check page without script, rendered on SpiderMonkey (check-page.sh)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/build-check"
+          time bash docs/design/boa-swap/pictures/check-page.sh plain target/debug/servoshell \
+            "$RUNNER_TEMP/build-check/spidermonkey.png"
 
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
@@ -196,6 +260,23 @@ jobs:
           files="$RUNNER_TEMP/preck-downloads-files"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-downloads --profile "$profile" --downloads-folder "$files" --screenshot "$RUNNER_TEMP/preck-shell-check-downloads.png"
 
+      # The page test of the place in Settings (issue #373, docs/design/location.md,
+      # docs/checks.md): a server of the program's own on the loopback address sends a page that
+      # watches the position. Settings is opened at the place in the tab of the page, a latitude
+      # beyond 90 is refused, coordinates are kept as three decimals (in the profile, in its file
+      # and in the engine), the page, which Settings is in front of, is told nothing meanwhile,
+      # then the beginning of a town's name is typed, the town is listed and picked from the list
+      # that is in the build (issue #374), and Back shows the page, which is then told the town's
+      # point. It is not put under `strace` here: its
+      # server is a connection to the loopback address (the next steps put it, and
+      # --check-location, under `strace` and read the trace, which is the proof that answering a
+      # position and choosing a town send nothing).
+      - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          profile="$RUNNER_TEMP/preck-place-profile"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
+
       # The second asks the kernel: `strace` records every network system call of the program and
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do
@@ -213,12 +294,16 @@ jobs:
       # way: showing it, with its list read from the profile folder, asks the engine for nothing and
       # must not need the network either.
       # The page of bookmarks (issue #345) is opened in the same way, with a new profile folder.
+      # The page of history (issue #358) is opened in the same way, with a profile folder that
+      # already holds two pages that were visited, so that its list is read from the folder.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
-          for run in new-tab welcome continue report licences settings bookmarks tabs tabs-again downloads; do
+          mkdir -p "$RUNNER_TEMP/preck-history-profile"
+          printf '{"form":1,"pages":[{"url":"https://example.org/a","title":"A page","visits":[1800000000]},{"url":"https://example.org/b","title":"Another","visits":[1800000100,1800000200]}]}' > "$RUNNER_TEMP/preck-history-profile/history.json"
+          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again downloads; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -227,6 +312,7 @@ jobs:
               licences) args="--licences --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               settings) args="--profile $RUNNER_TEMP/preck-settings-profile about:settings --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               bookmarks) args="--profile $RUNNER_TEMP/preck-bookmarks-profile about:bookmarks --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
+              history) args="--profile $RUNNER_TEMP/preck-history-profile about:history --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               downloads) args="--profile $RUNNER_TEMP/preck-downloads-strace-profile about:downloads --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -271,6 +357,80 @@ jobs:
             exit 1
           fi
 
+      # The page test of the location (issue #372, test LT2 of docs/design/location.md,
+      # docs/checks.md): the engine runs with no window, a server of its own on the loopback
+      # address serves pages that ask for the position, and the engine is given a place. The
+      # program fails unless each page is told what the place says and nothing else, and unless
+      # the engine's own source (its test position is switched on to show it) is never reached.
+      # `strace` then shows what the program did on the network: it reached the loopback server,
+      # no internet address other than the loopback address was used, and no unix socket of D-Bus,
+      # where the engine's own source asks GeoClue, was connected to.
+      - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          trace="$RUNNER_TEMP/preck-shell-location.strace"
+          strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-location
+          echo "location: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the pages themselves were fetched from the loopback server.
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::answering a position made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
+            exit 1
+          fi
+
+      # Test LT2 of docs/design/location.md for the system's service (issue #376): the same
+      # under `strace` for `--check-system-location`, which chooses the system's service with a
+      # stand-in for it. Nothing may leave the computer but the pages of the loopback server, and
+      # no unix socket of D-Bus may be connected to: GeoClue is reached only through the engine's
+      # delegate, and the run arms the engine's own source with its test position so that it
+      # answers without asking GeoClue.
+      - name: The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          trace="$RUNNER_TEMP/preck-shell-system-location.strace"
+          strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-system-location
+          echo "system location: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.[12]"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::choosing the system's service made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::choosing the system's service connected to D-Bus: GeoClue was reached"
+            exit 1
+          fi
+
+      # Test LT2 of docs/design/location.md for the list of towns (issue #374): the run of the step
+      # "The place is chosen in Settings and a page that watches is told" (--check-place) types the
+      # beginning of a town's name into the field of Settings and picks the town, and the page that
+      # asks is then told its point. Here the same run is put under `strace`, from the start to the
+      # end, so that the first key typed in the field and every key after it are in the trace. The
+      # trace must hold the loopback server (the page itself) and no other internet address, and no
+      # connection to D-Bus.
+      - name: Choosing a town sends nothing (preck-shell --check-place, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          profile="$RUNNER_TEMP/preck-place-strace-profile"
+          trace="$RUNNER_TEMP/preck-shell-place.strace"
+          xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-place --profile "$profile"
+          echo "place: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          # The positive control: the page itself was fetched from the loopback server.
+          grep -q 'inet_addr("127.0.0.1")' "$trace"
+          if grep -E 'inet_addr\("|inet_pton\(AF_INET6' "$trace" | grep -v -E 'inet_addr\("127\.0\.0\.1"\)|inet_pton\(AF_INET6, "::1"'; then
+            echo "::error::choosing a town made a network call to an address other than the loopback address"
+            exit 1
+          fi
+          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+            echo "::error::choosing a town connected to D-Bus"
+            exit 1
+          fi
+
       - name: Script tests (./mach test-scripts)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: ./mach test-scripts
@@ -298,6 +458,15 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-blocker
+
+      # What the first process checks of what a content process asks for (issue #95,
+      # docs/design/process-broker.md). Its tests start a real content process that asks for
+      # what it was not given.
+      - name: Unit tests of preck-broker (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-broker
 
       # The trial's checks as unit tests (issue #148, docs/design/boa-swap/trial-checks.md): a
       # model of the DOM written with the real macros, run in a Boa context. It builds Boa and
@@ -361,6 +530,21 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-check -p preck-dom-check
 
+      # The program of the measurement of Boa against SpiderMonkey (issue #6,
+      # docs/measurements/boa-vs-spidermonkey.md): it runs files on one engine and prints the
+      # time of each. Built once with each engine; the tests run the program on small files.
+      - name: Unit tests of preck-js-measure with SpiderMonkey (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js-measure
+
+      - name: Unit tests of preck-js-measure with Boa (cargo test)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-js-measure --no-default-features --features boa
+
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       - name: Unit tests of preck-process (cargo test)
@@ -393,6 +577,16 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test blocker_page
 
+      # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
+      # site that set a cookie and kept a value in `localStorage` and `sessionStorage` sees none
+      # of them after they are cleared, and a cached resource is asked for again after the cache
+      # is cleared. It needs no display.
+      - name: Clearing cookies, site data and the cache (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test clear_page
+
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server on the loopback address sends files of known bytes slowly, and the engine hands
       # each to the window's download code as it does for the window. A download starts and shows
@@ -415,6 +609,51 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test failure_pages
+
+      # The page test of find in the page and zoom (issue #365, docs/checks.md): a word that
+      # appears three times is found in the engine and stepped through, the bar is closed, a site
+      # is zoomed to 150%, the zoom is read again from the profile folder as at a start, the word
+      # is found at 150%, and the zoom is reset. It needs no display.
+      - name: Find in the page and zoom (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test find_page
+
+      # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
+      # page that asks for the position once and a page that watches are told, by the engine
+      # with no window, the place that it is given and nothing else; a page that watches is told
+      # only while it is on screen; the engine's own source is never reached. It needs no display.
+      - name: The location on pages that ask for it and watch it (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_page
+
+      # The page test of the question for the location (issue #375, docs/checks.md): a page asks for
+      # the position after a click, from a server on the loopback address; with no place chosen the
+      # question says so and the page is told that no position is available, with a place chosen
+      # the question names it and "Allow this time" gives the page that place; Settings in front of
+      # the page does not end "Allow this time". It needs no display.
+      - name: The question for the location and what the page is told (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_question_page
+
+      # The page test of the system's location service (issue #376, test LT6 of
+      # docs/design/location.md, docs/checks.md): a stand-in for the service answers; a page asks
+      # after a click; the service is asked only after a site is allowed under that source; a
+      # refusal and a service that finds nothing give the page the answer that no position is
+      # available although a place is set; an answer holds for the source it was given under and
+      # again when the setting is changed back; with the usual value the stand-in is never
+      # asked. On Linux it also shows what the window does with an answer of the engine's own
+      # source (armed with its test position, so that GeoClue is not asked). It needs no display.
+      - name: The system's location service is a choice (cargo test)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test location_system_page
 
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
@@ -490,10 +729,74 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
 
+      - name: Report the build cache
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          sccache --show-stats
+          du -sh "$SCCACHE_DIR" || true
+          sccache --stop-server || true
+          du -sh "$SCCACHE_DIR" || true
+
       - name: Report disk and memory use
         if: ${{ always() }}
         continue-on-error: true
         run: |
           df -h / | tail -n 1
           du -sh target || true
+          echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+
+      # Only a push to dev saves the cache. A pull request restores it and never writes it. The
+      # build output (73 GB) has filled the runner's disk by now and the archive of the cache
+      # needs room, so `target` is deleted first: nothing after this step needs it.
+      - name: Make room for the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        run: |
+          rm -rf target
+          df -h / | tail -n 1
+
+      - name: Save the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+
+      # The Boa build (issue 14 of milestone 4, docs/design/boa-swap/milestone-4.md, docs/building.md): the same
+      # servoshell with the other engine, as `./mach build --features boa` makes it. Its features differ from the
+      # SpiderMonkey build's, so Cargo compiles the engine's crates again, and the disk has no room left for a
+      # second build beside the first (73 GB): the output of the first is deleted. It runs after "Save the build
+      # cache" and not before it, on purpose: on a push to dev it adds some 1,500 compiles of the Boa build to
+      # the folder of sccache, which is at its size limit, and the oldest entries (SpiderMonkey's, which every
+      # later run needs) would leave to make room for them. The folder is saved before they are written, so the
+      # cache of dev holds what the SpiderMonkey build made, as it did before this step. The step still reads
+      # the cache that was restored (the Boa build of an earlier run is not in it, so it mostly compiles). Its
+      # warnings are not turned into errors: the files of `script` that carry two engines have imports that only
+      # one of them uses, and the milestone's later issues are where they are cleaned.
+      #
+      # Since issue 15 of the milestone the program is run, on the build-check page without script
+      # (docs/design/boa-swap/pictures/; check-page.sh says what each run must show): once in one process, and once
+      # with `--multiprocess --sandbox`, in a content process under the test lockdown with new machine code banned
+      # (a Boa build has no `js_jit`, which would lift the ban). Each run fails on a panic, which is what a stub
+      # that is reached does (D3), and on no PNG; the second also fails if no content process logged the ban.
+      # Both PNGs must be the same bytes as the one that the SpiderMonkey build made in "The build-check page
+      # without script, rendered on SpiderMonkey". The step prints the seconds that these runs take.
+      - name: Build servoshell on Boa (./mach build --features boa), and the build-check page on it
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          df -h / | tail -n 1
+          rm -rf target
+          ./mach build --features boa --locked
+          ls -l target/debug/servoshell
+          df -h / | tail -n 1
+          sccache --show-stats || true
+          check=docs/design/boa-swap/pictures/check-page.sh
+          pictures="$RUNNER_TEMP/build-check"
+          started=$SECONDS
+          bash "$check" plain target/debug/servoshell "$pictures/boa.png"
+          bash "$check" ban target/debug/servoshell "$pictures/boa-banned.png"
+          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa.png"
+          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa-banned.png"
+          echo "The two page loads on Boa and the comparisons took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"

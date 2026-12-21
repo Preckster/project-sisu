@@ -27,14 +27,18 @@
 //! - `is_already_refused` means that nothing will be sent whatever is answered: the blocker is
 //!   not asked, and nothing is counted (BQ12).
 //!
-//! The page of a request is its referrer, and the tab's address when the referrer is empty: the
-//! engine applies the page's referrer policy first, so `no-referrer` (which a tracker can ask
-//! for itself) leaves the referrer empty, and a rule `$third-party` or `$domain=` must still
-//! see another site's request as one.
+//! The page of a request is its referrer, and the address of the tab's page that the engine
+//! gives (`page_url`) when the referrer is empty: the engine applies the page's referrer policy
+//! first, so `no-referrer` (which a tracker can ask for itself) leaves the referrer empty, and a
+//! rule `$third-party` or `$domain=` must still see another site's request as one. `page_url`
+//! comes from the document that made the request, not from the tab: the tab's address is the
+//! last that the window was told, and it names the previous page until the move to a new one is
+//! reported (issue #389), so a request of the new page, asked about in that time, would be
+//! judged against the old one. The tab's address is used only for a request that no document
+//! made, which has no `page_url`.
 //!
-//! Still not told by the engine: which document of the tab a request belongs to (the tab's
-//! address is the page of a request from a frame too), and a service worker's request (the
-//! feature is off, BQ10; its `ServoDelegate::load_web_resource` is not wired).
+//! Still not told by the engine: a service worker's request (the feature is off, BQ10; its
+//! `ServoDelegate::load_web_resource` is not wired).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -44,7 +48,7 @@ use servo::{WebResourceLoad, WebResourceRequest, WebResourceResponse};
 
 use crate::blocker::Blocker;
 use crate::policy::Cause;
-use crate::request::{Answer, Question, RequestKind, page_for};
+use crate::request::{Answer, Question, RequestKind, page_for, tab_page_for};
 
 /// A question the hook has put to the blocker, with the answer. Kept for the page test and for
 /// whoever has to find out why a request was stopped.
@@ -127,10 +131,15 @@ impl Hook {
         // `question.page` is the referrer, which is the blocker's own business (the
         // third-party test); the exception asks about the tab, or about the referrer if the
         // tab's address is not known.
+        // The tab's page is the one that the document that made the request names (`page_url`),
+        // and the tab's address only if none did: the tab's address is the previous page's while
+        // the tab moves to a new one (issue #389), and a switch that is off for the previous
+        // page must not decide for the new one.
+        let page_url = load.request.page_url.as_ref().map(|url| url.as_str());
         if self
             .exception
             .as_ref()
-            .is_some_and(|off| off(tab.unwrap_or(&question.page)))
+            .is_some_and(|off| off(tab_page_for(page_url, tab, &question.page)))
         {
             return None;
         }
@@ -187,9 +196,11 @@ pub fn question_for(request: &WebResourceRequest, tab: Option<&str>) -> Option<Q
         _ => request.url.as_str(),
     };
     // The page that causes the request is its referrer. The engine leaves it empty under some
-    // referrer policies, and then the page is the tab's address (`page_for`).
+    // referrer policies, and then the page is the one that the document says (`page_url`), and
+    // only for a request that no document made, the tab's address (`page_for`).
     let page = page_for(
         request.referrer_url.as_ref().map(|url| url.as_str()),
+        request.page_url.as_ref().map(|url| url.as_str()),
         tab,
         address,
     );

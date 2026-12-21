@@ -20,7 +20,7 @@ The whole suite, 63,968 tests, was run **twice in one process and twice in sever
 - **25 tests pass completely in both runs in one process and in neither in several.** They are in a few groups (the cookie store, IndexedDB cursors, three WebGL tests, and 4 single ones). **2 tests go the other way.** [Below](#tests-that-differ-in-both-pairs-of-runs).
 - **The 13 service worker tests of part 1 are fixed.** `workers` has the same count of passed tests in all four runs (320), and the panic at `components/shared/base/id.rs` is gone. [#97](https://github.com/Preckster/project-sisu/issues/97) landed between the pilot and this run.
 - **Several processes are much noisier for reference tests.** 110 tests passed completely in one of the two runs in several processes and not in the other, 84 of them because of a `TIMEOUT` (86 of the 110 are in `css`, mostly `CSS2`, `css-flexbox` and `css-text`); in one process it is 27 tests, 3 of them timeouts. [Below](#the-noise-of-the-runs).
-- **Window, popup and fullscreen tests:** 228 tests in these areas gave the same result in all four runs, except one that crashed once (in one process) and timed out in the other three runs. No sign of a mode effect. The re-measure on dev with #107 is **not made** (see [below](#window-and-fullscreen-tests-the-question-from-107)).
+- **Window, popup and fullscreen tests:** 228 tests in these areas gave the same result in all four runs, except one that crashed once (in one process) and timed out in the other three runs. No sign of a mode effect. The re-measure on dev with #107 was made afterwards by [#356](https://github.com/Preckster/project-sisu/issues/356): **the difference is not real** (see [below](#window-and-fullscreen-tests-the-question-from-107)).
 
 ## What was measured
 
@@ -117,11 +117,37 @@ Tests that passed completely in **both** runs in one process and in **neither** 
 
 ## Window and fullscreen tests: the question from #107
 
-The review of #107 found that the window, popup and fullscreen tests lost the browser ("Browser not responding") 13 times against 4 in about 500 runs after and before its change, and asked whether that is real, in one process and in several. **This run answers the part that it can, and the rest is not made.**
+The review of #107 found that the window, popup and fullscreen tests lost the browser ("Browser not responding") 13 times against 4 in about 500 runs after and before its change, and asked whether that is real, in one process and in several. **The first run of part 2 answered the part that it could; [#356](https://github.com/Preckster/project-sisu/issues/356) made the rest. The plain answer is in the next section: it is not real.**
 
-- **What this run has:** 228 tests whose path or name has `fullscreen`, `BarProp`, `window-open` or `popup` (the cut-down logs have no message text, so they are chosen by name). On dev **without** #107, in both modes and both runs, all 228 give the same status except `/html/browsers/the-window-object/window-open-windowfeatures-values.html`, which crashed once (one process, run 1) and timed out in the other three runs. No other crash among them in 912 test results. 17 of the 228 end in a timeout, an error or a crash in each run, the same ones every time apart from that test (popup tests that time out, and one `ERROR`).
+### The re-measure (#356): not real
+
+The 228 tests (217 paths on the command line, `window-remeasure/win-args.txt`; the ids are in `window-remeasure/win-ids.txt`) were run 20 times with each of four combinations, on a build of `dev` **without** #107 (`06876d9a`, the parent of #107's merge) and on one **with** it (`fc40bf5d`), each in one process and in several (`--binary-arg=--multiprocess`). Every run is a whole `./mach test-wpt` run, so every combination has 20 × 228 = 4,560 test results; the runs were made one after another on one machine (the shared build container), the four combinations in turn for each number. In the runs in several processes 31 to 36 content processes were seen at once at most (none in one process), so the option did what it should. A crash is a result of `CRASH`; in all of them the runner wrote "Browser not responding, setting status to CRASH" (no panic line was in any log). The tool is [`wpt_window_counts.py`](wpt_window_counts.py); its output is in [`window-remeasure/counts.txt`](window-remeasure/counts.txt) and the cut-down logs of the 80 runs are in [`window-remeasure/logs/`](window-remeasure/logs).
+
+| Build | Mode | Test results | `CRASH` | Per pass | Passes with a crash | Different tests that crashed |
+| --- | --- | --- | --- | --- | --- | --- |
+| without #107 | one process | 4,560 | 29 | 1.45 | 20 of 20 | 19 |
+| with #107 | one process | 4,560 | 35 | 1.75 | 20 of 20 | 26 |
+| without #107 | several processes | 4,560 | 30 | 1.50 | 20 of 20 | 20 |
+| with #107 | several processes | 4,560 | 27 | 1.35 | 20 of 20 | 17 |
+
+| Compared | `CRASH` results | Fisher exact test (two-sided) |
+| --- | --- | --- |
+| #107 against none, one process | 35 against 29 | p = 0.53 |
+| #107 against none, several processes | 27 against 30 | p = 0.79 |
+| one process against several, without #107 | 29 against 30 | p = 1.00 |
+| one process against several, with #107 | 35 against 27 | p = 0.37 |
+
+**Answer: the 13 against 4 is not real.** With #107 there are 35 and 27 crashes against 29 and 30 without it, in the two modes; it is a few more in one process and a few fewer in several, and neither is more than chance. A three-fold rise like the 13 against 4 would have given about 90 against 30 here. The two modes do not differ either, with or without #107. What the runs do show is that these tests lose the browser about 1.5 times in each pass of 228, whatever the build and the mode: every pass of every combination had at least one, and they are spread over 17 to 26 different tests, almost all of them window, popup, `window.open` and `BarProp` tests that crashed in one to four of the 20 passes (the most often: `BarProp.window.html`, 4 passes in one process without #107; `window-open-invalid-url.html`, 4 passes in several with #107, see the list in `counts.txt`). The other non-passing results are the same too: 15.5 `TIMEOUT` per pass (309 to 311 in 20 passes in each combination), one `FAIL` and one `ERROR` in each pass.
+
+Two things this does not settle. The rate is **about 0.65 % of the results** (29 in 4,560), far above the 1 in 912 of the first run of part 2 (above) and the 4 in 500 of #107's review; the build of the first run was an earlier commit of `dev` than the `without #107` build here, and why the rate is higher was not looked into. And one of the 27 `CRASH` results in several processes with #107 has no "Browser not responding" line (26 lines), which is the only difference between the two counts in the logs; it was not looked at either. Neither changes the answer, which is that #107 is not the cause.
+
+Both builds are `dev` of 12 December 2026, before #353 and #354 (the reference-test fix); neither matters to these tests, which are not reference tests.
+
+The first run of part 2, for comparison:
+
+- **What the first run had:** 228 tests whose path or name has `fullscreen`, `BarProp`, `window-open` or `popup` (the cut-down logs have no message text, so they are chosen by name). On dev **without** #107, in both modes and both runs, all 228 give the same status except `/html/browsers/the-window-object/window-open-windowfeatures-values.html`, which crashed once (one process, run 1) and timed out in the other three runs. No other crash among them in 912 test results. 17 of the 228 end in a timeout, an error or a crash in each run, the same ones every time apart from that test (popup tests that time out, and one `ERROR`).
 - **So there is no sign that several processes lose the browser more often in these tests**: no crash in either run in several processes. It is also a rate of 1 in 912 before #107, far below the 4 in 500 the reviewer saw (with the test set and repeats that review chose, which are not these).
-- **What is not made:** the run on dev **with** #107 (merged as `fc40bf5d`, after this build). It needs a new build and a repeat of these tests many times in both modes, to see a difference of 13 against 4; one pass of 228 tests has too few crashes to see it either way. It is the first follow-up below.
+- **What it did not have:** the run on dev **with** #107 and many repeats; one pass of 228 tests has too few crashes to see a difference of 13 against 4 either way. That is the re-measure above.
 
 ## What part 1 found, kept
 
@@ -135,15 +161,15 @@ The [pilot slice](pilot/) (`cookies`, `webmessaging`, `webstorage`, `workers`; 6
 
 For the orchestrator to turn into tickets; none was created.
 
-1. **The re-measure on dev with #107**, asked for in the ticket: build `dev` with `fc40bf5d` and repeat the 228 window, popup and fullscreen tests (listed by the commands below) 20 times in each mode, one process first, and count crashes and "Browser not responding". Not made here (see [above](#window-and-fullscreen-tests-the-question-from-107)).
+1. **The re-measure on dev with #107**, asked for in the ticket. **Done in [#356](https://github.com/Preckster/project-sisu/issues/356)**: 20 passes of the 228 tests in each mode, with and without #107; the 13 against 4 is not real ([above](#the-re-measure-356-not-real)).
 2. **Reference tests time out at random in several processes** (about 40 a run, against 1 to 2 in one process; [above](#the-noise-of-the-runs)). Find what the runner waits for in these tests: the first thing to look at is the screenshot request. Until it is fixed, the mode cannot be used for a regression run of the suite without a rerun of every test that times out. **Done in [#354](https://github.com/Preckster/project-sisu/issues/354)** (the cause is a screenshot request that the renderer never looks at again; one call in `components/paint/painter.rs` fixes it; in `css/CSS2`, `css-flexbox`, `css-grid`, `css-text` and `css-writing-modes` the timeouts in several processes went from 45 and 70 to 4 and 4, the same as in one process): [`reftest-timeouts/`](reftest-timeouts/README.md).
-3. **`cookiestore`: 9 tests hang on the first name-less cookie in several processes** (a lost reply or event). The smallest is `cookieStore_set_limit.https.any.html`, 7 of 10 subtests passing against 10 of 10.
-4. **`IndexedDB`: `idbcursor_iterating.any.sharedworker.html` hangs, and the interleaved-cursor tests (8) are slower than their limit**; time the cursor round trips in several processes.
-5. **`_webgl`: three tests time out in several processes** at a query or sync call (`gl-object-get-calls.html`, `occlusion-query.html`, `sync-webgl-specific.html`).
-6. **`fecomponenttransfer-tablevalues-crash.html` crashes in several processes** and passes in one; get the output of the content process that dies (design note G, the dead-process report of #88 should show it).
+3. **`cookiestore`: 9 tests hang on the first name-less cookie in several processes** (a lost reply or event). The smallest is `cookieStore_set_limit.https.any.html`, 7 of 10 subtests passing against 10 of 10. **Done in [#355](https://github.com/Preckster/project-sisu/issues/355):** the cause and the fix are in [`multiprocess-only/cookiestore.md`](multiprocess-only/cookiestore.md).
+4. **`IndexedDB`: `idbcursor_iterating.any.sharedworker.html` hangs, and the interleaved-cursor tests (8) are slower than their limit**; time the cursor round trips in several processes. **Done in [#355](https://github.com/Preckster/project-sisu/issues/355):** it was not a hang but a cost that grew with every step (each step sent every record of the cursor's range through the process boundary); the cause and the fix are in [`multiprocess-only/indexeddb.md`](multiprocess-only/indexeddb.md).
+5. **`_webgl`: three tests time out in several processes** at a query or sync call (`gl-object-get-calls.html`, `occlusion-query.html`, `sync-webgl-specific.html`). **Recorded in [#355](https://github.com/Preckster/project-sisu/issues/355), not fixed:** not a hang; each WebGL command that crosses the process boundary costs a message (about 5 µs against 0.1 µs) and each call that waits for an answer a round trip (28 to 125 µs against 1 to 3 µs), and the tests make tens of thousands to 1.6 million of them; with six times the limit all three pass. The fix is to send commands in batches: [`multiprocess-only/webgl.md`](multiprocess-only/webgl.md).
+6. **`fecomponenttransfer-tablevalues-crash.html` crashes in several processes** and passes in one; get the output of the content process that dies (design note G, the dead-process report of #88 should show it). **Recorded in [#355](https://github.com/Preckster/project-sisu/issues/355), not fixed:** no process dies; the runner gives up on a page that needs 28 s instead of 10 s in a debug build (`Browser not responding, setting status to CRASH`), and in a release build the test passes in both modes (1.0 s and 2.6 s): [`multiprocess-only/crash.md`](multiprocess-only/crash.md).
 7. **`./mach test-wpt --multiprocess` does nothing** (`python/wpt/run.py:112-113`): a fix is to add `-M` to the list whatever it holds, with a test that counts the content processes of a short run (design note G16). Servo's file, so not changed here. **Done in [#353](https://github.com/Preckster/project-sisu/issues/353):** `python/wpt/run.py` (the only Servo file changed) adds `-M` unless the list already has `-M` or `--multiprocess`, and [`test_multiprocess_option.py`](test_multiprocess_option.py) runs one short test with `--multiprocess` (at least one content process), without it (none) and with both the option and `--binary-arg=--multiprocess` (one `-M` on the command line). Before the fix the first of these failed with 0 content processes.
-8. **A longer limit for `storage_local_setitem_quotaexceedederr.window.html` in a debug build**, or a look in a release build; it needs about 10 s, which is its limit.
-9. **The sandbox is not covered.** Run the same suite with `--sandbox` (the lockdown of #92), the next comparison of section 6 of the design note.
+8. **A longer limit for `storage_local_setitem_quotaexceedederr.window.html` in a debug build**, or a look in a release build; it needs about 10 s, which is its limit. **Done in [#355](https://github.com/Preckster/project-sisu/issues/355), nothing to change:** in a release build it needs 3.2 to 3.3 s in one process and 3.6 to 4.0 s in several, and it passes in both modes in a debug build too (6.8 s and 7.8 s): [`multiprocess-only/localstorage.md`](multiprocess-only/localstorage.md).
+9. **The sandbox is not covered.** Run the same suite with `--sandbox` (the lockdown of #92), the next comparison of section 6 of the design note. **Done in [#357](https://github.com/Preckster/project-sisu/issues/357):** [`suite-sandbox/`](suite-sandbox/README.md).
 
 ## How to repeat it
 
@@ -170,21 +196,30 @@ python3 $M/wpt_mode_diff.py --only ids.txt $M/suite/digests/single-1.digest.xz $
 python3 $M/../probe/wpt_compare.py --only ids.txt 'one process, run 1' $M/suite/digests/single-1.digest.xz \
     'several processes, run 1' $M/suite/digests/multi-1.digest.xz
 python3 docs/design/boa-swap/measure/wpt_summary.py --only ids.txt $M/suite/digests/multi-1.digest.xz
+
+# the window, popup and fullscreen tests (#356), 20 passes, with the two builds in $OUT/bin-a (without #107)
+# and $OUT/bin-b (with it); then the counts
+bash $M/window-remeasure/window_passes.sh 1 20
+python3 $M/wpt_window_counts.py $M/window-remeasure/win-ids.txt $OUT/logs   # or $M/window-remeasure/logs
 ```
 
 | File | What it is |
 | --- | --- |
 | [`run_slice.sh`](run_slice.sh) | one slice of a run: the tests (in a private `/dev/shm`), the sampler of content processes, the time limit, the cut-down compressed log |
-| [`slice_filter.py`](slice_filter.py) | cuts a raw log down to the test results and the panics |
+| [`slice_filter.py`](slice_filter.py) | cuts a raw log down to the test results, the panics, the lockdown's lines and what the servoshell of a test that did not end well wrote |
+| [`test_log_tools.py`](test_log_tools.py) | the test of `slice_filter.py`, `wpt_digest.py`, `wpt_lockdown.py` and the panic count of `wpt_mode_diff.py` on a small raw log (needs nothing built) |
 | [`wpt_digest.py`](wpt_digest.py) | cuts the logs of a run's slices down to one line per test (and its panics), 600 KB for the suite |
 | [`wpt_mode_diff.py`](wpt_mode_diff.py) | four runs against each other: directories, tests that differ in both pairs, noise, panics |
 | [`investigate.sh`](investigate.sh) | the question of whether `--multiprocess` starts content processes |
 | [`test_multiprocess_option.py`](test_multiprocess_option.py) | counts the content processes of a short `./mach test-wpt` run with and without `--multiprocess` (needs a built servoshell, `SERVOSHELL=...`; Linux only) |
 | [`slices.txt`](slices.txt) | the slices of the whole suite |
 | [`suite/`](suite) | the figures of the whole suite: digests, tsv files, comparisons, time of each slice |
+| [`window_tests.py`](window_tests.py) | makes the list of the 228 window, popup and fullscreen tests and the paths to give `./mach test-wpt` |
+| [`wpt_window_counts.py`](wpt_window_counts.py) | counts crashes and "Browser not responding" in the repeated runs of those tests, with a Fisher exact test between the four combinations |
+| [`window-remeasure/`](window-remeasure) | #356: the test list, `window_passes.sh` (the passes), `counts.txt` (the figures) and the cut-down logs of the 80 runs |
 | [`pilot/`](pilot) | part 1: the pilot slice |
 | [`../probe/wpt_compare.py`](../probe/wpt_compare.py) | two runs against each other (reads several logs for a run, compressed logs, digests and `--only`) |
 
 `./mach test-wpt` exits with 1 whenever a test has an unexpected result, which Servo's tree always has. The raw logs of the whole suite were not kept (the cut-down logs of one run are 20 MB compressed; the digests are the form that is kept).
 
-**Not measured:** a release build; any platform but Linux; a run with `--sandbox`; the window and fullscreen tests on dev with #107; the cause of any difference in the code (the reasons above are readings of the logs).
+**Not measured:** a release build; any platform but Linux; a run with `--sandbox` (done in [#357](suite-sandbox/README.md)); the cause of any difference in the code (the reasons above are readings of the logs).

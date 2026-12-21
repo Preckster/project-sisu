@@ -144,7 +144,7 @@ pub(crate) struct SharedWorkerGlobalScope {
     webview_id: WebViewId,
     task_queue: TaskQueue<SharedWorkerScriptMsg>,
     own_sender: Sender<SharedWorkerScriptMsg>,
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     events: Sender<(WorkerId, SharedWorkerEvent)>,
     #[ignore_malloc_size_of = "ImageCache"]
     #[no_trace]
@@ -288,6 +288,7 @@ impl SharedWorkerGlobalScope {
                 .clone(),
             has_trustworthy_ancestor_origin: creation.has_trustworthy_ancestor_origin,
             network_partition_key: creation.top_level_site,
+            top_level_url: None,
         };
         // <https://html.spec.whatwg.org/multipage/#set-up-a-worker-environment-settings-object>
         // Step 3. Let origin be a unique opaque origin if worker global scope's url's scheme is "data"; otherwise outside settings's origin.

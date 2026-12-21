@@ -16,6 +16,10 @@ test = true
 doctest = false
 
 [features]
+# The engine, handed on to `script` (docs/design/boa-swap/milestone-4.md, D1): exactly one of the two.
+default = ["spidermonkey"]
+spidermonkey = ["script/spidermonkey"]
+boa = ["script/boa"]
 tracing = ["dep:tracing"]
 
 [dependencies]
@@ -80,7 +84,7 @@ writeable = { workspace = true }
 
 [dev-dependencies]
 quickcheck = { workspace = true }
-fonts = { workspace = true, features = ["harfrust"] }
+fonts = { workspace = true }
 
 [lints]
 workspace = true

@@ -34,10 +34,11 @@ use fonts::{CspViolationHandler, FontContext, NetworkTimingHandler, WebFontSetDi
 use html5ever::LocalName;
 use js::context::{JSContext, NoGC};
 use js::conversions::ToJSValConvertible;
+#[cfg(feature = "spidermonkey")]
 use js::glue::DumpJSStack;
-use js::jsapi::{
-    GCReason, GetObjectRealmOrNull, JSContext as RawJSContext, JSObject, SetRealmPrincipals,
-};
+use js::jsapi::{GCReason, JSObject};
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::{GetObjectRealmOrNull, JSContext as RawJSContext, SetRealmPrincipals};
 use js::jsval::{NullValue, UndefinedValue};
 use js::realm::{AutoRealm, CurrentRealm};
 use js::rust::wrappers2::{JS_GC, JS_MaybeGC};
@@ -45,12 +46,13 @@ use js::rust::{
     CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandleObject, MutableHandleValue,
 };
 use layout_api::{
-    AccessibilityActionRequest, AxesOverflow, BoxAreaType, CSSPixelRectVec, ContainerTimingRecord,
-    FragmentType, HitTestFlags, LCPCandidate, Layout, LayoutImageDestination, PendingImage,
-    PendingImageState, PendingRasterizationImage, PhysicalSides, QueryMsg, ReflowGoal,
-    ReflowPhasesRun, ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle,
-    ReflowStatistics, RestyleReason, ScrollContainerQueryFlags, ScrollContainerResponse,
-    SegmentGranularity, TrustedNodeAddress, combine_id_with_fragment_type,
+    AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
+    ContainerTimingRecord, FragmentType, HitTestFlags, LCPCandidate, Layout,
+    LayoutImageDestination, PendingImage, PendingImageState, PendingRasterizationImage,
+    PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
+    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowStatistics, RestyleReason,
+    ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
+    combine_id_with_fragment_type,
 };
 use malloc_size_of::MallocSizeOf;
 use media::WindowGLContext;
@@ -74,8 +76,9 @@ use script_bindings::domstring::TracedDOMString;
 use script_bindings::interfaces::{HasOrigin, WindowHelpers};
 use script_bindings::js::{JS_DefineProperty, PropertyFlags};
 use script_bindings::principals::ServoJSPrincipals;
+#[cfg(not(feature = "spidermonkey"))]
+use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_bindings::root::Root;
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
@@ -202,7 +205,9 @@ use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
 use crate::dom::window::scrolling_box::{ScrollingBox, ScrollingBoxSource};
 use crate::dom::window::useractivation::UserActivationTimestamp;
-use crate::dom::windowproxy::{WindowProxy, WindowProxyHandler};
+use crate::dom::windowproxy::WindowProxy;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::windowproxy::WindowProxyHandler;
 use crate::dom::worklet::Worklet;
 use crate::dom::workletglobalscope::WorkletGlobalScopeType;
 use crate::event_loop::script_thread::ScriptThread;
@@ -320,7 +325,9 @@ pub(crate) struct Window {
     layout: RefCell<Box<dyn Layout>>,
     navigator: MutNullableDom<Navigator>,
     crypto: MutNullableDom<crate::dom::crypto::Crypto>,
-    #[no_trace]
+    // On Boa `Sender<T>` is traceable (the `crossbeam-channel` feature of `boa_gc`: it holds no `T` that the
+    // collector must see), and `#[no_trace]` refuses a type that is, as `script_chan` below is written.
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     image_cache_sender: Sender<ImageCacheResponseMessage>,
     window_proxy: MutNullableDom<WindowProxy>,
     document: MutNullableDom<Document>,
@@ -642,6 +649,12 @@ impl Window {
     pub(crate) fn origin(&self) -> MutableOrigin {
         // > Return the origin of window's associated Document.
         self.Document().origin().clone()
+    }
+
+    /// Whether the window has its document. A window is made first and its document after it
+    /// (`ScriptThread::load`), and until then `Document()`, and so `origin` and `get_url`, panic.
+    pub(crate) fn has_document(&self) -> bool {
+        self.document.get().is_some()
     }
 
     pub(crate) fn main_thread_script_chan(&self) -> &Sender<MainThreadScriptMsg> {
@@ -1079,6 +1092,7 @@ impl Window {
             policy_container,
             origin,
             network_partition_key,
+            top_level_url,
         ) = if let Some(no_gc) = no_gc {
             let document = self.document_unrooted(no_gc);
             (
@@ -1088,6 +1102,7 @@ impl Window {
                 document.policy_container().clone(),
                 document.origin().clone(),
                 document.determine_the_network_partition_key(),
+                document.top_level_url(),
             )
         } else {
             let document = self.Document();
@@ -1098,6 +1113,7 @@ impl Window {
                 document.policy_container().clone(),
                 document.origin().clone(),
                 document.determine_the_network_partition_key(),
+                document.top_level_url(),
             )
         };
         RequestClient {
@@ -1112,6 +1128,7 @@ impl Window {
                 .clone(),
             has_trustworthy_ancestor_origin,
             network_partition_key,
+            top_level_url,
         }
     }
 
@@ -1609,11 +1626,16 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         // Note: check the length of the "session history", as opposed to the joint session history?
         // see https://github.com/whatwg/html/issues/3734
         if let Ok(history_length) = self.History(cx).GetLength() {
+            // Keep this check for windows moved across ScriptThreads after a cross-site
+            // navigation. Their new WindowProxy doesn't carry is_created_by_web_content
+            // yet, but they always have an opener.
             let is_auxiliary = window_proxy.is_auxiliary();
+            let is_created_by_web_content = window_proxy.is_created_by_web_content();
 
             // https://html.spec.whatwg.org/multipage/#script-closable
             let is_script_closable = (self.is_top_level() && history_length == 1) ||
                 is_auxiliary ||
+                is_created_by_web_content ||
                 pref!(dom_allow_scripts_to_close_windows);
 
             // TODO: rest of Step 3:
@@ -2058,7 +2080,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     }
 
     fn WebdriverElement(&self, id: DOMString) -> Option<DomRoot<Element>> {
-        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(Root::downcast)
+        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(DomRoot::downcast)
     }
 
     fn WebdriverFrame(&self, browsing_context_id: DOMString) -> Option<DomRoot<WindowProxy>> {
@@ -2089,7 +2111,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     }
 
     fn WebdriverShadowRoot(&self, id: DOMString) -> Option<DomRoot<ShadowRoot>> {
-        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(Root::downcast)
+        find_node_by_unique_id_in_document(&self.Document(), id.into()).and_then(DomRoot::downcast)
     }
 
     /// <https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle>
@@ -3144,14 +3166,6 @@ impl Window {
         self.reflow(cx, ReflowGoal::LayoutQuery(query_msg));
     }
 
-    /// Trigger a reflow that is required by a certain queries.
-    #[expect(unsafe_code)]
-    pub(crate) fn layout_reflow_deprecated(&self, query_msg: QueryMsg) {
-        // TODO https://github.com/servo/servo/issues/44499
-        let mut cx = unsafe { script_bindings::script_runtime::temp_cx() };
-        self.reflow(&mut cx, ReflowGoal::LayoutQuery(query_msg));
-    }
-
     /// Trigger a reflow in preparation for subsequent queries that don't perform a reflow.
     pub(crate) fn reflow_for_non_flushing_update_the_rendering_queries(&self, cx: &mut JSContext) {
         self.reflow(
@@ -3346,11 +3360,12 @@ impl Window {
 
     pub(crate) fn resolved_style_query(
         &self,
+        cx: &mut JSContext,
         element: TrustedNodeAddress,
         pseudo: Option<PseudoElement>,
         property: PropertyId,
     ) -> DOMString {
-        self.layout_reflow_deprecated(QueryMsg::ResolvedStyleQuery(property.clone()));
+        self.layout_reflow(cx, QueryMsg::ResolvedStyleQuery(property.clone()));
 
         let document = self.Document();
         let animations = document.animation_manager().sets();
@@ -3557,12 +3572,14 @@ impl Window {
             let address = UntrustedNodeAddress(node.0 as *const c_void);
             unsafe { from_untrusted_node_address(address) }
         };
+        let node = from_opaque_node(item.node);
         Some(HitTestResult {
-            node: from_opaque_node(item.node),
+            node,
             dom_position_for_selection: result.dom_position_for_selection.map(|(node, offset)| {
                 RootedSelectionBoundary::new_with_utf32_offset(from_opaque_node(node), offset)
             }),
-            cursor: item.cursor,
+            named_cursor: item.named_cursor,
+            custom_cursors: item.custom_cursors,
             point_in_node: item.point_in_target,
             point_in_frame,
             point_relative_to_initial_containing_block,
@@ -3596,11 +3613,29 @@ impl Window {
     /// [`Document`] with a different origin, the `JSPrincipals` stored inside the [`Window`]
     /// also needs to change. This ensures that same origin checks are done against the correct
     /// origin.
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn update_jsprincipals_from_document(&self, document: &Document) {
         let realm = unsafe { GetObjectRealmOrNull(self.reflector().get_jsobject().get()) };
         let new_principals = ServoJSPrincipals::new::<crate::DomTypeHolder>(&document.origin());
         unsafe { SetRealmPrincipals(realm, new_principals.as_raw()) };
+    }
+
+    /// The same on Boa: the principals are a value in the host data of the window's realm
+    /// (`script_bindings::principals`), which replaces the earlier one. It is the realm of the window's own global
+    /// object that is entered, whichever realm is current.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    pub(crate) fn update_jsprincipals_from_document(&self, document: &Document) {
+        // SAFETY: the context of this thread, as `GlobalScope::current` takes it; nothing else uses it meanwhile.
+        let Some(mut cx) = (unsafe { JSContext::get_from_thread() }) else {
+            return;
+        };
+        let global = NonNull::new(self.reflector().get_jsobject().get())
+            .expect("the window is reflected before its document is set");
+        let mut realm = AutoRealm::new(&mut cx, global);
+        let principals = ServoJSPrincipals::new::<crate::DomTypeHolder>(&document.origin());
+        set_realm_principals(&mut realm, &principals);
     }
 
     pub(crate) fn load_data_for_document(
@@ -3638,12 +3673,21 @@ impl Window {
     /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
     /// triggering a reflow if any change occurred.
     pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
+        let viewport_size_changed = self.viewport_details.get().size != viewport_details.size;
         self.viewport_details.set(viewport_details);
         if !self.layout_mut().set_viewport_details(viewport_details) {
             return;
         }
-        self.Document()
-            .add_restyle_reason(RestyleReason::ViewportChanged);
+        let document = self.Document();
+        document.add_restyle_reason(RestyleReason::ViewportChanged);
+        if viewport_size_changed && document.accessibility_active() {
+            document
+                .accessibility_data_mut()
+                .add_pending_accessibility_damage_for_node(
+                    document.upcast(),
+                    AccessibilityDamage::Layout,
+                );
+        }
     }
 
     pub(crate) fn viewport_details(&self) -> ViewportDetails {
@@ -3721,6 +3765,8 @@ impl Window {
         self.Document().url()
     }
 
+    // SpiderMonkey's: the proxy handler of the `WindowProxy` (issue 6 of milestone 4 makes it a plain object on Boa).
+    #[cfg(feature = "spidermonkey")]
     pub(crate) fn windowproxy_handler(&self) -> &'static WindowProxyHandler {
         self.dom_static.windowproxy_handler
     }
@@ -4396,7 +4442,21 @@ impl Window {
             close_watcher_manager: CloseWatcherManager::new(),
         });
 
-        WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win)
+        let window = WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win);
+        // `Wrap` of SpiderMonkey makes the realm's principals from the origin. On Boa it keeps none (the realm's
+        // host data has a place for them, `script_bindings::principals`), so they are put there from here, in the
+        // realm of the window's own global.
+        #[cfg(not(feature = "spidermonkey"))]
+        {
+            let global = NonNull::new(window.reflector().get_jsobject().get())
+                .expect("Wrap reflects the window as the global of its realm");
+            let mut realm = AutoRealm::new(cx, global);
+            set_realm_principals(
+                &mut realm,
+                &ServoJSPrincipals::new::<crate::DomTypeHolder>(&origin),
+            );
+        }
+        window
     }
 
     pub(crate) fn task_manager(&self) -> Rc<TaskManager> {
@@ -4510,6 +4570,7 @@ unsafe impl<T: JSTraceable + MallocSizeOf> JSTraceable for LayoutValue<T> {
         mark(&this.value);
     });
 }
+js::impl_finalize!([<T: JSTraceable + MallocSizeOf>] [] LayoutValue<T>);
 
 impl<T: Copy + MallocSizeOf> LayoutValue<T> {
     fn new(marker: Rc<Cell<bool>>, value: T) -> Self {
@@ -4562,7 +4623,7 @@ impl Window {
                     this.upcast(),
                     this.upcast(),
                     message_clone.handle(),
-                    Some(source_origin.ascii_serialization().as_ref()),
+                    Some(source_origin.ascii_serialization()),
                     Some(&*source),
                     ports,
                 );
@@ -4637,6 +4698,7 @@ fn is_named_element_with_id_attribute(elem: &Element) -> bool {
     elem.is_html_element() || elem.is_svg_element()
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 #[unsafe(no_mangle)]
 /// Helper for interactive debugging sessions in lldb/gdb.

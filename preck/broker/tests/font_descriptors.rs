@@ -1,0 +1,313 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Check 32 and the first process's descriptors (issue #400, the second review of slice 2).
+//!
+//! A request to the font service carries the sender for its answer, which is a descriptor of the
+//! first process once the request has been read off the channel. The gate of a content process
+//! can stop in two places: while it answers a refusal into a sender that the process never reads
+//! (the answers pile up in the socket and a send waits), and while it passes a request on to a
+//! service that has fallen behind. While it is stopped, nothing in front of it may keep the
+//! requests that come after: the IPC router, which reads every request at once into a queue with
+//! no end, did, and 3,000 requests held 2,700 descriptors (12 to 4,736 in a third of a second
+//! with 5,000 more), which is what the engine's limit of 8,192 is made of. Before the gate there
+//! was, the font service read its own port, and the socket bounded it.
+//!
+//! So each test counts the descriptors **at their peak, while the flood goes through**, for both
+//! of the places, and then shows that the gate is not left stopped for good: when the process
+//! reads its answers, or the service reads its port, the requests that follow are answered.
+//!
+//! The channels are real ones between processes (`multiprocess`): with crossbeam channels a
+//! request holds no descriptor, and the count could not fail. This file has one test that runs
+//! the two floods in turn, because it counts the descriptors of the whole program, and so must
+//! be the only test that runs in it; and because it switches IPC on for the whole program.
+
+#![cfg(target_os = "linux")]
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use preck_broker::{ProcessRecord, admit_font_service};
+use servo_base::generic_channel::{GenericSender, channel, use_ipc};
+use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
+use servo_config::opts::{self, Opts};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use servo_url::ServoUrl;
+use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
+use webrender_api::{FontKey, IdNamespace};
+
+/// How many requests of a flood. The probes of the review used 3,000.
+const FLOOD: usize = 3000;
+
+/// How many descriptors above the count before the flood the peak may be: the request that the
+/// gate has in hand and its way back, the one that the thread that sends is making, and the
+/// ones that counting uses. A flood kept by the router is `FLOOD` more.
+const MOST_ABOVE: usize = 16;
+
+fn descriptors() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .expect("the descriptors of this program")
+        .count()
+}
+
+/// The number of descriptors once it has stood still for 100 milliseconds (it settles at most 20
+/// seconds after the last answer).
+fn settled_descriptors() -> usize {
+    let start = Instant::now();
+    let mut last = descriptors();
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_millis(100) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the descriptors did not settle for 20 seconds"
+        );
+        thread::sleep(Duration::from_millis(10));
+        let now = descriptors();
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+    }
+    last
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "waited for {what} for 20 seconds"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A thread that counts the descriptors all the while, for the peak: the router that reads every
+/// request at once, and a gate that keeps what it reads, each use up a descriptor for every
+/// request at some moment, and the count after the flood would not show it.
+struct Peak {
+    peak: Arc<AtomicUsize>,
+    counting: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl Peak {
+    fn start(before: usize) -> Peak {
+        let peak = Arc::new(AtomicUsize::new(before));
+        let counting = Arc::new(AtomicBool::new(true));
+        let thread = {
+            let (peak, counting) = (Arc::clone(&peak), Arc::clone(&counting));
+            thread::spawn(move || {
+                while counting.load(Ordering::Relaxed) {
+                    peak.fetch_max(descriptors(), Ordering::Relaxed);
+                    thread::sleep(Duration::from_micros(100));
+                }
+            })
+        };
+        Peak {
+            peak,
+            counting,
+            thread,
+        }
+    }
+
+    fn stop(self) -> usize {
+        self.counting.store(false, Ordering::Relaxed);
+        self.thread.join().expect("the thread that counts");
+        self.peak.load(Ordering::Relaxed)
+    }
+}
+
+/// A content process that holds one page: its window's painter, and the painter of a window of
+/// another process.
+fn process() -> (Arc<ProcessRecord>, PainterId, PainterId) {
+    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    let record = ProcessRecord::quiet("test");
+    let own_painter = PainterId::from(IdNamespace(3));
+    record.hold_url(&own);
+    record.hold_pipeline(
+        PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        },
+        WebViewId::new(own_painter),
+        &own,
+    );
+    (record, own_painter, PainterId::from(IdNamespace(4)))
+}
+
+/// What the flood does to the first process while the gate is stopped. The flood is sent by a
+/// thread of its own (a send waits when the gate's channel is full, as it should), and ends with
+/// `last`, the one request that is allowed and has an answer of its own.
+fn flood_peak(
+    before: usize,
+    send_flood: impl FnOnce() + Send + 'static,
+) -> (usize, JoinHandle<()>) {
+    let peak = Peak::start(before);
+    let flood = thread::spawn(send_flood);
+    // Long enough for a router to read the whole flood (it took a third of a second to read
+    // 5,000), and for the gate to be stopped by what it cannot send.
+    thread::sleep(Duration::from_millis(2000));
+    (peak.stop(), flood)
+}
+
+#[test]
+fn check_32_a_stopped_font_gate_keeps_at_most_a_few_descriptors_of_the_first_process() {
+    // Channels between processes, as in the engine with several processes: a request in such a
+    // channel is a descriptor of the process that holds it.
+    opts::initialize_options(Opts {
+        multiprocess: true,
+        ..Opts::default()
+    });
+    assert!(use_ipc(), "the channels are between processes");
+    // The namespace of ids is one for each thread: this thread makes the numbers of the page.
+    PipelineNamespace::install(PipelineNamespaceId(9));
+
+    unread_refusals();
+    stalled_service();
+}
+
+/// The gate stops in `answer_refusal`: the process asks for the keys of a window that it holds no
+/// page of, again and again, with a way back that it never reads. Each refusal is answered into
+/// it, and once the socket is full the answer waits.
+fn unread_refusals() {
+    let (record, own_painter, foreign_painter) = process();
+    // The service, a stand-in that answers each key.
+    let (service, port) = channel::<SystemFontServiceMessage>().expect("a channel");
+    let reached = Arc::new(Mutex::new(0usize));
+    {
+        let reached = Arc::clone(&reached);
+        thread::spawn(move || {
+            while let Ok(message) = port.recv() {
+                if let SystemFontServiceMessage::GetFontKey(_, reply) = message {
+                    *reached.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                    let _ = reply.send(FontKey::new(IdNamespace(77), 1));
+                }
+            }
+        });
+    }
+    let gated = admit_font_service(&record, &SystemFontServiceProxySender(service)).0;
+
+    // The gate, the stand-in and the router have all started: a request that is allowed, answered.
+    let (reply, answers) = channel::<FontKey>().expect("a channel");
+    gated
+        .send(SystemFontServiceMessage::GetFontKey(own_painter, reply))
+        .expect("the gate takes it");
+    answers
+        .try_recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| panic!("an answer"));
+    let before = settled_descriptors();
+
+    // The way back that the process never reads: the one sender, sent again and again.
+    let (never_read, unread) = channel::<FontKey>().expect("a channel");
+    let (last_reply, last_answer) = channel::<FontKey>().expect("a channel");
+    let (peak, flood) = flood_peak(before, {
+        let gated = gated.clone();
+        move || {
+            for _ in 0..FLOOD {
+                if gated
+                    .send(SystemFontServiceMessage::GetFontKey(
+                        foreign_painter,
+                        never_read.clone(),
+                    ))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = gated.send(SystemFontServiceMessage::GetFontKey(
+                own_painter,
+                last_reply,
+            ));
+        }
+    });
+    assert!(
+        peak <= before + MOST_ABOVE,
+        "{FLOOD} refused requests with a way back that is never read: the first process had \
+         {before} descriptors, and at most {peak} while they went through"
+    );
+
+    // The gate is not left stopped for good: when the process lets go of the way back, the answers
+    // fail and the rest of the flood is refused, and a request that is allowed is answered.
+    drop(unread);
+    flood.join().expect("the thread that sends");
+    assert_eq!(
+        last_answer
+            .try_recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("the request after the flood is answered")),
+        FontKey::new(IdNamespace(77), 1)
+    );
+    wait_until("the flood is refused", || record.refused() == FLOOD);
+    assert_eq!(
+        *reached.lock().unwrap_or_else(PoisonError::into_inner),
+        2,
+        "only the two allowed requests reached the service"
+    );
+}
+
+/// The gate stops in `target.send`: the service has fallen behind (it does not read its port),
+/// and the requests that are allowed wait to be passed on.
+fn stalled_service() {
+    let (record, _, _) = process();
+    let (service, port) = channel::<SystemFontServiceMessage>().expect("a channel");
+    let gated = admit_font_service(&record, &SystemFontServiceProxySender(service)).0;
+
+    // The gate and the router have started: one message reaches the service.
+    gated
+        .send(SystemFontServiceMessage::Ping)
+        .expect("the gate takes it");
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(5)),
+        Ok(SystemFontServiceMessage::Ping)
+    ));
+    let before = settled_descriptors();
+
+    // What the process asks for all the time, with a way back that it reads (it does not matter:
+    // the request is not answered, the service is behind).
+    let (reply, answers) = channel().expect("a channel");
+    let (peak, flood) = flood_peak(before, {
+        let gated: GenericSender<SystemFontServiceMessage> = gated.clone();
+        move || {
+            for _ in 0..FLOOD {
+                if gated
+                    .send(SystemFontServiceMessage::GetFontTemplates(
+                        None,
+                        SingleFontFamily::Generic(GenericFontFamily::Serif),
+                        reply.clone(),
+                    ))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = gated.send(SystemFontServiceMessage::Ping);
+        }
+    });
+    assert!(
+        peak <= before + MOST_ABOVE,
+        "{FLOOD} requests for a service that does not read: the first process had {before} \
+         descriptors, and at most {peak} while they went through"
+    );
+
+    // The gate is not left stopped for good: when the service reads again, every request is
+    // passed on, and the one after them as well.
+    let mut passed = 0;
+    loop {
+        match port.try_recv_timeout(Duration::from_secs(20)) {
+            Ok(SystemFontServiceMessage::GetFontTemplates(..)) => passed += 1,
+            Ok(SystemFontServiceMessage::Ping) => break,
+            Ok(_) => panic!("a message that nothing sent"),
+            Err(_) => panic!("the service was passed {passed} requests and then none"),
+        }
+    }
+    assert_eq!(passed, FLOOD);
+    flood.join().expect("the thread that sends");
+    drop(answers);
+}

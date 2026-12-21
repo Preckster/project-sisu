@@ -183,6 +183,41 @@ impl Client {
         self.command("POST", &path, Some(json!({ "script": script, "args": [] })))
     }
 
+    /// Every cookie of the page, as WebDriver's Get All Cookies gives them (a JSON array).
+    pub fn cookies(&mut self) -> Result<Value> {
+        let path = self.session_path("/cookie")?;
+        self.command("GET", &path, None)
+    }
+
+    /// The cookie of the page with this name, as Get Named Cookie gives it. A cookie that is not
+    /// there is an error (`no such cookie`).
+    pub fn cookie(&mut self, name: &str) -> Result<Value> {
+        let path = self.session_path(&format!("/cookie/{name}"))?;
+        self.command("GET", &path, None)
+    }
+
+    /// Adds a cookie to the page: `cookie` is the object that Add Cookie takes (`name`, `value`,
+    /// and `httpOnly`, `path`, ...).
+    pub fn add_cookie(&mut self, cookie: Value) -> Result<()> {
+        let path = self.session_path("/cookie")?;
+        self.command("POST", &path, Some(json!({ "cookie": cookie })))?;
+        Ok(())
+    }
+
+    /// Deletes the cookie of the page with this name.
+    pub fn delete_cookie(&mut self, name: &str) -> Result<()> {
+        let path = self.session_path(&format!("/cookie/{name}"))?;
+        self.command("DELETE", &path, None)?;
+        Ok(())
+    }
+
+    /// Deletes every cookie of the page.
+    pub fn delete_all_cookies(&mut self) -> Result<()> {
+        let path = self.session_path("/cookie")?;
+        self.command("DELETE", &path, None)?;
+        Ok(())
+    }
+
     /// The visible text of the page, as the browser would give it to `innerText`.
     pub fn page_text(&mut self) -> Result<String> {
         let value = self

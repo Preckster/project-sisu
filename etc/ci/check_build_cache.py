@@ -1,0 +1,224 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Checks the rules of the build cache in the workflows (issue #403, docs/checks.md, "The build cache").
+
+Usage: python3 etc/ci/check_build_cache.py [--self-test] [root of the checkout]
+
+The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`. Four rules
+keep that safe, and this script reads the workflows as text (no YAML library, no Rust, no build) and fails, naming
+the file and the step, when one is broken:
+
+1. Every `uses:` of every workflow names a full commit (40 hexadecimal digits), so that no action can change under
+   us. (A tag such as `@v4` or a branch can be moved; a commit cannot.)
+2. Only `build-linux.yml` and `build-windows.yml` use the cache action, and only as `actions/cache/restore` and
+   `actions/cache/save`. The combined `actions/cache` restores and saves in one step, on any run, so it is not
+   allowed. Every `actions/cache/save` step has an `if:` that holds both `github.event_name == 'push'` and
+   `github.ref == 'refs/heads/dev'` and nothing that names a pull request, so that a pull request reads the cache
+   of `dev` and never writes it.
+3. No other workflow touches the cache: `release-build.yml`, which builds what is published, has no cache action and
+   does not switch sccache on (`sccache`, `SCCACHE`, `RUSTC_WRAPPER` or `CCACHE` anywhere in it).
+4. No workflow gives a secret to a step (`secrets.` anywhere), and a step that checks out the code has
+   `persist-credentials: false`. The sccache that the two jobs download is checked against a SHA-256 sum
+   (`SCCACHE_SHA256`, 64 hexadecimal digits) before it is unpacked.
+
+`--self-test` changes the workflows in memory in ten ways and fails unless the check fails each time.
+"""
+
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_ROOT = os.path.dirname(os.path.dirname(HERE))
+WORKFLOWS = os.path.join(".github", "workflows")
+CACHED = ("build-linux.yml", "build-windows.yml")
+USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)")
+PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+SHA256 = re.compile(r"^\s*SCCACHE_SHA256:\s*([0-9a-f]{64})\s*$", re.M)
+
+
+def steps_of(text: str) -> list[tuple[str, str]]:
+    """The steps of a workflow: the name of each (or its first line) and its text."""
+    steps: list[list[str]] = []
+    for line in text.split("\n"):
+        if re.match(r"^      - ", line):
+            steps.append([line])
+        elif steps and (line.startswith("        ") or not line.strip()):
+            steps[-1].append(line)
+        elif steps and not line.startswith(" "):
+            break
+        elif steps and re.match(r"^    \S", line):
+            break
+    result = []
+    for lines in steps:
+        name = next(
+            (m.group(1) for m in (re.match(r"^\s*(?:-\s+)?name:\s*(.*)$", x) for x in lines) if m), lines[0].strip()
+        )
+        result.append((name, "\n".join(lines)))
+    return result
+
+
+def check_workflow(name: str, text: str) -> list[str]:
+    problems = []
+    cached = name in CACHED
+    for step_name, step in steps_of(text):
+        where = f'{name}, step "{step_name}"'
+        for line in step.split("\n"):
+            match = USES.match(line)
+            if not match:
+                continue
+            action = match.group(1)
+            if not PINNED.match(action):
+                problems.append(f"{where}: `{action}` is not pinned to a full commit")
+            if action.startswith("actions/cache"):
+                if not cached:
+                    problems.append(f"{where}: only {' and '.join(CACHED)} may use the cache action")
+                elif not re.match(r"^actions/cache/(restore|save)@", action):
+                    problems.append(f"{where}: use actions/cache/restore and actions/cache/save, not `{action}`")
+                elif action.startswith("actions/cache/save@"):
+                    condition = next((x for x in step.split("\n") if re.match(r"^\s+if:", x)), "")
+                    if (
+                        "github.event_name == 'push'" not in condition
+                        or "github.ref == 'refs/heads/dev'" not in condition
+                    ):
+                        problems.append(
+                            f"{where}: a save must run only for `github.event_name == 'push'` and `github.ref == 'refs/heads/dev'`"
+                        )
+                    if "pull_request" in condition:
+                        problems.append(f"{where}: the condition of a save must not name a pull request")
+                    if "||" in condition or "always()" in condition:
+                        problems.append(
+                            f"{where}: the condition of a save must be a plain `&&` of its tests (no `||`, no `always()`)"
+                        )
+            if action.startswith("actions/checkout@") and "persist-credentials: false" not in step:
+                problems.append(f"{where}: the checkout must have `persist-credentials: false`")
+    if "secrets." in text:
+        problems.append(f"{name}: a workflow of the checks gives a secret to a step (`secrets.`)")
+    if cached:
+        sums = SHA256.findall(text)
+        if not sums or "sha256sum -c" not in text and "Get-FileHash" not in text:
+            problems.append(
+                f"{name}: sccache must have a SHA-256 sum (`SCCACHE_SHA256`) that is checked before it is unpacked"
+            )
+    else:
+        for word in ("sccache", "SCCACHE", "RUSTC_WRAPPER", "CCACHE"):
+            if word in text:
+                problems.append(f"{name}: `{word}` is in a workflow that must read no cache")
+    return problems
+
+
+def check_all(files: dict[str, str]) -> list[str]:
+    problems = []
+    for name in sorted(files):
+        problems += check_workflow(name, files[name])
+    for name in CACHED:
+        if name not in files:
+            problems.append(f"{name}: the file is missing")
+    if "release-build.yml" not in files:
+        problems.append("release-build.yml: the file is missing")
+    return problems
+
+
+def read(root: str) -> dict[str, str]:
+    folder = os.path.join(root, WORKFLOWS)
+    files = {}
+    for name in sorted(os.listdir(folder)):
+        if name.endswith((".yml", ".yaml")):
+            with open(os.path.join(folder, name), encoding="utf-8") as file:
+                files[name] = file.read()
+    return files
+
+
+def self_test(files: dict[str, str]) -> list[str]:
+    """Break the workflows in ten ways, in memory; each must be found. Returns what was not."""
+    linux, windows, release = files["build-linux.yml"], files["build-windows.yml"], files["release-build.yml"]
+    save = re.search(r"uses: actions/cache/save@\S+", linux)
+    restore = re.search(r"uses: actions/cache/restore@\S+", linux)
+    checkout = re.search(r"uses: actions/checkout@\S+", release)
+    if not (save and restore and checkout):
+        return ["the self-test needs a save, a restore and a checkout in the workflows"]
+    save_condition = re.search(r"if: \$\{\{ [^\n]*github\.ref == 'refs/heads/dev'[^\n]*\}\}", linux)
+    if not save_condition:
+        return ["the self-test cannot find the condition of the save in build-linux.yml"]
+    mutations = {
+        "a save that also runs for a pull request": {
+            "build-linux.yml": linux.replace(save_condition.group(0), "if: ${{ !cancelled() }}")
+        },
+        "a save with no test of the branch": {
+            "build-windows.yml": windows.replace(" && github.ref == 'refs/heads/dev'", "")
+        },
+        "a save for a pull request by name": {
+            "build-linux.yml": linux.replace(
+                save_condition.group(0),
+                "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' || github.event_name == 'pull_request' }}",
+            )
+        },
+        "a save with an `|| true` in its condition": {
+            "build-linux.yml": linux.replace(
+                save_condition.group(0), save_condition.group(0).replace(" }}", " || true }}")
+            )
+        },
+        "the combined cache action": {
+            "build-linux.yml": linux.replace(save.group(0), save.group(0).replace("/save@", "@"))
+        },
+        "an action pinned to a tag": {
+            "build-windows.yml": re.sub(r"(actions/cache/restore@)[0-9a-f]{40}", r"\1v6", windows)
+        },
+        "a cache in the release build": {
+            "release-build.yml": release.replace(
+                checkout.group(0), checkout.group(0) + "\n      - uses: " + restore.group(0)[6:]
+            )
+        },
+        "sccache switched on in the release build": {
+            "release-build.yml": release.replace("jobs:", "env:\n  RUSTC_WRAPPER: sccache\n\njobs:", 1)
+        },
+        "a secret given to a step": {
+            "build-linux.yml": linux.replace("steps:", "steps:\n      - run: echo ${{ secrets.TOKEN }}", 1)
+        },
+        "no sum for sccache": {
+            "build-windows.yml": re.sub(r"SCCACHE_SHA256: [0-9a-f]{64}", "SCCACHE_SHA256: none", windows)
+        },
+    }
+    missed = []
+    for what, changed in mutations.items():
+        if all(files[name] == text for name, text in changed.items()):
+            missed.append(f"{what}: the self-test did not change anything (it needs updating)")
+            continue
+        if not check_all({**files, **changed}):
+            missed.append(f"{what}: the check did not fail")
+        else:
+            print(f"self-test: {what}: the check fails, as it should")
+    return missed
+
+
+def main() -> int:
+    arguments = [a for a in sys.argv[1:] if a != "--self-test"]
+    root = arguments[0] if arguments else DEFAULT_ROOT
+    files = read(root)
+    if "--self-test" in sys.argv:
+        problems = check_all(files)
+        if problems:
+            print("The workflows must pass before they can be broken on purpose:")
+            print("\n".join(problems))
+            return 1
+        missed = self_test(files)
+        if missed:
+            print("\n".join(missed))
+            return 1
+        print("self-test: all ten mutations were found")
+        return 0
+    problems = check_all(files)
+    if problems:
+        print("The build cache rules of docs/checks.md are broken:")
+        print("\n".join(f"  {p}" for p in problems))
+        return 1
+    print("The build cache rules hold: pinned actions, a save only for a push to dev, no cache in the release build.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,934 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The rules that the first process applies to what a content process asks the network for: the
+//! cookies of an address, a `file:` resource, and the messages that only the first process sends.
+//!
+//! `check` has no wildcard arm: a new kind of message in `CoreResourceMsg` does not compile here
+//! until someone has said which of the three it is. The table of
+//! `docs/design/process-broker.md` is this match.
+
+use std::sync::Arc;
+
+use net_traits::filemanager_thread::FileManagerThreadMsg;
+use net_traits::request::{Origin, RedirectMode, RequestBuilder, RequestId, RequestMode};
+use net_traits::response::ResponseInit;
+use net_traits::{
+    CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
+    ResourceFetchTiming, ResourceTimingType,
+};
+use servo_base::generic_channel::{GenericCallback, SendError};
+use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
+use servo_url::{ImmutableOrigin, ServoUrl};
+
+use crate::orb::OpaqueResponseBlocking;
+use crate::record::{ProcessRecord, navigation_key};
+use crate::{Refused, files};
+
+/// The channel's name in the log.
+pub const CHANNEL: &str = "resource";
+
+/// **Check 1, cookies.** A process may ask for, set and listen to the cookies of an address only
+/// if it holds the address's site, and only as a script does: never as the network's own HTTP
+/// API. (`DeleteCookie` is not among them: see [`check`].)
+fn cookies_of(
+    record: &ProcessRecord,
+    message: &'static str,
+    url: &ServoUrl,
+) -> Result<(), Refused> {
+    if record.holds_site_of_url(url) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for the cookies of {url}, whose site it does not hold (it holds {:?})",
+            record.sites()
+        ),
+    ))
+}
+
+/// **Check 1, the source.** The source of a cookie message is the sender's to say. `HTTP` is what
+/// the network uses for cookies it reads from and writes to headers, and it is the only source
+/// that sees and sets `HttpOnly` cookies. A page's script has no need of them, so a content
+/// process may not use it, even for a site that it holds.
+fn cookie_source(
+    message: &'static str,
+    url: &ServoUrl,
+    source: &CookieSource,
+) -> Result<(), Refused> {
+    match source {
+        CookieSource::NonHTTP => Ok(()),
+        CookieSource::HTTP => Err(Refused::new(
+            message,
+            format!(
+                "it used the HTTP source for the cookies of {url}, which is the only one that reads and sets HttpOnly cookies"
+            ),
+        )),
+    }
+}
+
+/// Both parts of check 1, for a message that has a source.
+fn cookies_with_source(
+    record: &ProcessRecord,
+    message: &'static str,
+    url: &ServoUrl,
+    source: &CookieSource,
+) -> Result<(), Refused> {
+    cookies_of(record, message, url)?;
+    cookie_source(message, url, source)
+}
+
+/// Every address that a request is for. The network fetches the **last** of a request's address
+/// list (`url_list`), which the content process fills in, and uses the request's `url` only if the
+/// list is empty. So the address that a request names is not the one in `url` alone: a rule that
+/// looked only at `url` was passed by a request whose `url` was its own and whose list held
+/// another's. Every address of both is looked at.
+fn addresses(builder: &RequestBuilder) -> Vec<ServoUrl> {
+    let mut addresses = vec![builder.url.url()];
+    addresses.extend(builder.url_list.iter().map(|url| url.url()));
+    addresses
+}
+
+/// **Check 4, `file:`.** A request for a `file:` address is passed on only for a process that
+/// holds a `file:` page. Every address of the request counts (see [`addresses`]).
+fn file_request(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if record.holds_file_page() {
+        return Ok(());
+    }
+    match addresses(builder)
+        .into_iter()
+        .find(|url| url.scheme() == "file")
+    {
+        None => Ok(()),
+        Some(url) => Err(Refused::new(
+            message,
+            format!("it asked for {url}, and it holds no file: page"),
+        )),
+    }
+}
+
+/// **Check 7, on whose behalf.** A request is made *for* an origin, which the network uses for the
+/// `Origin` header, for the checks of CORS (an answer that a server allows to one origin is
+/// readable by a process that says it is that origin) and for whether the request is same-site.
+/// It does **not** choose the cookies: the network attaches the cookies of the request's *URL*
+/// (section 3 of `docs/design/process-broker.md` says what that leaves open). A process may make
+/// a request for an origin only if it holds that origin's site: the origin of the request, and
+/// the origin of the client that the request names. A request whose origin is its client's must
+/// name a client, and a client's own origin must be an origin: the network panics on either
+/// otherwise.
+///
+/// **One origin is added by name, for a navigation.** A navigation is made for its initiator (the
+/// Fetch Standard: the client of a navigation request is the page that started it), and the
+/// initiator of an iframe of another site is its parent, in another process, whose site this
+/// process does not hold. The constellation names that origin for the page when it puts the page
+/// into the process ([`ProcessRecord::name_initiator`], whose sender holds the site, check 15),
+/// and a request in mode `Navigate` for that page may be made for it. Nothing else is: not another
+/// request, not another page's navigation, not another origin.
+fn made_for_a_held_origin(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if matches!(builder.origin, Origin::Client) && builder.client.is_none() {
+        return Err(Refused::new(
+            message,
+            "it made a request whose origin is that of its client, and named no client".to_owned(),
+        ));
+    }
+    // The origin of a client is never "the client's": it is the origin of the settings object
+    // (`Origin::Origin`, opaque or not). The network panics on a request whose client says
+    // `Origin::Client` (`do_settings_prohibit_mixed_security_contexts`), whatever the request's
+    // own origin is, so this is refused for both.
+    if let Some(client) = &builder.client &&
+        matches!(client.origin, Origin::Client)
+    {
+        return Err(Refused::new(
+            message,
+            "it made a request whose client has the origin \"client\", which no client has"
+                .to_owned(),
+        ));
+    }
+    let named = [
+        Some(&builder.origin),
+        builder.client.as_ref().map(|client| &client.origin),
+    ];
+    for origin in named.into_iter().flatten() {
+        let Origin::Origin(origin) = origin else {
+            continue;
+        };
+        if !record.holds_site_of_origin(origin) &&
+            !named_initiator_of_navigation(record, builder, origin)
+        {
+            return Err(Refused::new(
+                message,
+                format!(
+                    "it made a request for {}, an origin whose site it does not hold (it holds {:?})",
+                    origin.ascii_serialization(),
+                    record.sites()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `origin` is the initiator that the constellation named for the page that `builder` is
+/// the navigation of. Only a request in mode `Navigate` that says which page it is for can have
+/// one; whether it is the page's own navigation, at its named address, is check 8's.
+fn named_initiator_of_navigation(
+    record: &ProcessRecord,
+    builder: &RequestBuilder,
+    origin: &ImmutableOrigin,
+) -> bool {
+    builder.mode == RequestMode::Navigate &&
+        builder
+            .pipeline_id
+            .is_some_and(|pipeline| record.is_initiator_of(pipeline, origin))
+}
+
+/// Whether the first process only looks at a name or an answer (what [`check`] does), or uses it
+/// up, because it passes the message on (what [`rule`] does). A name is for one navigation and an
+/// answer is for one redirect, so the message that is passed on uses its own up, once.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Use {
+    Look,
+    UseUp,
+}
+
+/// The address that the network fetches for a request: the last of its address list
+/// (`url_list`), which the content process fills in, or `url` if the list is empty.
+fn fetched_address(builder: &RequestBuilder) -> ServoUrl {
+    builder
+        .url_list
+        .last()
+        .map_or_else(|| builder.url.url(), |url| url.url())
+}
+
+/// **Check 8, who follows the redirects.** A navigation is made with the redirect mode `manual`:
+/// the answer comes back to the process, which sends it back (`FetchRedirect`) for the first
+/// process to look at. With `follow` (or `error`) the network would follow a redirect itself, and
+/// the process would be given the answer of the site that it led to, with that site's cookies,
+/// and the first process would not have seen any of it. Servo's own navigations are always
+/// `manual` (`components/script/navigation.rs`).
+fn redirects_are_the_processs_to_follow(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.redirect_mode == RedirectMode::Manual {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it made a navigation with the redirect mode {:?}, so that the network would follow \
+             a redirect itself, and a navigation's redirects are the first process's to look at",
+            builder.redirect_mode
+        ),
+    ))
+}
+
+/// **Check 8, navigation.** A request that loads a page into the process (mode `Navigate`) is for
+/// an address that the constellation named, for the page that it named it for, when it put that
+/// page into the process (`ProcessRecord::name_page`). The process's own word for the address of
+/// a navigation is not enough: it would choose a server of its own that redirects anywhere, and
+/// hold the site that the redirect led to (F14 of `docs/design/process-broker.md`).
+///
+/// A name is **used up** by the one navigation that it was given for, and it is for the one
+/// pipeline: a process that asked for the named address again, and again, would be asking its own
+/// server, which can answer differently each time. The redirect mode must be `manual` (see
+/// [`redirects_are_the_processs_to_follow`]).
+///
+/// Every address of the request counts, the `url` and each one of the list (see [`addresses`]),
+/// and they must be one address: the network fetches the last of them.
+fn navigation_to_a_named_address(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    using: Use,
+) -> Result<(), Refused> {
+    if builder.mode != RequestMode::Navigate {
+        return Ok(());
+    }
+    redirects_are_the_processs_to_follow(message, builder)?;
+    let addresses = addresses(builder);
+    let fetched = fetched_address(builder);
+    if let Some(other) = addresses
+        .iter()
+        .find(|url| navigation_key(url) != navigation_key(&fetched))
+    {
+        return Err(Refused::new(
+            message,
+            format!("it navigated to {fetched} with an address list that names {other} as well"),
+        ));
+    }
+    let named = match (builder.pipeline_id, using) {
+        (None, _) => false,
+        (Some(pipeline), Use::Look) => record.is_named(pipeline, &fetched),
+        (Some(pipeline), Use::UseUp) => record.use_up_name(pipeline, &fetched),
+    };
+    if named {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it navigated to {fetched} for {:?}, a page that the first process did not put in it \
+             at that address, or that it has fetched already (it holds {:?})",
+            builder.pipeline_id,
+            record.sites()
+        ),
+    ))
+}
+
+/// **Check 8, the redirect.** A navigation that the network answered with a redirect is followed
+/// by the process: it sends the answer back (`FetchRedirect`, with the address that answered in
+/// `ResponseInit::url` and the redirect's address in `ResponseInit::location_url`), and the
+/// network fetches what the answer says, with that site's cookies. The answer is the process's to
+/// write, so only a redirect that the network itself answered a navigation of this pipeline with
+/// is followed, **once**, for a request that is at the address that answered
+/// ([`ProcessRecord::hold_answer`]), and only for a navigation whose redirects are the process's
+/// to follow.
+fn redirect_that_the_network_answered(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    answer: &ResponseInit,
+    using: Use,
+) -> Result<(), Refused> {
+    if builder.mode != RequestMode::Navigate {
+        return Err(Refused::new(
+            message,
+            "it followed a redirect for a request that is not a navigation".to_owned(),
+        ));
+    }
+    redirects_are_the_processs_to_follow(message, builder)?;
+    let fetched = fetched_address(builder);
+    if navigation_key(&fetched) != navigation_key(&answer.url) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it followed a redirect that {} answered, for a request that is at {fetched}",
+                answer.url
+            ),
+        ));
+    }
+    let followed = match (&answer.location_url, builder.pipeline_id, using) {
+        (Some(Ok(location)), Some(pipeline), Use::Look) => {
+            record.is_answered_with(pipeline, &answer.url, location)
+        },
+        (Some(Ok(location)), Some(pipeline), Use::UseUp) => {
+            record.use_up_answer(pipeline, &answer.url, location)
+        },
+        _ => false,
+    };
+    if followed {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it followed a redirect to {:?}, which no answer of the network led its navigation \
+             of {:?} to, or that it has followed already",
+            answer.location_url, builder.pipeline_id
+        ),
+    ))
+}
+
+/// **Check 9, the mediator.** A service worker's manager tells the network that it answers the
+/// requests of an origin (`NetworkMediator`); the network then hands it those requests. A process
+/// may name only an origin whose site it holds, or it would be sent another site's requests.
+fn mediator_for_a_held_origin(
+    record: &ProcessRecord,
+    message: &'static str,
+    origin: &ImmutableOrigin,
+) -> Result<(), Refused> {
+    if record.holds_site_of_origin(origin) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked to answer the requests of {}, an origin whose site it does not hold (it holds {:?})",
+            origin.ascii_serialization(),
+            record.sites()
+        ),
+    ))
+}
+
+/// **Check 19, the requests of the process.** A request is named by a number that the page's
+/// script makes (`RequestId`, random), and `Cancel` and `SetResponseBackpressure` name it. A process
+/// may name only a request that it made and the first process passed on (`Fetch`, `FetchRedirect`):
+/// not another process's, which it could not have been given.
+fn requests_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    ids: &[RequestId],
+) -> Result<(), Refused> {
+    match ids.iter().find(|id| !record.made_request(id)) {
+        None => Ok(()),
+        Some(id) => Err(Refused::new(
+            message,
+            format!(
+                "it named request {}, which it did not make (or made so long ago that it is forgotten)",
+                id.0
+            ),
+        )),
+    }
+}
+
+/// **Check 19, the pages of the process.** The network adds up the keep-alive bytes that the
+/// pages of one pipeline have in flight. A process may ask about a pipeline that it holds.
+fn pipeline_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    pipeline: PipelineId,
+) -> Result<(), Refused> {
+    if record.holds_pipeline(pipeline) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it asked about {pipeline:?}, a page that the first process did not put in it"),
+    ))
+}
+
+/// **Check 20, the cookie listeners of the process.** A cookie store is named by a number, a pair
+/// of counters, that the process makes and the network answers to: the answer to
+/// `GetCookieDataForUrlAsync` and the changes of a site's cookies go to the callback that the
+/// number was registered with. A process may name only a listener that it registered; one that
+/// another process registered is refused, and so is registering a number that another process has.
+fn cookie_listener_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &CookieStoreId,
+) -> Result<(), Refused> {
+    if record.owns_cookie_listener(id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named cookie listener {id:?}, which it did not register"),
+    ))
+}
+
+/// As [`cookie_listener_of_the_process`], for the removal of a listener, which a process sends as
+/// it ends (the script thread's cookie store unregisters its listeners when it is dropped). The
+/// constellation lets go of the process, and the record gives its listeners up (`close`), before
+/// that message arrives, so a record that is closed may remove a number that nobody holds now. It
+/// still may not remove one that another process holds, and a record that is not closed may remove
+/// only its own.
+fn cookie_listener_of_the_process_or_left_behind(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &CookieStoreId,
+) -> Result<(), Refused> {
+    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+        return Ok(());
+    }
+    cookie_listener_of_the_process(record, message, id)
+}
+
+fn cookie_listener_that_is_free(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &CookieStoreId,
+) -> Result<(), Refused> {
+    if record.cookie_listener_is_taken(id) {
+        return Err(Refused::new(
+            message,
+            format!("it registered cookie listener {id:?}, which another process has registered"),
+        ));
+    }
+    if !record.may_make_numbers_in(id.namespace_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it registered cookie listener {id:?}, a number of a namespace that is not its own \
+                 (the next numbers of another process are easy to guess)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// **Check 21, the history states of the process.** A history state is what a page saved with
+/// `pushState`, as structured data, under a number that the process makes. A process may read and
+/// remove only a state that it set; setting one that another process set is refused (it would
+/// replace the page's state).
+fn history_state_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &HistoryStateId,
+) -> Result<(), Refused> {
+    if record.owns_history_state(id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named history state {id:?}, which it did not set"),
+    ))
+}
+
+fn history_state_that_is_free(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &HistoryStateId,
+) -> Result<(), Refused> {
+    if record.history_state_is_taken(id) {
+        return Err(Refused::new(
+            message,
+            format!("it set history state {id:?}, which another process has set"),
+        ));
+    }
+    if !record.may_make_numbers_in(id.namespace_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it set history state {id:?}, a number of a namespace that is not its own (the \
+                 next numbers of another process are easy to guess)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// **Check 23 and 24, a request for a `blob:` address.** The network reads the file or the memory
+/// blob that the address names, for the origin that the address (or the claim on it) says: the
+/// file manager compares that origin with the one that made the entry, so the origin that the
+/// process writes is the one that decides whose file it reads. A process may make the request only
+/// if it holds that origin's site, and may claim an address only with a token that the first
+/// process gave it, for that file. Every address of the request counts (see [`addresses`]).
+fn blob_of_a_held_site(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    for claim in std::iter::once(&builder.url).chain(&builder.url_list) {
+        if claim.url().scheme() != "blob" {
+            continue;
+        }
+        let origin = claim.origin();
+        if !record.holds_site_of_origin(&origin) {
+            return Err(Refused::new(
+                message,
+                format!(
+                    "it asked for {}, a blob of {}, an origin whose site it does not hold (it \
+                     holds {:?})",
+                    claim.url(),
+                    origin.ascii_serialization(),
+                    record.sites()
+                ),
+            ));
+        }
+        if let Some(token) = claim.token() &&
+            !record.holds_token(token.file_id, token.token)
+        {
+            return Err(Refused::new(
+                message,
+                format!(
+                    "it asked for {} with token {} of file {}, which the first process did not \
+                     give it",
+                    claim.url(),
+                    token.token,
+                    token.file_id
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Everything that is checked of a request.
+fn request_rules(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    channels: &FetchChannels,
+) -> Result<(), Refused> {
+    file_request(record, message, builder)?;
+    made_for_a_held_origin(record, message, builder)?;
+    blob_of_a_held_site(record, message, builder)?;
+    websocket_mode_is_a_websockets(message, builder, channels)
+}
+
+/// **Check 12, the other way to read another site's answer whole.** The network gives a request
+/// in mode `WebSocket` the tainting "basic" whatever its address, so that the answer is not
+/// opaque and not filtered: the whole body of any address, with the cookies of the address, and
+/// from the HTTP cache that every process shares (it is not partitioned), where a `no-cors`
+/// answer of the other site that was stored can be read with `ForceCache`. Only a WebSocket's
+/// own channel may be for that mode; a request on any other channel is not a WebSocket, and a
+/// process that says it is, is refused. (Mode `Navigate` is the other that is tainted so: check
+/// 8's.)
+fn websocket_mode_is_a_websockets(
+    message: &'static str,
+    builder: &RequestBuilder,
+    channels: &FetchChannels,
+) -> Result<(), Refused> {
+    if matches!(builder.mode, RequestMode::WebSocket { .. }) &&
+        !matches!(channels, FetchChannels::WebSocket { .. })
+    {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made a request for {} in the WebSocket mode that is not a WebSocket's: the \
+                 network does not filter an answer to that mode",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// **Check 6, what is not a content process's to send.** The message is the first process's own.
+fn first_process_only(message: &'static str) -> Result<(), Refused> {
+    Err(Refused::new(
+        message,
+        "only the first process sends this message".to_owned(),
+    ))
+}
+
+/// Whether `record`'s process may send `message`. It only looks: the name that a navigation is
+/// for, and the answer that a redirect follows, are not used up ([`rule`] does that).
+pub fn check(record: &ProcessRecord, message: &CoreResourceMsg) -> Result<(), Refused> {
+    check_using(record, message, Use::Look)
+}
+
+fn check_using(
+    record: &ProcessRecord,
+    message: &CoreResourceMsg,
+    using: Use,
+) -> Result<(), Refused> {
+    match message {
+        // Requests. The address, the origin and the mode of a request are the content process's
+        // to say. A `file:` address is the page's own only when the page is a `file:` page, the
+        // origin must be one the process holds, and a navigation must be to one of its pages.
+        // The navigation is checked last: it uses up the name that it was given for.
+        CoreResourceMsg::Fetch(builder, channels) => {
+            request_rules(record, "Fetch", builder, channels)?;
+            navigation_to_a_named_address(record, "Fetch", builder, using)
+        },
+        CoreResourceMsg::FetchRedirect(builder, answer, _) => {
+            request_rules(record, "FetchRedirect", builder, &FetchChannels::Prefetch)?;
+            redirect_that_the_network_answered(record, "FetchRedirect", builder, answer, using)
+        },
+
+        // Cookies by address.
+        CoreResourceMsg::SetCookieForUrl(url, _, source, _) => {
+            cookies_with_source(record, "SetCookieForUrl", url, source)
+        },
+        CoreResourceMsg::SetCookiesForUrl(url, _, source) => {
+            cookies_with_source(record, "SetCookiesForUrl", url, source)
+        },
+        CoreResourceMsg::SetCookieForUrlAsync(id, url, _, source) => {
+            cookies_with_source(record, "SetCookieForUrlAsync", url, source)?;
+            cookie_listener_of_the_process(record, "SetCookieForUrlAsync", id)
+        },
+        CoreResourceMsg::GetCookieStringForUrl(url, _, source) => {
+            cookies_with_source(record, "GetCookieStringForUrl", url, source)
+        },
+        CoreResourceMsg::GetCookiesForUrl(url, _, source) => {
+            cookies_with_source(record, "GetCookiesForUrl", url, source)
+        },
+        CoreResourceMsg::GetCookieDataForUrlAsync(id, url, _) => {
+            cookies_of(record, "GetCookieDataForUrlAsync", url)?;
+            cookie_listener_of_the_process(record, "GetCookieDataForUrlAsync", id)
+        },
+        CoreResourceMsg::GetAllCookieDataForUrlAsync(id, url, _) => {
+            cookies_of(record, "GetAllCookieDataForUrlAsync", url)?;
+            cookie_listener_of_the_process(record, "GetAllCookieDataForUrlAsync", id)
+        },
+        CoreResourceMsg::NewCookieListener(id, _, url) => {
+            cookies_of(record, "NewCookieListener", url)?;
+            cookie_listener_that_is_free(record, "NewCookieListener", id)
+        },
+        CoreResourceMsg::RemoveCookieListener(id) => {
+            cookie_listener_of_the_process_or_left_behind(record, "RemoveCookieListener", id)
+        },
+
+        // The origin that a service worker's manager answers the requests of.
+        CoreResourceMsg::NetworkMediator(_, origin) => {
+            mediator_for_a_held_origin(record, "NetworkMediator", origin)
+        },
+
+        // Not a content process's to send: the embedder's and the first process's own.
+        // `DeleteCookie` is here although it names an address: it has no source, and the network
+        // deletes the cookie of that name whatever it is, an `HttpOnly` one too, after which a
+        // script's own set of the same name takes its place (session fixation). Only WebDriver
+        // sends it (follow-up F16).
+        CoreResourceMsg::DeleteCookie(..) => first_process_only("DeleteCookie"),
+        CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
+            first_process_only("EmbedderGetCookiesForUrl")
+        },
+        CoreResourceMsg::EmbedderSetCookieForUrl(..) => {
+            first_process_only("EmbedderSetCookieForUrl")
+        },
+        CoreResourceMsg::EmbedderClearCookies(_) => first_process_only("EmbedderClearCookies"),
+        CoreResourceMsg::EmbedderClearSessionCookies(_) => {
+            first_process_only("EmbedderClearSessionCookies")
+        },
+        CoreResourceMsg::DeleteCookiesForSites(..) => first_process_only("DeleteCookiesForSites"),
+        CoreResourceMsg::DeleteCookies(..) => first_process_only("DeleteCookies"),
+        CoreResourceMsg::DeleteSessionCookies(_) => first_process_only("DeleteSessionCookies"),
+        CoreResourceMsg::ListCookies(_) => first_process_only("ListCookies"),
+        CoreResourceMsg::GetCacheEntries(_) => first_process_only("GetCacheEntries"),
+        CoreResourceMsg::ClearCache(_) => first_process_only("ClearCache"),
+        CoreResourceMsg::StoreCacheToDisk(_) => first_process_only("StoreCacheToDisk"),
+        CoreResourceMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
+        CoreResourceMsg::Exit(_) => first_process_only("Exit"),
+
+        // The identifiers that a process made (F1): the requests, the history states and the pages'
+        // keep-alive records. The cookie listeners are with the cookies, above.
+        CoreResourceMsg::Cancel(ids) => requests_of_the_process(record, "Cancel", ids),
+        CoreResourceMsg::SetResponseBackpressure(id, _) => {
+            requests_of_the_process(record, "SetResponseBackpressure", std::slice::from_ref(id))
+        },
+        CoreResourceMsg::GetHistoryState(id, _) => {
+            history_state_of_the_process(record, "GetHistoryState", id)
+        },
+        CoreResourceMsg::SetHistoryState(id, _) => {
+            history_state_that_is_free(record, "SetHistoryState", id)
+        },
+        CoreResourceMsg::RemoveHistoryStates(ids) => ids
+            .iter()
+            .try_for_each(|id| history_state_of_the_process(record, "RemoveHistoryStates", id)),
+        CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline, _) => {
+            pipeline_of_the_process(record, "TotalSizeOfInFlightKeepAliveRecords", *pipeline)
+        },
+
+        // The files and blobs of an origin, and the tokens that give access to them (F2). The
+        // revoking and refreshing of tokens is for the gates that the process is given for them
+        // (`files::interpose`); the network ignores both on this channel.
+        CoreResourceMsg::ToFileManager(message) => files::check(record, message),
+        CoreResourceMsg::RevokeTokenForFile(..) | CoreResourceMsg::RefreshTokenForFile(..) => {
+            files::check_token_message(record, message)
+        },
+    }
+}
+
+/// Answer a message that was not passed on, so that what waits for the answer does not wait for
+/// ever: a request gets a network error, a cookie question gets an empty answer. What has no one
+/// waiting is dropped, and a reply channel in it closes.
+pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
+    match message {
+        CoreResourceMsg::Fetch(request, FetchChannels::ResponseMsg(callback)) => {
+            let error = NetworkError::ResourceLoadError(format!("refused by the broker: {reason}"));
+            let _ = callback.send(FetchResponseMsg::ProcessResponse(
+                request.id,
+                Err(error.clone()),
+            ));
+            let _ = callback.send(FetchResponseMsg::ProcessResponseEOF(
+                request.id,
+                Err(error),
+                ResourceFetchTiming::new(ResourceTimingType::Error),
+            ));
+        },
+        CoreResourceMsg::FetchRedirect(request, _, callback) => {
+            let error = NetworkError::ResourceLoadError(format!("refused by the broker: {reason}"));
+            let _ = callback.send(FetchResponseMsg::ProcessResponse(
+                request.id,
+                Err(error.clone()),
+            ));
+            let _ = callback.send(FetchResponseMsg::ProcessResponseEOF(
+                request.id,
+                Err(error),
+                ResourceFetchTiming::new(ResourceTimingType::Error),
+            ));
+        },
+        CoreResourceMsg::GetCookieStringForUrl(_, reply, _) => {
+            let _ = reply.send(None);
+        },
+        CoreResourceMsg::GetCookiesForUrl(_, reply, _) => {
+            let _ = reply.send(Vec::new());
+        },
+        CoreResourceMsg::SetCookieForUrl(_, _, _, Some(reply)) => {
+            let _ = reply.send(());
+        },
+        // A history state that is not the process's is no state, as for a page that has none; a
+        // page is waiting for each of these two.
+        CoreResourceMsg::GetHistoryState(_, reply) => {
+            let _ = reply.send(None);
+        },
+        CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(_, reply) => {
+            let _ = reply.send(0);
+        },
+        CoreResourceMsg::ToFileManager(message) => files::answer_refusal(message),
+        _ => {},
+    }
+}
+
+/// What the first process does with the answers to one request that it passes on.
+enum Watching {
+    /// A navigation of this pipeline: the address of each answer, and the one that a redirect
+    /// leads to, are the network's word, and are put in the record (check 8).
+    Navigation(PipelineId),
+    /// A `no-cors` request: an opaque answer reaches the process only as far as ORB lets it
+    /// (check 12).
+    NoCors(Box<OpaqueResponseBlocking>),
+}
+
+/// The network's answer to a navigation names an address: the one that answered (`final_url`) and,
+/// for a redirect that the process follows itself (`redirect_mode` is `Manual`), the one that it
+/// leads to (`location_url`). The process holds the site of each from the moment the answer is on
+/// its way, and may follow the redirect to the second. The network is where this is read, not the
+/// process: a process that says it was sent somewhere has not been.
+fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchResponseMsg) {
+    if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = response {
+        let metadata = metadata.metadata();
+        let location = match &metadata.location_url {
+            Some(Ok(location)) => Some(location),
+            _ => None,
+        };
+        record.hold_answer(pipeline, &metadata.final_url, location);
+        // What the page may be said to be at, if it is redirected (`SetFinalUrl`, F10): only an
+        // address that the network named in an answer to this page's own navigation, which the
+        // process could make only for a page that the constellation named, once.
+        record.hold_answer_for_pipeline(pipeline, &metadata.final_url);
+        if let Some(location) = location {
+            record.hold_answer_for_pipeline(pipeline, location);
+        }
+    }
+}
+
+/// Put a callback of the first process between the network and `target`.
+fn watching(
+    record: &Arc<ProcessRecord>,
+    target: GenericCallback<FetchResponseMsg>,
+    mut watching: Watching,
+) -> Result<GenericCallback<FetchResponseMsg>, SendError> {
+    let record = Arc::clone(record);
+    GenericCallback::new(move |received: Result<FetchResponseMsg, SendError>| {
+        let Ok(response) = received else {
+            return;
+        };
+        match &mut watching {
+            Watching::Navigation(pipeline) => {
+                note_answer(&record, *pipeline, &response);
+                let _ = target.send(response);
+            },
+            Watching::NoCors(blocking) => {
+                for out in blocking.feed(response) {
+                    let _ = target.send(out);
+                }
+            },
+        }
+    })
+}
+
+/// A request that is passed on is watched where its answer is read: a navigation, for the
+/// address that it was answered with (check 8), and a `no-cors` request, for what it may be
+/// answered with (check 12).
+///
+/// A navigation whose answer cannot be watched is still passed on: the process then holds no
+/// site that the redirect led to, which costs only the process. A `no-cors` request whose answer
+/// cannot be watched is **not** passed on: the answer would reach the process whole.
+fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
+    match message {
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
+            if builder.mode == RequestMode::Navigate =>
+        {
+            // (A navigation that was passed on is for a pipeline: `navigation_to_a_named_address`
+            // refuses one that names none.)
+            let callback = match builder.pipeline_id {
+                Some(pipeline) => {
+                    watching(record, callback.clone(), Watching::Navigation(pipeline))
+                        .unwrap_or(callback)
+                },
+                None => callback,
+            };
+            Some(CoreResourceMsg::Fetch(
+                builder,
+                FetchChannels::ResponseMsg(callback),
+            ))
+        },
+        CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
+            let callback = match builder.pipeline_id {
+                Some(pipeline) => {
+                    watching(record, callback.clone(), Watching::Navigation(pipeline))
+                        .unwrap_or(callback)
+                },
+                None => callback,
+            };
+            Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
+        },
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
+            if builder.mode == RequestMode::NoCors =>
+        {
+            match watching(record, callback.clone(), Watching::NoCors(Box::default())) {
+                Ok(callback) => Some(CoreResourceMsg::Fetch(
+                    builder,
+                    FetchChannels::ResponseMsg(callback),
+                )),
+                Err(error) => {
+                    let reason = format!("its answer could not be checked ({error:?})");
+                    record.refuse(CHANNEL, "Fetch", reason.clone());
+                    answer_refusal(
+                        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
+                        &reason,
+                    );
+                    None
+                },
+            }
+        },
+        other => Some(other),
+    }
+}
+
+/// What the process holds from now on, because `message` is passed on: the request that it made,
+/// the cookie listener that it registered or removed, the history state that it set or removed.
+fn note_passed(record: &ProcessRecord, message: &CoreResourceMsg) {
+    match message {
+        CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => {
+            record.note_request(builder.id)
+        },
+        CoreResourceMsg::NewCookieListener(id, ..) => {
+            record.claim_cookie_listener(*id);
+        },
+        CoreResourceMsg::RemoveCookieListener(id) => record.release_cookie_listener(id),
+        CoreResourceMsg::SetHistoryState(id, _) => {
+            record.claim_history_state(*id);
+        },
+        CoreResourceMsg::RemoveHistoryStates(ids) => {
+            ids.iter().for_each(|id| record.release_history_state(id))
+        },
+        _ => {},
+    }
+}
+
+/// Put the first process between the process and the answer that the file manager gives to a
+/// request for a token (check 24).
+fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> CoreResourceMsg {
+    match message {
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply)) => {
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+                blob,
+                files::interpose(record, blob, reply),
+            ))
+        },
+        message @ (CoreResourceMsg::RevokeTokenForFile(..) |
+        CoreResourceMsg::RefreshTokenForFile(..)) => files::pass_token_message(record, message),
+        message => message,
+    }
+}
+
+/// Check `message` and pass it on, or refuse it, record the refusal and answer it.
+pub fn rule(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
+    match check_using(record, &message, Use::UseUp) {
+        Ok(()) => {
+            note_passed(record, &message);
+            watch(record, interpose_replies(record, message))
+        },
+        Err(refused) => {
+            record.refuse(CHANNEL, refused.message, refused.reason.clone());
+            answer_refusal(message, &refused.reason);
+            None
+        },
+    }
+}

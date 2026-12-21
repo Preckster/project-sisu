@@ -39,7 +39,9 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
 use crate::dom::domstringlist::DOMStringList;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::indexeddb::idbcursor::{IDBCursor, IterationParam, ObjectStoreOrIndex};
+use crate::dom::indexeddb::idbcursor::{
+    IDBCursor, IterationParam, ObjectStoreOrIndex, object_store_iteration_window,
+};
 use crate::dom::indexeddb::idbcursorwithvalue::IDBCursorWithValue;
 use crate::dom::indexeddb::idbindex::IDBIndex;
 use crate::dom::indexeddb::idbrequest::IDBRequest;
@@ -561,6 +563,7 @@ impl IDBObjectStore {
         // created by these steps. The steps are run with this object store handle as source and
         // the steps to iterate a cursor as operation, using the current Realm as targetRealm, and
         // cursor.
+        let (key_range, limit) = object_store_iteration_window(direction, &range, None, None, 1);
         let iteration_param = IterationParam {
             cursor: Trusted::new(&cursor),
             key: None,
@@ -574,7 +577,8 @@ impl IDBObjectStore {
             |callback| {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
-                    key_range: range,
+                    key_range,
+                    limit,
                 })
             },
             None,

@@ -1,0 +1,213 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window listens for: the keys and the pointer, whichever widget gets them, the steps
+//! of the loading mark and the wake-ups of the engine.
+
+use super::*;
+
+impl App {
+    pub(super) fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            Subscription::run(wake_messages),
+            window::events().filter_map(|(_, event)| match event {
+                window::Event::Rescaled(scale) => Some(Message::Scale(scale)),
+                window::Event::Resized(size) => Some(Message::Width(size.width)),
+                _ => None,
+            }),
+        ];
+        subscriptions.push(event::listen_with(shortcut_of));
+        subscriptions.push(event::listen_with(chord_of));
+        subscriptions.push(event::listen_with(settings_input_of));
+        subscriptions.push(event::listen_with(left_press));
+        subscriptions.push(event::listen_with(input_seen));
+        subscriptions.push(event::listen_with(page_key_of));
+        subscriptions.push(event::listen_with(page_ime_of));
+        subscriptions.push(event::listen_with(ctrl_of));
+        subscriptions.push(window::open_events().map(Message::Opened));
+        // The button may be let go anywhere: the drag of a tab ends where it is. This is listened
+        // for at all times, not only while a tab is held: a subscription that is added when the
+        // press arrives comes too late for a release that follows within a few thousandths of a
+        // second (a scripted pointer, a touchpad tap), the drag then never ends, and the next
+        // move of the pointer carries the tab along (issue #471).
+        subscriptions.push(event::listen_with(left_release));
+        if self.load != Load::Idle {
+            subscriptions.push(Subscription::run(load_steps));
+        }
+        subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
+        subscriptions.push(system::theme_changes().map(Message::SystemMode));
+        #[cfg(windows)]
+        subscriptions.push(Subscription::run(appearance::changes).map(Message::SystemContrast));
+        if self.script.is_some() {
+            // The script is looked at once for every picture the window draws, which also gives
+            // the time-out something to count with.
+            subscriptions.push(window::frames().map(|_| Message::Tick));
+        }
+        Subscription::batch(subscriptions)
+    }
+}
+
+/// Reads a key press as a shortcut, if it is one the window knows. It is given every key press,
+/// whether a widget used it or not: Ctrl+L must work while the cursor is in the field, and
+/// Escape is what ends editing it.
+fn shortcut_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    keys::shortcut(&key, modifiers).map(Message::Key)
+}
+
+/// Reads a key press as the table of commands writes keys (`Ctrl+,`, `Alt+Left`, `F9`), whatever
+/// the key is: the keys that a person gave a command, and the keys that the row of the settings
+/// page that waits for new keys takes (rule EK2).
+fn chord_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    keys::chord(&key, modifiers).map(Message::Chord)
+}
+
+/// Reads every press and release of a key, so that the window can give them to the page when the
+/// keyboard is on it (issue #331). Whether the page has the keyboard, and whether the key is the
+/// window's, is decided where the message is taken (`keys.rs`).
+fn page_key_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(
+            event @ (keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. }),
+        ) => Some(Message::PageKey(event)),
+        _ => None,
+    }
+}
+
+/// Reads what the system's input method says, which is for the page when the keyboard is on it
+/// and a field of it takes text (issue #331).
+fn page_ime_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::InputMethod(event) => Some(Message::PageIme(event)),
+        _ => None,
+    }
+}
+
+/// Reads Ctrl being pressed or let go, which turns the wheel over the page into zoom (rule PZ1 of
+/// `docs/design/ux/find-and-zoom.md`).
+fn ctrl_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::CtrlHeld(modifiers.control()))
+        },
+        _ => None,
+    }
+}
+
+/// Reads the keys that only the settings page uses: Up and Down, Alt+Down, Ctrl+F, Backspace,
+/// and the characters that are typed into its fields. The window sends them to the page when the
+/// page has the keyboard, and drops them otherwise.
+fn settings_input_of(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    use keyboard::key::Named;
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        text,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    let input = match key.as_ref() {
+        keyboard::Key::Named(Named::ArrowUp) if !modifiers.alt() => {
+            SettingsInput::Key(SettingsKey::Up)
+        },
+        keyboard::Key::Named(Named::ArrowDown) if modifiers.alt() => {
+            SettingsInput::Key(SettingsKey::AltDown)
+        },
+        keyboard::Key::Named(Named::ArrowDown) => SettingsInput::Key(SettingsKey::Down),
+        keyboard::Key::Named(Named::Backspace) => SettingsInput::Backspace,
+        keyboard::Key::Character(letter)
+            if modifiers.control() && !modifiers.alt() && letter.eq_ignore_ascii_case("f") =>
+        {
+            SettingsInput::Key(SettingsKey::CtrlF)
+        },
+        keyboard::Key::Character(_) if !modifiers.control() && !modifiers.alt() => {
+            SettingsInput::Text(text?.to_string())
+        },
+        _ => return None,
+    };
+    Some(Message::SettingsInput(input))
+}
+
+/// Reads a press of the left mouse button, whatever it was pressed on, so that the window can ask
+/// whether the address field has the keyboard now (it takes it from a click on itself, and gives
+/// it up on a click anywhere else).
+fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+    )
+    .then_some(Message::MousePressed)
+}
+
+/// Reads the left button being let go, wherever the pointer is: the drag of a tab ends.
+fn left_release(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    )
+    .then_some(Message::PointerReleased)
+}
+
+/// Reads any press or release of a key or of a mouse button, whatever it was for, so that the
+/// window can look at the address field's caret again: arrow keys, Home, End, Shift with them
+/// and a click all move it, and Iced does not say when.
+fn input_seen(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Keyboard(
+            keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. }
+        ) | iced::Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_))
+    )
+    .then_some(Message::Input)
+}
+
+/// A step of the moving line, a little more than fifteen times a second, for as long as this
+/// stream is held, which is while a page loads and for a moment after (rule NG1). Iced has no
+/// timer with its thread pool, so a thread of its own sleeps between the steps; it ends when the
+/// stream is dropped and a step cannot be sent.
+fn load_steps() -> impl Stream<Item = Message> {
+    iced::stream::channel(1, async |mut output| {
+        let (sender, mut receiver) = mpsc::unbounded::<()>();
+        std::thread::spawn(move || {
+            while sender.unbounded_send(()).is_ok() {
+                std::thread::sleep(Duration::from_millis(loading::STEP_MILLIS));
+            }
+        });
+        while receiver.next().await.is_some() {
+            if output.send(Message::LoadStep).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+fn wake_messages() -> impl Stream<Item = Message> {
+    iced::stream::channel(8, async |mut output| {
+        let receiver = WAKE_RECEIVER.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(mut receiver) = receiver {
+            while receiver.next().await.is_some() {
+                if output.send(Message::Wake).await.is_err() {
+                    break;
+                }
+            }
+        }
+    })
+}

@@ -20,6 +20,7 @@
 //! kind of storage, rule SD2), "Settings for all sites" and "Open settings" (#79).
 
 use crate::counter::{BlockedList, kind_word};
+use crate::permission::location::{System, Trouble};
 use crate::permission::{Kind, RowFacts};
 use crate::site::{Connection, Site};
 use crate::site_button::{Blocking, Waiting, count_row};
@@ -53,6 +54,13 @@ pub enum Control {
     /// "Show the question" in the row of a kind that was asked and not answered, or whose
     /// allowance was taken back (rule PL4).
     Ask(Kind),
+    /// "Choose a place", under the row of the location when no place is chosen (rule LQ3 of
+    /// `docs/design/location.md`): opens Settings at the place.
+    ChoosePlace,
+    /// "Open Windows settings", under the line that says that Windows does not let this program
+    /// use the location (rule LS4 of `docs/design/location.md`): opens Windows' settings at the
+    /// page of the location.
+    OpenSystemSettings,
 }
 
 impl Control {
@@ -70,6 +78,8 @@ impl Control {
             Control::Site(index) => format!("panel-site-{index}"),
             Control::Remove(kind) => format!("panel-remove-{}", kind.id()),
             Control::Ask(kind) => format!("panel-ask-{}", kind.id()),
+            Control::ChoosePlace => "panel-choose-place".to_owned(),
+            Control::OpenSystemSettings => "panel-open-system-settings".to_owned(),
         }
     }
 }
@@ -225,7 +235,11 @@ impl Panel {
     /// fixed order of the rows, each with what it is about, its state in words and one button
     /// (rules PL1 to PL4). With none, the section keeps the line that says that the site has to ask
     /// first. A panel that has no such section (a page that is not from a site) is left as it is.
-    pub fn with_permissions(mut self, rows: &[RowFacts], weeks: u32) -> Panel {
+    ///
+    /// With `no_place`, the row of the location, if the site is allowed to know it, has a line
+    /// under it: "No place chosen", and the button "Choose a place", which opens Settings at the
+    /// place (rules LQ3 and PL2).
+    pub fn with_permissions(mut self, rows: &[RowFacts], weeks: u32, no_place: bool) -> Panel {
         if self.view != View::Main {
             return self;
         }
@@ -259,7 +273,77 @@ impl Panel {
                 description: Some(line),
                 expanded: None,
             });
+            let allowed = matches!(
+                row.state,
+                crate::permission::RowState::InUse |
+                    crate::permission::RowState::Remembered(
+                        crate::permission::Remembered::Always | crate::permission::Remembered::Once
+                    )
+            );
+            if no_place && row.kind == Kind::Location && allowed {
+                let line = crate::strings::location::NO_PLACE_LABEL.to_owned();
+                section.rows.push(Row::Button {
+                    control: Control::ChoosePlace,
+                    beside: Some(line.clone()),
+                    label: crate::strings::location::NO_PLACE_BUTTON.to_owned(),
+                    name: crate::strings::location::NO_PLACE_BUTTON.to_owned(),
+                    description: Some(line),
+                    expanded: None,
+                });
+            }
         }
+        self
+    }
+
+    /// The same panel, when the person chose the system's location service and it gave the page
+    /// no position (rule LS4 of `docs/design/location.md`): under the row of the location, if
+    /// the site is allowed to know it (the row has the button "Remove"), a line says why, in the
+    /// words of the system, and on Windows a button opens Windows' settings at the page of the
+    /// location when it was refused. Nothing stands in for the service (rule LO4): the line says
+    /// no more than what was found.
+    pub fn with_system_trouble(mut self, system: System, trouble: Trouble) -> Panel {
+        let Some(section) = self
+            .sections
+            .iter_mut()
+            .find(|section| section.name == strings::SECTION_MAY_DO)
+        else {
+            return self;
+        };
+        let Some(at) = section.rows.iter().position(|row| {
+            matches!(
+                row,
+                Row::Button {
+                    control: Control::Remove(Kind::Location),
+                    ..
+                }
+            )
+        }) else {
+            return self;
+        };
+        let who = match system {
+            System::Windows => permission_words::SYS_NAME_WINDOWS,
+            System::Linux => permission_words::SYS_NAME_LINUX,
+        };
+        let line = permission_words::fill(
+            match trouble {
+                Trouble::Refused => permission_words::SYS_REFUSED,
+                Trouble::Nothing => permission_words::SYS_NOTHING,
+            },
+            &[("system", who)],
+        );
+        let row = if system == System::Windows && trouble == Trouble::Refused {
+            Row::Button {
+                control: Control::OpenSystemSettings,
+                beside: Some(line.clone()),
+                label: permission_words::SYS_OPEN_SETTINGS.to_owned(),
+                name: permission_words::SYS_OPEN_SETTINGS.to_owned(),
+                description: Some(line),
+                expanded: None,
+            }
+        } else {
+            Row::Text(line)
+        };
+        section.rows.insert(at + 1, row);
         self
     }
 
@@ -510,6 +594,86 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_row_of_the_location_has_a_line_and_a_button_under_it_while_no_place_is_chosen() {
+        use crate::permission::{Remembered, RowState};
+        let panel = || {
+            Panel::new(&facts(
+                "https://www.example.org/guide/start",
+                Connection::Encrypted,
+                Some(Blocking::On),
+                0,
+            ))
+        };
+        let allowed = [RowFacts {
+            kind: Kind::Location,
+            state: RowState::Remembered(Remembered::Always),
+        }];
+        let controls = |panel: &Panel| panel.controls();
+
+        // No place: the row, its button "Remove", then the line and "Choose a place".
+        let with = panel().with_permissions(&allowed, 8, true);
+        assert_eq!(
+            controls(&with)
+                .into_iter()
+                .filter(|control| matches!(control, Control::Remove(_) | Control::ChoosePlace))
+                .collect::<Vec<_>>(),
+            [Control::Remove(Kind::Location), Control::ChoosePlace]
+        );
+        let button = with
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .find_map(|row| match row {
+                Row::Button {
+                    control: Control::ChoosePlace,
+                    beside,
+                    label,
+                    name,
+                    ..
+                } => Some((beside.clone(), label.clone(), name.clone())),
+                _ => None,
+            })
+            .expect("the button");
+        assert_eq!(
+            button,
+            (
+                Some("No place chosen".to_owned()),
+                "Choose a place".to_owned(),
+                "Choose a place".to_owned()
+            )
+        );
+
+        // A place is chosen: the row is as it was.
+        let without = panel().with_permissions(&allowed, 8, false);
+        assert!(!controls(&without).contains(&Control::ChoosePlace));
+
+        // A site that was blocked, or asked and not answered, is not told that no place is
+        // chosen: that is for a site that is allowed.
+        for state in [
+            RowState::Remembered(Remembered::Block),
+            RowState::Asked,
+            RowState::TakenBack,
+        ] {
+            let rows = [RowFacts {
+                kind: Kind::Location,
+                state,
+            }];
+            let panel = panel().with_permissions(&rows, 8, true);
+            assert!(
+                !controls(&panel).contains(&Control::ChoosePlace),
+                "{state:?}"
+            );
+        }
+        // Nor does another kind get the line.
+        let rows = [RowFacts {
+            kind: Kind::Notifications,
+            state: RowState::Remembered(Remembered::Always),
+        }];
+        let panel = panel().with_permissions(&rows, 8, true);
+        assert!(!controls(&panel).contains(&Control::ChoosePlace));
     }
 
     #[test]

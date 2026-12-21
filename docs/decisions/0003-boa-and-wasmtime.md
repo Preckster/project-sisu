@@ -7,7 +7,7 @@
 # 0003: How Boa and Wasmtime enter the tree
 
 - **Status:** proposed; it becomes the decision when its pull request is merged
-- **Date:** 9 December 2026
+- **Date:** 9 December 2026; section 10 added on 21 December 2026 (issue [#516](https://github.com/Preckster/project-sisu/issues/516))
 - **Issue:** [#34](https://github.com/Preckster/project-sisu/issues/34)
 - **Builds on:** [the plan for replacing SpiderMonkey with Boa](../design/boa-swap.md), section 3, and [0001](0001-servo-fork-layout.md)
 - **Used by:** #36 (the two engines behind the `boa` feature), #37 (baselines), #38 (Test262), #39 (the first slice of the stand-in), #40 (the no-new-machine-code test), #42 (the first monthly merge)
@@ -37,7 +37,7 @@ Claims taken from another project's pages carry a number in square brackets that
 | Where the repository is | It does not exist yet. Creating it is the owner's step: [question 1](#8-questions-for-the-owner). #36, #39 and #40 wait for it. | Nothing to create |
 | Our changes | One topic per change, each its own commits on the branch `preck-0.22`, listed in a file in the fork. Eight are known: the range of ICU4X versions (needed now), the private functions for the stand-in, the plan's four, and the two that milestone 2 added. | None. Needing one means a human author or a fork ([section 3](#3-wasmtime)). |
 | Offered upstream | Nothing, until the owner decides ([questions 2 and 3](#8-questions-for-the-owner)). Boa has no written rule on AI-written contributions; a maintainer has closed issues for being AI-generated. Workers never open, or comment on, anything in Boa's repositories. | Nothing. Wasmtime's repository forbids AI agents to open pull requests or to comment, and its project requires a human who answers for every contribution. |
-| Cargo features | `annex-b`, `float16`, `xsum`; default features off. `temporal` and `intl` cannot be switched on while SpiderMonkey is in the tree. | `cranelift`, `pulley`, `runtime`, `std`; default features off |
+| Cargo features | `annex-b`, `float16`, `xsum`; default features off. `temporal` cannot be switched on while SpiderMonkey is in the tree; `intl_bundled` is on since 21 December 2026 ([section 10](#10-how-the-boa-build-gets-intl-issue-516-21-december-2026)). | `cranelift`, `pulley`, `runtime`, `std`; default features off |
 | Who moves the pin | Anyone, by a pull request into `dev` that does nothing else, with the evidence of [section 4](#4-who-may-move-a-pin-and-how). A move to another release line of either engine is decided in an issue first. | The same. A patch release that fixes a security advisory is moved at once. |
 | `deny.toml` | The fork's address in `allow-git`; `synstructure` in `skip` | `gimli`, `object` and `mach2` in `skip` |
 
@@ -89,7 +89,7 @@ failed to select a version for `icu_calendar` which could resolve this conflict
 
 1. **Boa's requirements have to be widened, in our fork, from the first day.** With the seventeen ICU4X requirements in Boa's root `Cargo.toml` changed from `~2.3.0` and `~2.3.1` to `>=2.1.1, <2.4`, Cargo resolves the workspace, with ICU4X staying at the 2.1 line that SpiderMonkey pins, and Boa builds and runs against it ([section 9](#9-what-was-run-to-check-this-record)). No file of Boa's source changes. This is the topic `icu-range` in [section 2](#the-changes).
 2. **`temporal` cannot be switched on.** `temporal_rs` 0.2.6, which Boa's `temporal` feature needs, requires `icu_calendar ^2.2.1`;[5] SpiderMonkey's side requires `~2.1.1`. Cargo refuses, with the widened range too.
-3. **`intl` and `intl_bundled` cannot be switched on.** With the widened range, Cargo refuses because Boa asks `icu_decimal` for a feature, `unstable`, that `icu_decimal` 2.1.1 does not have. That is the first obstacle; nothing behind it was tried.
+3. **`intl` and `intl_bundled` cannot be switched on.** With the widened range, Cargo refuses because Boa asks `icu_decimal` for a feature, `unstable`, that `icu_decimal` 2.1.1 does not have. That is the first obstacle; nothing behind it was tried. **Changed on 21 December 2026: [section 10](#10-how-the-boa-build-gets-intl-issue-516-21-december-2026) puts `intl_bundled` on, on ICU4X 2.1.**
 4. **Each monthly merge of Servo has to look at `icu_capi`.** If a merge moves it to a line outside `>=2.1.1, <2.4`, or Boa moves to a release that needs something newer than SpiderMonkey's line, the lock file cannot be written until the fork's range and Boa's code fit again.
 5. **The constraint ends with milestone 10,** when `mozjs` leaves the tree. Until then our Boa follows the ICU4X line that SpiderMonkey pins.
 
@@ -274,7 +274,7 @@ Default features are switched off for both crates and every feature is named, so
 | `annex-b` | **on** | Boa's "additional ECMAScript features for web browsers",[4] off by default. Annex B of the language standard is what browsers must implement on top of the core: `escape` and `unescape`, `String.prototype.substr`, HTML-like comments, the older rules for functions in blocks. Pages depend on it. With it on, `typeof escape` is `"function"` and `'abcdef'.substr(1, 3)` is `"bcd"` on our Boa ([section 9](#9-what-was-run-to-check-this-record)). |
 | `float16`, `xsum` | **on** | Two of Boa's three default features: `Float16Array` and `Math.sumPrecise`. The SpiderMonkey build has both. |
 | `temporal` | **off** | Boa's third default feature. It cannot be resolved next to SpiderMonkey ([section 1](#1-what-the-scratch-branch-found-boa-as-published-does-not-fit-into-this-lock-file)). The SpiderMonkey build has `Temporal`; the Boa build will not. |
-| `intl`, `intl_bundled` | **off** | **The `intl` choice is: neither, for now, because neither can be resolved next to SpiderMonkey** ([section 1](#1-what-the-scratch-branch-found-boa-as-published-does-not-fit-into-this-lock-file)). The SpiderMonkey build is built with `intl`; on our Boa `typeof Intl` is `"undefined"`, `(1234.5).toLocaleString('en-US')` gives `"1234.5"` where SpiderMonkey gives `1,234.5`, and `'I'.toLocaleLowerCase('tr')` ignores the locale. Had both been possible, the choice would have been `intl_bundled`: it is what Boa's own Test262 figures are measured with, and it needs no data of ours. See below for what this leaves open. |
+| `intl`, `intl_bundled` | **off on 9 December; `intl_bundled` is on since 21 December 2026, [section 10](#10-how-the-boa-build-gets-intl-issue-516-21-december-2026).** The rest of this row is what was decided on 9 December | **The `intl` choice is: neither, for now, because neither can be resolved next to SpiderMonkey** ([section 1](#1-what-the-scratch-branch-found-boa-as-published-does-not-fit-into-this-lock-file)). The SpiderMonkey build is built with `intl`; on our Boa `typeof Intl` is `"undefined"`, `(1234.5).toLocaleString('en-US')` gives `"1234.5"` where SpiderMonkey gives `1,234.5`, and `'I'.toLocaleLowerCase('tr')` ignores the locale. Had both been possible, the choice would have been `intl_bundled`: it is what Boa's own Test262 figures are measured with, and it needs no data of ours. See below for what this leaves open. |
 | `experimental` | off | Proposals that are not yet in the standard. Boa's Test262 tester switches it on; a browser should not let pages come to depend on them. |
 | `jsvalue-enum` | off | The slower value representation for platforms where the default does not work. The functions of the topic `raw-handles` exist only without it. |
 | `system-time-zone`, `native-backtrace`, `deser`, `either`, `embedded_lz4`, `flowgraph`, `trace`, `fuzz`, `js` | off | Tools for embedders, debugging and Boa's own WebAssembly build. An issue that needs one says why and adds it by the procedure of section 4. |
@@ -433,6 +433,89 @@ $ grep -n -A2 -E '^name = "(boa_engine|wasmtime)"$' Cargo.lock
 - `Intl` or `Temporal` on ICU4X 2.1 beyond Cargo's first refusal.
 - Anything on Windows or macOS. `mach2` is a macOS crate; its duplicate was reported from the lock file on Linux.
 - The build time and size of the browser with Boa in it; no part of the browser uses it yet.
+
+## 10. How the Boa build gets `Intl` (issue [#516](https://github.com/Preckster/project-sisu/issues/516), 21 December 2026)
+
+Sections 1 and 6 say that `intl` cannot be switched on next to SpiderMonkey, and ask for an issue of its own. This is its answer for `Intl`; `Temporal` stays off, for the reason in section 1 and one more that this section adds.
+
+**Decision: Boa's `intl_bundled` is on, on the ICU4X 2.1 line that SpiderMonkey pins, in our fork.** The change is the topic `intl` of the fork (`PRECK.md` there; pull request [Preckster/boa#21](https://github.com/Preckster/boa/pull/21)), and the pin of this repository moves to it. `typeof Intl` is `"object"` on our Boa, and `(1234.5).toLocaleString('en-US')` is `1,234.5`.
+
+### The three ways, and what each cost
+
+| Way | What was found | Result |
+| --- | --- | --- |
+| **Boa's `intl` on ICU4X 2.1 in the fork** | Six obstacles, all small (next table). Cargo resolves the workspace, and `cargo check` and the tests below pass. The fork's own `Cargo.lock` is on 2.1 too, which needed `temporal` out of it. | **Done.** About 220 changed lines of Rust besides tests, one new data file of 29 KB, and no change to what the default (SpiderMonkey) build contains. |
+| SpiderMonkey's ICU4X moved to 2.3 | `mozjs_sys` asks for `icu_capi =2.1.2` with the comment "keep in sync with intl/icu_capi/Cargo.toml", and `servo/mozjs` on `main` still does on 21 December 2026 (newest release on crates.io: 153.9.0-0, 9 December). `mozjs` comes from crates.io unchanged; to move it we would have to fork `mozjs_sys`, whose C++ is written against the `icu_capi` it pins (section "Rejected options"). | **Not feasible**: a second fork, of C++ and Rust that we do not read, to avoid six small changes in the fork that we already have. |
+| `Intl` only in Boa-only builds | A lock file covers every feature of every member of the workspace (section 1), so there is no build of the workspace in which Boa's `intl` is "off" for Cargo's resolver and on for the compiler; a Boa-only build would be a second workspace with a lock file of its own, which the record rejected for milestone 3 on. And the comparison of the two engines on the same pages, which is what the milestones from 5 on are for, needs both in the same build. | **Not chosen.** |
+
+**What had to change for 2.1** (every one of them is in the one commit of the topic, in the order in which Cargo and the compiler found them):
+
+| Where | What | Why |
+| --- | --- | --- |
+| `core/engine/Cargo.toml`, `core/icu_provider/Cargo.toml`, the tool | `icu_decimal` has no feature `unstable` in 2.1 (it is the first obstacle of section 1); `icu_plurals`' is `experimental` | Names of Cargo features |
+| `number_format/mod.rs`, `icu_provider/src/lib.rs`, the tool, root `Cargo.toml` | `notation: 'compact'` is `icu_experimental::compactdecimal` in 2.1 (`icu_decimal` has it from 2.2); the data of the two compact markers is a new file, `icu_experimental_compactdecimal.postcard` (29,514 bytes), made with `gen-icu4x-data icu_experimental_compactdecimal` on CLDR 48.1. The tool now takes the names of the services to make and leaves the other files alone, so the 12 files that were there (14.05 MB, made by 2.3) are as they were: ICU4X guarantees that the serde form of its data does not change inside 2.x, and the tests below read them with 2.1 | The compact formatter is `icu_experimental`'s in 2.1 |
+| `date_time_format/options.rs`, `date_time_format/mod.rs` | `icu_datetime::provider::neo::marker_attrs` (2.3: `semantic_skeletons`); `at_date_time_iso` (2.3: `at_date_time`) | Names of items |
+| `context/mod.rs` | The time zone provider of the context, its builder method and its accessor exist for `intl` as well as for `temporal`; the trait comes from `timezone_provider` and not from `temporal_rs` | In Boa 0.22 `intl` without `temporal` did not compile: its `DateTimeFormat` uses the time zone provider, and `Context` has it only for `temporal` |
+| `Cargo.toml` of the fork | **`temporal` is out of the fork's lock file.** The feature is an empty one, `temporal_rs` is not a dependency, and no manifest of the workspace switches it on | `temporal_rs` 0.2.6 needs `icu_calendar ^2.2.1`, and the fork's own workspace has one lock file for every feature of `boa_engine` (a member there), so it could not be on 2.1 with it. (In this repository `boa_engine` is not a member, so Cargo only looks at the features that are on.) This is why `Temporal` stays off even when `Intl` is on |
+| The ICU4X requirements | `~2.1.1` (the topic `icu-range` had `>=2.1.1, <2.4`); `icu_experimental` `~0.4.0` | The code is written for 2.1 now |
+
+**Further changes that are not about 2.1** (same commit): the text of `Intl.DateTimeFormat` has an ordinary space where CLDR 42 puts U+202F before AM and PM (SpiderMonkey gives `7:00 AM` with U+0020, measured), because pages split and compare that text; `resolvedOptions().timeZone` says the name that the script gave and not ICU's short form (`utc`, `usnyc`); and the default time zone and locale are the host's choice, which is the next part.
+
+### What the cost is
+
+Measured on 21 December 2026 in the build container, release profile, `preck-js-measure` (`--no-default-features --features boa`: the engine and a loop that runs files), with `intl_bundled` off and on, otherwise the same. Cold build: an empty target directory, 4 jobs.
+
+| | `intl_bundled` off | on | |
+| --- | ---: | ---: | --- |
+| Binary | 15,359,144 bytes | 31,467,472 bytes | +16.1 MB (14.08 MB of it is the 13 data files; the rest is code) |
+| Binary, stripped | 11,994,312 bytes | 27,589,976 bytes | +15.6 MB |
+| Crates compiled | 137 | 172 | +35 |
+| Build, cold, 4 jobs | 45 s | 64 s | +19 s |
+| Memory of a process that runs `1 + 1` (largest resident set) | 6.4 to 6.6 MB | 6.9 to 7.0 MB | +0.4 MB |
+| Memory of a process that also runs `Intl.NumberFormat`, `DateTimeFormat`, `PluralRules`, `ListFormat` and `getCanonicalLocales` | | 8.3 to 8.4 MB | +1.4 MB over `1 + 1` |
+| Time of that script | | 2.5 ms in the first of three runs, 0.36 to 0.39 ms in the other two | |
+
+The data is not unpacked at start: it is a blob in the binary that is read when `Intl` first needs a locale. **The default build, the one with SpiderMonkey, does not change:** `cargo tree --locked -p servoshell -e normal,build -i boa_engine` says that `boa_engine` is not in its graph, before and after. What changes is the build with the feature `boa`, by the figures above; the lock file gains `icu_provider_blob`, `icu_locale_fallback`, `timezone_provider`, `databake` (with its derive), `erased-serde`, `critical-section` and `typeid`, and the second copy of `num-bigint` that `icu_experimental` brings is in the `skip` list of `deny.toml`.
+
+### What the six scripts do now
+
+The tests are in `preck/js-check/tests/intl.rs`, **one source for both engines**, so that every expected string is the one SpiderMonkey gives (it passes on both: `cargo test -p preck-js-check --test intl`, and the same with `--no-default-features --features boa`). It runs, per script of `gaps-495.md`: position 36, `Intl.getCanonicalLocales` (a list, a string, nothing, a bad tag) and `Intl.ListFormat` (conjunction, disjunction, German); positions 49 and 150, `Intl.DateTimeFormat` (long date, time in a named zone, `resolvedOptions().timeZone`, an unknown zone); position 120, `Intl.NumberFormat` (grouping, German, compact short and long, fraction digits, `toLocaleString`); position 169, `Intl.PluralRules` (cardinal, ordinal, Russian, `resolvedOptions`); position 102 only names `Intl`. The scripts themselves were deleted after #495; the tests are written from what they call. The fork has unit tests of its own for the same things (`core/engine/src/tests/intl_host.rs`).
+
+**Test262,** with the tester of the fork (`boa_tester`, `--no-default-features --features annex-b,boa_engine/xsum`, with and without `boa_engine/intl_bundled`), Test262 at `d86b2294`, Rust 1.99.1, release:
+
+| | Passed | Failed | Ignored | Panics |
+| --- | ---: | ---: | ---: | ---: |
+| The fork before (`preck-0.22` at `fcbfdc6b`) | 43,760 | 8,037 | 1,781 | 0 |
+| The fork with the topic, `Intl` off (the features of section 6) | 43,760 | 8,037 | 1,781 | 0 |
+| The fork with the topic, `Intl` on (`intl_bundled`) | **44,434** | 7,363 | 1,781 | 0 |
+
+`intl402`: **26 of 3,357 pass before, 699 after** (342 ignored both times): `Collator` 65 of 65, `ListFormat` 81 of 81, `Segmenter` 79 of 79, `String` 19 of 19, `Date` 12 of 12, `PluralRules` 50 of 53, `Locale` 102 of 168 (66 ignored), `NumberFormat` 127 of 249, `DateTimeFormat` 90 of 244, `Intl` 35 of 66 (31 ignored), `BigInt` 8 of 11, `Number` 6 of 7. Outside `intl402` four tests start to pass (`built-ins/Array/prototype/toLocaleString/invoke-element-tolocalestring`, `built-ins/String/prototype/localeCompare/15.5.4.9_CE` and the two `toLocaleString-nointl` of `staging/sm`), and **three of `staging/sm` stop passing**, the same three that record 0003's test262 document found failing in Boa's published run (`test262.md`, section 5.1): `String/internalUsage.js`, `extensions/quote-string-for-nul-character.js` and `Proxy/revoked-get-function-realm-typeerror.js`. They are Mozilla's tests, guarded by `if (this.hasOwnProperty("Intl"))`, so they "pass" without `Intl` by not running, and with it they run into what Boa's `Intl` lacks: `Intl.RelativeTimeFormat`, and the full-year numeric date (below). Net: +674. The unit tests of the fork pass (1,147 in `boa_engine` with `intl_bundled`, 1,123 without; `cargo fmt --check` is clean and Clippy has no warning on a line of the topic).
+
+### What Boa's `Intl` does not do (it is Boa 0.22's, not 2.1's)
+
+Where it differs from SpiderMonkey, as measured with `preck-js-measure` on both: `Intl.NumberFormat` with `style: 'currency'` throws `TypeError: unimplemented`; with `style: 'percent'` it formats `0.256` as `0` (the style is not applied); `formatToParts` is not defined on `NumberFormat` and `DateTimeFormat`; a date with only numeric fields is formatted with ICU4X's short pattern, so `new Intl.DateTimeFormat('en-US').format(d)` is `1/15/20` where SpiderMonkey gives `1/15/2020` (and `de-DE` `15.01.20` for `15.1.2020`); `Intl.RelativeTimeFormat`, `DisplayNames` and `DurationFormat` do not exist. None of these is on the six scripts' path; each will show where a site uses it, and the gate of milestone 10 counts it. A follow-up ticket lists them.
+
+### What `Intl` tells a page: locale and time zone
+
+Both are fingerprinting surface, so they are the host's to choose and not the engine's.
+
+| | Boa 0.22 with `intl` | What the browser tells a page now (the SpiderMonkey build) |
+| --- | --- | --- |
+| Locale | `sys-locale`: the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`), and `und` where there is none | `navigator.language` and `navigator.languages`: the one locale of `net_traits::get_current_locale` (the preference `intl_locale_override`, else the system's, `en-US` if it has none). `Accept-Language` is the same single value, "to reduce fingerprinting". `Intl` on SpiderMonkey reads the system's locale itself (nothing in `components/` sets its default locale from the preference), so it can differ from `navigator.language` when the preference is set; this is not changed here (measured without the preference: `en-US` in the container) |
+| Time zone | `Etc/UTC`, shown as `utc`. `Date` shows the system's local time (Boa asks the `time` crate for the offset) | `Date` shows the system's local time; `Intl.DateTimeFormat().resolvedOptions().timeZone` says the system's name (measured: `Europe/Berlin` in the container) |
+
+`docs/design/` has no rule for either beyond that single `Accept-Language`. **Decision:** on Boa, `Intl` tells a page only what the host passes to the context.
+
+- The fork's `ContextBuilder::default_locale` and `default_time_zone` replace what the engine would read from the system; a value that is not valid makes `build` fail.
+- `preck/js/src/boa/intl.rs` (`js::intl`) is the host's side in this repository: every context that `preck-js` makes gets what `set_intl_defaults(locale, time_zone)` was last given, and **until it is called, `en-US` and `UTC`**: what tells nothing, and not the system's. `preck/js/tests/intl_defaults.rs` shows it with the system's locale set to German (`LC_ALL=de_DE.UTF-8`): `Intl` still says `en-US` and `UTC`; after the call it says Swedish and `Europe/Stockholm`, and `toLocaleTimeString` shows 13:00:00 for 12:00 UTC in January and 14:00:00 in July; a locale or zone that is not valid is refused and the earlier choice stays.
+- **What is left for milestone 5**, when the first page runs on Boa and the script thread builds its runtime: call `set_intl_defaults` once, before the first runtime, with `net_traits::get_current_locale().0`, so that `Intl` and `navigator.language` are one value (also when the preference is set, which on SpiderMonkey they are not), and with a time zone. For the zone, **the recommendation is the system's IANA name, as the SpiderMonkey build gives today**, so that `toLocaleString` agrees with `Date`; with `UTC`, which is what a context has until then, a page shows UTC times next to local ones. The name is more than `Date`'s offset, so if the browser later decides to show pages one fixed zone (or a coarser one), that is this one call. The lockdown of the content process lists `/etc/localtime` and the time zone directories (`process-other-files.md`, section 5), so the name can be read there; that was not tried, because no page runs on Boa yet.
+
+### What follows
+
+- **Issue #516** is closed by this pull request, which also sets the six rows of `Intl` in `gaps-495.md` to "ok" (the rows of 169/034 and 169/035 were to be looked at again after `Intl`; the scripts are deleted, so that is not part of this change).
+- **Each monthly merge of Servo** looks at `icu_capi` as section 1 says, and now also at `icu_experimental` (the compact decimal formatter) and `timezone_provider`.
+- **When `mozjs` leaves the tree** (milestone 10), the fork goes to a newer ICU4X line: the topic `intl` is applied again on `preck-0.23` with the 2.3 spellings (the table above, read backwards), `temporal_rs` comes back with `Temporal`, and the data file of the compact formatter is dropped (it is in `icu_decimal`'s data from 2.2).
+- **The gaps of `Intl`** above, as a ticket.
 
 ## Rejected options
 

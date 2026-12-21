@@ -176,12 +176,28 @@ pub fn is_the_page(kind: &str, name: &str) -> bool {
     kind == "Group" && name == "Page"
 }
 
+/// What the automation id of a document of the window's own starts with: the window sets it on
+/// the head of each of its own pages, followed by the page's address, as
+/// `own-page:about:history` (`OWN_PAGE_ID` in `preck/shell/src/access.rs`, issue #386).
+pub const OWN_PAGE_ID: &str = "own-page:";
+
 /// Whether a control below the group `Page` is one of the window's own pages and not the engine's
-/// tree: the page of settings, a document named "Settings" (issue #285), and the page of
-/// bookmarks, a document named "Bookmarks" (issue #345). The comparison goes into it, so that the
+/// tree: the pages of settings (issue #285), bookmarks (issue #345) and history (issue #358), and
+/// every page of the window's own that comes after them. The comparison goes into it, so that the
 /// controls of the page are checked as the window's are.
-pub fn is_own_page(kind: &str, name: &str) -> bool {
-    kind == "Document" && (name == "Settings" || name == "Bookmarks")
+///
+/// The window says it by the automation id of the document: `own-page:` and the page's `about:`
+/// address. The name does not count: it is the title of the page, and a page of the web may be
+/// titled "History", or "Settings", or nothing. The id must be exactly that shape and the
+/// control a document. A page of the web does not set such an id; if one did (on Windows an
+/// element's `id` is its automation id), its document would be compared with the expected tree
+/// and found different, so the check would go red, never green.
+pub fn is_own_page(kind: &str, automation_id: &str) -> bool {
+    kind == "Document" &&
+        automation_id
+            .strip_prefix(OWN_PAGE_ID)
+            .and_then(|address| address.strip_prefix("about:"))
+            .is_some_and(|page| !page.is_empty())
 }
 
 /// Everything that differs between the expected tree and the actual one, one sentence each, in
@@ -412,11 +428,49 @@ Window "Preck"
         assert!(!is_the_page("Image", "Page"));
         assert!(!is_the_page("Group", "Pages"));
         assert!(!is_the_page("Group", ""));
-        assert!(is_own_page("Document", "Settings"));
-        assert!(is_own_page("Document", "Bookmarks"));
-        assert!(!is_own_page("Group", "Bookmarks"));
-        assert!(!is_own_page("Document", "Census heading one"));
-        assert!(!is_own_page("Group", "Settings"));
+    }
+
+    /// The pages of the window's own: the id the window sets on the head of each, the title it
+    /// has, and whether the check goes into it. The title is not an input of `is_own_page`,
+    /// and that is what the table shows: the same title with and without the id.
+    #[test]
+    fn a_page_of_the_windows_own_is_told_by_its_id_and_never_by_its_title() {
+        let cases = [
+            // (type, title, id, goes in)
+            ("Document", "Settings", "own-page:about:settings", true),
+            ("Document", "Bookmarks", "own-page:about:bookmarks", true),
+            ("Document", "History", "own-page:about:history", true),
+            // A page the window has not got yet, with a title nobody has listed.
+            ("Document", "Downloads", "own-page:about:downloads", true),
+            ("Document", "Anything at all", "own-page:about:find", true),
+            // An own page whose title is empty is still one.
+            ("Document", "", "own-page:about:history", true),
+            // A page of the web with the title of an own page, and no id.
+            ("Document", "Settings", "", false),
+            ("Document", "Bookmarks", "", false),
+            ("Document", "History", "", false),
+            // A page of the web with no title, and no id.
+            ("Document", "", "", false),
+            // A page of the web that has an id of its own (an element's `id`).
+            ("Document", "History", "main", false),
+            ("Document", "History", "history", false),
+            ("Document", "Settings", "about:settings", false),
+            ("Document", "Settings", "own-page:settings", false),
+            ("Document", "Settings", "own-page:", false),
+            ("Document", "Settings", "own-page:about:", false),
+            ("Document", "Settings", "Own-Page:about:settings", false),
+            ("Document", "Settings", " own-page:about:settings", false),
+            // Not a document, whatever the id.
+            ("Group", "History", "own-page:about:history", false),
+            ("Pane", "", "own-page:about:history", false),
+        ];
+        for (kind, title, id, goes_in) in cases {
+            assert_eq!(
+                is_own_page(kind, id),
+                goes_in,
+                "{kind} titled {title:?} with the id {id:?}"
+            );
+        }
     }
 
     #[test]

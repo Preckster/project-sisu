@@ -10,28 +10,28 @@ use js::context::JSContext;
 use js::conversions::jsstr_to_string;
 use js::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
 use js::error::throw_type_error;
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (reserved slots and the family of a proxy handler); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 use js::glue::{
     GetProxyHandlerExtra, GetProxyReservedSlot, IsProxyHandlerFamily, IsWrapper, JS_GetReservedSlot,
 };
 use js::jsapi::{Heap, JSObject};
-// not yet ported: issue 22
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{IsWindowProxy, JS_DeprecatedStringHasLatin1Chars};
 use js::jsval::{ObjectValue, StringValue, UndefinedValue};
-// not yet ported: issue 15
+use js::rust::wrappers2::IsArrayObject;
+// SpiderMonkey's: the characters of its strings (the string conversions on Boa are in `mod strings`), and the
+// object behind a wrapper of another compartment (Boa has one wrapper for each world, `js::dom`).
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
-    IsArrayObject, JS_GetLatin1StringCharsAndLength, JS_GetTwoByteStringCharsAndLength,
-    JS_NewStringCopyN, UnwrapObjectDynamic,
+    JS_GetLatin1StringCharsAndLength, JS_GetTwoByteStringCharsAndLength, JS_NewStringCopyN,
+    UnwrapObjectDynamic,
 };
-// not yet ported: issue 20
+use js::rust::{HandleId, HandleObject, HandleValue, MutableHandleValue};
+// SpiderMonkey's: its proxy machinery (the class of an object and whether it is a DOM object); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
-use js::rust::{
-    HandleId, ToString, get_object_class, is_dom_class, is_dom_object, maybe_wrap_value,
-};
-use js::rust::{HandleObject, HandleValue, MutableHandleValue};
+use js::rust::{ToString, get_object_class, is_dom_class, is_dom_object, maybe_wrap_value};
 use keyboard_types::Modifiers;
 use num_traits::Float;
 
@@ -268,7 +268,7 @@ pub unsafe fn get_dom_class(obj: *mut JSObject) -> Result<&'static DOMClass, ()>
     Err(())
 }
 
-// not yet ported: issue 20
+// SpiderMonkey's: its proxy machinery (whether an object is a DOM proxy); Boa's is `js::dom::proxy` (issue 20).
 #[cfg(feature = "spidermonkey")]
 /// Returns whether `obj` is a DOM object implemented as a proxy.
 ///
@@ -429,8 +429,6 @@ where
     }
 }
 
-// not yet ported: issue 20
-#[cfg(feature = "spidermonkey")]
 /// Convert `id` to a `DOMString`. Returns `None` if `id` is not a string or
 /// integer.
 ///
@@ -558,8 +556,6 @@ impl<T: ToJSValConvertible + JSTraceable> ToJSValConvertible for RootedTraceable
     }
 }
 
-// not yet ported: issue 15
-#[cfg(feature = "spidermonkey")]
 impl<T> FromJSValConvertible for RootedTraceableBox<Heap<T>>
 where
     T: FromJSValConvertible + js::rust::GCMethods + Copy,
@@ -581,7 +577,7 @@ where
     }
 }
 
-// not yet ported: issue 15
+// SpiderMonkey's, which reads the class of the object; the Boa version is at the end of the file.
 #[cfg(feature = "spidermonkey")]
 /// Returns whether `value` is an array-like object (Array, FileList,
 /// HTMLCollection, HTMLFormControlsCollection, HTMLOptionsCollection,
@@ -623,7 +619,7 @@ pub fn is_array_like<D: crate::DomTypes>(cx: &mut JSContext, value: HandleValue)
     false
 }
 
-// not yet ported: issue 22
+// not yet ported: 6e
 #[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for a WindowProxy accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
@@ -838,3 +834,186 @@ where
     let value = js::dom::interface::value_of(v);
     js::dom::unwrap_dom_value::<T>(&value).ok_or(())
 }
+
+/// Get a `*const T` for a DOM object accessible from a `HandleValue`, as [`root_from_handlevalue`] finds it.
+/// The pointer is good for as long as the wrapper is alive: the generated code makes a handle of it at once
+/// (`Dom::from_ref`, for an item of a variadic argument of an interface type), while the arguments hold the
+/// wrapper. Caller is responsible for throwing a JS exception if needed in case of error.
+#[cfg(not(feature = "spidermonkey"))]
+#[allow(clippy::result_unit_err)]
+pub fn native_from_handlevalue<T>(cx: &mut JSContext, v: HandleValue) -> Result<*const T, ()>
+where
+    T: js::dom::DomObject,
+{
+    root_from_handlevalue::<T>(cx, v).map(|root| &*root as *const T)
+}
+
+/// Returns whether `value` is an array-like object (Array, FileList,
+/// HTMLCollection, HTMLFormControlsCollection, HTMLOptionsCollection,
+/// NodeList, DOMTokenList): an array, or the wrapper of one of those interfaces, which its prototype id says.
+/// A value that is not an object is not one.
+#[cfg(not(feature = "spidermonkey"))]
+pub fn is_array_like<D: crate::DomTypes>(cx: &mut JSContext, value: HandleValue) -> bool {
+    let mut is_array = false;
+    assert!(unsafe { IsArrayObject(cx, value, &mut is_array) });
+    if is_array {
+        return true;
+    }
+
+    // TODO: HTMLAllCollection
+    root_from_handlevalue::<D::DOMTokenList>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::FileList>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::HTMLCollection>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::HTMLFormControlsCollection>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::HTMLOptionsCollection>(cx, value).is_ok() ||
+        root_from_handlevalue::<D::NodeList>(cx, value).is_ok()
+}
+
+// The functions above that read the class of an object, on Boa (issue 9 of milestone 4,
+// `docs/design/boa-swap/milestone-4.md`). A Boa object has no class: the wrapper of a DOM object is an object
+// whose data holds the DOM object (`js::dom`), or the target of the proxy that stands in front of it (an interface
+// with indexed or named properties), and what it is, is the prototype id of the DOM object's reflector. So each
+// function asks `js::dom` for the wrapper's data instead, with no class, and `*mut JSObject` is the object's own
+// address, as everywhere in the stand-in.
+#[cfg(not(feature = "spidermonkey"))]
+mod objects {
+    use std::ptr::{self, NonNull};
+
+    use js::dom::interface::JsObject;
+    use js::dom::proxy::proxy_target;
+    use js::dom::{DomObject as EngineDomObject, Reflector, unwrap_dom};
+    use js::interop::pointer_to_object;
+
+    use super::*;
+
+    /// The object that `obj` points at.
+    ///
+    /// # Safety
+    /// `obj` must point to a valid, non-null object, which the caller keeps alive until the call returns.
+    unsafe fn object_at(obj: *mut JSObject) -> Option<JsObject> {
+        // SAFETY: as for the caller.
+        NonNull::new(obj).map(|obj| unsafe { pointer_to_object(obj) })
+    }
+
+    /// The DOM object that `object` is the wrapper of, or the proxy in front of the wrapper of, as the start of
+    /// every DOM object (a reflector), whatever its interface is.
+    fn dom_object_of(object: &JsObject) -> Option<DomRoot<Reflector<()>>> {
+        unwrap_dom::<Reflector<()>>(object)
+    }
+
+    /// Returns whether `obj` is a DOM object implemented as a proxy: the proxy that an interface with indexed or
+    /// named properties puts in front of its wrapper.
+    ///
+    /// # Safety
+    /// obj must point to a valid, non-null JS object.
+    pub unsafe fn is_dom_proxy(obj: *mut JSObject) -> bool {
+        // SAFETY: as for the caller.
+        unsafe { object_at(obj) }.is_some_and(|object| proxy_target(&object).is_some())
+    }
+
+    /// Get the private pointer of a DOM object from a given reflector: the address of the DOM object, or null if
+    /// `obj` is not a wrapper of one.
+    ///
+    /// # Safety
+    /// obj must point to a valid non-null JS object. The pointer is good for as long as the wrapper is alive.
+    pub unsafe fn private_from_object(obj: *mut JSObject) -> *const libc::c_void {
+        // SAFETY: as for the caller.
+        let Some(object) = (unsafe { object_at(obj) }) else {
+            return ptr::null();
+        };
+        // The reflector is at offset 0 of every DOM object (`js::dom::DomObject`), so its address is the DOM
+        // object's. Only the address is used.
+        dom_object_of(&object).map_or(ptr::null(), |root| {
+            &*root as *const Reflector<()> as *const libc::c_void
+        })
+    }
+
+    /// Get a `*const T` for a DOM object accessible from a `JSObject`, where the DOM object is guaranteed not to
+    /// be a wrapper (there are no wrappers of another compartment on Boa, so this is every object).
+    ///
+    /// Returns Err(()) if `obj` is not a wrapper of a DOM object that is a `T` or derived from one, by its
+    /// prototype id. The pointer is good for as long as the wrapper is alive.
+    ///
+    /// # Safety
+    /// `obj` must point to a valid, non-null JSObject.
+    #[allow(clippy::result_unit_err)]
+    pub unsafe fn native_from_object_static<T>(obj: *mut JSObject) -> Result<*const T, ()>
+    where
+        T: DomObject + IDLInterface + EngineDomObject,
+    {
+        // SAFETY: as for the caller.
+        let object = unsafe { object_at(obj) }.ok_or(())?;
+        let root = unwrap_dom::<T>(&object).ok_or(())?;
+        Ok(&*root as *const T)
+    }
+
+    /// Get a `*const T` for a DOM object accessible from a `JSObject`. There is no security wrapper to unwrap
+    /// first, so it is [`native_from_object_static`].
+    ///
+    /// # Safety
+    /// obj must point to a valid, non-null JS object.
+    /// cx must point to a valid, non-null JS context.
+    #[allow(clippy::result_unit_err)]
+    pub unsafe fn native_from_object<T>(
+        _cx: &mut JSContext,
+        obj: *mut JSObject,
+    ) -> Result<*const T, ()>
+    where
+        T: DomObject + IDLInterface + EngineDomObject,
+    {
+        // SAFETY: as for the caller.
+        unsafe { native_from_object_static(obj) }
+    }
+
+    /// Get a `DomRoot<T>` for the given DOM object, checking if the object is of the correct type.
+    ///
+    /// Returns Err(()) if `obj` is not a wrapper of a DOM object that is a `T` or derived from one.
+    ///
+    /// # Safety
+    /// obj must point to a valid, non-null JS object.
+    /// cx must point to a valid, non-null JS context.
+    #[allow(clippy::result_unit_err)]
+    pub unsafe fn root_from_object<T>(
+        _cx: &mut JSContext,
+        obj: *mut JSObject,
+    ) -> Result<DomRoot<T>, ()>
+    where
+        T: DomObject + IDLInterface + EngineDomObject,
+    {
+        // SAFETY: as for the caller.
+        let object = unsafe { object_at(obj) }.ok_or(())?;
+        unwrap_dom::<T>(&object).ok_or(())
+    }
+
+    /// What `get_dom_class` finds on Boa. SpiderMonkey's `DOMClass` is a table in the class of an object, with
+    /// `malloc_size_of` and the type id; Boa has no class, and a wrapper says only which interface it is of, by
+    /// the prototype id of its reflector. The chain is that interface and the ones it derives from, root first
+    /// (`PrototypeList::ANCESTORS`); the type id of an interface is `type_id()` of the generated code, and the
+    /// size of the DOM object is the collector's.
+    #[derive(Clone, Copy, Debug)]
+    pub struct WrapperClass {
+        /// The interface of the DOM object.
+        pub interface: PrototypeList::ID,
+        /// The interface and the ones it derives from, root first: `interface` is the last.
+        pub interface_chain: &'static [PrototypeList::ID],
+    }
+
+    /// Get the interface of `obj`, or `Err(())` if `obj` is not a wrapper of a DOM object (or the proxy in front
+    /// of one).
+    ///
+    /// # Safety
+    /// obj must point to a valid, non-null JS object.
+    #[allow(clippy::result_unit_err)]
+    pub unsafe fn get_dom_class(obj: *mut JSObject) -> Result<WrapperClass, ()> {
+        // SAFETY: as for the caller.
+        let object = unsafe { object_at(obj) }.ok_or(())?;
+        let root = dom_object_of(&object).ok_or(())?;
+        let id = root.proto_id();
+        Ok(WrapperClass {
+            interface: PrototypeList::proto_id_to_id(id),
+            interface_chain: PrototypeList::ancestors(id),
+        })
+    }
+}
+#[cfg(not(feature = "spidermonkey"))]
+pub use self::objects::*;

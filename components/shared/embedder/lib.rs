@@ -30,13 +30,13 @@ use http::{HeaderMap, Method, StatusCode};
 use log::warn;
 use malloc_size_of::malloc_size_of_is_0;
 use malloc_size_of_derive::MallocSizeOf;
-use pixels::SharedRasterImage;
+use pixels::{Multiply, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
     GenericCallback, GenericSender, GenericSharedMemory, SendResult,
 };
-use servo_base::id::{PipelineId, WebViewId};
+use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
 use servo_url::ServoUrl;
 use strum::{EnumMessage, IntoStaticStr};
@@ -191,11 +191,21 @@ pub enum ShutdownState {
     FinishedShuttingDown,
 }
 
-/// A cursor for the window. This is different from a CSS cursor (see
-/// `CursorKind`) in that it has no `Auto` value.
+/// Metadata for custom cursor images
+/// <https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/cursor>
+#[derive(Clone, Debug, Deserialize, PartialEq, MallocSizeOf, Serialize)]
+pub struct CursorMetadata {
+    /// URL used to retrieve the image.
+    pub url: Url,
+    /// x and y coordinates indicating the cursor hotspot; the precise position within the cursor
+    /// that is being pointed to. The numbers are in units of image pixels. They are relative to the
+    /// top left corner of the image, which corresponds to (0, 0).
+    pub hotspot: (u32, u32),
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
-pub enum Cursor {
+pub enum NamedCursor {
     None,
     #[default]
     Default,
@@ -232,6 +242,18 @@ pub enum Cursor {
     AllScroll,
     ZoomIn,
     ZoomOut,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
+pub enum Cursor {
+    Named(NamedCursor),
+    Image(CursorId),
+}
+
+impl Default for Cursor {
+    fn default() -> Self {
+        Cursor::Named(NamedCursor::default())
+    }
 }
 
 /// A way for Servo to request that the embedder wake up the main event loop.
@@ -428,6 +450,18 @@ impl Image {
     pub fn data(&self) -> &[u8] {
         &self.data[self.range.clone()]
     }
+
+    /// Unmultiply a copy of the bytes belonging to the first image frame.
+    pub fn unmultiply_data(&self) -> Vec<u8> {
+        let mut image_data = self.data().to_vec();
+        transform_inplace(
+            image_data.as_mut_slice(),
+            Multiply::UnMultiply,
+            false,
+            false,
+        );
+        image_data
+    }
 }
 
 /// The severity level of a message logged by page content.
@@ -509,11 +543,15 @@ pub enum EmbedderMsg {
     ),
     /// Sets system clipboard contents
     SetClipboardText(WebViewId, String),
+    /// Register a new cursor image in the embedder
+    RegisterCursor(WebViewId, CursorId, Image, CursorMetadata),
     /// Changes the cursor.
     SetCursor(WebViewId, Cursor),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
     /// that there is no favicon, `None` is sent.
     SetFavicon(WebViewId, Option<Image>),
+    /// Clears the cursors from the embedder registry
+    ClearCursors(WebViewId, Vec<CursorId>),
     /// Get the device independent window rectangle.
     GetWindowRect(WebViewId, GenericSender<DeviceIndependentIntRect>),
     /// Get the device independent screen size and available size.
@@ -670,11 +708,14 @@ pub enum PermissionFeature {
 
 /// The document that asks for a permission: the origin it runs in, as the web serialises it
 /// (scheme, host and port, or `null` for an opaque origin), and whether it is a frame of the page
-/// in the view (an `iframe`) or the page itself.
+/// in the view (an `iframe`) or the page itself. It names the document too (its pipeline), so that
+/// the first process, which sees the user's input events by pipeline, can tell whether this
+/// document was the one that the user acted on (`docs/design/process-broker.md`, check 5).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PermissionSource {
     pub origin: String,
     pub is_frame: bool,
+    pub pipeline_id: PipelineId,
 }
 
 /// Who reads the system clipboard: the person, by pasting (in a field, or by a paste event that
@@ -769,6 +810,13 @@ pub struct WebResourceRequest {
     /// page's security policy, uses a bad port, or is an unencrypted part of an encrypted
     /// page. Nothing will be sent, whatever the embedder answers.
     pub is_already_refused: bool,
+    /// The address of the tab's own page, as the document that made the request knows it: its
+    /// own address for a document that is the tab's page, the tab page's address for a frame in
+    /// it when that page is in the same process. It is read from the document when the request is made, so it is the page that the
+    /// request belongs to even while the engine is moving the tab to a new one, when
+    /// `WebView::url` still gives the old page's address. `None` for a request that no document
+    /// makes (a worker's, for instance); the referrer or `WebView::url` is all that is left then.
+    pub page_url: Option<ServoUrl>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1219,6 +1267,32 @@ impl ScriptToEmbedderChan {
                     log::warn!("Script to Embedder message error: {err}");
                     return;
                 },
+            };
+            let _ = embedder_chan.send(msg);
+            waker.wake();
+        })
+        .expect("Failed to create channel");
+        ScriptToEmbedderChan(embedder_callback)
+    }
+
+    /// As [`new`](ScriptToEmbedderChan::new), for one content process: `rule` sees each message
+    /// first, on the router thread of the first process, and returns it if it may go on to the
+    /// embedder. A rule that returns `None` has dealt with the message itself (docs/design/process-broker.md).
+    pub fn new_checked(
+        embedder_chan: Sender<EmbedderMsg>,
+        waker: Box<dyn EventLoopWaker>,
+        mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
+    ) -> ScriptToEmbedderChan {
+        let embedder_callback = GenericCallback::new(move |embedder_msg| {
+            let msg = match embedder_msg {
+                Ok(embedder_msg) => embedder_msg,
+                Err(err) => {
+                    log::warn!("Script to Embedder message error: {err}");
+                    return;
+                },
+            };
+            let Some(msg) = rule(msg) else {
+                return;
             };
             let _ = embedder_chan.send(msg);
             waker.wake();

@@ -6,3 +6,22 @@ use crate::dom::bindings::conversions::{DerivedFrom, get_dom_class};
 use crate::dom::bindings::inheritance::Castable;
 use script_bindings::reflector::DomObject;
 
+
+    impl <D: DomTypes> TestJson<D> {
+        #[allow(dead_code)]
+        pub(crate) fn type_id(&self) -> &'static TestJsonTypeId {
+            unsafe {
+                &get_dom_class(self.reflector().get_jsobject().get())
+                    .unwrap()
+                    .type_id
+                    .testjson
+            }
+        }
+    }
+
+    impl<D: DomTypes> Castable for TestJson<D> {}
+impl<D: DomTypes> DerivedFrom<D::TestJson> for TestJson<D> {}
+
+impl<D: DomTypes> Castable for TestJsonChild<D> {}
+impl<D: DomTypes> DerivedFrom<D::TestJson> for TestJsonChild<D> {}
+

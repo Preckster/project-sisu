@@ -38,10 +38,17 @@ pub const SHOWN: &[&str] = &[
     "blocking.enabled",
     "blocking.off_for_sites",
     "blocking.update_lists",
+    "history.keep",
+    "clear data",
     "search.engine",
     "appearance.text_size",
     "keys.changed",
     "accessibility.zoom",
+    "location.place",
+    // The system's location service is a choice only where this browser has one to ask (rules LS1
+    // and LS3 of `docs/design/location.md`): on Windows and on Linux.
+    #[cfg(any(windows, target_os = "linux"))]
+    "location.source",
     "the version",
     "updates.automatic",
     "licences",
@@ -49,6 +56,10 @@ pub const SHOWN: &[&str] = &[
 
 /// The button of About that opens the page of licences and notices.
 pub const LICENCES: &str = "licences";
+
+/// The button of Privacy and protection that clears what has been stored: it opens the history
+/// page with the form that clears browsing data (rule CL1 of `docs/design/ux/history.md`).
+pub const CLEAR_DATA: &str = "clear data";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
@@ -256,6 +267,12 @@ pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "startup.open") == "last_tabs"
 }
 
+/// Whether the browser adds the pages that are visited to the history (the switch
+/// `history.keep`, rule HI3 of `docs/design/ux/history.md`).
+pub fn keeps_history(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "history.keep") != "off"
+}
+
 /// Whether each download waits for the person to choose Save (the switch `downloads.ask`).
 pub fn asks_where_to_save(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "downloads.ask") == "on"
@@ -271,6 +288,33 @@ pub fn downloads_folder(profile: &Profile, _context: &Context) -> Option<std::pa
     let chosen = chosen.trim();
     (!chosen.is_empty()).then(|| std::path::PathBuf::from(chosen))
 }
+
+/// The place that sites that are allowed to know the location are told, if the profile holds one
+/// that can be read (the setting `location.place`; rule LP1 of `docs/design/location.md`).
+pub fn place(profile: &Profile, context: &Context) -> Option<crate::permission::location::Place> {
+    super::place::place_of(profile, context)
+}
+
+/// Where a position comes from (the setting `location.source`; rule LO1 of
+/// `docs/design/location.md`). The system's service is the source only where this build can ask
+/// one and shows the setting (rule LS1): a profile that was copied from another system, or
+/// written by hand, with a value that this build does not carry, gives the place, which sends
+/// nothing. A value that is not one of the two is the usual value.
+pub fn source(profile: &Profile, context: &Context) -> crate::permission::location::Source {
+    use crate::permission::location::{Source, System};
+    let stored = profile.in_force(context, "location.source");
+    match Source::from_id(&stored) {
+        Some(Source::System)
+            if System::this().is_some() && context.build.carries(super::tree::thing(SOURCE)) =>
+        {
+            Source::System
+        },
+        _ => Source::Place,
+    }
+}
+
+/// The name of the setting that says where a position comes from.
+pub const SOURCE: &str = "location.source";
 
 #[cfg(test)]
 mod tests {

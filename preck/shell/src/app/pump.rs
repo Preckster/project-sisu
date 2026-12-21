@@ -1,0 +1,378 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window does for the engine: the pump that takes its news and sends it on, the
+//! page's own events, the size of the page area, and the steps of the self-check.
+
+use super::*;
+
+impl App {
+    /// Lets the engine work, takes the new picture if there is one, and looks at the script.
+    pub(super) fn pump(&mut self) -> Task<Message> {
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
+        engine.spin();
+        // What the blocker stopped, and the documents that began, for the site button's count.
+        for seen in engine.take_seen() {
+            // A new document ends what the engine said of the last one, for the line (NM5): on a
+            // page of the web. The engine's blank page, which starts a document under the new
+            // tab page, is not what an address given at the start was sent from.
+            if matches!(seen, Seen::NewDocument) {
+                let on_start_page = self.tabs.active().content != Content::Web;
+                self.notice.document_started(on_start_page);
+                // What was asked of the old document is gone with it (rules PQ9 and PG6).
+                self.new_document = true;
+            }
+            self.site.see(seen);
+        }
+        // The addresses that a page sent the tab to and that the browser cannot open (NM8): the
+        // tab stayed where it was, and the line says so.
+        for address in engine.take_refused() {
+            self.notice.sent_to(address);
+        }
+        if self
+            .blocker_failed
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            self.site.set_blocker(SwitchBlocker::Unavailable);
+        }
+        // What the engine has to say of the page's tree is handed over first, so that the
+        // window's own tree, if it changes with it, follows.
+        self.forward_page_updates();
+        let facts = if self.script.is_some() && self.access.page_tree.is_some() {
+            self.access.reader.as_ref().map(Reader::facts)
+        } else {
+            None
+        };
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
+        // What pages asked for, which the window answers (`permission/`), and the notifications
+        // that pages were allowed to show (`notification.rs`).
+        let asks = engine.take_permission_asks();
+        let incoming = engine.take_notifications();
+        if let Some(frame) = engine.take_frame() {
+            let started = Instant::now();
+            let (width, height, timing) = (frame.width, frame.height, frame.timing);
+            self.frame = Some(Handle::from_rgba(width, height, frame.rgba));
+            self.frames += 1;
+            self.stats.record(timing, started.elapsed(), width, height);
+        }
+
+        let page = engine.page();
+        if let Some(script) = self.script.as_mut() {
+            script.observe(Observed {
+                requested: &engine.requested(),
+                shown: match self.tabs.active().content {
+                    Content::Start(own) => Some(own),
+                    Content::Web |
+                    Content::Settings |
+                    Content::Bookmarks |
+                    Content::History |
+                    Content::Report |
+                    Content::Downloads => None,
+                },
+                tree_updates: engine.tree_updates_sent(),
+                tree_asked: self.access.page_tree.is_some(),
+                tree: facts.as_ref(),
+            });
+        }
+        let tab = self.tabs.active_mut();
+        let url_before = tab.page.url.clone();
+        tab.adopt(page);
+        // A page that finished loading is a visit (rule HI1).
+        let visited: Vec<_> = tab.take_visited().into_iter().collect();
+        self.note_visits(visited);
+        // What the tabs that are behind were told, and what they asked.
+        self.pump_behind();
+        self.location_follow();
+        self.pump_downloads();
+        self.permissions_step(asks);
+        for notification in incoming {
+            self.notifications.add(notification);
+        }
+        // A page of another site replaces the one the panel was about: the panel closes and says
+        // so (rule SP3).
+        let url_now = self.tabs.active().page.url.clone();
+        if self.site.is_open() &&
+            url_before != url_now &&
+            site_key(url_before.as_deref().unwrap_or_default()) !=
+                site_key(url_now.as_deref().unwrap_or_default())
+        {
+            self.site.close_panel();
+            self.panel_closed_by_page = true;
+        }
+        if self.script.is_some() && self.started.elapsed() > CHECK_TIMEOUT {
+            let waiting_for = self.script.as_ref().map_or("nothing", Script::waiting_for);
+            let seen = self
+                .script
+                .as_ref()
+                .and_then(Script::tabs_seen)
+                .or_else(|| self.script.as_ref().and_then(Script::downloads_seen))
+                .or_else(|| self.script.as_ref().and_then(Script::place_seen))
+                .map(|seen| format!(" ({seen})"))
+                .unwrap_or_default();
+            return self.perform(Action::Finish(Err(format!(
+                "timed out after {} s, waiting for {waiting_for}{seen}",
+                CHECK_TIMEOUT.as_secs()
+            ))));
+        }
+        // The load, for the moving line and the two things said of it (NG1 to NG3): only a page
+        // of the web that the engine drew has one; a page of ours for a failure is read as a page.
+        let loading = self.engine.as_ref().is_some_and(Engine::is_loading);
+        let tab = self.tabs.active();
+        let shows_a_page = tab.content == Content::Web &&
+            tab.page
+                .url
+                .as_deref()
+                .is_some_and(|url| url != "about:blank") &&
+            self.ours().is_none();
+        let before = self.load;
+        self.load = before.next(loading, shows_a_page);
+        if before == Load::Loading && self.load == Load::Loaded {
+            self.loaded_at = Some(Instant::now());
+        }
+        let moved = self.focus_new_notice();
+        let focus = self.access_state().focus;
+        let report = self.report_screen();
+        let tab_facts = self.tab_facts();
+        let download_facts = self.script.is_some().then(|| self.downloads_facts());
+        let place_facts = self.options.check_place.then(|| self.place_facts());
+        let Some(script) = self.script.as_mut() else {
+            return moved;
+        };
+        if let Some(facts) = download_facts {
+            script.see_downloads(facts);
+        }
+        if let Some(facts) = place_facts {
+            script.see_place(facts);
+        }
+        script.see_report(report);
+        script.see_tabs(tab_facts, self.tabs.active_index(), self.remembered.clone());
+        script.see_notification(self.notifications.shown().is_some());
+        script.see_field(&self.tabs.active().address, self.access.caret);
+        match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
+            Some(action) => Task::batch([moved, self.perform(action)]),
+            None => moved,
+        }
+    }
+
+    /// Does what the script asks.
+    pub(super) fn perform(&mut self, action: Action) -> Task<Message> {
+        match action {
+            Action::TypeAddress(typed) => {
+                self.tabs.active_mut().address = typed;
+                self.run(Command::GoToAddress)
+            },
+            Action::Back => self.run(Command::Back),
+            Action::Forward => self.run(Command::Forward),
+            Action::Reload => self.run(Command::Reload),
+            Action::FocusAddress => {
+                self.demo_panel = true;
+                self.run(Command::FocusAddress)
+            },
+            Action::Key(shortcut) => self.key(shortcut),
+            Action::OpenSettingsAtPlace => self.open_settings(OpenAt::Place),
+            Action::TypeText(typed) => self.settings_text(&typed),
+            Action::SettingsDown => self.settings_input(SettingsInput::Key(SettingsKey::Down)),
+            // A text for the report's description, put in as an assistive tool does it: the
+            // request names the node of the stop that holds the field (`SetValue`).
+            Action::ReportDescribe(value) => match self.report_stop_index(ReportStop::Describe) {
+                Some(index) => self.access_action(ActionRequest {
+                    action: AccessAction::SetValue,
+                    target_tree: TreeId::ROOT,
+                    target_node: access::ours_button_node(index),
+                    data: Some(ActionData::Value(value.into_boxed_str())),
+                }),
+                None => self.perform(Action::Finish(Err(
+                    "the report page has no field for a description".to_string(),
+                ))),
+            },
+            Action::AccessSetValue(value) => self.access_action(ActionRequest {
+                action: AccessAction::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: access::ADDRESS,
+                data: Some(ActionData::Value(value.into_boxed_str())),
+            }),
+            Action::AccessSelect(caret) => {
+                // The request is made as the adapter makes it: two places in the field's text.
+                let length = field::length(&self.tabs.active().address);
+                self.access_action(ActionRequest {
+                    action: AccessAction::SetTextSelection,
+                    target_tree: TreeId::ROOT,
+                    target_node: access::ADDRESS,
+                    data: Some(ActionData::SetTextSelection(TextSelection {
+                        anchor: access::text_position(caret.anchor, length),
+                        focus: access::text_position(caret.focus, length),
+                    })),
+                })
+            },
+            Action::AssistiveToolAsks => {
+                // What the adapter does when an assistive tool first asks: it tells the window.
+                self.handle(Message::Platform(FromPlatform::Activated))
+            },
+            Action::AccessFocusLink(name) => self.ask_of_link(&name, AccessAction::Focus),
+            Action::AccessPressLink(name) => self.ask_of_link(&name, AccessAction::Click),
+            Action::Screenshot(path) => {
+                self.screenshot_path = Some(path);
+                screenshot_task()
+            },
+            Action::Finish(result) => {
+                // The tree the window describes itself with must have a node for each of its
+                // controls, whatever system the check runs on.
+                let tree = access::build(&self.access_state(), &Layout::default());
+                let missing = access::missing_controls(&tree);
+                let result = result.and_then(|()| {
+                    if missing.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "the accessibility tree has no node for: {}",
+                            missing.join(", ")
+                        ))
+                    }
+                });
+                if let Some(script) = &self.script {
+                    for line in script.report() {
+                        println!("ok: {line}");
+                    }
+                    if missing.is_empty() {
+                        println!(
+                            "ok: the accessibility tree has a node for each of the {} controls",
+                            strings::CONTROLS.len()
+                        );
+                    }
+                }
+                let passed = result.is_ok();
+                match result {
+                    Ok(()) => println!("preck-shell: the check passed"),
+                    Err(reason) => {
+                        eprintln!("preck-shell: the check failed: {reason}");
+                        EXIT_CODE.store(1, Ordering::Relaxed);
+                    },
+                }
+                if passed && self.options.stats && self.frame.is_some() {
+                    // Time some redraws of the whole window first; the report comes after.
+                    return self.bench_round(Bench::default(), None);
+                }
+                self.print_stats();
+                exit()
+            },
+        }
+    }
+
+    /// One step of the timing of redraws: records the one that just ended (if any) and asks for
+    /// the next, or ends the program once there are enough.
+    pub(super) fn bench_round(
+        &mut self,
+        mut bench: Bench,
+        ended: Option<&Screenshot>,
+    ) -> Task<Message> {
+        if ended.is_some() &&
+            let Some(started) = bench.started.take()
+        {
+            self.stats.record_redraw(started.elapsed());
+            bench.rounds += 1;
+        }
+        if bench.rounds >= BENCH_ROUNDS {
+            self.print_stats();
+            return exit();
+        }
+        bench.started = Some(Instant::now());
+        self.bench = Some(bench);
+        screenshot_task()
+    }
+
+    pub(super) fn page_event(&mut self, event: PageEvent) -> Task<Message> {
+        let scale = self.pixel_scale();
+        match event {
+            PageEvent::Resized(size) => {
+                let first = self.page_size.is_none();
+                self.page_size = Some(size);
+                self.apply_size();
+                if first {
+                    // The window is open now, so it can be asked for its scale.
+                    return window::oldest()
+                        .and_then(window::scale_factor)
+                        .map(Message::Scale);
+                }
+            },
+            PageEvent::Moved(point) => {
+                if let Some(engine) = &self.engine {
+                    engine.mouse_moved(point.x * scale, point.y * scale);
+                }
+            },
+            PageEvent::Left => {},
+            PageEvent::Button {
+                button,
+                pressed,
+                point,
+            } => {
+                let mut moved = Task::none();
+                if pressed {
+                    // A click on the page takes the keyboard to the page, out of the address
+                    // field if it was there.
+                    moved = self.set_focus(Focus::Page);
+                    // And it is a click for the next request of a page (rule PG1); it closes the
+                    // question that is open unless that has only just appeared (rule PK9).
+                    moved = Task::batch([moved, self.page_clicked()]);
+                }
+                let button = match button {
+                    mouse::Button::Left => Some(PageButton::Left),
+                    mouse::Button::Middle => Some(PageButton::Middle),
+                    mouse::Button::Right => Some(PageButton::Right),
+                    mouse::Button::Back => Some(PageButton::Back),
+                    mouse::Button::Forward => Some(PageButton::Forward),
+                    mouse::Button::Other(_) => None,
+                };
+                if let (Some(engine), Some(button)) = (&self.engine, button) {
+                    engine.mouse_button(pressed, button, point.x * scale, point.y * scale);
+                }
+                return moved;
+            },
+            PageEvent::Wheel { delta, point } => {
+                // With Ctrl held down the wheel zooms the page and does not scroll it (rule PZ1).
+                if self.zoom.ctrl {
+                    return self.zoom_wheel(delta);
+                }
+                let wheel = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => PageWheel::Lines { x, y },
+                    mouse::ScrollDelta::Pixels { x, y } => PageWheel::Pixels { x, y },
+                };
+                if let Some(engine) = &self.engine {
+                    engine.wheel(wheel, point.x * scale, point.y * scale);
+                }
+            },
+        }
+        Task::none()
+    }
+
+    /// Gives the page as many physical pixels as the page area has.
+    pub(super) fn apply_size(&self) {
+        let (Some(engine), Some(size)) = (&self.engine, self.page_size) else {
+            return;
+        };
+        let scale = self.pixel_scale();
+        let width = (size.width * scale).round().max(1.0) as u32;
+        let height = (size.height * scale).round().max(1.0) as u32;
+        engine.resize(PhysicalSize::new(width, height), scale);
+    }
+
+    /// Physical pixels to one logical pixel of the page area: the window's scale, and the
+    /// setting `appearance.text_size`, which makes the browser's own windows larger.
+    pub(super) fn pixel_scale(&self) -> f32 {
+        self.scale * self.text_scale
+    }
+
+    pub(super) fn print_stats(&mut self) {
+        if self.options.stats && !self.stats_printed {
+            self.stats_printed = true;
+            print!("{}", self.stats.report());
+        }
+    }
+}

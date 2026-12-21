@@ -78,6 +78,7 @@ mod shaping_queue;
 mod small_kana;
 pub mod text_run;
 pub mod text_transform;
+mod typeset_orientation;
 
 use std::cell::{Cell, OnceCell};
 use std::mem;
@@ -89,7 +90,7 @@ use app_units::{Au, MAX_AU};
 use atomic_refcell::AtomicRef;
 use bitflags::bitflags;
 use construct::InlineFormattingContextBuilder;
-use fonts::{FontMetrics, FontMetricsType, FontRef, ShapedTextSlice};
+use fonts::{BaselineSet, FontMetrics, FontRef, ShapedTextSlice, TypographicMode};
 use icu_locale_core::LanguageIdentifier;
 use icu_properties::props::{EnumeratedProperty, LineBreak as ICULineBreak};
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
@@ -119,6 +120,7 @@ use style::values::specified::{AlignmentBaseline, DominantBaseline, TextAlignLas
 use text_run::{TextRun, get_font_for_first_font_for_style};
 use unicode_bidi::{BidiInfo, Level};
 
+pub use self::typeset_orientation::TypesetOrientation;
 use super::float::{Clear, PlacementAmongFloats};
 use super::{IndependentFloatOrAtomicLayoutResult, IndependentFormattingContextLayoutResult};
 use crate::SharedStyle;
@@ -142,7 +144,7 @@ use crate::fragment_tree::{
     CollapsedMargin, Fragment, FragmentChildren, FragmentFlags, PositioningFragment,
     WithLogicalRect,
 };
-use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
+use crate::geom::{LogicalRect, LogicalSides, LogicalSides1D, LogicalVec2};
 use crate::layout_box_base::LayoutBoxBase;
 use crate::positioned::{AbsolutelyPositionedBox, PositioningContext};
 use crate::sizing::{ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult};
@@ -723,22 +725,30 @@ impl BaselineRelativeSize {
 #[derive(Clone, Debug)]
 struct LineBlockSizes {
     line_height: Au,
-    baseline_relative_size_for_line_height: Option<BaselineRelativeSize>,
-    size_for_baseline_positioning: BaselineRelativeSize,
+    /// <https://drafts.csswg.org/css-inline-3/#inline-height>
+    ///
+    /// This is the full layout bounds size of this inline box which includes both the content size
+    /// and the half-leading used to create a full `line-height`-sized line. `None` here means the
+    /// box is not positioned relative to the baseline.
+    layout_bounds_size: Option<BaselineRelativeSize>,
+    /// This is the content area size of this inline box. For inline boxes this includes the font's
+    /// ascent and descent (plus half the line gap when `line-height` is `normal`). For atomics this
+    /// is the margin box.
+    content_area_size: BaselineRelativeSize,
 }
 
 impl LineBlockSizes {
     fn zero() -> Self {
         LineBlockSizes {
             line_height: Au::zero(),
-            baseline_relative_size_for_line_height: None,
-            size_for_baseline_positioning: BaselineRelativeSize::zero(),
+            layout_bounds_size: None,
+            content_area_size: BaselineRelativeSize::zero(),
         }
     }
 
     fn resolve(&self) -> Au {
         let height_from_ascent_and_descent = self
-            .baseline_relative_size_for_line_height
+            .layout_bounds_size
             .as_ref()
             .map(|size| (size.ascent + size.descent).abs())
             .unwrap_or_else(Au::zero);
@@ -746,19 +756,17 @@ impl LineBlockSizes {
     }
 
     fn max(&self, other: &LineBlockSizes) -> LineBlockSizes {
-        let baseline_relative_size = match (
-            self.baseline_relative_size_for_line_height.as_ref(),
-            other.baseline_relative_size_for_line_height.as_ref(),
+        let layout_bounds_size = match (
+            self.layout_bounds_size.as_ref(),
+            other.layout_bounds_size.as_ref(),
         ) {
             (Some(our_size), Some(other_size)) => Some(our_size.max(other_size)),
             (our_size, other_size) => our_size.or(other_size).cloned(),
         };
         Self {
             line_height: self.line_height.max(other.line_height),
-            baseline_relative_size_for_line_height: baseline_relative_size,
-            size_for_baseline_positioning: self
-                .size_for_baseline_positioning
-                .max(&other.size_for_baseline_positioning),
+            layout_bounds_size,
+            content_area_size: self.content_area_size.max(&other.content_area_size),
         }
     }
 
@@ -767,10 +775,10 @@ impl LineBlockSizes {
     }
 
     fn adjust_for_baseline_offset(&mut self, baseline_offset: Au) {
-        if let Some(size) = self.baseline_relative_size_for_line_height.as_mut() {
+        if let Some(size) = self.layout_bounds_size.as_mut() {
             size.adjust_for_nested_baseline_offset(baseline_offset)
         }
-        self.size_for_baseline_positioning
+        self.content_area_size
             .adjust_for_nested_baseline_offset(baseline_offset);
     }
 
@@ -781,15 +789,14 @@ impl LineBlockSizes {
     ///  > solutions and CSS 2 does not define the position of the line box's baseline (i.e.,
     ///  > the position of the strut, see below).
     fn find_baseline_offset(&self) -> Au {
-        match self.baseline_relative_size_for_line_height.as_ref() {
+        match self.layout_bounds_size.as_ref() {
             Some(size) => size.ascent,
             None => {
-                // This is the case mentinoned above where there are multiple solutions.
+                // This is the case mentioned above where there are multiple solutions.
                 // This code is putting the baseline roughly in the middle of the line.
                 let leading = self.resolve() -
-                    (self.size_for_baseline_positioning.ascent +
-                        self.size_for_baseline_positioning.descent);
-                leading.scale_by(0.5) + self.size_for_baseline_positioning.ascent
+                    (self.content_area_size.ascent + self.content_area_size.descent);
+                leading.scale_by(0.5) + self.content_area_size.ascent
             },
         }
     }
@@ -831,8 +838,8 @@ impl UnbreakableSegmentUnderConstruction {
             inline_size: Au::zero(),
             max_block_size: LineBlockSizes {
                 line_height: Au::zero(),
-                baseline_relative_size_for_line_height: None,
-                size_for_baseline_positioning: BaselineRelativeSize::zero(),
+                layout_bounds_size: None,
+                content_area_size: BaselineRelativeSize::zero(),
             },
             line_items: Vec::new(),
             has_content: false,
@@ -964,6 +971,9 @@ struct InlineContainerState {
 
     /// The font metrics of the non-fallback font for this container.
     font_metrics: Arc<FontMetrics>,
+
+    /// The font baselines of the non-fallback font for this container.
+    font_baselines: Arc<BaselineSet>,
 }
 
 struct InlineFormattingContextLayout<'layout_data> {
@@ -1796,8 +1806,8 @@ impl InlineFormattingContextLayout<'_> {
         // If the metrics of this font don't match the default font, we are likely using another
         // font from the font list or a fallback and should incorporate its block size into the block
         // size of the container.
-        let metrics_type = current_inline_container_state.style.font_metrics_type();
-        let font_metrics = info.font_info.font.metrics(metrics_type);
+        let typographic_mode = current_inline_container_state.style.typographic_mode();
+        let font_metrics = info.font_info.font.metrics(typographic_mode);
         if current_inline_container_state
             .font_metrics
             .block_metrics_meaningfully_differ(font_metrics)
@@ -2609,11 +2619,15 @@ impl InlineContainerState {
         parent_container: Option<&InlineContainerState>,
         default_font: Option<FontRef>,
     ) -> Self {
-        let metrics_type = style.font_metrics_type();
+        let typographic_mode = style.typographic_mode();
         let font_metrics = default_font
             .as_ref()
-            .map(|font| font.metrics(metrics_type).clone())
+            .map(|font| font.metrics(typographic_mode).clone())
             .unwrap_or_else(FontMetrics::empty);
+        let font_baselines = default_font
+            .as_ref()
+            .map(|font| font.baselines(typographic_mode).clone())
+            .unwrap_or_else(BaselineSet::empty);
         let mut baseline_offset = Au::zero();
         let mut strut_block_sizes = {
             Self::get_block_sizes_with_style(
@@ -2630,6 +2644,7 @@ impl InlineContainerState {
             // within the line.
             baseline_offset = parent_container.get_cumulative_baseline_offset_for_child(
                 *style.get_alignment_baseline(),
+                &font_baselines,
                 style.get_baseline_shift(),
                 &strut_block_sizes,
             );
@@ -2652,6 +2667,7 @@ impl InlineContainerState {
             baseline_offset,
             default_font,
             font_metrics,
+            font_baselines,
         }
     }
 
@@ -2667,8 +2683,8 @@ impl InlineContainerState {
         if !is_baseline_relative(baseline_shift) {
             return LineBlockSizes {
                 line_height,
-                baseline_relative_size_for_line_height: None,
-                size_for_baseline_positioning: BaselineRelativeSize::zero(),
+                layout_bounds_size: None,
+                content_area_size: BaselineRelativeSize::zero(),
             };
         }
 
@@ -2690,9 +2706,9 @@ impl InlineContainerState {
         }
 
         // The ascent and descent we use for computing the line's final line height isn't
-        // the same the ascent and descent we use for finding the baseline. For finding
+        // the same as the ascent and descent we use for finding the baseline. For finding
         // the baseline we want the content rect.
-        let size_for_baseline_positioning = BaselineRelativeSize { ascent, descent };
+        let content_area_size = BaselineRelativeSize { ascent, descent };
 
         // From https://drafts.csswg.org/css-inline/#inline-height
         // > When its computed line-height is not normal, its layout bounds are derived solely
@@ -2723,8 +2739,8 @@ impl InlineContainerState {
 
         LineBlockSizes {
             line_height,
-            baseline_relative_size_for_line_height: Some(BaselineRelativeSize { ascent, descent }),
-            size_for_baseline_positioning,
+            layout_bounds_size: Some(BaselineRelativeSize { ascent, descent }),
+            content_area_size,
         }
     }
 
@@ -2746,14 +2762,19 @@ impl InlineContainerState {
     fn resolve_alignment_baseline_for_child(
         &self,
         child_alignment_baseline: AlignmentBaseline,
+        child_baselines: &BaselineSet,
         child_block_size: &LineBlockSizes,
     ) -> Au {
         match child_alignment_baseline {
             AlignmentBaseline::Baseline => {
                 // The `baseline` keyword uses the dominant baseline choice of the parent.
                 let baseline = match self.style.get_dominant_baseline() {
+                    // From <https://drafts.csswg.org/css-inline-3/#valdef-dominant-baseline-auto>:
+                    // > Equivalent to alphabetic in horizontal writing modes and in vertical writing
+                    // > modes when text-orientation is sideways. Equivalent to central in vertical
+                    // > writing modes when text-orientation is mixed or upright.
                     DominantBaseline::Auto
-                        if self.style.font_metrics_type() == FontMetricsType::Horizontal =>
+                        if self.style.typographic_mode() == TypographicMode::Horizontal =>
                     {
                         AlignmentBaseline::Alphabetic
                     },
@@ -2767,47 +2788,63 @@ impl InlineContainerState {
                     DominantBaseline::Mathematical => AlignmentBaseline::Mathematical,
                     DominantBaseline::Hanging => AlignmentBaseline::Hanging,
                 };
-                self.resolve_alignment_baseline_for_child(baseline, child_block_size)
+                self.resolve_alignment_baseline_for_child(
+                    baseline,
+                    child_baselines,
+                    child_block_size,
+                )
             },
             AlignmentBaseline::Alphabetic => {
-                // FIXME(#50198): The alphabetic baseline is typically at zero, but not always.
-                // Blink and WebKit seem to make the same assumption, though.
-                Au::zero()
+                child_baselines.alphabetic - self.font_baselines.alphabetic
             },
             AlignmentBaseline::TextTop => {
-                child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
+                // From <https://www.w3.org/TR/CSS2/visudet.html#propdef-vertical-align>
+                // > Align the top of the box with the top of the parent's content area (see 10.6.1).
+                //
+                // The child "box" here is the full layout bounds (including half-leading). The content
+                // area of the parent is different because it includes half-leading.
+                let child_box_ascent = child_block_size
+                    .layout_bounds_size
+                    .as_ref()
+                    .map_or(Au::zero(), |bounds| bounds.ascent);
+                child_box_ascent - self.font_metrics.ascent
             },
             AlignmentBaseline::Middle => {
+                // <https://drafts.csswg.org/css2/#valdef-vertical-align-middle>
                 // "Align the vertical midpoint of the box with the baseline of the parent
                 // box plus half the x-height of the parent."
-                (child_block_size.size_for_baseline_positioning.ascent -
-                    child_block_size.size_for_baseline_positioning.descent -
-                    self.font_metrics.x_height)
-                    .scale_by(0.5)
+                (child_block_size.content_area_size.ascent -
+                    child_block_size.content_area_size.descent -
+                    self.font_metrics.x_height) /
+                    2
             },
             AlignmentBaseline::TextBottom => {
-                self.font_metrics.descent - child_block_size.size_for_baseline_positioning.descent
+                // From <https://www.w3.org/TR/CSS2/visudet.html#propdef-vertical-align>
+                // > Align the bottom of the box with the bottom of the parent's content area (see 10.6.1).
+                //
+                // The child "box" here is the full layout bounds (including half-leading). The content
+                // area of the parent is different because it includes half-leading.
+                let child_box_descent = child_block_size
+                    .layout_bounds_size
+                    .as_ref()
+                    .map_or(Au::zero(), |bounds| bounds.descent);
+                self.font_metrics.descent - child_box_descent
             },
-            AlignmentBaseline::Central => {
-                // FIXME: This is just a heuristic for horizontal orientation, halfway between
-                // text-top and text-bottom. It should be between ideographic-over and
-                // ideographic-under, assigned to bsln value 1 in TrueType AAT.
-                (child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent +
-                    self.font_metrics.descent -
-                    child_block_size.size_for_baseline_positioning.descent)
-                    .scale_by(0.5)
+            AlignmentBaseline::Central => child_baselines.central - self.font_baselines.central,
+            AlignmentBaseline::Ideographic => {
+                child_baselines.ideographic_under - self.font_baselines.ideographic_under
             },
-            AlignmentBaseline::Ideographic |
-            AlignmentBaseline::Mathematical |
-            AlignmentBaseline::Hanging => {
-                todo!("Disabled behind layout.css.baseline-metric.modern.enabled")
+            AlignmentBaseline::Mathematical => {
+                child_baselines.mathematical - self.font_baselines.mathematical
             },
+            AlignmentBaseline::Hanging => child_baselines.hanging - self.font_baselines.hanging,
         }
     }
 
     fn get_cumulative_baseline_offset_for_child(
         &self,
         child_alignment_baseline: AlignmentBaseline,
+        child_baselines: &BaselineSet,
         child_baseline_shift: &BaselineShift,
         child_block_size: &LineBlockSizes,
     ) -> Au {
@@ -2817,7 +2854,11 @@ impl InlineContainerState {
             &self.font_metrics,
         );
         self.baseline_offset +
-            self.resolve_alignment_baseline_for_child(child_alignment_baseline, child_block_size) +
+            self.resolve_alignment_baseline_for_child(
+                child_alignment_baseline,
+                child_baselines,
+                child_block_size,
+            ) +
             match child_baseline_shift {
                 // `top` and `bottom are not actually relative to the baseline, but this value is unused
                 // in those cases.
@@ -2895,13 +2936,9 @@ impl IndependentFormattingContext {
         }
 
         let size = pbm_sums.sum() + logical_rect.size;
-        let baseline_offset = self
-            .pick_baseline(&fragment.baselines(container_writing_mode))
-            .map(|baseline| pbm_sums.block_start + baseline)
-            .unwrap_or(size.block);
-
-        let (block_sizes, baseline_offset_in_parent) =
-            self.get_block_sizes_and_baseline_offset(layout, size.block, baseline_offset);
+        let content_baseline = self.pick_baseline(&fragment.baselines(container_writing_mode));
+        let (block_sizes, baseline_offset_in_item, baseline_offset_in_parent) = self
+            .get_block_sizes_and_baseline_offset(layout, size.block, &pbm_sums, content_baseline);
 
         layout.update_unbreakable_segment_for_new_content(
             &block_sizes,
@@ -2921,7 +2958,7 @@ impl IndependentFormattingContext {
                 size,
                 positioning_context: child_positioning_context,
                 baseline_offset_in_parent,
-                baseline_offset_in_item: baseline_offset,
+                baseline_offset_in_item,
                 bidi_level,
             },
         ));
@@ -2952,37 +2989,107 @@ impl IndependentFormattingContext {
         &self,
         ifc: &InlineFormattingContextLayout,
         block_size: Au,
-        baseline_offset_in_content_area: Au,
-    ) -> (LineBlockSizes, Au) {
+        pbm_sums: &LogicalSides<Au>,
+        content_baseline: Option<Au>,
+    ) -> (LineBlockSizes, Au, Au) {
+        // TODO: This is wrong for vertical-lr where the line-under is at 0, but fixing this
+        // requires making inline layout line-relative.
+        let baseline_offset_in_item = content_baseline
+            .map(|baseline| pbm_sums.block_start + baseline)
+            .unwrap_or(block_size);
+        let ascent = baseline_offset_in_item;
+        let descent = block_size - ascent;
+
         let mut contribution = if !is_baseline_relative(self.style().get_baseline_shift()) {
             LineBlockSizes {
                 line_height: block_size,
-                baseline_relative_size_for_line_height: None,
-                size_for_baseline_positioning: BaselineRelativeSize::zero(),
+                layout_bounds_size: None,
+                content_area_size: BaselineRelativeSize::zero(),
             }
         } else {
-            let baseline_relative_size = BaselineRelativeSize {
-                ascent: baseline_offset_in_content_area,
-                descent: block_size - baseline_offset_in_content_area,
-            };
+            let baseline_relative_size = BaselineRelativeSize { ascent, descent };
             LineBlockSizes {
                 line_height: block_size,
-                baseline_relative_size_for_line_height: Some(baseline_relative_size.clone()),
-                size_for_baseline_positioning: baseline_relative_size,
+                layout_bounds_size: Some(baseline_relative_size.clone()),
+                content_area_size: baseline_relative_size,
             }
         };
 
         let style = self.style();
-        let baseline_offset = ifc
+        let baseline_offset_in_parent = ifc
             .current_inline_container_state()
             .get_cumulative_baseline_offset_for_child(
                 *style.get_alignment_baseline(),
+                &self.baseline_set(content_baseline, ascent, descent),
                 style.get_baseline_shift(),
                 &contribution,
             );
-        contribution.adjust_for_baseline_offset(baseline_offset);
+        contribution.adjust_for_baseline_offset(baseline_offset_in_parent);
 
-        (contribution, baseline_offset)
+        (
+            contribution,
+            baseline_offset_in_item,
+            baseline_offset_in_parent,
+        )
+    }
+
+    /// Get the [`BaselineSet`] set for this atomic inline.
+    ///
+    /// TODO: Atomics should propagate their full baseline set, but for now we are synthesizing the
+    /// full set from the margin box. See <https://drafts.csswg.org/css-align-3/#baseline-export>.
+    fn baseline_set(&self, content_baseline: Option<Au>, ascent: Au, descent: Au) -> BaselineSet {
+        let typographic_mode = self.style().typographic_mode();
+        let alphabetic = match typographic_mode {
+            TypographicMode::Horizontal => Au::zero(),
+            TypographicMode::Vertical => -descent,
+        };
+        let midpoint = (ascent - descent).scale_by(0.5);
+        let central = match typographic_mode {
+            TypographicMode::Horizontal => midpoint,
+            // The content baseline of an atomic with vertical metrics is the central baseline,
+            // so that becomes the origin of the set.
+            TypographicMode::Vertical if content_baseline.is_some() => Au::zero(),
+            // When there is no content baseline with vertical metrics, the central baseline must
+            // be synthesized halfway between line-under and line-over.
+            TypographicMode::Vertical => midpoint,
+        };
+
+        // From <https://drafts.csswg.org/css-inline-3/#baseline-synthesis-box>:
+        // > If an atomic inline (such as an inline-block, inline-table, or replaced element) does not
+        // > have a content-derived baseline set in the inline axis of the inline formatting context
+        // > in which it participates, then the UA must synthesize its baselines as follows in order
+        // > to align it.
+        // >
+        // > These baselines are assumed to be at its line-under margin edge:
+        // >  - text-under baseline
+        // >  - ideographic-under baseline
+        // >  - ideographic-ink-under baseline
+        // >  - alphabetic baseline
+        // >
+        // > These baselines are assumed to be halfway between its line-under and line-over margin edges:
+        // >  - central baseline
+        // >  - math baseline
+        // >  - x-middle baseline
+        // >
+        // > These baselines are assumed to be at its line-over margin edge:
+        // >  - text-over baseline
+        // >  - ideographic-over baseline
+        // >  - ideographic-ink-over baseline
+        // >  - cap-height baseline
+        // >  - hanging baseline
+        // >  - x-height baseline
+        //
+        // TODO: This is still synthesizing baselines even when there is a content baseline. Inline atomics
+        // need to propagate their full set of baselines.
+        BaselineSet {
+            alphabetic,
+            x_middle: midpoint,
+            ideographic_under: -descent,
+            ideographic_over: ascent,
+            central,
+            hanging: ascent,
+            mathematical: midpoint,
+        }
     }
 }
 

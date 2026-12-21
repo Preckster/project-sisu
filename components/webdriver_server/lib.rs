@@ -29,8 +29,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use embedder_traits::{
     CustomHandlersAutomationMode, EventLoopWaker, ImeEvent, InputEvent, JSValue,
     JavaScriptEvaluationError, JavaScriptEvaluationResultSerializationError, NewWindowTypeHint,
-    WebDriverCommandMsg, WebDriverFrameId, WebDriverJSResult, WebDriverLoadStatus,
-    WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    WebDriverCommandMsg, WebDriverCookieCommand, WebDriverFrameId, WebDriverJSResult,
+    WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
 };
 use euclid::{Point2D, Rect, Size2D};
 use http::method::Method;
@@ -696,6 +696,18 @@ impl Handler {
         self.send_message_to_embedder(WebDriverCommandMsg::ScriptCommand(
             browsing_context_id,
             cmd_msg,
+        ))?;
+        Ok(())
+    }
+
+    /// Send a cookie command for the session's current browsing context. The constellation
+    /// answers it itself (the first process, when page content runs in content processes), and
+    /// no script thread is asked.
+    fn browsing_context_cookie_command(&self, cmd: WebDriverCookieCommand) -> WebDriverResult<()> {
+        let browsing_context_id = self.browsing_context_id()?;
+        self.send_message_to_embedder(WebDriverCommandMsg::CookieCommand(
+            browsing_context_id,
+            cmd,
         ))?;
         Ok(())
     }
@@ -1861,8 +1873,8 @@ impl Handler {
         // Step 2. Handle any user prompt.
         self.handle_any_user_prompts(self.webview_id()?)?;
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let cmd = WebDriverScriptCommand::GetCookies(sender);
-        self.browsing_context_script_command(cmd, VerifyBrowsingContextIsOpen::No)?;
+        let cmd = WebDriverCookieCommand::GetAll(sender);
+        self.browsing_context_cookie_command(cmd)?;
         let cookies = wait_for_ipc_response_flatten(receiver)?;
         let response = cookies
             .into_iter()
@@ -1879,8 +1891,8 @@ impl Handler {
         // Step 2. Handle any user prompt.
         self.handle_any_user_prompts(self.webview_id()?)?;
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let cmd = WebDriverScriptCommand::GetCookie(name, sender);
-        self.browsing_context_script_command(cmd, VerifyBrowsingContextIsOpen::No)?;
+        let cmd = WebDriverCookieCommand::Get(name, sender);
+        self.browsing_context_cookie_command(cmd)?;
         let cookies = wait_for_ipc_response_flatten(receiver)?;
         let Some(response) = cookies
             .into_iter()
@@ -1944,8 +1956,8 @@ impl Handler {
             }?;
         }
 
-        let cmd = WebDriverScriptCommand::AddCookie(cookie_builder.build(), sender);
-        self.browsing_context_script_command(cmd, VerifyBrowsingContextIsOpen::No)?;
+        let cmd = WebDriverCookieCommand::Add(cookie_builder.build(), sender);
+        self.browsing_context_cookie_command(cmd)?;
         wait_for_ipc_response_flatten(receiver)?;
         Ok(WebDriverResponse::Void)
     }
@@ -1958,8 +1970,8 @@ impl Handler {
         // Step 2. Handle any user prompt.
         self.handle_any_user_prompts(self.webview_id()?)?;
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let cmd = WebDriverScriptCommand::DeleteCookie(name, sender);
-        self.browsing_context_script_command(cmd, VerifyBrowsingContextIsOpen::No)?;
+        let cmd = WebDriverCookieCommand::Delete(name, sender);
+        self.browsing_context_cookie_command(cmd)?;
         wait_for_ipc_response_flatten(receiver)?;
         Ok(WebDriverResponse::Void)
     }
@@ -1972,8 +1984,8 @@ impl Handler {
         // Step 2. Handle any user prompt.
         self.handle_any_user_prompts(self.webview_id()?)?;
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let cmd = WebDriverScriptCommand::DeleteCookies(sender);
-        self.browsing_context_script_command(cmd, VerifyBrowsingContextIsOpen::No)?;
+        let cmd = WebDriverCookieCommand::DeleteAll(sender);
+        self.browsing_context_cookie_command(cmd)?;
         wait_for_ipc_response_flatten(receiver)?;
         Ok(WebDriverResponse::Void)
     }

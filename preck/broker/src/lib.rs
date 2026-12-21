@@ -1,0 +1,89 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the first process checks of what a content process asks for (issue #95, gap G7 of
+//! `docs/design/process-split.md`; the design is `docs/design/process-broker.md`).
+//!
+//! A content process used to hold copies of the same sending ends as every other: to the network,
+//! to storage, to the embedder. What arrived could not be traced to a process, and the first
+//! process believed it: a process could ask for the cookies of any address, the storage of any
+//! origin, any `file:` resource, and the clipboard, whatever page it ran. Now:
+//!
+//! * each content process gets channels of its own ([`gate`], [`admit`]);
+//! * the constellation records what each process holds ([`ProcessRecord`]): the sites of its
+//!   pages, whether one is a `file:` page, when its user last did something to it;
+//! * the rules ([`resource`], [`storage`], [`embedder`]) read the record and refuse the rest.
+//!   A refusal is a line on standard error that begins `preck-broker: content process`, and is
+//!   counted ([`ProcessRecord::refused`]).
+//!
+//! This is a check of what a process claims, not a confinement of the process: a process that
+//! can open and make what it likes can still be a process that asks for what it holds. It is
+//! meant to be read with `docs/design/process-lockdown-linux.md` and the Windows lockdown, which
+//! confine. Nothing here is called a security boundary: the audit of the roadmap has not been
+//! done, and the table of the design lists the message types that are not checked yet.
+
+mod admit;
+mod gate;
+mod gpu;
+mod ids;
+mod record;
+
+pub mod canvas;
+pub mod constellation;
+pub mod embedder;
+pub mod files;
+pub mod fonts;
+pub mod glplayer;
+pub mod orb;
+pub mod paint;
+pub mod profilers;
+pub mod resource;
+pub mod storage;
+pub mod webgl;
+pub mod webxr;
+
+/// What a record holds image keys of.
+pub use webrender_api::ImageKey;
+
+pub use crate::admit::{
+    Admitted, AdmittedWorker, admit, admit_font_service, admit_hang_monitor, admit_memory_profiler,
+    admit_namespace_requests, admit_paint, admit_resource_threads, admit_script_to_constellation,
+    admit_storage_threads, admit_time_profiler, admit_with, admit_worker,
+    admit_worker_script_to_constellation, may_start_worker, worker_origin,
+};
+pub use crate::gate::{gate, gate_direct, gate_direct_notify, gate_direct_then};
+pub use crate::glplayer::admit as admit_gl_players;
+pub use crate::gpu::{
+    MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
+    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_PLAYERS, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
+    MOST_WEBGL_PIXELS,
+};
+pub use crate::record::{
+    ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
+    MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS,
+    MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS,
+    MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW,
+    RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
+};
+pub use crate::webgl::admit as admit_webgl;
+pub use crate::webxr::{
+    admit as admit_webxr_registry, admit_with_test_api as admit_webxr_registry_with,
+};
+
+/// A message that a rule did not allow: its name and why, in a sentence that names what was asked
+/// for and what the process holds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Refused {
+    /// The variant of the message.
+    pub message: &'static str,
+    pub reason: String,
+}
+
+impl Refused {
+    pub fn new(message: &'static str, reason: String) -> Refused {
+        Refused { message, reason }
+    }
+}

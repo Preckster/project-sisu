@@ -4,6 +4,142 @@
 
 pub(crate) use crate::import::base::*;
 
+#[derive(JSTraceable, Default)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+pub struct TestBufferOptions {
+    pub buffer: Option<typedarray::ArrayBuffer>,
+    pub samples: Option<typedarray::Float32Array>,
+    pub view: Option<typedarray::ArrayBufferView>,
+}
+
+impl TestBufferOptions {
+    pub fn empty() -> RootedTraceableBox<Self> {
+        RootedTraceableBox::new(Self::default())
+    }
+
+    pub fn new(cx: &mut JSContext, val: HandleValue)
+                      -> Result<ConversionResult<RootedTraceableBox<TestBufferOptions>>, ()> {
+            let object = if val.get().is_null_or_undefined() {
+                ptr::null_mut()
+            } else if val.get().is_object() {
+                val.get().to_object()
+            } else {
+                return Ok(ConversionResult::Failure(c"Value is not an object.".into()));
+            };
+            rooted!(&in(cx) let object = object);
+        let dictionary = RootedTraceableBox::new(TestBufferOptions {
+                buffer: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<typedarray::ArrayBuffer> = if get_dictionary_property(cx, object.handle(), c"buffer", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                match typedarray::ArrayBuffer::from(rval.handle().get().to_object()) {
+                                    Ok(val) => val,
+                                    Err(()) => {
+                                        throw_type_error(cx, c"value is not a typed array.");
+                                        return Err(());
+
+                                    }
+                                }
+
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value
+                },
+                samples: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<typedarray::Float32Array> = if get_dictionary_property(cx, object.handle(), c"samples", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                match typedarray::Float32Array::from(rval.handle().get().to_object()) {
+                                    Ok(val) => val,
+                                    Err(()) => {
+                                        throw_type_error(cx, c"value is not a typed array.");
+                                        return Err(());
+
+                                    }
+                                }
+
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value
+                },
+                view: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<typedarray::ArrayBufferView> = if get_dictionary_property(cx, object.handle(), c"view", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                match typedarray::ArrayBufferView::from(rval.handle().get().to_object()) {
+                                    Ok(val) => val,
+                                    Err(()) => {
+                                        throw_type_error(cx, c"value is not a typed array.");
+                                        return Err(());
+
+                                    }
+                                }
+
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value
+                },
+        });
+            Ok(ConversionResult::Success(dictionary))
+        }
+}
+
+impl FromJSValConvertible for RootedTraceableBox<TestBufferOptions> {
+    type Config = ();
+    fn from_jsval(cx: &mut JSContext, value: HandleValue, _option: ())
+                         -> Result<ConversionResult<RootedTraceableBox<TestBufferOptions>>, ()> {
+        TestBufferOptions::new(cx, value)
+    }
+}
+
+impl TestBufferOptions {
+    #[allow(clippy::wrong_self_convention)]
+    pub fn to_jsobject(&self, cx: &mut JSContext, mut obj: MutableHandleObject) {
+        if let Some(ref buffer) = self.buffer {
+            rooted!(&in(cx) let mut buffer_js = UndefinedValue());
+            buffer.to_jsval(cx, buffer_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"buffer", buffer_js.handle()).unwrap();
+        }
+        if let Some(ref samples) = self.samples {
+            rooted!(&in(cx) let mut samples_js = UndefinedValue());
+            samples.to_jsval(cx, samples_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"samples", samples_js.handle()).unwrap();
+        }
+        if let Some(ref view) = self.view {
+            rooted!(&in(cx) let mut view_js = UndefinedValue());
+            view.to_jsval(cx, view_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"view", view_js.handle()).unwrap();
+        }
+    }
+}
+
+impl ToJSValConvertible for TestBufferOptions {
+    fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
+        rooted!(&in(cx) let mut obj = JS_NewObject(cx, None));
+        self.to_jsobject(cx, obj.handle_mut());
+        rval.set(ObjectOrNullValue(obj.get()))
+    }
+}
+
+
 pub use self::TestBuffers_Binding::{Wrap, TestBuffersMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestBuffers_Binding {
 pub(crate) use crate::import::module::*;
@@ -41,7 +177,7 @@ unsafe extern "C" fn take<D: DomTypes>
 
         };
         auto_root!(&in(cx) let arg0 = arg0);
-        let result: RootedTraceableBox<HeapArrayBuffer> = this.Take(arg0);
+        let result: RootedTraceableBox<HeapArrayBuffer> = this.Take(cx, arg0);
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
         return true;
@@ -106,7 +242,7 @@ unsafe extern "C" fn fill<D: DomTypes>
 
         };
         auto_root!(&in(cx) let arg0 = arg0);
-        let result: () = this.Fill(arg0);
+        let result: () = this.Fill(cx, arg0);
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
         return true;
@@ -171,7 +307,7 @@ unsafe extern "C" fn bytes<D: DomTypes>
 
         };
         auto_root!(&in(cx) let arg0 = arg0);
-        let result: RootedTraceableBox<HeapUint8Array> = this.Bytes(arg0);
+        let result: RootedTraceableBox<HeapUint8Array> = this.Bytes(cx, arg0);
 
         (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
         return true;
@@ -184,6 +320,315 @@ impl<D: DomTypes> BindingTables<D> {
     const bytes_methodinfo: &'static JSJitInfo = &JSJitInfo {
     __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
         method: Some(bytes::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestBuffers as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_OBJECT as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn byteLength<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestBuffers);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestBuffers.byteLength\".");
+            return false;
+        }
+        let arg0: typedarray::ArrayBufferView = if HandleValue::from_raw(args.get(0)).get().is_object() {
+            match typedarray::ArrayBufferView::from(HandleValue::from_raw(args.get(0)).get().to_object()) {
+                Ok(val) => val,
+                Err(()) => {
+                    throw_type_error(cx, c"value is not a typed array.");
+                    return false;
+
+                }
+            }
+
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+
+        };
+        auto_root!(&in(cx) let arg0 = arg0);
+        let result: u32 = this.ByteLength(cx, arg0);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const byteLength_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(byteLength::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestBuffers as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_DOUBLE as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn transfer<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestBuffers);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestBuffers.transfer\".");
+            return false;
+        }
+        let arg0: typedarray::ArrayBuffer = if HandleValue::from_raw(args.get(0)).get().is_object() {
+            match typedarray::ArrayBuffer::from(HandleValue::from_raw(args.get(0)).get().to_object()) {
+                Ok(val) => val,
+                Err(()) => {
+                    throw_type_error(cx, c"value is not a typed array.");
+                    return false;
+
+                }
+            }
+
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+
+        };
+        auto_root!(&in(cx) let arg0 = arg0);
+        let result: Result<RootedTraceableBox<HeapArrayBuffer>, Error> = this.Transfer(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const transfer_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(transfer::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestBuffers as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_OBJECT as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn keep<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestBuffers);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestBuffers.keep\".");
+            return false;
+        }
+        let arg0: typedarray::ArrayBufferView = if HandleValue::from_raw(args.get(0)).get().is_object() {
+            match typedarray::ArrayBufferView::from(HandleValue::from_raw(args.get(0)).get().to_object()) {
+                Ok(val) => val,
+                Err(()) => {
+                    throw_type_error(cx, c"value is not a typed array.");
+                    return false;
+
+                }
+            }
+
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+
+        };
+        auto_root!(&in(cx) let arg0 = arg0);
+        let result: () = this.Keep(arg0);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const keep_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(keep::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestBuffers as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_UNDEFINED as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn kept<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestBuffers);
+        let args = &*args;
+        let argc = args.argc_;
+        let result: GenericUnionTypes::ArrayBufferViewOrArrayBuffer = this.Kept();
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const kept_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(kept::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestBuffers as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_OBJECT as u8,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn describe<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestBuffers);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestBuffers.describe\".");
+            return false;
+        }
+        let arg0: GenericUnionTypes::ArrayBufferViewOrArrayBuffer = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: GenericUnionTypes::ArrayBufferViewOrArrayBuffer = this.Describe(arg0);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const describe_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(describe::<D>)
     },
     __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
         protoID: PrototypeList::ID::TestBuffers as u16,
@@ -290,6 +735,7 @@ DOMClass {
     type_id: crate::codegen::InheritTypes::TopTypeId { alone: () },
     malloc_size_of: malloc_size_of_including_raw_self::<D::TestBuffers> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
+    downgrade_weak: None,
 },
     };
     crate::init::init_domjs_class(&CLASS_OPS, js_class_config, &Class, domjs_class_config);
@@ -312,9 +758,14 @@ DOMClass {
 }
 
 pub trait TestBuffersMethods<D: DomTypes> {
-    fn Take(&self, r#buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>) -> RootedTraceableBox<HeapArrayBuffer>;
-    fn Fill(&self, r#view: CustomAutoRooterGuard<typedarray::ArrayBufferView>);
-    fn Bytes(&self, r#source: CustomAutoRooterGuard<typedarray::Uint8Array>) -> RootedTraceableBox<HeapUint8Array>;
+    fn Take(&self, r#cx: &mut JSContext, r#buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>) -> RootedTraceableBox<HeapArrayBuffer>;
+    fn Fill(&self, r#cx: &NoGC, r#view: CustomAutoRooterGuard<typedarray::ArrayBufferView>);
+    fn Bytes(&self, r#cx: &mut JSContext, r#source: CustomAutoRooterGuard<typedarray::Uint8Array>) -> RootedTraceableBox<HeapUint8Array>;
+    fn ByteLength(&self, r#cx: &NoGC, r#view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) -> u32;
+    fn Transfer(&self, r#cx: &mut JSContext, r#buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>) -> Fallible<RootedTraceableBox<HeapArrayBuffer>>;
+    fn Keep(&self, r#view: CustomAutoRooterGuard<typedarray::ArrayBufferView>);
+    fn Kept(&self, ) -> GenericUnionTypes::ArrayBufferViewOrArrayBuffer;
+    fn Describe(&self, r#data: GenericUnionTypes::ArrayBufferViewOrArrayBuffer) -> GenericUnionTypes::ArrayBufferViewOrArrayBuffer;
     fn Samples(&self, ) -> RootedTraceableBox<HeapFloat32Array>;
 }
 
@@ -337,6 +788,41 @@ impl<D: DomTypes> BindingTables<D> {
     JSFunctionSpec {
         name: JSPropertySpec_Name { string_: c"bytes".as_ptr() },
         call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::bytes_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"byteLength".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::byteLength_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"transfer".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::transfer_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"keep".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::keep_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"kept".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::kept_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 0,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"describe".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::describe_methodinfo as *const _ as *const JSJitInfo },
         nargs: 1,
         flags: (JSPROP_ENUMERATE) as u16,
         selfHostedName: ptr::null()

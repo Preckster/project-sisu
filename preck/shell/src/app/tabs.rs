@@ -85,7 +85,7 @@ impl App {
             Content::Start(_) if self.page_stops().is_empty() => Focus::Page,
             Content::Start(_) => Focus::Stop(0),
             Content::Downloads => Focus::Page,
-            Content::Web | Content::Settings | Content::Bookmarks => Focus::Page,
+            Content::Web | Content::Settings | Content::Bookmarks | Content::History => Focus::Page,
         }
     }
 
@@ -95,7 +95,7 @@ impl App {
         self.refresh_settings();
         self.refresh_bookmarks();
         self.suggestions = None;
-        self.drag = None;
+        self.hand.release();
         // An assistive tool that has asked for the page's tree is given the tree of this page.
         if self.access.page_tree.is_some() &&
             let Some(engine) = &self.engine
@@ -256,6 +256,11 @@ impl App {
                 let moved = self.move_to_place(closed.place);
                 Task::batch([shown, moved, self.open_bookmarks(BookmarkOpenAt::Top)])
             },
+            Content::History => {
+                let shown = self.open_tab(None, true);
+                let moved = self.move_to_place(closed.place);
+                Task::batch([shown, moved, self.open_history()])
+            },
             Content::Start(_) | Content::Report | Content::Downloads => Task::none(),
         }
     }
@@ -317,15 +322,13 @@ impl App {
 
     // ---------- the pointer on the row ----------
 
-    /// The pointer moved over the row: a tab that is pressed is dragged along it (rule TB7).
+    /// The pointer moved over the row: a tab that is held is dragged along it (rule TB7). While
+    /// no tab is held it moves nothing.
     pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
         self.tabs_pointer = Some(point.x);
         let row = self.tab_geometry();
         let scroll = self.tab_scroll;
-        let Some(drag) = self.drag.as_mut() else {
-            return Task::none();
-        };
-        match drag.pointer(&row, point.x, scroll) {
+        match self.hand.pointer(&row, point.x, scroll) {
             Some((from, to)) => self.move_tab(from, to),
             None => Task::none(),
         }
@@ -340,7 +343,7 @@ impl App {
             return Task::none();
         };
         let shown = self.show_tab(index);
-        self.drag = Some(Drag::begin(index, x));
+        self.hand.press(index, x);
         shown
     }
 
@@ -358,8 +361,8 @@ impl App {
     /// Escape while a tab is dragged puts it back where it was picked up (rule TB7). Says whether
     /// there was a drag to end.
     pub(super) fn cancel_drag(&mut self) -> Option<Task<Message>> {
-        let drag = self.drag.take()?;
-        drag.is_moving().then(|| self.move_tab(drag.at, drag.from))
+        let (at, from) = self.hand.cancel()?;
+        Some(self.move_tab(at, from))
     }
 
     // ---------- the tabs that are behind ----------
@@ -372,6 +375,7 @@ impl App {
             return;
         };
         let shown = self.tabs.active_index();
+        let mut visited = Vec::new();
         for index in (0..self.tabs.len()).filter(|index| *index != shown) {
             let Some(page) = engine.page_of(index) else {
                 continue;
@@ -396,16 +400,33 @@ impl App {
                 parked.notice.sent_to(address);
             }
             tab.adopt(page);
+            // A page that finished loading in a tab that is behind is a visit as well (rule HI1).
+            visited.extend(tab.take_visited());
             let address = tab
                 .page
                 .url
                 .clone()
                 .filter(|url| tab.content == Content::Web && url != "about:blank");
             let shows_a_page = address.is_some() && tab.page.failure.is_none();
+            // A page that a page of the window's own stands in front of is the same document
+            // (section 3.6 of `docs/design/location.md`, rule PQ9 with LQ3): what it was
+            // allowed "this time" goes on.
+            let kept_address = tab
+                .page
+                .url
+                .clone()
+                .filter(|url| tab.content.leaves_the_page_behind() && url != "about:blank")
+                .or_else(|| address.clone());
             let new_document = std::mem::take(&mut parked.new_document);
             let held = &mut parked.held;
             self.permissions.in_tab(id, |permissions| {
-                held.step_in(permissions, address.as_deref(), new_document, asks, false)
+                held.step_in(
+                    permissions,
+                    kept_address.as_deref(),
+                    new_document,
+                    asks,
+                    false,
+                )
             });
             let before = parked.load;
             parked.load = before.next(loading, shows_a_page);
@@ -413,6 +434,7 @@ impl App {
                 parked.loaded_at = Some(Instant::now());
             }
         }
+        self.note_visits(visited);
     }
 
     // ---------- the tabs of last time (rule TB11) ----------

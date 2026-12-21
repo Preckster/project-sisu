@@ -11,9 +11,14 @@
 //! signature is.
 
 #![allow(non_snake_case)]
+// The four interfaces that iterate have their own impls on Boa (`iterable_dom.rs`, issue 21), so their traits are not
+// imported here.
+#![cfg_attr(not(feature = "spidermonkey"), allow(unused_imports))]
 
 use js::context::{JSContext, NoGC};
-use js::jsapi::JSObject;
+use js::gc::RootedVec;
+use js::jsapi::{Heap, JSObject, Value};
+use js::jsval::JSVal;
 use js::rust::{CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandle};
 use js::typedarray;
 use js::typedarray::{HeapArrayBuffer, HeapFloat32Array, HeapUint8Array};
@@ -27,7 +32,9 @@ use script_bindings::str::{DOMString, USVString};
 use script_bindings::trace::RootedTraceableBox;
 
 use crate::DomTypeHolder;
-use crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallback;
+use crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::{
+    TestCallback, TestCallbackOptions, TestHandlerNonNull, TestResultCallback,
+};
 use crate::dom::bindings::codegen::GenericBindings::TestDictionariesBinding::TestOptions;
 use crate::dom::bindings::codegen::GenericBindings::TestEnumsBinding::TestDirection;
 use crate::dom::bindings::codegen::GenericBindings::{
@@ -43,29 +50,40 @@ use crate::dom::bindings::codegen::GenericBindings::{
     TestCallbacksBinding::TestCallbacks_Binding::TestCallbacksMethods,
     TestDictionariesBinding::TestDictionaries_Binding::TestDictionariesMethods,
     TestEnumsBinding::TestEnums_Binding::TestEnumsMethods,
+    TestForwardBinding::TestForward_Binding::TestForwardMethods,
+    TestIndexedBinding::TestIndexed_Binding::TestIndexedMethods,
+    TestJsonBinding::TestJson_Binding::TestJsonMethods,
+    TestJsonChildBinding::TestJsonChild_Binding::TestJsonChildMethods,
     TestLegacyAliasBinding::TestLegacyAlias_Binding::TestLegacyAliasMethods,
     TestMaplikeBinding::TestMaplike_Binding::TestMaplikeMethods,
     TestMemberExtrasBinding::TestMemberExtras_Binding::TestMemberExtrasMethods,
+    TestNamedBinding::TestNamed_Binding::TestNamedMethods,
     TestNoInterfaceObjectBinding::TestNoInterfaceObject_Binding::TestNoInterfaceObjectMethods,
+    TestObservableArrayBinding::TestObservableArray_Binding::TestObservableArrayMethods,
     TestOverloadsBinding::TestOverloads_Binding::TestOverloadsMethods,
+    TestOverrideBinding::TestOverride_Binding::TestOverrideMethods,
     TestPromisesBinding::TestPromises_Binding::TestPromisesMethods,
     TestSequencesBinding::TestSequences_Binding::TestSequencesMethods,
     TestSetOfNamesBinding::TestSetOfNames_Binding::TestSetOfNamesMethods,
-    TestUnionsBinding::TestUnions_Binding::TestUnionsMethods, URLBinding::URL_Binding::URLMethods,
+    TestUnforgeableBinding::TestUnforgeable_Binding::TestUnforgeableMethods,
+    TestUnionsBinding::TestUnions_Binding::TestUnionsMethods,
+    TestWorkerGlobalScopeBinding::TestWorkerGlobalScope_Binding::TestWorkerGlobalScopeMethods,
+    UIEventBinding::UIEvent_Binding::UIEventMethods, URLBinding::URL_Binding::URLMethods,
     WindowBinding::Window_Binding::WindowMethods,
 };
 use crate::dom::types::*;
 use crate::helpers::unused;
 
 impl consoleMethods<DomTypeHolder> for Console {
-    fn Log(_global: &Window, _messages: Vec<HandleValue>) {
+    fn Log(_global: &GlobalScope, _messages: Vec<HandleValue>) {
         unused()
     }
-    fn Count(_global: &Window, _label: DOMString) {
+    fn Count(_global: &GlobalScope, _label: DOMString) {
         unused()
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl DOMTokenListMethods<DomTypeHolder> for DOMTokenList {
     fn Length(&self) -> u32 {
         unused()
@@ -121,10 +139,11 @@ impl EventTargetMethods<DomTypeHolder> for EventTarget {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl HeadersMethods<DomTypeHolder> for Headers {
     fn Constructor(
         _cx: &mut JSContext,
-        _global: &Window,
+        _global: &GlobalScope,
         _proto: Option<HandleObject>,
     ) -> DomRoot<Headers> {
         unused()
@@ -180,6 +199,12 @@ impl TestAttributeExtrasMethods<DomTypeHolder> for TestAttributeExtras {
     fn Child(&self) -> DomRoot<Node> {
         unused()
     }
+    fn Target(&self) -> DomRoot<TestForward> {
+        unused()
+    }
+    fn GetMaybe(&self) -> Option<DomRoot<TestForward>> {
+        unused()
+    }
     fn Length(&self) -> i32 {
         unused()
     }
@@ -197,17 +222,45 @@ impl TestAttributeExtrasMethods<DomTypeHolder> for TestAttributeExtras {
 impl TestBuffersMethods<DomTypeHolder> for TestBuffers {
     fn Take(
         &self,
+        _cx: &mut JSContext,
         _buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>,
     ) -> RootedTraceableBox<HeapArrayBuffer> {
         unused()
     }
-    fn Fill(&self, _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) {
+    fn Fill(&self, _cx: &NoGC, _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) {
         unused()
     }
     fn Bytes(
         &self,
+        _cx: &mut JSContext,
         _source: CustomAutoRooterGuard<typedarray::Uint8Array>,
     ) -> RootedTraceableBox<HeapUint8Array> {
+        unused()
+    }
+    fn ByteLength(
+        &self,
+        _cx: &NoGC,
+        _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>,
+    ) -> u32 {
+        unused()
+    }
+    fn Transfer(
+        &self,
+        _cx: &mut JSContext,
+        _buffer: CustomAutoRooterGuard<typedarray::ArrayBuffer>,
+    ) -> Fallible<RootedTraceableBox<HeapArrayBuffer>> {
+        unused()
+    }
+    fn Keep(&self, _view: CustomAutoRooterGuard<typedarray::ArrayBufferView>) {
+        unused()
+    }
+    fn Kept(&self) -> GenericUnionTypes::ArrayBufferViewOrArrayBuffer {
+        unused()
+    }
+    fn Describe(
+        &self,
+        _data: GenericUnionTypes::ArrayBufferViewOrArrayBuffer,
+    ) -> GenericUnionTypes::ArrayBufferViewOrArrayBuffer {
         unused()
     }
     fn Samples(&self) -> RootedTraceableBox<HeapFloat32Array> {
@@ -216,11 +269,16 @@ impl TestBuffersMethods<DomTypeHolder> for TestBuffers {
 }
 
 impl TestCallbacksMethods<DomTypeHolder> for TestCallbacks {
-    fn Each(&self, _callback: RootedCallback<TestCallback<DomTypeHolder>>) {
+    fn Each(
+        &self,
+        _cx: &mut JSContext,
+        _callback: RootedCallback<TestCallback<DomTypeHolder>>,
+    ) -> Fallible<()> {
         unused()
     }
     fn Observe(
         &self,
+        _cx: &mut JSContext,
         _observer: RootedCallback<
             crate::dom::bindings::codegen::GenericBindings::TestObserverBinding::TestObserver<
                 DomTypeHolder,
@@ -229,18 +287,66 @@ impl TestCallbacksMethods<DomTypeHolder> for TestCallbacks {
     ) {
         unused()
     }
-    fn GetOnmessage(
+    fn Listen(
         &self,
-    ) -> Option<
-        RootedCallback<
-            crate::dom::bindings::codegen::GenericBindings::TestCallbacksBinding::TestCallback<
+        _cx: &mut JSContext,
+        _listener: RootedCallback<
+            crate::dom::bindings::codegen::GenericBindings::TestListenerBinding::TestListener<
                 DomTypeHolder,
             >,
         >,
-    > {
+    ) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Compute(
+        &self,
+        _cx: &mut JSContext,
+        _callback: RootedCallback<TestResultCallback<DomTypeHolder>>,
+    ) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Describe(
+        &self,
+        _cx: &mut JSContext,
+        _listener: RootedCallback<
+            crate::dom::bindings::codegen::GenericBindings::TestListenerBinding::TestListener<
+                DomTypeHolder,
+            >,
+        >,
+    ) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Fire(&self, _cx: &mut JSContext, _event: DOMString) -> Fallible<DOMString> {
+        unused()
+    }
+    fn Configure(&self, _options: &TestCallbackOptions<DomTypeHolder>) {
+        unused()
+    }
+    fn Current(&self, _cx: &mut JSContext) -> Option<RootedCallback<TestCallback<DomTypeHolder>>> {
+        unused()
+    }
+    fn GetOnmessage(
+        &self,
+        _cx: &mut JSContext,
+    ) -> Option<RootedCallback<TestCallback<DomTypeHolder>>> {
         unused()
     }
     fn SetOnmessage(&self, _value: Option<RootedCallback<TestCallback<DomTypeHolder>>>) {
+        unused()
+    }
+    fn GetOnhandler(
+        &self,
+        _cx: &mut JSContext,
+    ) -> Option<RootedCallback<TestHandlerNonNull<DomTypeHolder>>> {
+        unused()
+    }
+    fn SetOnhandler(&self, _value: Option<RootedCallback<TestHandlerNonNull<DomTypeHolder>>>) {
+        unused()
+    }
+    fn Action(&self) -> GenericUnionTypes::TestCallbackOrString<DomTypeHolder> {
+        unused()
+    }
+    fn SetAction(&self, _value: GenericUnionTypes::TestCallbackOrString<DomTypeHolder>) {
         unused()
     }
 }
@@ -304,12 +410,94 @@ impl TestEnumsMethods<DomTypeHolder> for TestEnums {
     }
 }
 
+impl TestForwardMethods<DomTypeHolder> for TestForward {
+    fn Value(&self) -> DOMString {
+        unused()
+    }
+    fn SetValue(&self, _value: DOMString) {
+        unused()
+    }
+}
+
+impl TestIndexedMethods<DomTypeHolder> for TestIndexed {
+    fn Length(&self) -> u32 {
+        unused()
+    }
+    fn Item(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn IndexedGetter(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+    fn IndexedSetter(&self, _index: u32, _value: DOMString) {
+        unused()
+    }
+}
+
+impl TestNamedMethods<DomTypeHolder> for TestNamed {
+    fn NamedItem(&self, _name: DOMString) -> Option<DOMString> {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn SupportedPropertyNames(&self, _no_gc: &NoGC) -> Vec<DOMString> {
+        unused()
+    }
+    fn NamedGetter(&self, _name: DOMString) -> Option<DOMString> {
+        unused()
+    }
+    fn NamedSetter(&self, _name: DOMString, _value: DOMString) {
+        unused()
+    }
+    fn NamedDeleter(&self, _name: DOMString) {
+        unused()
+    }
+}
+
+impl TestOverrideMethods<DomTypeHolder> for TestOverride {
+    fn Length(&self) -> u32 {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn IndexedGetter(&self, _index: u32) -> Option<DOMString> {
+        unused()
+    }
+    fn SupportedPropertyNames(&self, _no_gc: &NoGC) -> Vec<DOMString> {
+        unused()
+    }
+    fn NamedGetter(&self, _name: DOMString) -> Option<DOMString> {
+        unused()
+    }
+}
+
+impl TestJsonMethods<DomTypeHolder> for TestJson {
+    fn Kind(&self) -> DOMString {
+        unused()
+    }
+    fn Id(&self) -> i32 {
+        unused()
+    }
+}
+
+impl TestJsonChildMethods<DomTypeHolder> for TestJsonChild {
+    fn Flag(&self) -> bool {
+        unused()
+    }
+}
+
 impl TestLegacyAliasMethods<DomTypeHolder> for TestLegacyAlias {
     fn Name(&self) -> DOMString {
         unused()
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl TestMaplikeMethods<DomTypeHolder> for TestMaplike {
     fn Size(&self) -> u32 {
         unused()
@@ -333,6 +521,37 @@ impl TestMemberExtrasMethods<DomTypeHolder> for TestMemberExtras {
 
 impl TestNoInterfaceObjectMethods<DomTypeHolder> for TestNoInterfaceObject {
     fn Name(&self) -> DOMString {
+        unused()
+    }
+}
+
+impl TestObservableArrayMethods<DomTypeHolder> for TestObservableArray {
+    fn Count(&self) -> u32 {
+        unused()
+    }
+    fn Describe(&self) -> DOMString {
+        unused()
+    }
+    fn OnSetNames(&self, _cx: &mut JSContext, _value: DOMString, _index: u32) -> ErrorResult {
+        unused()
+    }
+    fn OnDeleteNames(&self, _cx: &mut JSContext, _value: DOMString, _index: u32) -> ErrorResult {
+        unused()
+    }
+    fn OnSetTargets(
+        &self,
+        _cx: &mut JSContext,
+        _value: DomRoot<EventTarget>,
+        _index: u32,
+    ) -> ErrorResult {
+        unused()
+    }
+    fn OnDeleteTargets(
+        &self,
+        _cx: &mut JSContext,
+        _value: DomRoot<EventTarget>,
+        _index: u32,
+    ) -> ErrorResult {
         unused()
     }
 }
@@ -369,6 +588,13 @@ impl TestPromisesMethods<DomTypeHolder> for TestPromises {
     ) -> Fallible<<Promise as PromiseHelpers<DomTypeHolder>>::StackRoot> {
         unused()
     }
+    fn Later(
+        _cx: &mut JSContext,
+        _global: &Window,
+        _text: DOMString,
+    ) -> <Promise as PromiseHelpers<DomTypeHolder>>::StackRoot {
+        unused()
+    }
 }
 
 impl TestSequencesMethods<DomTypeHolder> for TestSequences {
@@ -384,10 +610,51 @@ impl TestSequencesMethods<DomTypeHolder> for TestSequences {
     fn Describe(&self, _value: HandleValue, _rval: MutableHandle<*mut JSObject>) {
         unused()
     }
+    fn Echo(
+        &self,
+        _values: CustomAutoRooterGuard<Vec<JSVal>>,
+        _rval: &mut RootedVec<Box<Heap<Value>>>,
+    ) {
+        unused()
+    }
+    fn Keep(&self, _things: CustomAutoRooterGuard<Vec<*mut JSObject>>) {
+        unused()
+    }
+    fn Continue(&self, _key: HandleValue, _rval: MutableHandle<Value>) {
+        unused()
+    }
+    fn Adopt(&self, _nodes: &[&Node]) -> u32 {
+        unused()
+    }
+    fn Gather(&self, _nodes: Vec<DomRoot<Node>>) -> u32 {
+        unused()
+    }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl TestSetOfNamesMethods<DomTypeHolder> for TestSetOfNames {
     fn Size(&self) -> u32 {
+        unused()
+    }
+}
+
+impl TestUnforgeableMethods<DomTypeHolder> for TestUnforgeable {
+    fn Id(&self) -> i32 {
+        unused()
+    }
+    fn Label(&self) -> DOMString {
+        unused()
+    }
+    fn SetLabel(&self, _value: DOMString) {
+        unused()
+    }
+    fn Describe(&self, _prefix: DOMString) -> DOMString {
+        unused()
+    }
+    fn Hidden(&self) -> bool {
+        unused()
+    }
+    fn Ordinary(&self) -> i32 {
         unused()
     }
 }
@@ -411,11 +678,32 @@ impl TestUnionsMethods<DomTypeHolder> for TestUnions {
     }
 }
 
+impl TestWorkerGlobalScopeMethods<DomTypeHolder> for TestWorkerGlobalScope {
+    fn Label(&self) -> DOMString {
+        unused()
+    }
+}
+
+impl UIEventMethods<DomTypeHolder> for UIEvent {
+    fn IsTrusted(&self) -> bool {
+        unused()
+    }
+    fn Detail(&self) -> i32 {
+        unused()
+    }
+}
+
 impl URLMethods<DomTypeHolder> for URL {
     fn CanParse(_global: &Window, _url: USVString) -> bool {
         unused()
     }
     fn Scheme(_global: &Window) -> DOMString {
+        unused()
+    }
+    fn LastError(_global: &Window) -> DOMString {
+        unused()
+    }
+    fn SetLastError(_global: &Window, _value: DOMString) {
         unused()
     }
     fn Href(&self) -> USVString {

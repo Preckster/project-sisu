@@ -8,7 +8,6 @@ pub use self::Storage_Binding::{Wrap, StorageMethods, GetProtoObject, DefineDOMI
 pub mod Storage_Binding {
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: proxy handler (issue 20)
 fn getItem<D: DomTypes>(
     this: &js::dom::interface::JsValue,
     args: &[js::dom::interface::JsValue],
@@ -128,6 +127,136 @@ fn get_length<D: DomTypes>(
     })
 }
 
+fn proxy_named_getter<D: DomTypes>(
+    context: &mut js::dom::interface::Context,
+    target: &js::dom::interface::JsObject,
+    name: &js::dom::proxy::JsString,
+) -> js::dom::interface::JsResult<Option<js::dom::interface::JsValue>> {
+    generic_proxy_getter::<D::Storage>(context, target, |cx, this, mut rval, found| {
+        let key = DOMString::from(name.to_std_string_lossy());
+        let result: Option<DOMString> = this.NamedGetter(key);
+
+        if let Some(result) = result {
+
+            (result).to_jsval(cx, rval.reborrow());
+            *found = true;
+        }
+        true
+    })
+}
+
+fn proxy_named_setter<D: DomTypes>(
+    context: &mut js::dom::interface::Context,
+    target: &js::dom::interface::JsObject,
+    name: &js::dom::proxy::JsString,
+    value: &js::dom::interface::JsValue,
+) -> js::dom::interface::JsResult<()> {
+    generic_proxy_setter::<D::Storage>(context, target, value, |cx, this, value_in| {
+        let key = DOMString::from(name.to_std_string_lossy());
+        rooted!(&in(cx) let value = value_in.get());
+        let value: DOMString = match FromJSValConvertible::from_jsval(cx, value.handle(), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+            }
+            _ => {
+                return false;
+            },
+        }
+        ;
+        let result: () = this.NamedSetter(key, value);
+
+        true
+    })
+}
+
+fn proxy_named_deleter<D: DomTypes>(
+    context: &mut js::dom::interface::Context,
+    target: &js::dom::interface::JsObject,
+    name: &js::dom::proxy::JsString,
+) -> js::dom::interface::JsResult<()> {
+    generic_proxy_deleter::<D::Storage>(context, target, |cx, this| {
+        let key = DOMString::from(name.to_std_string_lossy());
+        let result: () = this.NamedDeleter(key);
+
+        true
+    })
+}
+
+fn proxy_supported_names<D: DomTypes>(
+    context: &mut js::dom::interface::Context,
+    target: &js::dom::interface::JsObject,
+) -> js::dom::interface::JsResult<Vec<js::dom::proxy::JsString>> {
+    generic_proxy_names::<D::Storage>(context, target, |cx, this| {
+        this.SupportedPropertyNames(cx.no_gc())
+    })
+}
+
+fn proxy_get<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::get(args, context, BindingTables::<D>::PROXY)
+}
+
+fn proxy_set<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::set(args, context, BindingTables::<D>::PROXY)
+}
+
+fn proxy_has<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::has(args, context, BindingTables::<D>::PROXY)
+}
+
+fn proxy_get_own_property_descriptor<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::get_own_property_descriptor(args, context, BindingTables::<D>::PROXY)
+}
+
+fn proxy_define_property<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::define_property(args, context, BindingTables::<D>::PROXY)
+}
+
+fn proxy_delete_property<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::delete_property(args, context, BindingTables::<D>::PROXY)
+}
+
+fn proxy_own_keys<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::own_keys(args, context, BindingTables::<D>::PROXY)
+}
+
+fn proxy_prevent_extensions<D: DomTypes>(
+    _this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    js::dom::proxy::prevent_extensions(args, context, BindingTables::<D>::PROXY)
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
 
 impl<D: DomTypes> BindingTables<D> {
@@ -166,6 +295,33 @@ impl<D: DomTypes> BindingTables<D> {
             condition: None,
         },
     ];
+
+    /// The indexed and named properties of the interface, as `js::dom::proxy` reads them (issue 20): the
+    /// operations, the length, the supported names, and the two extended attributes that change what the
+    /// traps do.
+    pub const PROXY: &'static js::dom::proxy::ProxyOperations = &js::dom::proxy::ProxyOperations {
+            indexed_getter: None,
+            indexed_setter: None,
+            named_getter: Some(proxy_named_getter::<D>),
+            named_setter: Some(proxy_named_setter::<D>),
+            named_deleter: Some(proxy_named_deleter::<D>),
+            length: None,
+            supported_names: Some(proxy_supported_names::<D>),
+            unenumerable_named_properties: false,
+            override_builtins: false,
+    };
+
+    /// The traps of the proxy (`create_proxy_handler` makes the interface's handler from them in each realm).
+    pub const PROXY_TRAPS: &'static js::dom::proxy::ProxyTraps = &js::dom::proxy::ProxyTraps {
+            get: proxy_get::<D>,
+            set: proxy_set::<D>,
+            has: proxy_has::<D>,
+            get_own_property_descriptor: proxy_get_own_property_descriptor::<D>,
+            define_property: proxy_define_property::<D>,
+            delete_property: proxy_delete_property::<D>,
+            own_keys: proxy_own_keys::<D>,
+            prevent_extensions: proxy_prevent_extensions::<D>,
+    };
 }
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
@@ -179,7 +335,7 @@ pub unsafe fn Wrap<D: DomTypes>(
     given_proto: Option<HandleObject>,
     object: Box<D::Storage>,
 ) -> DomRoot<D::Storage> {
-    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+    unsafe { crate::utils::wrap_dom_object_with_prototype(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object, GetProtoObject::<D>) }
 }
 
 pub trait StorageMethods<D: DomTypes> {
@@ -227,6 +383,11 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             static_members: &[],
             constants: &[],
         },
+    );
+    create_proxy_handler(
+        cx,
+        PrototypeList::ID::Storage,
+        BindingTables::<D>::PROXY_TRAPS,
     );
 }
 } // mod Storage_Binding

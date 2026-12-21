@@ -96,7 +96,7 @@ pub enum Condition {
     Satisfied,
 }
 
-fn is_secure_context<D: DomTypes>(cx: &mut JSContext) -> bool {
+pub(crate) fn is_secure_context<D: DomTypes>(cx: &mut JSContext) -> bool {
     let mut realm = CurrentRealm::assert(cx);
     D::GlobalScope::from_current_realm(&mut realm).is_secure_context()
 }

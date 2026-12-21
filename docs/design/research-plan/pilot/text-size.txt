@@ -1,0 +1,28 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# A text size chosen while the window runs (issue #472, W1, review round 2). Iced sends no
+# resize when only the text size (its scale factor) changes, so the toolbar has to work out the
+# window's width in logical pixels again. At 1100 pixels and 100% the toolbar is one row; at 150%
+# the window is 733 logical pixels wide, the three buttons stand in a row of their own, and the
+# address field keeps its width (about 600 physical pixels); at 100% again it is one row. Pointer
+# only: Appearance, the text size, 150%, the text size again, 100%.
+start --size 1100x800 --profile $TMP/s about:settings
+wait 4
+shot textsize-100
+click 104 457
+wait 1.5
+click 539 367
+wait 1.5
+click 390 505
+wait 2
+shot textsize-150
+click 707 581
+wait 1.5
+click 586 631
+wait 2
+shot textsize-100-again
+stop

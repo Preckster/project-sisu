@@ -18,7 +18,7 @@ use super::byteteereadintorequest::ByteTeeReadIntoRequest;
 use super::readablestream::ReaderType;
 use super::readablestreambyobreader::ReadIntoRequest;
 use crate::dom::bindings::buffer_source::HeapBufferSource;
-use crate::dom::bindings::error::{Error, Fallible};
+use crate::dom::bindings::error::Error;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
 use crate::dom::globalscope::GlobalScope;
@@ -165,7 +165,7 @@ impl ByteTeeUnderlyingSource {
         }
     }
 
-    fn pull_with_default_reader(&self, cx: &mut JSContext, global: &GlobalScope) -> Fallible<()> {
+    fn pull_with_default_reader(&self, cx: &mut JSContext, global: &GlobalScope) {
         rooted!(&in(cx) let mut reader_to_set = None);
         {
             let reader = self.reader.borrow();
@@ -184,7 +184,7 @@ impl ByteTeeUnderlyingSource {
                     byte_reader
                         .get()
                         .expect("Reader should be set.")
-                        .release(cx)?;
+                        .release(cx);
 
                     // Acquire default reader.
                     let default_reader = self
@@ -234,10 +234,8 @@ impl ByteTeeUnderlyingSource {
             self.forward_reader_error(cx, self.reader.clone());
 
             // IMPORTANT: now actually perform the pull we were asked to do.
-            return self.pull_with_default_reader(cx, global);
+            self.pull_with_default_reader(cx, global);
         }
-
-        Ok(())
     }
 
     fn pull_with_byob_reader(
@@ -310,8 +308,7 @@ impl ByteTeeUnderlyingSource {
                     default_reader
                         .get()
                         .expect("Reader should be set.")
-                        .release(cx)
-                        .expect("Release should be successful.");
+                        .release(cx);
 
                     // Set reader to ! AcquireReadableStreamBYOBReader(stream).
                     let byob_reader = self
@@ -375,8 +372,7 @@ impl ByteTeeUnderlyingSource {
                 match byob_request {
                     // If byobRequest is null, perform pullWithDefaultReader.
                     None => {
-                        self.pull_with_default_reader(cx, &self.stream.global())
-                            .expect("Pull with default reader should be successful.");
+                        self.pull_with_default_reader(cx, &self.stream.global());
                     },
                     Some(request) => {
                         // Otherwise, perform pullWithBYOBReader, given byobRequest.[[view]] and false.
@@ -414,8 +410,7 @@ impl ByteTeeUnderlyingSource {
 
                 match byob_request {
                     None => {
-                        self.pull_with_default_reader(cx, &self.stream.global())
-                            .expect("Pull with default reader should be successful.");
+                        self.pull_with_default_reader(cx, &self.stream.global());
                     },
                     Some(request) => {
                         // Otherwise, perform pullWithBYOBReader, given byobRequest.[[view]] and true.
@@ -475,9 +470,7 @@ impl ByteTeeUnderlyingSource {
 
     fn resolve_cancel_promise(&self, cx: &mut JSContext) {
         // Let compositeReason be ! CreateArrayFromList(« reason_1, reason_2 »).
-        rooted_vec!(let mut reasons_values);
-        reasons_values.push(self.reason_1.get());
-        reasons_values.push(self.reason_2.get());
+        rooted!(&in(cx) let reasons_values = vec![self.reason_1.get(), self.reason_2.get()]);
 
         rooted!(&in(cx) let mut reasons_value = UndefinedValue());
         reasons_values.to_jsval(cx, reasons_value.handle_mut());

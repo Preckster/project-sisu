@@ -8,6 +8,8 @@
 
 use std::marker::PhantomData;
 use std::rc::Rc;
+#[cfg(feature = "multiprocess")]
+use std::sync::Arc;
 
 use background_hang_monitor_api::{BackgroundHangMonitorControlMsg, HangAlert};
 use embedder_traits::ScriptToEmbedderChan;
@@ -19,12 +21,13 @@ use media::WindowGLContext;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::ScriptEventLoopId;
+use servo_base::id::{PipelineId, ScriptEventLoopId, WebViewId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::prefs::{self, Preferences};
-use servo_constellation_traits::ServiceWorkerManagerFactory;
+use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
+use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Constellation;
 #[cfg(feature = "multiprocess")]
@@ -39,6 +42,11 @@ pub struct EventLoop {
     /// on the other side of the process boundary. When running in the same process, the
     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
     background_hang_monitor_sender: Option<GenericSender<BackgroundHangMonitorControlMsg>>,
+    /// What the first process knows about the content process of this event loop: the sites it
+    /// holds, and when its user last did something to it (docs/design/process-broker.md). `None`
+    /// when the event loop is a thread of the first process.
+    #[cfg(feature = "multiprocess")]
+    process_record: Option<Arc<preck_broker::ProcessRecord>>,
     dont_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -48,6 +56,12 @@ impl Drop for EventLoop {
 
         if let Err(error) = self.script_chan.send(ScriptThreadMessage::ExitScriptThread) {
             error!("Did not successfully request EventLoop exit: {error}");
+        }
+
+        // Let go of what keeps the process's gates alive, so that they end with the process.
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.close();
         }
     }
 }
@@ -62,7 +76,6 @@ impl EventLoop {
 
         let embedder_chan = constellation.embedder_proxy.sender.clone();
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
-        let script_to_embedder_sender = ScriptToEmbedderChan::new(embedder_chan, eventloop_waker);
 
         let resource_threads = if is_private {
             constellation.private_resource_threads.clone()
@@ -76,31 +89,166 @@ impl EventLoop {
         };
 
         let event_loop_id = ScriptEventLoopId::new();
+        let pipeline_namespace_id =
+            constellation.next_pipeline_namespace_id().ok_or_else(|| {
+                error!("All the pipeline namespace numbers are used; no script thread is started");
+                SendError::Disconnected
+            })?;
+
+        // A content process of its own gets channels of its own, which the first process
+        // checks (docs/design/process-broker.md, issue #95). A thread of the first process
+        // has no process boundary to check.
+        #[cfg(feature = "multiprocess")]
+        let (
+            resource_threads,
+            storage_threads,
+            script_to_embedder_sender,
+            script_to_constellation_sender,
+            cross_process_paint_api,
+            process_record,
+        ) = if opts::get().multiprocess {
+            let admitted = preck_broker::admit(
+                format!("{event_loop_id:?}"),
+                &resource_threads,
+                &storage_threads,
+                embedder_chan,
+                eventloop_waker,
+            );
+            // What the process says to the constellation and to painting is checked as well
+            // (docs/design/process-broker.md, issue #396): it may speak only for the pages that
+            // the constellation puts into it, and for the pipeline numbers of its own namespace.
+            admitted.record.set_own_namespace(pipeline_namespace_id);
+            admitted.record.set_event_loop(event_loop_id);
+            let script_to_constellation_sender = preck_broker::admit_script_to_constellation(
+                &admitted.record,
+                constellation.script_sender.clone(),
+            );
+            let cross_process_paint_api = preck_broker::admit_paint(
+                &admitted.record,
+                constellation.paint_proxy.sender.clone(),
+                constellation.paint_proxy.event_loop_waker.clone(),
+            );
+            (
+                admitted.resource_threads,
+                admitted.storage_threads,
+                admitted.script_to_embedder_sender,
+                script_to_constellation_sender,
+                cross_process_paint_api,
+                Some(admitted.record),
+            )
+        } else {
+            (
+                resource_threads,
+                storage_threads,
+                ScriptToEmbedderChan::new(embedder_chan, eventloop_waker),
+                constellation.script_sender.clone(),
+                constellation.paint_proxy.cross_process_paint_api.clone(),
+                None,
+            )
+        };
+        #[cfg(not(feature = "multiprocess"))]
+        let (script_to_embedder_sender, script_to_constellation_sender, cross_process_paint_api) = (
+            ScriptToEmbedderChan::new(embedder_chan, eventloop_waker),
+            constellation.script_sender.clone(),
+            constellation.paint_proxy.cross_process_paint_api.clone(),
+        );
+
+        // The profilers, the hang monitor's alerts and the requests for a pipeline namespace are
+        // channels that every process shared a copy of. Each content process gets one of its own,
+        // which the first process checks (docs/design/process-broker.md, check 31, F8).
+        #[cfg(feature = "multiprocess")]
+        let (time_profiler_sender, memory_profiler_sender, namespace_request_sender) =
+            match &process_record {
+                Some(record) => (
+                    preck_broker::admit_time_profiler(record, &constellation.time_profiler_chan),
+                    preck_broker::admit_memory_profiler(record, &constellation.mem_profiler_chan),
+                    preck_broker::admit_namespace_requests(
+                        record,
+                        constellation.namespace_ipc_sender.clone(),
+                    ),
+                ),
+                None => (
+                    constellation.time_profiler_chan.clone(),
+                    constellation.mem_profiler_chan.clone(),
+                    constellation.namespace_ipc_sender.clone(),
+                ),
+            };
+        #[cfg(not(feature = "multiprocess"))]
+        let (time_profiler_sender, memory_profiler_sender, namespace_request_sender) = (
+            constellation.time_profiler_chan.clone(),
+            constellation.mem_profiler_chan.clone(),
+            constellation.namespace_ipc_sender.clone(),
+        );
+
+        // The font service is one more: a content process had a copy of the first process's own
+        // sender, and now has one of its own, which the first process checks (check 32, F5).
+        #[cfg(feature = "multiprocess")]
+        let system_font_service = match &process_record {
+            Some(record) => preck_broker::admit_font_service(
+                record,
+                &constellation.system_font_service.to_sender(),
+            ),
+            None => constellation.system_font_service.to_sender(),
+        };
+        #[cfg(not(feature = "multiprocess"))]
+        let system_font_service = constellation.system_font_service.to_sender();
+
+        // The things that draw are three more (checks 33 to 35, F6). The channel to the canvas
+        // thread is not here: the constellation makes the thread when the first canvas is asked
+        // for, and the process's gate to it is made from the answer (`preck_broker::canvas`).
+        #[cfg(feature = "webgl")]
+        let webgl_chan = constellation
+            .webgl_threads
+            .as_ref()
+            .map(|threads| threads.pipeline());
+        #[cfg(all(feature = "webgl", feature = "multiprocess"))]
+        let webgl_chan = match (&process_record, webgl_chan) {
+            (Some(record), Some(pipeline)) => Some(preck_broker::admit_webgl(record, &pipeline)),
+            (_, pipeline) => pipeline,
+        };
+        #[cfg(feature = "multiprocess")]
+        let player_context = match &process_record {
+            Some(record) => preck_broker::admit_gl_players(record, &WindowGLContext::get()),
+            None => WindowGLContext::get(),
+        };
+        #[cfg(not(feature = "multiprocess"))]
+        let player_context = WindowGLContext::get();
+
+        // The WebXR registry is one more (check 38, F41): a content process had a copy of the
+        // first process's own registry, and now has one of its own that the first process
+        // checks, and that wakes the main thread only when it has passed a request on.
+        #[cfg(feature = "multiprocess")]
+        let webxr_registry = match (&process_record, &constellation.webxr_registry) {
+            (Some(record), Some(registry)) => {
+                Some(preck_broker::admit_webxr_registry(record, registry))
+            },
+            (_, registry) => registry.clone(),
+        };
+        #[cfg(not(feature = "multiprocess"))]
+        let webxr_registry = constellation.webxr_registry.clone();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
-            script_to_constellation_sender: constellation.script_sender.clone(),
+            script_to_constellation_sender,
             script_to_embedder_sender,
-            namespace_request_sender: constellation.namespace_ipc_sender.clone(),
+            namespace_request_sender,
             #[cfg(feature = "devtools")]
             devtools_server_sender: constellation.script_to_devtools_callback(),
             #[cfg(feature = "bluetooth")]
             bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
-            system_font_service: constellation.system_font_service.to_sender(),
+            system_font_service,
             resource_threads,
             storage_threads,
-            time_profiler_sender: constellation.time_profiler_chan.clone(),
-            memory_profiler_sender: constellation.mem_profiler_chan.clone(),
+            time_profiler_sender,
+            memory_profiler_sender,
             constellation_to_script_sender: script_chan,
             constellation_to_script_receiver: script_port,
-            pipeline_namespace_id: constellation.next_pipeline_namespace_id(),
-            cross_process_paint_api: constellation.paint_proxy.cross_process_paint_api.clone(),
+            pipeline_namespace_id,
+            cross_process_paint_api,
             #[cfg(feature = "webgl")]
-            webgl_chan: constellation
-                .webgl_threads
-                .as_ref()
-                .map(|threads| threads.pipeline()),
-            webxr_registry: constellation.webxr_registry.clone(),
-            player_context: WindowGLContext::get(),
+            webgl_chan,
+            webxr_registry,
+            player_context,
             privileged_urls: constellation.privileged_urls.clone(),
             user_contents_for_manager_id: constellation.user_contents_for_manager_id.clone(),
             online: constellation.online(),
@@ -108,7 +256,12 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
-            Self::spawn_in_process(constellation, initial_script_state, is_private)?
+            Self::spawn_in_process(
+                constellation,
+                initial_script_state,
+                is_private,
+                process_record,
+            )?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
@@ -144,6 +297,8 @@ impl EventLoop {
             id,
             is_private,
             background_hang_monitor_sender: None,
+            #[cfg(feature = "multiprocess")]
+            process_record: None,
             dont_send_or_sync: PhantomData,
         }
     }
@@ -153,6 +308,7 @@ impl EventLoop {
         constellation: &mut Constellation<STF, SWF>,
         initial_script_state: InitialScriptState,
         is_private: bool,
+        process_record: Option<Arc<preck_broker::ProcessRecord>>,
     ) -> Result<Self, SendError> {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
@@ -166,19 +322,32 @@ impl EventLoop {
             crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
                 initial_script_state,
                 constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: constellation.background_hang_monitor_sender.clone(),
+                bhm_to_constellation_sender: match &process_record {
+                    Some(record) => preck_broker::admit_hang_monitor(
+                        record,
+                        constellation.background_hang_monitor_sender.clone(),
+                    ),
+                    None => constellation.background_hang_monitor_sender.clone(),
+                },
                 lifeline_sender,
                 opts: opts::get().for_content_process(),
                 prefs: Box::new(prefs::get().for_content_process()),
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;
+        // The process may speak for its own system memory reporter, by the number that the system
+        // gave it, and no other (check 31). Its gate waits for this, so the process may send at
+        // once.
+        if let Some(record) = &process_record {
+            record.set_process_id(process.pid());
+        }
 
         let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
         constellation.process_manager.add(
             crossbeam_receiver,
             process,
             ProcessOwner::ScriptEventLoop(id),
+            process_record.clone(),
         );
 
         Ok(Self {
@@ -186,8 +355,202 @@ impl EventLoop {
             id,
             is_private,
             background_hang_monitor_sender: Some(background_hand_monitor_sender),
+            process_record,
             dont_send_or_sync: PhantomData,
         })
+    }
+
+    /// The constellation puts a page at `url` into this event loop: its process now holds the
+    /// site of that address, and a `file:` page if it is one (docs/design/process-broker.md).
+    /// This must happen before the page's pipeline is sent to the process, so that what the page
+    /// asks for in its first moments is already allowed.
+    pub(crate) fn hold_url(&self, url: &ServoUrl) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.hold_url(url);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = url;
+    }
+
+    /// The constellation puts pipeline `pipeline` into this event loop, for the page at `url` in
+    /// `webview_id`: its process may speak for it to the constellation
+    /// and to painting from now on (docs/design/process-broker.md, F4). This must happen before
+    /// the pipeline is sent to the process.
+    pub(crate) fn hold_pipeline(
+        &self,
+        pipeline: PipelineId,
+        webview_id: WebViewId,
+        url: &ServoUrl,
+        is_frame: bool,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.hold_pipeline_as(pipeline, webview_id, url, is_frame);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, webview_id, url, is_frame);
+    }
+
+    /// The constellation put `pipeline` into another event loop: if this process made the number
+    /// itself, it may no longer speak for it.
+    pub(crate) fn give_away_pipeline(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.give_away_pipeline(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// The constellation closed `pipeline`, which was in this event loop.
+    pub(crate) fn release_pipeline(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.release_pipeline(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// The first process is about to send this event loop's process a batch of image keys (the
+    /// answer to `GenerateImageKeysForPipeline`): the process may give a canvas or a WebGL context
+    /// one of these from now on, and no other (docs/design/process-broker.md, checks 33 and 34).
+    /// This must happen before the keys are sent.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn hold_image_keys(&self, keys: &[preck_broker::ImageKey]) {
+        if let Some(record) = &self.process_record {
+            record.hold_image_keys(keys.iter().copied());
+        }
+    }
+
+    /// The constellation made `pipeline`, a page of this event loop at the top of its web view,
+    /// the web view's page (`active_top_level_pipeline_id`), with the epoch of that change: the
+    /// first process lets the page set the tab's title, icon and load status, and send the updates
+    /// of its accessibility tree (docs/design/process-broker.md, check 26).
+    pub(crate) fn top_level_activated(&self, pipeline: PipelineId, epoch: servo_base::Epoch) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.activate_top_level(pipeline, epoch);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, epoch);
+    }
+
+    /// The constellation made another page the web view's page, and `pipeline`, of this event
+    /// loop, which was, is no longer.
+    pub(crate) fn top_level_left(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.leave_top_level(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// A page of this event loop's process in `opener` opens a window, `opened`, whose first page,
+    /// `first`, the constellation puts into the same process: the page may ask for the session
+    /// storage of `opener` to be copied into `opened`, once, while `first` is still its page and
+    /// the page that `opened` shows, and no other copy is allowed it
+    /// (docs/design/process-broker.md, check 22). This must happen before the page is answered.
+    pub(crate) fn allow_session_storage_copy(
+        &self,
+        opener: WebViewId,
+        opened: WebViewId,
+        first: PipelineId,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.allow_session_storage_copy(opener, opened, first);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (opener, opened, first);
+    }
+
+    /// The web view `webview` shows another page than the one it showed: no copy of session
+    /// storage may be made into it any more (docs/design/process-broker.md, check 22).
+    pub(crate) fn end_session_storage_copy_into(&self, webview: WebViewId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.end_session_storage_copy_into(webview);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = webview;
+    }
+
+    /// The record of the process of this event loop, if it runs in a process of its own.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn process_record(&self) -> Option<&Arc<preck_broker::ProcessRecord>> {
+        self.process_record.as_ref()
+    }
+
+    /// The constellation puts the page of `pipeline` at `url` into this event loop, and **names**
+    /// that address for it: the process may fetch it as a navigation, once, and no other address
+    /// (docs/design/process-broker.md, check 8). This must happen before the pipeline is sent to
+    /// the process, so that the page's own request for itself is already allowed.
+    ///
+    /// The load also names the origin of the page that made it, if a page did (the parent of an
+    /// iframe of another site): the navigation's request is made for it, as the Fetch Standard
+    /// says, and the process that runs the new page does not hold its site (check 7). The sender
+    /// of the load held that site (check 15).
+    pub(crate) fn name_page(&self, pipeline: PipelineId, load_data: &LoadData) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_page(pipeline, &load_data.url);
+            if let servo_constellation_traits::LoadOrigin::Script(initiator) =
+                &load_data.load_origin
+            {
+                record.name_initiator(pipeline, initiator.immutable());
+            }
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, load_data);
+    }
+
+    /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
+    /// site of that origin (docs/design/process-broker.md, check 10). A refusal is logged on its
+    /// record. A thread of the first process has no record, and may.
+    pub(crate) fn may_start_worker_of(&self, origin: &ImmutableOrigin) -> bool {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            return preck_broker::may_start_worker(record, origin);
+        }
+        let _ = origin;
+        true
+    }
+
+    /// The constellation forwards an input event of the user to `pipeline`, a page of this event
+    /// loop: the first process notes which kind of act it is, for that page (docs/design/
+    /// process-broker.md, checks 5 and 28).
+    pub(crate) fn note_input_event(
+        &self,
+        pipeline: PipelineId,
+        event: &embedder_traits::InputEvent,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.note_input(pipeline, preck_broker::embedder::input_of(event));
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, event);
+    }
+
+    /// The constellation forwards to `pipeline` the user's choice in a menu of the window (for
+    /// instance "copy the address of the link"): a command of the user that writes to the
+    /// clipboard (check 28).
+    pub(crate) fn note_user_command(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.note_input(
+                pipeline,
+                preck_broker::UserInput {
+                    command: true,
+                    ..Default::default()
+                },
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
     }
 
     pub(crate) fn id(&self) -> ScriptEventLoopId {

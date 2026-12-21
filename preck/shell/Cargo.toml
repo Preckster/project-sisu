@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/Preckster/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -36,6 +36,7 @@ window = [
     "dep:euclid",
     "dep:iced",
     "dep:image",
+    "dep:rfd",
     "dep:rustls",
     "dep:servo",
     "preck-blocker/engine",
@@ -79,6 +80,10 @@ preck-blocker = { workspace = true }
 # `docs/design/ux/site-button.md`, section 2). The blocker's matching library holds the same
 # crate, so the lock file gains no new package.
 psl = { workspace = true }
+# The system's file window, for the button that chooses the file of bookmarks to import (issue
+# #472, W2; `src/app/bookmarks_page.rs`). The same version, and the same features, as servoshell
+# uses for the engine's file questions, so the lock file gains no new package.
+rfd = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true, features = ["aws-lc-rs"] }
 # The settings file in the profile, and the file beside the program that fixes two switches
 # (`src/settings/store.rs`, `src/settings/fixed.rs`).
@@ -97,7 +102,6 @@ servo = { workspace = true, optional = true, features = [
     "default_web_features",
     "gamepad",
     "geolocation",
-    "harfrust",
     "js_jit",
     "multiprocess",
     "testbinding",
@@ -116,8 +120,16 @@ servo = { workspace = true, optional = true, features = ["no-wgl"] }
 # What Windows says about contrast themes (`src/appearance.rs`): whether one is on, and its
 # colours. The same version and the same calls as the title-bar trial (issue #80) used.
 windows = { workspace = true, features = [
+    # The system's location service, as a choice (issue #376, `src/engine/windows_location.rs`):
+    # `Windows.Devices.Geolocation`, and what it needs of the library: the asynchronous calls
+    # (`Foundation`), the launcher that opens Windows' settings at the page of the location
+    # (`System`) and the call that says a thread may use Windows' runtime (`Win32_System_WinRT`).
+    "Devices_Geolocation",
+    "Foundation",
+    "System",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -176,9 +188,46 @@ required-features = ["window"]
 name = "tabs_page"
 required-features = ["window"]
 
+# The page test of find in the page and zoom (issue #365): a word that appears three times is found
+# in the engine and stepped through, and the zoom of a site is kept in the profile folder across a
+# restart and reset.
+[[test]]
+name = "find_page"
+required-features = ["window"]
+
+# The page test of clearing cookies, site data and the cache (issue #358): a site no longer sees
+# its cookie or its storage after `Engine::clear_cookies_and_site_data`, and a cached resource is
+# asked for again after `Engine::clear_cache`.
+[[test]]
+name = "clear_page"
+required-features = ["window"]
+
 # The page test of downloads (issue #348): a server of its own sends files slowly; a download
 # starts and shows progress, one is cancelled, one is paused and resumed, one that failed in the
 # middle is started again, and each file ends with the bytes the server sent.
 [[test]]
 name = "downloads_page"
+required-features = ["window"]
+
+# The page test of the location (issue #372): the engine is given a place, and pages of a server
+# on the loopback address that ask for the position are told it. The same run as
+# `preck-shell --check-location`, which the automated checks run on Linux and on Windows.
+[[test]]
+name = "location_page"
+required-features = ["window"]
+
+# The page test of the question for the location (issue #375): a page asks for the position after a
+# click; the question names the place, or says that none is chosen; "Allow this time" gives the page
+# that place, or the answer that no position is available, and the window can tell which.
+[[test]]
+name = "location_question_page"
+required-features = ["window"]
+
+# The page test of the system's location service (issue #376, test LT6): a stand-in for the service
+# answers; a page asks after a click; the service is asked only after a site is allowed under that
+# source; a refusal and a service that finds nothing give the page the answer that no position is
+# available; an answer holds for the source it was given under. The same run as
+# `preck-shell --check-system-location`, which the automated checks run on Windows too.
+[[test]]
+name = "location_system_page"
 required-features = ["window"]

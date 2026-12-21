@@ -85,6 +85,13 @@ pub struct Pipeline {
     has_active_document: bool,
 }
 
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        // The process may still name the page for a while: it has not heard that it is closed.
+        self.event_loop.release_pipeline(self.id);
+    }
+}
+
 impl Pipeline {
     /// Possibly starts a script thread, in a new process if requested.
     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
@@ -93,6 +100,14 @@ impl Pipeline {
         constellation: &Constellation<STF, SWF>,
         webview_hidden: bool,
     ) -> Result<Self, SendError> {
+        // The process holds the page before it is sent it, so that what the page says in its
+        // first moments is already its own (docs/design/process-broker.md, F4).
+        event_loop.hold_pipeline(
+            new_pipeline_info.new_pipeline_id,
+            new_pipeline_info.webview_state.id,
+            &new_pipeline_info.load_data.url,
+            new_pipeline_info.parent_info.is_some(),
+        );
         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
             new_pipeline_info.clone(),
         )) {
@@ -109,6 +124,7 @@ impl Pipeline {
             constellation.paint_proxy.clone(),
             webview_hidden,
             new_pipeline_info.load_data,
+            new_pipeline_info.parent_info.is_some(),
         ))
     }
 
@@ -123,7 +139,11 @@ impl Pipeline {
         paint_proxy: PaintProxy,
         webview_hidden: bool,
         load_data: LoadData,
+        is_frame: bool,
     ) -> Self {
+        // For a page that the process made in its own iframe, the pipeline was not sent by
+        // `spawn`: it is the process's from the moment the constellation knows it.
+        event_loop.hold_pipeline(id, webview_id, &load_data.url, is_frame);
         let pipeline = Self {
             id,
             browsing_context_id,

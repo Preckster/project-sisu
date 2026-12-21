@@ -13,6 +13,29 @@
 use std::fmt;
 
 use super::jsapi::{JSObject, JSString};
+// The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::clone::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::execution::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::globals::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::promises::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::runtime::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::tracing::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::values::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::web::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::webapis::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::window_proxy::jsval::*;
+#[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
+pub use super::script::workers::jsval::*;
 
 const TAG_SHIFT: u32 = 47;
 const TAG_MAX_DOUBLE: u64 = 0x1FFF0;
@@ -29,7 +52,11 @@ const PAYLOAD_MASK: u64 = (1 << TAG_SHIFT) - 1;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct JSVal {
-    asBits_: u64,
+    /// The bits of the value, by the name that `mozjs` gives the field. Two values with the same bits are the
+    /// same value (the same object, the same string of the engine), which is what `script` reads them for:
+    /// the console and WebDriver keep the objects that they are inside of, to stop at a cycle. A value is
+    /// made by the functions of this module, not from bits.
+    pub asBits_: u64,
 }
 
 /// The same type, under the name that `js::jsapi` gives it.
@@ -40,6 +67,11 @@ const fn build(tag: u64, payload: u64) -> JSVal {
         asBits_: (tag << TAG_SHIFT) | payload,
     }
 }
+
+/// `null` and `undefined` at an address that lives for ever, for the handles `HandleValue::null()` and
+/// `HandleValue::undefined()`.
+pub(crate) static NULL_VALUE: JSVal = build(TAG_NULL, 0);
+pub(crate) static UNDEFINED_VALUE: JSVal = build(TAG_UNDEFINED, 0);
 
 /// `null`.
 pub fn NullValue() -> JSVal {

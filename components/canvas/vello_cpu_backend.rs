@@ -24,6 +24,7 @@ use webrender_api::{ImageDescriptor, ImageDescriptorFlags};
 
 use crate::backend::{CanvasStoreSizesPerType, Convert, GenericDrawTarget};
 use crate::canvas_data::Filter;
+use crate::shadow::{blur_reach, blurred_alpha, shadow_blur_sigma};
 
 thread_local! {
     /// The shared font cache used by all canvases that render on a thread.
@@ -283,20 +284,74 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
         })
     }
 
-    fn draw_surface_with_shadow(
-        &self,
-        _surface: Self::SourceSurface,
-        _dest: &Point2D<f32>,
-        _shadow_options: ShadowOptions,
-        _composition_options: CompositionOptions,
+    /// The shadow is blurred on the CPU by [`crate::shadow`], not with a filter layer of
+    /// `vello_cpu`: the filters of this version of the crate are experimental and panic when
+    /// the canvas is big enough to be drawn by several threads. Nor would a layer save memory:
+    /// the source surface that `CanvasData` makes is already no larger than what can reach the
+    /// canvas.
+    fn draw_shadow_of_surface(
+        &mut self,
+        surface: Self::SourceSurface,
+        dest: Point2D<i32>,
+        shadow_options: &ShadowOptions,
+        composition_options: CompositionOptions,
     ) {
-        log::warn!("no support for drawing shadows");
-        /*
-        We will need to do some changes to support drawing shadows with vello, as current abstraction is made for azure.
-        In vello we do not need new draw target (we will use layers) and we need to pass whole rect.
-        offsets will be applied to rect directly. shadow blur will be passed directly to let backend do transforms.
-        */
-        // self_.scene.draw_blurred_rounded_rect(self_.transform, rect, color, 0.0, sigma);
+        let sigma = shadow_blur_sigma(shadow_options.blur);
+        let reach = blur_reach(sigma) as i32;
+        let source_size = Size2D::new(surface.width() as usize, surface.height() as usize);
+        // The part of the canvas that the shadow can reach.
+        let canvas: Rect<i32> = Rect::from_size(self.size().to_i32());
+        let reachable = Rect::new(dest, source_size.to_i32()).inflate(reach, reach);
+        let Some(output) = reachable.intersection(&canvas) else {
+            return;
+        };
+        if output.is_empty() {
+            return;
+        }
+        let alpha = blurred_alpha(
+            surface.data_as_u8_slice(),
+            source_size,
+            sigma,
+            output.translate(-dest.to_vector()),
+        );
+
+        // The shadow's colour, premultiplied, for each value of the blurred alpha.
+        let color: peniko::Color = shadow_options.color.convert();
+        let [r, g, b, a] = color.components;
+        let premultiplied: Vec<[u8; 4]> = (0..=255u32)
+            .map(|alpha| {
+                let a = a * alpha as f32 / 255.0;
+                let channel = |c: f32| (c * a * 255.0).round().clamp(0.0, 255.0) as u8;
+                [
+                    channel(r),
+                    channel(g),
+                    channel(b),
+                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]
+            })
+            .collect();
+        let data: Vec<u8> = alpha
+            .iter()
+            .flat_map(|&alpha| premultiplied[alpha as usize])
+            .collect();
+        let shadow = Arc::new(vello_cpu::Pixmap::from_parts(
+            bytemuck::cast_vec(data),
+            output.size.width as u16,
+            output.size.height as u16,
+        ));
+
+        let shadow_rect: Rect<f64> = output.cast();
+        self.draw_surface(
+            shadow,
+            shadow_rect,
+            Rect::from_size(shadow_rect.size),
+            Filter::Nearest,
+            CompositionOptions {
+                alpha: 1.0,
+                ..composition_options
+            },
+            Transform2D::identity(),
+        );
     }
 
     fn fill(
@@ -319,7 +374,7 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
 
     fn fill_text(
         &mut self,
-        text_runs: Vec<TextRun>,
+        text_runs: &[TextRun],
         style: FillOrStrokeStyle,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
@@ -424,7 +479,7 @@ impl GenericDrawTarget for VelloCPUDrawTarget {
 
     fn stroke_text(
         &mut self,
-        text_runs: Vec<TextRun>,
+        text_runs: &[TextRun],
         style: FillOrStrokeStyle,
         line_options: LineOptions,
         composition_options: CompositionOptions,
@@ -609,5 +664,117 @@ fn paint(style: FillOrStrokeStyle, alpha: f64) -> vello_cpu::PaintType {
                 vello_cpu::PaintType::Image(image)
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use style::color::AbsoluteColor;
+
+    use super::*;
+
+    const SOURCE_OVER: CompositionOptions = CompositionOptions {
+        alpha: 1.0,
+        composition_operation: CompositionOrBlending::Composition(CompositionStyle::SourceOver),
+    };
+
+    fn shadow(blur: f64, alpha: f32) -> ShadowOptions {
+        ShadowOptions {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur,
+            color: AbsoluteColor::srgb_legacy(0, 0, 255, alpha),
+        }
+    }
+
+    /// A surface of `size` × `size` pixels that is opaque red.
+    fn red_square(size: u32) -> Arc<vello_cpu::Pixmap> {
+        let mut target = VelloCPUDrawTarget::new(Size2D::new(size, size));
+        target.fill_rect(
+            &Rect::from_size(Size2D::new(size as f32, size as f32)),
+            FillOrStrokeStyle::Color(AbsoluteColor::srgb_legacy(255, 0, 0, 1.0)),
+            SOURCE_OVER,
+            Transform2D::identity(),
+        );
+        target.surface()
+    }
+
+    fn pixel(target: &mut VelloCPUDrawTarget, x: usize, y: usize) -> [u8; 4] {
+        let width = target.size().width as usize;
+        let data = target.pixmap();
+        data[(y * width + x) * 4..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn shadow_has_the_colour_of_the_shadow_and_the_shape_of_the_surface() {
+        let mut canvas = VelloCPUDrawTarget::new(Size2D::new(10, 10));
+        canvas.draw_shadow_of_surface(
+            red_square(4),
+            Point2D::new(3, 2),
+            &shadow(0.0, 1.0),
+            SOURCE_OVER,
+        );
+        assert_eq!(pixel(&mut canvas, 3, 2), [0, 0, 255, 255]);
+        assert_eq!(pixel(&mut canvas, 6, 5), [0, 0, 255, 255]);
+        assert_eq!(pixel(&mut canvas, 2, 2), [0, 0, 0, 0]);
+        assert_eq!(pixel(&mut canvas, 7, 5), [0, 0, 0, 0]);
+        assert_eq!(pixel(&mut canvas, 3, 6), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn shadow_takes_the_alpha_of_its_colour() {
+        let mut canvas = VelloCPUDrawTarget::new(Size2D::new(4, 4));
+        canvas.draw_shadow_of_surface(
+            red_square(4),
+            Point2D::new(0, 0),
+            &shadow(0.0, 0.5),
+            SOURCE_OVER,
+        );
+        let [r, g, b, a] = pixel(&mut canvas, 1, 1);
+        assert_eq!((r, g), (0, 0));
+        assert!(a.abs_diff(128) <= 1 && b.abs_diff(128) <= 1, "{b} {a}");
+    }
+
+    #[test]
+    fn shadow_of_a_surface_that_hangs_over_the_canvas_is_cut_at_its_edge() {
+        let mut canvas = VelloCPUDrawTarget::new(Size2D::new(4, 4));
+        canvas.draw_shadow_of_surface(
+            red_square(4),
+            Point2D::new(-2, -3),
+            &shadow(0.0, 1.0),
+            SOURCE_OVER,
+        );
+        assert_eq!(pixel(&mut canvas, 1, 0), [0, 0, 255, 255]);
+        assert_eq!(pixel(&mut canvas, 2, 0), [0, 0, 0, 0]);
+        assert_eq!(pixel(&mut canvas, 1, 1), [0, 0, 0, 0]);
+        // Nothing of it is on the canvas.
+        canvas.draw_shadow_of_surface(
+            red_square(4),
+            Point2D::new(40, 40),
+            &shadow(0.0, 1.0),
+            SOURCE_OVER,
+        );
+    }
+
+    #[test]
+    fn blurred_shadow_spreads_beyond_the_surface_and_stays_within_the_canvas() {
+        let mut canvas = VelloCPUDrawTarget::new(Size2D::new(40, 40));
+        // A blur of 6 has a standard deviation of 3, which reaches 9 pixels.
+        canvas.draw_shadow_of_surface(
+            red_square(10),
+            Point2D::new(15, 15),
+            &shadow(6.0, 1.0),
+            SOURCE_OVER,
+        );
+        let centre = pixel(&mut canvas, 19, 19);
+        let edge = pixel(&mut canvas, 15, 19);
+        let outside = pixel(&mut canvas, 13, 19);
+        let far = pixel(&mut canvas, 5, 19);
+        assert!(centre[3] > 150 && centre[3] < 255, "{centre:?}");
+        assert!(edge[3] > 100 && edge[3] < centre[3], "{edge:?}");
+        assert!(outside[3] > 0 && outside[3] < edge[3], "{outside:?}");
+        assert_eq!(far, [0, 0, 0, 0]);
+        // The colour of what is drawn stays the shadow's.
+        assert_eq!((outside[0], outside[1]), (0, 0));
     }
 }

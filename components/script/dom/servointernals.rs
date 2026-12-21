@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use dom_struct::dom_struct;
+use embedder_traits::EmbedderMsg;
 use js::context::JSContext;
 use js::conversions::ToJSValConvertible;
 use js::gc::MutableHandleValue;
@@ -14,7 +15,7 @@ use profile_traits::mem::MemoryReportResult;
 use script_bindings::error::{Error, Fallible};
 use script_bindings::interfaces::ServoInternalsHelpers;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use script_bindings::str::USVString;
+use script_bindings::str::{DOMString, USVString};
 use servo_config::prefs::{self, PrefValue, Preferences};
 use servo_constellation_traits::ScriptToConstellationMessage;
 
@@ -88,6 +89,16 @@ impl ServoInternalsMethods<crate::DomTypeHolder> for ServoInternals {
         let script_to_constellation_chan = global.script_to_constellation_chan();
         let _ = script_to_constellation_chan
             .send(ScriptToConstellationMessage::TriggerGarbageCollection);
+    }
+
+    /// <https://servo.org/internal-no-spec>
+    fn CopyToClipboard(&self, text: DOMString) {
+        let global = self.global();
+        let window = global.as_window();
+        window.send_to_embedder(EmbedderMsg::SetClipboardText(
+            window.webview_id(),
+            text.into(),
+        ));
     }
 
     /// <https://servo.org/internal-no-spec>
@@ -211,7 +222,8 @@ impl ServoInternalsHelpers for ServoInternals {
     fn is_servo_internal(cx: &mut JSContext, _global: HandleObject) -> bool {
         let mut realm = CurrentRealm::assert(cx);
         let global_scope = GlobalScope::from_current_realm(&mut realm);
-        let url = global_scope.get_url();
+        // Not `get_url()`: on Boa this is asked when the window is made, before its document.
+        let (url, _) = global_scope.url_and_origin_for_exposure();
         (url.scheme() == "about" && url.path() == "memory") ||
             ScriptThread::is_servo_privileged(url) ||
             prefs::get().expose_servointernals_globally

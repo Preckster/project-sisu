@@ -1,0 +1,202 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What a content process may say to the font service (check 32, F5 of
+//! `docs/design/process-broker.md`).
+//!
+//! The font service is a thread of the first process. It reads the list of the system's fonts,
+//! reads their files, and asks `Paint` for the keys with which WebRender names a font. Every
+//! content process was given a copy of the same sending end, and the service read each message
+//! without asking who sent it. What a process taken over could do with it:
+//!
+//! * **`Exit`** stops the service for every process: no text is drawn again.
+//! * **`GetFontData`** and **`GetFontInstance`** name a system font by an identifier, which on
+//!   most systems is the path of the font's file. The service read the file at any path that the
+//!   process wrote and sent it its bytes, or had WebRender load it. That is a read of any file that
+//!   the first process can read, and a parse of it by FreeType in the first process. The service
+//!   itself now refuses an identifier that it never named in an answer (see
+//!   `SystemFontService::known_local_fonts`).
+//! * **`GetFontInstance`** with the identifier of a web font **panicked the service's thread**
+//!   (`unreachable!`), which ends every font of the browser.
+//! * **The keys** (`GetFontKey`, `GetFontInstanceKey`, `PrefetchFontKeys`, `GetFontInstance`) are
+//!   made for a window, a painter. A key for a window that the process holds no page of is a key
+//!   of another window's namespace, and the service keeps a list of free keys for every painter
+//!   that a process names (a number of 32 bits): the memory of the first process.
+//! * **The number of them.** Each different instance of a font is kept by the service and given
+//!   to WebRender for ever.
+//! * **`CollectMemoryReport`** is the first process's own: it makes the service send a report to
+//!   a sender that the message carries.
+//!
+//! Each rule has no wildcard arm.
+
+use std::sync::Arc;
+
+use fonts_traits::{FontIdentifier, SystemFontServiceMessage};
+use servo_base::id::PainterId;
+use webrender_api::{FontInstanceKey, FontKey};
+
+use crate::Refused;
+use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
+
+pub const CHANNEL: &str = "fonts";
+
+/// **Check 32, what is not a content process's to send.**
+fn first_process_only(message: &'static str) -> Result<(), Refused> {
+    Err(Refused::new(
+        message,
+        "only the first process sends this message".to_owned(),
+    ))
+}
+
+/// **Check 32, the window of a key.** A process may ask for keys of the painter (the window's) of
+/// a page that it holds, and no other.
+fn painter_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    painter: PainterId,
+) -> Result<(), Refused> {
+    if record.holds_painter(painter) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it asked for the fonts of {painter}, a window that it holds no page of"),
+    ))
+}
+
+/// What the rule would do with `message`, with nothing used up: [`rule`] is what passes it on.
+///
+/// `GetFontTemplates` and `Ping` are what a content process sends it all the time, and pass: the
+/// answer to the first names fonts that the system has, which every page can use by their names.
+/// `GetFontData` passes as well, with the identifier unchecked: the service reads only the file
+/// of a font that it named itself, and answers `None` for any other.
+pub fn check(record: &ProcessRecord, message: &SystemFontServiceMessage) -> Result<(), Refused> {
+    match message {
+        SystemFontServiceMessage::GetFontTemplates(..) => Ok(()),
+        SystemFontServiceMessage::GetFontInstance(painter, identifier, _, _, _, variations, _) => {
+            painter_held(record, "GetFontInstance", *painter)?;
+            match identifier {
+                FontIdentifier::Local(_) => {},
+                FontIdentifier::Web(_) | FontIdentifier::ArrayBuffer(_) => {
+                    return Err(Refused::new(
+                        "GetFontInstance",
+                        "it asked for an instance of a font that is not a system font, which the \
+                         service does not make (the page's own process does)"
+                            .to_owned(),
+                    ));
+                },
+            }
+            if variations.len() > MOST_FONT_VARIATIONS {
+                return Err(Refused::new(
+                    "GetFontInstance",
+                    format!(
+                        "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
+                        variations.len()
+                    ),
+                ));
+            }
+            Ok(())
+        },
+        SystemFontServiceMessage::GetFontData(..) => Ok(()),
+        SystemFontServiceMessage::PrefetchFontKeys(painter) => {
+            painter_held(record, "PrefetchFontKeys", *painter)
+        },
+        SystemFontServiceMessage::GetFontKey(painter, _) => {
+            painter_held(record, "GetFontKey", *painter)
+        },
+        SystemFontServiceMessage::GetFontInstanceKey(painter, _) => {
+            painter_held(record, "GetFontInstanceKey", *painter)
+        },
+        SystemFontServiceMessage::Ping => Ok(()),
+        SystemFontServiceMessage::CollectMemoryReport(_) => {
+            first_process_only("CollectMemoryReport")
+        },
+        SystemFontServiceMessage::Exit(_) => first_process_only("Exit"),
+    }
+}
+
+/// What a refused message that waits for an answer is answered with, so that the page goes on.
+/// `Paint` answers a key for a painter that it does not know with the key 0 of that painter's
+/// namespace (it will never render for it); the answer here is the same, and a font that is drawn
+/// with it draws nothing.
+fn answer_refusal(message: SystemFontServiceMessage) {
+    match message {
+        SystemFontServiceMessage::GetFontInstance(painter, .., reply) |
+        SystemFontServiceMessage::GetFontInstanceKey(painter, reply) => {
+            let _ = reply.send(FontInstanceKey::new(painter.into(), 0));
+        },
+        SystemFontServiceMessage::GetFontKey(painter, reply) => {
+            let _ = reply.send(FontKey::new(painter.into(), 0));
+        },
+        SystemFontServiceMessage::GetFontTemplates(.., reply) => {
+            let _ = reply.send(Vec::new());
+        },
+        SystemFontServiceMessage::GetFontData(_, reply) => {
+            let _ = reply.send(None);
+        },
+        // Nothing waits for these, or what waits (an `Exit`) is not a content process's.
+        SystemFontServiceMessage::PrefetchFontKeys(_) |
+        SystemFontServiceMessage::CollectMemoryReport(_) |
+        SystemFontServiceMessage::Exit(_) |
+        SystemFontServiceMessage::Ping => {},
+    }
+}
+
+/// The rule of the gate of a content process's channel to the font service: the message goes on
+/// if [`check`] allows it and the process has not used up what it may be given (the keys, the
+/// different instances of fonts). A refusal is kept on the record, and a message that waits for an
+/// answer gets one ([`answer_refusal`]).
+pub fn rule(
+    record: &Arc<ProcessRecord>,
+    message: SystemFontServiceMessage,
+) -> Option<SystemFontServiceMessage> {
+    let refused = match check(record, &message) {
+        Ok(()) => match &message {
+            SystemFontServiceMessage::GetFontInstance(
+                painter,
+                identifier,
+                size,
+                options,
+                platform_options,
+                variations,
+                _,
+            ) => record
+                .note_font_instance((
+                    painter,
+                    identifier,
+                    size,
+                    options,
+                    platform_options,
+                    variations,
+                ))
+                .err()
+                .map(|reason| Refused::new("GetFontInstance", reason)),
+            SystemFontServiceMessage::GetFontKey(..) => record
+                .note_font_key()
+                .err()
+                .map(|reason| Refused::new("GetFontKey", reason)),
+            SystemFontServiceMessage::GetFontInstanceKey(..) => record
+                .note_font_instance_key()
+                .err()
+                .map(|reason| Refused::new("GetFontInstanceKey", reason)),
+            SystemFontServiceMessage::GetFontTemplates(..) |
+            SystemFontServiceMessage::GetFontData(..) |
+            SystemFontServiceMessage::PrefetchFontKeys(_) |
+            SystemFontServiceMessage::CollectMemoryReport(_) |
+            SystemFontServiceMessage::Exit(_) |
+            SystemFontServiceMessage::Ping => None,
+        },
+        Err(refused) => Some(refused),
+    };
+    match refused {
+        None => Some(message),
+        Some(refused) => {
+            record.refuse(CHANNEL, refused.message, refused.reason);
+            answer_refusal(message);
+            None
+        },
+    }
+}

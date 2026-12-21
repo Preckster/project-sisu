@@ -14,12 +14,16 @@ use crossbeam_channel::{Receiver, Sender, after};
 use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
 use fonts::FontContext;
-use js::context::{JSContext, RawJSContext};
+use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
+use js::context::RawJSContext;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::JS_AddInterruptCallback;
 use js::jsval::UndefinedValue;
 use js::realm::CurrentRealm;
 use net_traits::CustomResponseMediator;
 use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::image_cache::ImageCache;
 use net_traits::request::{
     CredentialsMode, Destination, InsecureRequestsPolicy, ParserMetadata, Referrer, RequestBuilder,
 };
@@ -179,6 +183,10 @@ pub(crate) struct ServiceWorkerGlobalScope {
     #[no_trace]
     scope_url: ServoUrl,
 
+    #[ignore_malloc_size_of = "ImageCache"]
+    #[no_trace]
+    image_cache: Arc<dyn ImageCache>,
+
     /// A receiver of control messages,
     /// currently only used to signal shutdown.
     #[no_trace]
@@ -254,6 +262,7 @@ impl ServiceWorkerGlobalScope {
         control_receiver: Receiver<ServiceWorkerControlMsg>,
         closing: Arc<AtomicBool>,
         font_context: Arc<FontContext>,
+        image_cache: Arc<dyn ImageCache>,
         worker_id: ServiceWorkerId,
     ) -> ServiceWorkerGlobalScope {
         ServiceWorkerGlobalScope {
@@ -280,6 +289,7 @@ impl ServiceWorkerGlobalScope {
             control_receiver,
             worker_id,
             registration_id,
+            image_cache,
             cookie_store: Default::default(),
         }
     }
@@ -299,6 +309,7 @@ impl ServiceWorkerGlobalScope {
         control_receiver: Receiver<ServiceWorkerControlMsg>,
         closing: Arc<AtomicBool>,
         font_context: Arc<FontContext>,
+        image_cache: Arc<dyn ImageCache>,
         debugger_global: Option<&WorkerDebuggerGlobalScope>,
         worker_id: ServiceWorkerId,
         cx: &mut JSContext,
@@ -317,6 +328,7 @@ impl ServiceWorkerGlobalScope {
             control_receiver,
             closing,
             font_context,
+            image_cache,
             worker_id,
         ));
         let scope = ServiceWorkerGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(
@@ -347,6 +359,7 @@ impl ServiceWorkerGlobalScope {
         context_sender: Sender<ThreadSafeJSContext>,
         closing: Arc<AtomicBool>,
         font_context: Arc<FontContext>,
+        image_cache: Arc<dyn ImageCache>,
         worker_id: ServiceWorkerId,
     ) -> JoinHandle<()> {
         let ScopeThings {
@@ -431,6 +444,7 @@ impl ServiceWorkerGlobalScope {
                     control_receiver,
                     closing,
                     font_context,
+                    image_cache,
                     debugger_global_for_scope,
                     worker_id,
                     cx,
@@ -484,10 +498,8 @@ impl ServiceWorkerGlobalScope {
                     Ok((metadata, bytes, _)) => (metadata.final_url, bytes),
                 };
 
-                unsafe {
-                    // Handle interrupt requests
-                    JS_AddInterruptCallback(cx.raw_cx(), Some(interrupt_callback));
-                }
+                // Handle interrupt requests
+                add_interrupt_callback(cx);
 
                 {
                     // TODO: use AutoWorkerReset as in dedicated worker?
@@ -500,7 +512,7 @@ impl ServiceWorkerGlobalScope {
                         String::from_utf8_lossy(&source),
                         url,
                         ScriptOptions::External,
-                        ScriptFetchOptions::default_classic_script(),
+                        ScriptFetchOptions::default(),
                         Some(IntroductionType::WORKER),
                         1,
                     );
@@ -627,8 +639,33 @@ impl ServiceWorkerGlobalScope {
     pub(crate) fn scope_url(&self) -> ServoUrl {
         self.scope_url.clone()
     }
+
+    pub(crate) fn image_cache(&self) -> Arc<dyn ImageCache> {
+        self.image_cache.clone()
+    }
 }
 
+/// Asks the engine to call [`interrupt_callback`] when script of this service worker is interrupted.
+#[cfg(feature = "spidermonkey")]
+#[expect(unsafe_code)]
+fn add_interrupt_callback(cx: &mut JSContext) {
+    // SAFETY: the callback is the one of this file, which `JSContext::from_ptr` and `CurrentRealm::assert` make
+    // safe to call from the engine's hook.
+    unsafe {
+        JS_AddInterruptCallback(cx.raw_cx(), Some(interrupt_callback));
+    }
+}
+
+/// Boa's counterpart (`interrupt`, a change to Boa that is not made before milestone 7, section 5 of
+/// `docs/design/boa-swap/milestone-4.md`).
+///
+/// **A stub marked `7`.** No script runs in a service worker on Boa before then.
+#[cfg(not(feature = "spidermonkey"))]
+fn add_interrupt_callback(_cx: &mut JSContext) {
+    js::boa_stub!("interrupting the script of a service worker", "7")
+}
+
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
     // SAFETY: it is safe to construct a JSContext from engine hook.

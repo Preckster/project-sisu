@@ -26,8 +26,8 @@ impl IDLInterface for TestSequences {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestSequences;
 
-    const PROTO_FIRST: u16 = 21;
-    const PROTO_LAST: u16 = 21;
+    const PROTO_FIRST: u16 = 29;
+    const PROTO_LAST: u16 = 29;
 }
 
 

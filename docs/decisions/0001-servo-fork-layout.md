@@ -11,6 +11,7 @@
 - **Issue:** [#2](https://github.com/Preckster/project-sisu/issues/2)
 - **Used by:** #3 (baseline build), #4 (automated checks), #8 (Gitea mirror)
 - **Changed:** 9 December 2026, [#25](https://github.com/Preckster/project-sisu/issues/25), by [0002](0002-dev-and-main.md). Pull requests and the monthly Servo merge now land on `dev`, and `main` moves at releases. The places that named `main` as that target say `dev`. The passages that tell what was done earlier, such as the first steps for #3, are as they were.
+- **Changed:** 17 December 2026, [#406](https://github.com/Preckster/project-sisu/issues/406), decided by the orchestrator (the owner can reverse it). The merge is no longer tied to Servo's monthly version bump: see [How often](#how-often). The sections that describe the monthly rhythm as it was written are as they were.
 - **Corrected:** 9 December 2026, [#19](https://github.com/Preckster/project-sisu/issues/19). The record had said that workflows cannot run on this fork until the owner enables them. They ran. Cost 5 of section 0, section 6 and the places that depended on them are corrected; the rest is unchanged.
 
 This record describes how Servo's source sits in this repository and how changes from Servo keep arriving. The fork changes Servo's own files from the first day, so the layout is hard to change later.
@@ -27,7 +28,7 @@ Numbers in this record were measured on 9 December 2026 with Git 2.47.3 and GitH
 | History | Servo's full history. It came with the fork: 59,811 commits at the baseline. Nothing is imported, squashed or rewritten. |
 | Baseline commit | `5118b4ac84f2b5ffbfaf49cc4fe19bec5fc448b6` (9 December 2026), where the fork was made. `main` is not moved back to `0ed16f7`. |
 | Pristine Servo | The remote `upstream` (`https://github.com/servo/servo.git`, branch `main`) and, inside our own repository, the branch `servo-upstream`, which starts at the baseline. |
-| How often | Once a month, at the commit where Servo bumps its version for the monthly release. One release per merge. |
+| How often | Once a month, at Servo's version bump or at a recent upstream `main` commit whose checks passed, whichever comes first; earlier when a fix or a conflict-heavy area makes waiting costlier. One merge per target, in order. Changed on 17 December 2026 by [#406](https://github.com/Preckster/project-sisu/issues/406); see [How often](#how-often). |
 | How a merge lands | Through a pull request into `dev` in our repository, merged with a merge commit. GitHub's "Sync fork" button and `gh repo sync` are never used. |
 | Our changes | Shown by Git: everything that differs between `servo-upstream` and `dev`. Servo's file headers are left alone; our new files carry the Preck.Dev header. |
 | Layout | Servo stays at the root, exactly as upstream lays it out. Our crates live under one new top-level directory, `preck/`, in Servo's Cargo workspace. |
@@ -194,6 +195,8 @@ The pristine branch must never be given a name that Servo's lists contain (`main
 
 ### How often
 
+**Changed on 17 December 2026 ([#406](https://github.com/Preckster/project-sisu/issues/406)).** We merge once a month, at Servo's version bump or at a recent upstream `main` commit whose checks passed, whichever comes first; earlier when a fix or a conflict-heavy area makes waiting costlier. The reason: Servo 0.9.0 was cut on 1 December, before our baseline, so the next bump is in January, about 500 commits away, and the gap grows by about 150 commits a week. Our changes to the same areas (fonts, the process split, the generator) make a late merge harder, not easier. The first merge on this rule is at `482d1b148b1d7796a5eb0fe789cbddd6c7126b63` (Servo's `main`, 16 December 2026, 10:45 UTC), 132 commits after the baseline. The target is the newest `main` commit that is at least a day old and whose own checks (the `Result` job of Servo's `main` workflow) passed. Every merge that does not sit on a version bump says why in its pull request. The rest of this section is the rule as first written, which still holds for a merge at a version bump.
+
 Once a month. Servo releases every month: at the end of the month a commit titled `release: Bump version to X.Y.Z` lands on `main`, and the release branch is cut from it.[23] That commit is our merge target. For the last three releases it is exactly the point where the release branch leaves `main` (`a19af13` for 0.8.0 on 1 November, `b2f84c8` for 0.7.0, `8cdfe46` for 0.6.0). Servo allows itself to cut a release branch from a slightly earlier commit;[23] we take the bump commit on `main` in that case too.
 
 - **One release per merge, in order.** If we fall behind, the releases are merged one after another, never two in one merge. Each merge then matches one set of Servo's release notes and stays small enough to bisect.
@@ -248,7 +251,7 @@ The list is short on purpose. Every other file of Servo's stays where it is, inc
 
 | Kind of file | How to recognise it | Header |
 | --- | --- | --- |
-| Ours | Under `preck/`, under `docs/decisions/`, or one of the paths in the list above, plus the few root files we add (`ROADMAP.md`, `compatibility-target-sites.csv`) | The Preck.Dev copyright notice and the MPL 2.0 notice, as `CONTRIBUTING.md` sets out |
+| Ours | Under `preck/`, under `docs/decisions/`, under `docs/measurements/`, or one of the paths in the list above, plus the few root files we add (`ROADMAP.md`) | The Preck.Dev copyright notice and the MPL 2.0 notice, as `CONTRIBUTING.md` sets out |
 | Servo's, unchanged | Identical on `servo-upstream` and `dev` | Servo's, untouched |
 | Servo's, changed by us | Differs between `servo-upstream` and `dev` | Servo's, untouched |
 
@@ -580,7 +583,7 @@ The command blocks were taken out of this file by a script and run in scratch cl
 | Run | Result |
 | --- | --- |
 | **Setting up a clone**, real fork, as written | 77 s, 343 MiB. With both remotes present, `gh repo set-default --view`, `gh repo view` and `gh issue list` all chose `Preckster/project-sisu`. Only `upstream/main` was fetched, and no tags. A push to `upstream` was refused: `fatal: 'DISABLED' does not appear to be a git repository`. |
-| **First steps for #3**, real fork, pushes as dry runs | Step 1 printed `baseline confirmed`; step 2 printed `0`. As dry runs, both pushes were reported as `[new branch]`, for `servo-upstream` and for the removal branch; a dry run sends nothing, so GitHub was not asked to accept them. The removal commit is signed and signed off and removes 42 files (4,598 lines) and nothing else. After it, the tree differs from Servo at the baseline in exactly this: the 41 files under `.github/` and `PULL_REQUEST_TEMPLATE.md` are gone, the four community files are ours, and `ROADMAP.md` and `compatibility-target-sites.csv` are added. |
+| **First steps for #3**, real fork, pushes as dry runs | Step 1 printed `baseline confirmed`; step 2 printed `0`. As dry runs, both pushes were reported as `[new branch]`, for `servo-upstream` and for the removal branch; a dry run sends nothing, so GitHub was not asked to accept them. The removal commit is signed and signed off and removes 42 files (4,598 lines) and nothing else. After it, the tree differs from Servo at the baseline in exactly this: the 41 files under `.github/` and `PULL_REQUEST_TEMPLATE.md` are gone, the four community files are ours, and `ROADMAP.md` and `docs/measurements/compatibility-target-sites.csv` are added. |
 | The same two blocks, stand-in, word for word | The same results. `servo-upstream` and the removal branch arrived in the stand-in. The removal was then landed there as a squash merge. |
 | **A single fix between merges**, stand-in | Servo's commit `8336433` (a WebGL fix, one file) was cherry-picked onto `main`. The commit is signed, signed off and carries the line `(cherry picked from commit …)`. It was landed as a squash merge. |
 | **A later upstream merge**, stand-in, with `5118b4a` as the target, after scratch commits of ours had added a workflow, a crate under `preck/` and the `Cargo.toml` line | Worked, in 7 s, in a clone made with `--filter=blob:none`. Step 2 printed both confirmations. Step 3 listed six `push:` triggers, each with a `branches:` list naming only `main`, `try`, `release/**` or `gh-readonly-queue/**`. Git reported one conflict, a workflow that Servo had changed and we had removed, and step 6 resolved it. `Cargo.toml` merged by itself and kept our line. The file changed by the cherry-pick merged without a conflict and came out identical to Servo's. The result is a signed merge commit whose parents are `main`'s tip and the target; `.github/` held only our workflow, and the paths that are always ours were identical to `main`'s. |

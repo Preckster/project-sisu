@@ -26,6 +26,8 @@ use js::jsapi::{
 };
 use js::jsval::{Int32Value, JSVal, NullValue, ObjectValue, UndefinedValue};
 use js::realm::CurrentRealm;
+#[cfg(feature = "boa")]
+use js::rust::wrappers2::JS_GetPromiseResult;
 use js::rust::wrappers2::{
     AddPromiseReactions, CallOriginalPromiseReject, CallOriginalPromiseResolve,
     GetPromiseIsHandled, GetPromiseState, IsPromiseObject, JS_ClearPendingException,
@@ -426,8 +428,18 @@ impl Promise {
     pub(crate) fn set_promise_is_handled(&self, cx: &mut JSContext) -> bool {
         unsafe { SetAnyPromiseIsHandled(cx, self.reflector().get_jsobject()) }
     }
+
+    /// The value that fulfilled the promise, or the reason that rejected it (`undefined` while it is pending).
+    /// Boa's `boa/promise` reads it for the event of a rejection that was handled; SpiderMonkey's tracker calls
+    /// `JS_GetPromiseResult` itself.
+    #[cfg(feature = "boa")]
+    #[expect(unsafe_code)]
+    pub(crate) fn result(&self, rval: MutableHandleValue) {
+        unsafe { JS_GetPromiseResult(self.promise_obj(), rval) }
+    }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn do_nothing_promise_executor(
     _cx: *mut RawJSContext,
@@ -435,6 +447,14 @@ unsafe extern "C" fn do_nothing_promise_executor(
     vp: *mut JSVal,
 ) -> bool {
     let args = unsafe { CallArgs::from_vp(vp, argc) };
+    args.rval().set(UndefinedValue());
+    true
+}
+
+/// On Boa a native function is given the `JSContext` and the `CallArgs` that SpiderMonkey's shim above builds
+/// (`JSNative` of `preck/js/src/boa/script/promises.rs`).
+#[cfg(feature = "boa")]
+fn do_nothing_promise_executor(_cx: &mut JSContext, args: CallArgs) -> bool {
     args.rval().set(UndefinedValue());
     true
 }
@@ -448,6 +468,7 @@ enum NativeHandlerTask {
     Reject = 1,
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn native_handler_callback(
     cx: *mut RawJSContext,
@@ -456,10 +477,22 @@ unsafe extern "C" fn native_handler_callback(
 ) -> bool {
     // SAFETY: it is safe to construct a JSContext from engine hook.
     let mut cx = unsafe { JSContext::from_ptr(ptr::NonNull::new(cx).unwrap()) };
-    let mut cx = CurrentRealm::assert(&mut cx);
+    let args = unsafe { CallArgs::from_vp(vp, argc) };
+    native_handler(&mut cx, args)
+}
+
+/// What SpiderMonkey's `native_handler_callback` above does once it has the `JSContext` and the `CallArgs`;
+/// on Boa the engine's native function is given both (`JSNative` of `preck/js/src/boa/script/promises.rs`).
+#[cfg(feature = "boa")]
+fn native_handler_callback(cx: &mut JSContext, args: CallArgs) -> bool {
+    native_handler(cx, args)
+}
+
+#[expect(unsafe_code)]
+fn native_handler(cx: &mut JSContext, args: CallArgs) -> bool {
+    let mut cx = CurrentRealm::assert(cx);
     let cx = &mut cx;
 
-    let args = unsafe { CallArgs::from_vp(vp, argc) };
     let native_handler_value =
         unsafe { *GetFunctionNativeReserved(args.callee(), SLOT_NATIVEHANDLER) };
     rooted!(&in(cx) let native_handler_value = native_handler_value);

@@ -53,6 +53,12 @@ pub enum Command {
     BookmarkPage,
     /// Open the bookmarks page (`about:bookmarks`) in this tab (rule BK5).
     ShowBookmarks,
+    /// Open the history page (`about:history`) in this tab (`docs/design/ux/history.md`, rule
+    /// HI4).
+    ShowHistory,
+    /// Open the history page with the form that clears browsing data open (`docs/design/ux/history.md`,
+    /// rule CL1).
+    ClearBrowsingData,
     /// Open a new tab, after the last, and show it (`docs/design/ux/tabs.md`, rule TB4).
     NewTab,
     /// Close the tab that is shown (rule TB5).
@@ -71,6 +77,19 @@ pub enum Command {
     GoToTab(u8),
     /// Show the last tab, whatever its number (rule TB6).
     GoToLastTab,
+    /// Open the find bar for the page that is shown (`docs/design/ux/find-and-zoom.md`, rule
+    /// FP1).
+    Find,
+    /// Go to the next match of the find bar, or to the previous one (rule FP5). Either opens the
+    /// bar if it is closed.
+    FindNext,
+    FindPrevious,
+    /// Close the find bar (rule FP6). Escape in its field does the same and is the field's own.
+    FindClose,
+    /// Zoom the page in or out by one step, or back to the default (rules PZ1 and PZ4).
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     /// Open the page of all downloads in this tab (`docs/design/ux/downloads.md`, rule DL7). The
     /// downloads button and the panel's "Show all downloads" send it too.
     OpenDownloads,
@@ -91,11 +110,13 @@ pub enum Key {
     Escape,
     Tab,
     Space,
+    F3,
     F4,
     F5,
     F6,
     PageUp,
     PageDown,
+    Delete,
 }
 
 /// A key with the modifiers that must be held down with it, and only those: Ctrl+L is not
@@ -174,6 +195,12 @@ const NO_KEYS: [Shortcut; 0] = [];
 const BOOKMARK_KEYS: [Shortcut; 1] = [ctrl(Key::Char('d'))];
 /// Ctrl+Shift+O, which opens the place where bookmarks are managed in both.
 const SHOW_BOOKMARKS_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('o'))];
+/// Ctrl+H, which opens the history in both Firefox and Chrome (`docs/design/ux/commands.md`,
+/// note 19).
+const SHOW_HISTORY_KEYS: [Shortcut; 1] = [ctrl(Key::Char('h'))];
+/// Ctrl+Shift+Delete, which clears browsing data in both Firefox and Chrome
+/// (`docs/design/ux/commands.md`, note 20).
+const CLEAR_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Delete)];
 // The keys of the tabs are the ones that Firefox and Chrome both list for Windows (and Chrome
 // for Linux): `docs/design/ux/commands.md`, section 2, and the notes there.
 const NEW_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('t'))];
@@ -194,6 +221,17 @@ static GO_TO_TAB_KEYS: [[Shortcut; 1]; 8] = [
     [ctrl(Key::Char('8'))],
 ];
 const LAST_TAB_KEYS: [Shortcut; 1] = [ctrl(Key::Char('9'))];
+// The keys of find in the page: the ones that Firefox, Chrome and Edge list
+// (`docs/design/ux/find-and-zoom.md`, section 6). F3 does not open the bar, as it does in Chrome:
+// it is Firefox's "next match".
+const FIND_KEYS: [Shortcut; 1] = [ctrl(Key::Char('f'))];
+const FIND_NEXT_KEYS: [Shortcut; 2] = [plain(Key::F3), ctrl(Key::Char('g'))];
+const FIND_PREVIOUS_KEYS: [Shortcut; 2] = [shift(Key::F3), ctrl_shift(Key::Char('g'))];
+// Zoom: Ctrl+Plus, and Ctrl+= for a keyboard where a plus needs Shift (the Shift that types a
+// plus is not counted: `keys::shortcut`), Ctrl+Minus and Ctrl+0.
+const ZOOM_IN_KEYS: [Shortcut; 2] = [ctrl(Key::Char('+')), ctrl(Key::Char('='))];
+const ZOOM_OUT_KEYS: [Shortcut; 1] = [ctrl(Key::Char('-'))];
+const ZOOM_RESET_KEYS: [Shortcut; 1] = [ctrl(Key::Char('0'))];
 /// Downloads has Ctrl+J, the key that both Firefox (on Windows) and Chrome list for it
 /// (`docs/design/ux/commands.md`, note 16).
 const DOWNLOADS_KEYS: [Shortcut; 1] = [ctrl(Key::Char('j'))];
@@ -204,7 +242,7 @@ pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 32] = [
+    pub const ALL: [Command; 41] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -220,6 +258,8 @@ impl Command {
         Command::OpenSettings,
         Command::BookmarkPage,
         Command::ShowBookmarks,
+        Command::ShowHistory,
+        Command::ClearBrowsingData,
         Command::NewTab,
         Command::CloseTab,
         Command::NextTab,
@@ -236,6 +276,13 @@ impl Command {
         Command::GoToTab(7),
         Command::GoToTab(8),
         Command::GoToLastTab,
+        Command::Find,
+        Command::FindNext,
+        Command::FindPrevious,
+        Command::FindClose,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
         Command::OpenDownloads,
     ];
 
@@ -257,6 +304,8 @@ impl Command {
             Command::OpenSettings => "settings.open",
             Command::BookmarkPage => "bookmark.add",
             Command::ShowBookmarks => "bookmark.show",
+            Command::ShowHistory => "history.show",
+            Command::ClearBrowsingData => "history.clear",
             Command::NewTab => "tabs.new",
             Command::CloseTab => "tabs.close",
             Command::NextTab => "tabs.next",
@@ -275,6 +324,13 @@ impl Command {
             // A number that has no command: none is made (`Command::ALL`).
             Command::GoToTab(_) => "tabs.go_to_none",
             Command::GoToLastTab => "tabs.go_to_last",
+            Command::Find => "find.open",
+            Command::FindNext => "find.next",
+            Command::FindPrevious => "find.previous",
+            Command::FindClose => "find.close",
+            Command::ZoomIn => "zoom.in",
+            Command::ZoomOut => "zoom.out",
+            Command::ZoomReset => "zoom.reset",
             Command::OpenDownloads => "downloads.open",
         }
     }
@@ -297,6 +353,8 @@ impl Command {
             Command::OpenSettings => strings::OPEN_SETTINGS,
             Command::BookmarkPage => strings::bookmarks::BOOKMARK_PAGE,
             Command::ShowBookmarks => strings::bookmarks::SHOW_BOOKMARKS,
+            Command::ShowHistory => strings::history::SHOW_HISTORY,
+            Command::ClearBrowsingData => strings::history::CLEAR_COMMAND,
             Command::NewTab => strings::NEW_TAB_COMMAND,
             Command::CloseTab => strings::CLOSE_TAB_COMMAND,
             Command::NextTab => strings::NEXT_TAB_COMMAND,
@@ -306,6 +364,13 @@ impl Command {
             Command::MoveTabRight => strings::MOVE_TAB_RIGHT_COMMAND,
             Command::GoToTab(number) => strings::go_to_tab(number),
             Command::GoToLastTab => strings::GO_TO_LAST_TAB_COMMAND,
+            Command::Find => strings::find::OPEN_COMMAND,
+            Command::FindNext => strings::find::NEXT,
+            Command::FindPrevious => strings::find::PREVIOUS,
+            Command::FindClose => strings::find::CLOSE,
+            Command::ZoomIn => strings::find::ZOOM_IN,
+            Command::ZoomOut => strings::find::ZOOM_OUT,
+            Command::ZoomReset => strings::find::ZOOM_RESET,
             Command::OpenDownloads => strings::OPEN_DOWNLOADS,
         }
     }
@@ -327,6 +392,8 @@ impl Command {
             Command::OpenSettings => &SETTINGS_KEYS,
             Command::BookmarkPage => &BOOKMARK_KEYS,
             Command::ShowBookmarks => &SHOW_BOOKMARKS_KEYS,
+            Command::ShowHistory => &SHOW_HISTORY_KEYS,
+            Command::ClearBrowsingData => &CLEAR_KEYS,
             Command::NewTab => &NEW_TAB_KEYS,
             Command::CloseTab => &CLOSE_TAB_KEYS,
             Command::NextTab => &NEXT_TAB_KEYS,
@@ -344,6 +411,13 @@ impl Command {
                 }
             },
             Command::GoToLastTab => &LAST_TAB_KEYS,
+            Command::Find => &FIND_KEYS,
+            Command::FindNext => &FIND_NEXT_KEYS,
+            Command::FindPrevious => &FIND_PREVIOUS_KEYS,
+            Command::FindClose => &NO_KEYS,
+            Command::ZoomIn => &ZOOM_IN_KEYS,
+            Command::ZoomOut => &ZOOM_OUT_KEYS,
+            Command::ZoomReset => &ZOOM_RESET_KEYS,
             Command::OpenDownloads => &DOWNLOADS_KEYS,
         }
     }
@@ -377,6 +451,8 @@ impl Command {
             Command::OpenSettings |
             Command::BookmarkPage |
             Command::ShowBookmarks |
+            Command::ShowHistory |
+            Command::ClearBrowsingData |
             Command::NewTab |
             Command::CloseTab |
             Command::NextTab |
@@ -386,6 +462,13 @@ impl Command {
             Command::MoveTabRight |
             Command::GoToTab(_) |
             Command::GoToLastTab |
+            Command::Find |
+            Command::FindNext |
+            Command::FindPrevious |
+            Command::FindClose |
+            Command::ZoomIn |
+            Command::ZoomOut |
+            Command::ZoomReset => true,
             Command::OpenDownloads => true,
         }
     }
@@ -403,6 +486,9 @@ impl Shortcut {
     /// How a person writes the key: `Ctrl+L`, `Alt+Left`, `F5`.
     pub fn describe(self) -> String {
         let key = match self.key {
+            // A plus and a minus are written as words: the table joins the keys with a plus.
+            Key::Char('+') => "Plus".to_string(),
+            Key::Char('-') => "Minus".to_string(),
             Key::Char(letter) => letter.to_ascii_uppercase().to_string(),
             Key::Left => "Left".to_string(),
             Key::Right => "Right".to_string(),
@@ -412,11 +498,13 @@ impl Shortcut {
             Key::Escape => "Escape".to_string(),
             Key::Tab => "Tab".to_string(),
             Key::Space => "Space".to_string(),
+            Key::F3 => "F3".to_string(),
             Key::F4 => "F4".to_string(),
             Key::F5 => "F5".to_string(),
             Key::F6 => "F6".to_string(),
             Key::PageUp => "Page Up".to_string(),
             Key::PageDown => "Page Down".to_string(),
+            Key::Delete => "Delete".to_string(),
         };
         let mut text = String::new();
         if self.ctrl {
@@ -468,12 +556,17 @@ mod tests {
             "Escape" => Key::Escape,
             "Tab" => Key::Tab,
             "Space" => Key::Space,
+            "F3" => Key::F3,
             "F4" => Key::F4,
             "F5" => Key::F5,
             "F6" => Key::F6,
             "Page Up" => Key::PageUp,
             "Page Down" => Key::PageDown,
+            "Delete" => Key::Delete,
             "," => Key::Char(','),
+            "Plus" => Key::Char('+'),
+            "Minus" => Key::Char('-'),
+            "=" => Key::Char('='),
             digit if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) => {
                 Key::Char(digit.chars().next().unwrap())
             },
@@ -795,10 +888,15 @@ mod tests {
             }
         }
         // The two commands of the site button have no key of their own, and say so in the table
-        // (section 9.1 of its specification proposes none).
+        // (section 9.1 of its specification proposes none). "Close find bar" is the bar's button:
+        // the key of the bar's field is Escape, which is not a key of the table (rule FP6).
         assert_eq!(
             without_a_key,
-            [Command::ShowSiteInformation, Command::ToggleBlocking]
+            [
+                Command::ShowSiteInformation,
+                Command::ToggleBlocking,
+                Command::FindClose
+            ]
         );
     }
 

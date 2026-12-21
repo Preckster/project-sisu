@@ -47,6 +47,55 @@ use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Rou
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
+mod clear;
+mod find;
+mod location;
+#[cfg(windows)]
+mod windows_location;
+mod zoom;
+
+pub(crate) use self::location::WATCH_EVERY;
+
+/// Opens the system's own settings at the page of the location, which the person is sent to when
+/// the system does not let this program use it (the button of rule LS4 of
+/// `docs/design/location.md`). Only Windows has such a page and such a button; elsewhere it does
+/// nothing.
+pub fn open_system_location_settings() {
+    #[cfg(windows)]
+    windows_location::open_settings();
+}
+
+/// Asks the system's real location service once and says what it answered, for the check that
+/// runs on Windows' runner (`preck-shell --check-system-location`); `None` on a system that has
+/// no such service to call.
+pub fn ask_the_real_service_once() -> Option<Result<crate::permission::location::Found, String>> {
+    #[cfg(windows)]
+    {
+        // From a thread of its own, as the engine asks it, and with a limit: a call that is
+        // never answered must fail this check and not hang the run.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let found = match windows_location::ask(false) {
+                Ok(found) => found,
+                Err(error) => {
+                    eprintln!("preck-shell: the system's real service failed: {error}");
+                    windows_location::found(Err(error))
+                },
+            };
+            let _ = sender.send(found);
+        });
+        Some(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(90))
+                .map_err(|_| "the system's real service gave no answer in 90 seconds".to_owned()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// A mouse button on the page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageButton {
@@ -103,6 +152,9 @@ struct Shared {
     /// The count of finished loads (`loads`) at the time the page was last read for a failure, so
     /// that one page is read once.
     failure_read_at: Cell<Option<u64>>,
+    /// The count of finished loads at the time a reading of the page for a failure came back
+    /// (whatever it found), so that the window can tell a reading that is still open (rule HI1).
+    failure_read_done: Cell<Option<u64>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -129,9 +181,19 @@ struct Shared {
     /// The notifications that pages were allowed to show and that the window has not taken yet,
     /// in order (`Engine::take_notifications`).
     notifications: RefCell<Vec<Incoming>>,
+    /// The answers of the page to the questions of the find bar that the window has not taken
+    /// yet, in order (`engine/find.rs`).
+    found: RefCell<Vec<(u64, Option<crate::find::Answer>)>>,
+    /// What a search does next, after an answer of the page (`engine/find.rs`).
+    find_steps: RefCell<Vec<find::Step>>,
+    /// What scripts that the page tests asked the page to run answered (`Engine::read`).
+    read: RefCell<Vec<String>>,
     /// The files that the page's navigations led to and that the window has not taken yet, in
     /// order (`Engine::take_downloads`).
     downloads: RefCell<Vec<Download>>,
+    /// The watches of the page's document for its position, and whether the window shows
+    /// something in front of the page (`engine/location.rs`).
+    location: location::Tab,
 }
 
 /// The field of the page that has the keyboard, as the engine says where it is, in physical
@@ -326,6 +388,8 @@ impl WebViewDelegate for Delegate {
             *self.0.input_method.borrow_mut() = None;
             // A new document replaces the one on screen (the site button's rule SN3).
             self.0.seen.borrow_mut().push(Seen::NewDocument);
+            // What the old document was told of the place goes with it (rule LQ3).
+            self.0.location.new_document(&webview);
         }
         if status == LoadStatus::Complete {
             self.0.loads.set(self.0.loads.get() + 1);
@@ -482,6 +546,7 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         return;
     }
     let document = shared.document.get();
+    let loads = shared.loads.get();
     let shared: Weak<Shared> = Rc::downgrade(shared);
     webview.evaluate_javascript(FAILURE_SCRIPT, move |result| {
         let Some(shared) = shared.upgrade() else {
@@ -494,8 +559,11 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
             let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
         {
             *shared.failure.borrow_mut() = Some(failure);
-            shared.changed();
         }
+        // The reading is closed, whatever it found: a page with the engine's title that is not
+        // the engine's page is a page again (rule HI1).
+        shared.failure_read_done.set(Some(loads));
+        shared.changed();
     });
 }
 
@@ -645,7 +713,24 @@ impl View {
             loads: self.shared.loads.get(),
             crashed: self.shared.crashed.borrow().clone(),
             failure: self.shared.failure.borrow().clone(),
+            reading_failure: self.reading_failure(),
         }
+    }
+
+    /// Whether the page that finished loading has the title of one of the engine's pages for a
+    /// failure and has not been read yet to see whether it is one. The window holds the page
+    /// back from the history until then (rule HI1).
+    fn reading_failure(&self) -> bool {
+        let shared = &self.shared;
+        let loads = Some(shared.loads.get());
+        shared.status.get() == Some(LoadStatus::Complete) &&
+            shared.failure.borrow().is_none() &&
+            shared.failure_read_done.get() != loads &&
+            shared
+                .title
+                .borrow()
+                .as_deref()
+                .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE)
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.
@@ -672,6 +757,14 @@ pub struct Engine {
     scale: Cell<f32>,
     zoom: Cell<f32>,
     keyboard: Cell<bool>,
+    /// The place that pages that are allowed to know the location are told, for every page
+    /// (`engine/location.rs`).
+    place: location::SharedPlace,
+    /// Where the position comes from (rule LO1), how the system's service is reached (rule LS3),
+    /// and what a thread calls to have the window look (`engine/location.rs`).
+    source: location::SharedSource,
+    backend: location::SharedBackend,
+    wake: location::Wake,
 }
 
 impl Engine {
@@ -711,8 +804,9 @@ impl Engine {
             EngineError(format!("the rendering context is not usable: {error:?}"))
         })?;
 
+        let wake: location::Wake = Arc::new(wake);
         let servo = ServoBuilder::default()
-            .event_loop_waker(Box::new(Waker(Arc::new(wake))))
+            .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
         // The engine hands the window no request for a permission unless these are on (issue
@@ -736,6 +830,10 @@ impl Engine {
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
+            place: Rc::default(),
+            source: Rc::default(),
+            backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
+            wake,
         };
         let first = engine.make_view(url);
         // The first page is the one that is shown.
@@ -753,6 +851,15 @@ impl Engine {
             .hidpi_scale_factor(Scale::new(self.scale.get()))
             .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
             .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
+            // Positions come from the window's own place and from nowhere else (issue #372,
+            // LO3): the engine's own source is never reached.
+            .geolocation_delegate(Rc::new(location::LocationGate::new(
+                shared.clone(),
+                self.place.clone(),
+                self.source.clone(),
+                self.backend.clone(),
+                self.wake.clone(),
+            )))
             .build();
         if (self.zoom.get() - 1.0).abs() > f32::EPSILON {
             webview.set_page_zoom(self.zoom.get());
@@ -826,6 +933,8 @@ impl Engine {
         view.webview.set_focused(self.keyboard.get());
         view.shared.frame_ready.set(true);
         view.shared.changed();
+        // A page that watches and was told nothing while it was behind is told now (LP3).
+        self.follow_location();
     }
 
     /// Moves the page with this number to another place in the list. The one that is shown stays
@@ -969,6 +1078,8 @@ impl Engine {
     /// Lets the engine do the work that is waiting. Call it after every wake-up.
     pub fn spin(&self) {
         self.servo.spin_event_loop();
+        self.run_find_steps();
+        self.follow_location();
     }
 
     /// What the engine knows about the page now.

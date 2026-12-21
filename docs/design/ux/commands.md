@@ -51,6 +51,8 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 | `settings.open` | Settings | Ctrl+, | Ctrl+, | Not listed [1] | Not listed [2] | Note 9. |
 | `bookmark.add` | Bookmark this page | Ctrl+D | Ctrl+D | Ctrl+D [1] | Ctrl+D [2] | Note 15. |
 | `bookmark.show` | Bookmarks | Ctrl+Shift+O | Ctrl+Shift+O | Ctrl+Shift+O [1] | Ctrl+Shift+O [2] | Note 15. |
+| `history.show` | History | Ctrl+H | Ctrl+H | Ctrl+H [1] | Ctrl+H [2] | Note 19. |
+| `history.clear` | Clear browsing data | Ctrl+Shift+Delete | Ctrl+Shift+Delete | Ctrl+Shift+Delete [1] | Ctrl+Shift+Delete [2] | Note 20. |
 | `tabs.new` | Open a new tab | Ctrl+T | Ctrl+T | Ctrl+T [1] | Ctrl+T [2] | Note 10. |
 | `tabs.close` | Close the tab | Ctrl+W, Ctrl+F4 | Ctrl+W, Ctrl+F4 | Ctrl+W, Ctrl+F4 [1] | Ctrl+W, Ctrl+F4 [2] | Note 10. |
 | `tabs.next` | Go to the next tab | Ctrl+Tab, Ctrl+Page Down | Ctrl+Tab, Ctrl+Page Down | Ctrl+Page Down, Ctrl+Tab [1] | Ctrl+Tab, Ctrl+Page Down [2] | Note 11. |
@@ -67,6 +69,13 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 | `tabs.go_to_7` | Go to tab 7 | Ctrl+7 | Ctrl+7 | Ctrl+7 (Alt+7 on GNOME) [3] | Ctrl+7 [2] | Note 14. |
 | `tabs.go_to_8` | Go to tab 8 | Ctrl+8 | Ctrl+8 | Ctrl+8 (Alt+8 on GNOME) [3] | Ctrl+8 [2] | Note 14. |
 | `tabs.go_to_last` | Go to the last tab | Ctrl+9 | Ctrl+9 | Ctrl+9 (Alt+9 on GNOME) [3] | Ctrl+9 [2] | Note 14. |
+| `find.open` | Find in page | Ctrl+F | Ctrl+F | Ctrl+F [1] | Ctrl+F, F3 [2] | Note 17. |
+| `find.next` | Next match | F3, Ctrl+G | F3, Ctrl+G | F3, Ctrl+G [1] | Ctrl+G [2] | Note 17. |
+| `find.previous` | Previous match | Shift+F3, Ctrl+Shift+G | Shift+F3, Ctrl+Shift+G | Shift+F3, Ctrl+Shift+G [1] | Ctrl+Shift+G [2] | Note 17. |
+| `find.close` | Close find bar | None | None | Esc, with the bar focused [1] | Not listed [2] | Note 17. |
+| `zoom.in` | Zoom in | Ctrl+Plus, Ctrl+= | Ctrl+Plus, Ctrl+= | Ctrl++ [1] | Ctrl++ [2] | Note 18. |
+| `zoom.out` | Zoom out | Ctrl+Minus | Ctrl+Minus | Ctrl+- [1] | Ctrl+- [2] | Note 18. |
+| `zoom.reset` | Reset the zoom | Ctrl+0 | Ctrl+0 | Ctrl+0 [1] | Ctrl+0 [2] | Note 18. |
 | `downloads.open` | Downloads | Ctrl+J | Ctrl+J | Ctrl+J on Windows, Ctrl+Shift+Y on Linux [1] | Ctrl+J [2] | Note 15. |
 
 ## 3. What the notes say
@@ -87,6 +96,11 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 14. **Go to a tab by number.** Chrome lists Ctrl+1 to Ctrl+8 for the tab in that place and Ctrl+9 for the last tab, on Windows and on Linux.[2] Firefox's source gives the same keys with Ctrl on Windows and on Linux in general, and with Alt where the desktop is GNOME (`NUM_SELECT_TAB_MODIFIER` in its `browser-sets.inc.xhtml`), which is why its page, read on Linux, says Alt+1 to 8.[1][3] The shell takes Ctrl for both systems, which is what Chrome has and what Firefox has on Windows. Alt+1 to Alt+9 are not taken by any command, so they stay free (as Ctrl+[ and Ctrl+] do, note 1); if a command takes them later, it is a key in its own row. The first eight tabs have a command each, and the ninth key goes to the last tab, whatever its number.
 15. **Bookmarks (issue #345).** "Bookmark this page" has the key that both pages list for it, Ctrl+D (the row of section 5 for it is gone, as section 6 asks). "Bookmarks", which opens `about:bookmarks`, has Ctrl+Shift+O, the key that opens the Library in Firefox (`bookmarks.md`, source 1) and the Bookmark Manager in Chrome (Chrome's list has "Open the Bookmarks Manager"); the two pages differ in what opens, not in the key. Ctrl+Shift+B (show or hide the bookmarks bar in Chrome) and Ctrl+Shift+D (bookmark every open tab, in both) are not taken: the window has no bar and no tabs to bookmark together yet (`bookmarks.md`, rule BK10).
 16. **Downloads (issue #348).** Chrome lists Ctrl+J for its page of downloads on Windows and on Linux.[2] Firefox's page, read as Windows, lists Ctrl+J, and read as Linux, Ctrl+Shift+Y.[1][3] The shell takes Ctrl+J for both systems, which is what Chrome has and what Firefox has on Windows; Ctrl+Shift+Y is not taken by any command. The downloads button and the "Show all downloads" button of its panel send the same command, so a button cannot do what its key does not (section 1). The page it opens is `about:downloads` (`downloads.md`, rule DL7).
+17. **Find in the page (issue #365, `find-and-zoom.md`).** Ctrl+F opens the find bar in both browsers. Chrome also opens it with F3, which the shell does not take for that, since in Firefox F3 is "Find Again".[1][2] Next and previous are Ctrl+G and Ctrl+Shift+G in both, and F3 and Shift+F3 in Firefox;[1] the shell takes all four, so that the person who knows either has their key. Chrome's page does not list F3 for the next match, and Firefox's page lists it for the next one; where they differ, both are kept, since neither key is used for anything else. Escape closes the bar in Firefox when the bar has the keyboard;[1] in the shell that is the key of the bar's field, and the command "Close find bar" is the button's and has no key. On the settings page Ctrl+F still goes to that page's own search field, as the page's specification says; `find.open` does nothing there.
+18. **Zoom (issue #365).** Both browsers list Ctrl and +, Ctrl and -, and Ctrl and 0.[1][2] On a keyboard where a plus needs Shift, Ctrl+Plus is pressed with Shift too, and its key may be the one that types an equals sign: the shell does not count Shift for the plus and the equals sign (`keys::shortcut`), and has Ctrl+= as the second key of "Zoom in", which both browsers also accept on such a keyboard. The table writes the keys as `Ctrl+Plus` and `Ctrl+Minus`, because it joins keys with a plus. The wheel with Ctrl held is zoom too, and is not a command (`find-and-zoom.md`, rule PZ1).
+19. **History (issue #358).** Both pages list Ctrl+H for the history: Firefox opens it in a sidebar and Chrome in a tab.[1][2] The shell takes Ctrl+H for both systems and opens a tab, `about:history` (`history.md`, rule HI4), which the address field opens too when `about:history` is typed. There is one history page in a window: the command brings forward the tab that shows it.
+20. **Clear browsing data (issue #358).** Both pages list Ctrl+Shift+Delete for it, on Windows and on Linux.[1][2] The command shows the history page, with the form that clears browsing data open and the keyboard on it (`history.md`, rule CL1); on that page the button "Clear browsing data" opens the same form, and so does the button "Clear data" of Settings, Privacy and protection. Shift+Delete on its own is not this command: on a highlighted row of the address field it takes the page out of the history (rule HI7).
+21. **Back, Forward and Reload are shapes, with the word as their name (issue #485).** The three buttons are drawn as plain lines, and carry no words: an arrow to the left, an arrow to the right and an arrow that goes round. They are drawn as the four shapes of the site button are ([the site button](site-button.md#31-four-appearances)): described, not artwork, so that nothing waits for the owner's decision on the look ([the direction](../ux-direction.md#7-decisions-for-the-owner)). Each has its word from the table ("Back", "Forward", "Reload") as its name for a screen reader and as its tooltip, which also names the first key ([section 8, item 7 of the direction](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)). A shape is never the only thing that says what the button is, and a button that cannot be pressed is greyed as before. The window of today still has words on them; changing that is the window's own issue.
 
 ## 4. F6 and the order of the keyboard
 
@@ -96,8 +110,18 @@ This is the description of issue #117 ([`shell.md`](../../shell.md#keyboard-focu
 
 1. each tab, left to right, and then the button that opens a new tab (the keyboard goes to a tab and not into the row as a whole: one stop for each tab, as in Chrome, whose page says "To switch focus to a specific tab, press Tab to move forward or Shift + Tab to move backward";[2] Space or Enter on a tab shows it);
 2. Back, Forward and Reload, but not a button that cannot be pressed now (Back and Forward when there is nowhere to go; Reload on a blank page), as a browser skips a disabled button;
-3. the address field;
-4. the page: on a page of the web, the page itself (the engine's own order inside it is not reachable: Tab is the window's key, so it does not reach the page); on the window's own pages (the new tab page and the welcome page), each of their stops in turn (each pinned site; each choice and "Continue").
+3. the site button, and after it, only while there is one, the label "Location blocked" that stands beside it ([rule PA6 of the permission questions](permission-prompts.md));
+4. the address field;
+5. the zoom button inside the field, only while the page's zoom is not the default ([rule PZ5 of find and zoom](find-and-zoom.md));
+6. the star inside the field, but not a greyed one, as with any button that cannot be pressed ([rule BK1 of the bookmarks](bookmarks.md); the star is drawn in every state, BK4);
+7. the downloads button, from the first download of the window ([rule DL5](downloads.md));
+8. the menu button, which ends the toolbar ([rule MN1 of the menu](menu.md)); the window has none until the menu is built;
+9. the buttons of the line under the toolbar, while one is shown ([rule NK6 of the pages for a broken site](broken-site.md));
+10. the find bar, while it is open: its field, then "Previous match", "Next match" and "Close find bar", those of them that can be pressed ([rule FP3 of find and zoom](find-and-zoom.md));
+11. the button that closes the card of a notification, while one is shown;
+12. the page: on a page of the web, the page itself (the engine's own order inside it is not reachable: Tab is the window's key, so it does not reach the page); on the window's own pages (the new tab page and the welcome page), each of their stops in turn (each pinned site; each choice and "Continue").
+
+While the site button's panel, the downloads panel or the menu is open, Tab goes round the controls of that panel and nothing else (rules SK2, DL6 and MN11); the question for a permission is not in the round at all, and F6 goes to it (rules PK2 and PK4 of the permission questions). This list is the order of `Focus::order` in `focus.rs`, and the one place that holds the order: the other specifications name their own stops and point here.
 
 After the last, Tab comes round to the first tab. **Shift+Tab** is the same order backwards, and from the first control it comes round to the page. A window opens with the keyboard on the page. If a button loses the keyboard because it has just been disabled, the keyboard moves to the address field.
 
@@ -116,16 +140,12 @@ So F6 pressed twice from the page ends on the page again, with the address field
 
 ## 5. Keys that are not taken yet
 
-The window has no search in the page and no history, so it has no command and no key for them (bookmarks and downloads have them: Ctrl+D and Ctrl+Shift+O, note 15; Ctrl+J, note 16). Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
+The window has no command and no key for the actions in the table below, since it does not have them yet (bookmarks, downloads, find, zoom, history and clearing browsing data have them: Ctrl+D and Ctrl+Shift+O, note 15; Ctrl+J, note 16; Ctrl+F, F3 and Ctrl+G, note 17; Ctrl+plus, Ctrl+minus and Ctrl+0, note 18; Ctrl+H, note 19; Ctrl+Shift+Delete, note 20). Where the two browsers agree on a key for one of these, the key is **not available for another use**: when the command is built, it takes that key in a new row of the table. Where they differ, the choice is made in the pull request that builds it, with the two pages in front of it. What both pages list today (Windows and Linux):
 
 | Action | Firefox | Chrome | Same? |
 | --- | --- | --- | --- |
 | New window | Ctrl+N [1] | Ctrl+N [2] | Yes |
 | New private window | Ctrl+Shift+P [1] | Ctrl+Shift+N (Incognito) [2] | **No.** Ctrl+Shift+N is "Undo Close Window" in Firefox.[1] |
-| Find in the page | Ctrl+F [1] | Ctrl+F, F3 [2] | Yes |
-| History | Ctrl+H (sidebar) [1] | Ctrl+H (page) [2] | Yes (the keys; what opens differs) |
-| Clear browsing data | Ctrl+Shift+Delete [1] | Ctrl+Shift+Delete [2] | Yes |
-| Zoom in, out, reset | Ctrl++, Ctrl+-, Ctrl+0 [1] | Ctrl++, Ctrl+-, Ctrl+0 [2] | Yes |
 | Full screen | F11 [1] | F11 [2] | Yes |
 | Reload, ignoring the cache | Ctrl+F5, Ctrl+Shift+R [1] | Shift+F5, Ctrl+Shift+R [2] | Only Ctrl+Shift+R. Chrome's page gives Ctrl+F5 another meaning ("Move cursor to the address bar").[2] |
 

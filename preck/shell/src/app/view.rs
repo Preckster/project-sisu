@@ -1,0 +1,515 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window draws: the toolbar, the tab row, the page area and the panels over it.
+
+use iced::widget::column;
+
+use super::*;
+
+/// How far from the left edge of the page area the address field begins, as near as the window
+/// has it (the three buttons and the site button stand before it): the message about an address
+/// that was refused is put there, under the field (issue #472, W5).
+const ADDRESS_FIELD_LEFT: f32 = 312.0;
+
+impl App {
+    /// Draws in the colours that `--colours` and the system now call for.
+    pub(super) fn restyle(&mut self) {
+        let variant = look::variant(self.options.colours, &self.system);
+        self.paint = Paint::new(look::Colours::new(variant, &self.system));
+    }
+
+    pub(super) fn view(&self) -> Element<'_, Message> {
+        let tab = self.tabs.active();
+        let paint = self.paint;
+        // The same state the accessibility tree is made from, so that what is drawn and what is
+        // described are the same thing.
+        let state = self.access_state();
+
+        // The row of tabs. It is its own part of the layout, so that moving it into the title bar
+        // later is a change to this one row.
+        let focus = state.focus;
+        // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
+        // widgets are the same with or without the question, so that the address field keeps its
+        // state when the question appears.
+        let outside = state.question.is_some().then_some(Message::OutsideQuestion);
+        let shape_key = site_view::shape_key(paint, state.site.shape, self.scale);
+        let tab_row = watch(
+            tab_view::tab_row(
+                paint,
+                &tab_view::Tabs {
+                    labels: &state.tabs,
+                    shown: state.active_tab,
+                    keyboard: match focus {
+                        Focus::Tab(index) => Some(index),
+                        _ => None,
+                    },
+                    button_keyboard: focus == Focus::Button(Command::NewTab),
+                },
+                &self.tab_geometry(),
+                &tab_view::Handlers {
+                    moved: Message::TabsMoved,
+                    pressed: Message::TabsPressed,
+                    released: Message::PointerReleased,
+                    middle: Message::TabsMiddle,
+                    close: Message::CloseTab,
+                    scrolled: Message::TabsScrolled,
+                    open: Message::Pressed(Command::NewTab),
+                },
+            ),
+            outside.clone(),
+        );
+
+        let toolbar = row![
+            watch(
+                command_button(
+                    paint,
+                    Command::Back,
+                    state.enabled(Command::Back),
+                    focus == Focus::Button(Command::Back)
+                ),
+                outside.clone()
+            ),
+            watch(
+                command_button(
+                    paint,
+                    Command::Forward,
+                    state.enabled(Command::Forward),
+                    focus == Focus::Button(Command::Forward)
+                ),
+                outside.clone()
+            ),
+            watch(
+                command_button(
+                    paint,
+                    Command::Reload,
+                    state.enabled(Command::Reload),
+                    focus == Focus::Button(Command::Reload)
+                ),
+                outside.clone()
+            ),
+            {
+                // The site button, and beside it the question in a few words while one is open
+                // (rule PQ5), or the label after a blocked request (rule PA6).
+                let mut group = row![site_view::site_button(
+                    paint,
+                    &state.site,
+                    match &self.shape {
+                        Some((cached, handle)) if *cached == shape_key => handle.clone(),
+                        _ => site_view::shape_handle(shape_key),
+                    },
+                    focus == Focus::Site,
+                    Message::SiteButton,
+                )]
+                .spacing(look::GAP)
+                .align_y(iced::Center);
+                if let Some(question) = &state.question {
+                    group = group.push(question_view::label(
+                        paint,
+                        question.label,
+                        false,
+                        question_view::QUESTION_LABEL_ID,
+                        Message::QuestionLabel,
+                    ));
+                } else if let Some(blocked) = &state.blocked {
+                    group = group.push(question_view::label(
+                        paint,
+                        blocked,
+                        focus == Focus::Blocked,
+                        question_view::BLOCKED_ID,
+                        Message::BlockedLabel,
+                    ));
+                }
+                Element::from(group)
+            },
+            watch(
+                {
+                    let state_star = state.star;
+                    let field = ring(
+                        paint,
+                        watched(
+                            ADDRESS_ID,
+                            &tab.address,
+                            text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                                .on_input(Message::AddressEdited)
+                                .on_submit(Message::Command(Command::GoToAddress))
+                                .size(look::TEXT)
+                                .padding(iced::Padding {
+                                    right: look::GAP +
+                                        bookmarks_view::STAR_ROOM +
+                                        if state.zoom.is_some() {
+                                            zoom::INDICATOR_ROOM
+                                        } else {
+                                            0.0
+                                        },
+                                    ..iced::Padding::new(look::GAP)
+                                })
+                                .style(paint.field()),
+                        ),
+                        focus == Focus::Address,
+                    )
+                    .width(Fill);
+                    // The star lies over the right end of the field (rule BK1).
+                    let star_key = bookmarks_view::star_key(paint, state_star.kept, self.scale);
+                    let picture = match &self.star_picture {
+                        Some((cached, handle)) if *cached == star_key => handle.clone(),
+                        _ => bookmarks_view::star_handle(star_key),
+                    };
+                    let mut stack = Stack::new().push(field).push(bookmarks_view::star(
+                        paint,
+                        picture,
+                        state_star.available,
+                        focus == Focus::Star,
+                        Message::StarPressed,
+                    ));
+                    // The zoom, when the page is not at the default, stands left of the star
+                    // (rule PZ5).
+                    if let Some(indicator) = state.zoom {
+                        stack =
+                            stack.push(self.zoom_overlay(
+                                indicator,
+                                focus == Focus::Button(Command::ZoomReset),
+                            ));
+                    }
+                    stack.width(Fill)
+                },
+                outside.clone()
+            ),
+        ]
+        .spacing(look::GAP)
+        .align_y(iced::Center);
+        // The downloads button, after the address field, from the first download (rule DL5).
+        let toolbar = match &state.downloads {
+            Some(bar) => toolbar.push(watch(
+                download_view::button_of(
+                    paint,
+                    bar,
+                    matches!(focus, Focus::Downloads),
+                    Message::DownloadsButton,
+                ),
+                outside.clone(),
+            )),
+            None => toolbar,
+        };
+        // The three buttons to the window's own pages, at the right end, on every page (issue
+        // #472, W1 of the research plan): without them the pages could be reached only by a key.
+        let pages = access::PAGE_BUTTONS
+            .into_iter()
+            .fold(row![].spacing(look::GAP), |pages, command| {
+                pages.push(watch(
+                    command_button(
+                        paint,
+                        command,
+                        state.enabled(command),
+                        focus == Focus::Button(command),
+                    ),
+                    outside.clone(),
+                ))
+            })
+            .align_y(iced::Center);
+        // In a window narrower than the toolbar needs, the three buttons would take the whole
+        // width of the address field (and, in a narrower one, go past the edge). They then stand
+        // in a row of their own under the toolbar, at the right, with their labels (review of
+        // W1): the field keeps its width, and no button is cut off. The toolbar is a column of
+        // two rows in either case (the second empty in a wide window), so that crossing the
+        // width does not make Iced forget the address field's state.
+        let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) =
+            if !crate::toolbar::is_one_row(self.window_width) {
+                (
+                    toolbar,
+                    container(pages)
+                        .width(Fill)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .into(),
+                )
+            } else {
+                (toolbar.push(pages), Space::new().into())
+            };
+        let toolbar: Element<'_, Message> = column![toolbar, second].into();
+        let toolbar: Element<'_, Message> = container(toolbar)
+            .id(widget::Id::new(TOOLBAR_ID))
+            .width(Fill)
+            .into();
+        // The line that moves along the toolbar's lower edge while a page loads, over the
+        // toolbar and taking no room (NG1, NG2).
+        let toolbar: Element<'_, Message> = if self.load.shows_the_line() {
+            Stack::new()
+                .push(toolbar)
+                .push(notice_view::loading_bar(
+                    paint,
+                    self.load_phase,
+                    self.less_motion,
+                ))
+                .width(Fill)
+                .into()
+        } else {
+            toolbar
+        };
+
+        // What the window has to say about the page. It is drawn over the page, in its corner, by
+        // Iced: the page is a picture inside Iced's own drawing, so anything of the interface
+        // can cover it.
+        // What fills the page area: the engine's picture, or one of the window's own pages, which
+        // are drawn here by Iced and ask the engine for nothing.
+        // The stop of a window page that has the keyboard, if one does.
+        let stop = match focus {
+            Focus::Stop(index) => Some(index),
+            _ => None,
+        };
+        let content: Element<'_, Message> = match tab.content {
+            // A page of ours stands in the place of the engine's page for a load that failed. The
+            // engine's own page is not in the window's tree of widgets at all, so no pointer
+            // reaches it: its button "Allow certificate temporarily" cannot be pressed.
+            Content::Web => match &state.ours {
+                Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
+                None => PageView::new(self.frame.as_ref(), Message::Page)
+                    .input(self.page_input_field())
+                    .into(),
+            },
+            Content::Start(StartPage::NewTab) => {
+                start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
+            },
+            Content::Start(StartPage::Welcome) => start_view::welcome(
+                paint,
+                self.site.blocks_anything(),
+                self.choices,
+                stop,
+                Message::Choose,
+                Message::Proceed,
+            ),
+            Content::Settings => match &self.settings {
+                Some(page) => {
+                    settings_view::page(paint, page, &self.settings_items, Message::SettingsAct)
+                },
+                None => Space::new().into(),
+            },
+            Content::Bookmarks => bookmarks_view::page(
+                paint,
+                &self.bookmarks,
+                &self.bookmarks_items,
+                Message::BookmarksAct,
+            ),
+            Content::History => history_view::page(
+                paint,
+                &self.history,
+                &self.history_items,
+                Message::HistoryAct,
+            ),
+            // The report page, drawn by the window. The engine is asked for nothing.
+            Content::Report => match &state.report {
+                Some(screen) => report_view::page(
+                    paint,
+                    screen,
+                    stop,
+                    &self.report_text,
+                    report_view::Handlers {
+                        choose: Message::ReportChoose,
+                        tick: Message::ReportTick,
+                        describe: Message::ReportDescribe,
+                        edit: Message::ReportEdit,
+                        press: Message::ReportPressed,
+                    },
+                ),
+                None => Space::new().into(),
+            },
+            // The page of downloads, drawn by the window. The engine is asked for nothing.
+            Content::Downloads => match &state.downloads_page {
+                Some(screen) => {
+                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed)
+                },
+                None => Space::new().into(),
+            },
+        };
+        let mut page = Stack::new().push(content).width(Fill).height(Fill);
+        if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {
+            // A click outside the panel closes it and does nothing else; the panel hangs below
+            // the toolbar, at the right, under the button that opened it (rule DL6).
+            page = page.push(
+                mouse_area(container(Space::new()).width(Fill).height(Fill))
+                    .on_press(Message::CloseDownloads),
+            );
+            page = page.push(
+                container(download_view::panel(
+                    paint,
+                    screen,
+                    match focus {
+                        Focus::Download(index) => Some(index),
+                        _ => None,
+                    },
+                    Message::DownloadsPanelPressed,
+                ))
+                .padding(look::GAP)
+                .align_right(Fill)
+                .align_top(Fill),
+            );
+        }
+        if let Some((rows, highlighted)) = &self.suggestions {
+            // The suggestions hang under the address field and do not stop the page (rules G3
+            // and BK11); a click on a row opens it.
+            page = page.push(
+                container(bookmarks_view::suggestions(
+                    paint,
+                    *highlighted,
+                    rows,
+                    Message::SuggestionPressed,
+                ))
+                .align_top(Fill),
+            );
+        }
+        if let Some(open) = &state.panel {
+            // A click outside the panel closes it and is passed on to nothing (section 9.3); the
+            // panel hangs below the toolbar, and the button that opened it stays in view.
+            page = page.push(
+                mouse_area(container(Space::new()).width(Fill).height(Fill))
+                    .on_press(Message::ClosePanel),
+            );
+            page = page.push(
+                container(site_view::panel(paint, open, focus, Message::PanelPressed))
+                    .padding(look::GAP)
+                    .align_left(Fill)
+                    .align_top(Fill),
+            );
+        }
+        if let Some(question) = &state.question {
+            // The question hangs from the site button, under the toolbar, and does not stop the
+            // page: a click outside it reaches the page (rule PK9).
+            page = page.push(
+                container(question_view::card(
+                    paint,
+                    question,
+                    focus,
+                    Message::QuestionAnswer,
+                ))
+                .padding(look::GAP)
+                .align_left(Fill)
+                .align_top(Fill),
+            );
+        }
+        let find_bar = self.find_row(&state);
+        if let Some(status) = state.status {
+            // The refusal of an address that was typed stands under the address field, where
+            // the person is looking; every other message stands at the lower left corner (issue
+            // #472, W5).
+            let at_field = tab.notice_is_refusal() && tab.notice.as_ref() == Some(&status);
+            let panel = container(text(status).size(look::SMALL_TEXT))
+                .padding(look::PANEL_PADDING)
+                .style(paint.panel())
+                .id(widget::Id::new(STATUS_ID));
+            page = page.push(if at_field {
+                container(panel)
+                    .padding(iced::Padding {
+                        left: ADDRESS_FIELD_LEFT,
+                        ..iced::Padding::new(look::GAP)
+                    })
+                    .align_left(Fill)
+                    .align_top(Fill)
+            } else {
+                container(panel)
+                    .padding(look::GAP)
+                    .align_left(Fill)
+                    .align_bottom(Fill)
+            });
+        }
+        if let Some(shown) = &state.notification {
+            // The card that shows a notification stands over the lower right corner of the page,
+            // and does not stop the page: a click outside it reaches the page.
+            page = page.push(
+                container(notification_view::card(
+                    paint,
+                    shown,
+                    focus == Focus::Notification,
+                    Message::NotificationClose,
+                ))
+                .padding(look::GAP)
+                .align_right(Fill)
+                .align_bottom(Fill),
+            );
+        }
+        let page = ring(
+            paint,
+            container(page)
+                .id(widget::Id::new(PAGE_ID))
+                .width(Fill)
+                .height(Fill),
+            focus == Focus::Page &&
+                state.page_stops == 0 &&
+                !matches!(
+                    tab.content,
+                    Content::Settings | Content::Bookmarks | Content::History
+                ),
+        )
+        .width(Fill)
+        .height(Fill);
+
+        let mut layout = column![tab_row, toolbar];
+        // The line has a row of its own between the toolbar and the page, so it covers nothing
+        // (NM3). The keyboard is on one of its buttons only if it was put there.
+        if let Some(shown) = &state.line {
+            layout = layout.push(notice_view::line(
+                paint,
+                shown,
+                match focus {
+                    Focus::Line(index) => Some(index),
+                    _ => None,
+                },
+                Message::LinePressed,
+            ));
+        }
+        // The find bar is the next row, under the line and over the page, and covers nothing
+        // (rule FP2).
+        if let Some(bar) = find_bar {
+            layout = layout.push(bar);
+        }
+        layout
+            .push(page)
+            .spacing(look::GAP)
+            .padding(look::GAP)
+            .width(Fill)
+            .height(Fill)
+            .into()
+    }
+}
+
+/// A button that sends a command, with the command's label and key in its tooltip. The container
+/// around it has the id that the accessibility tree finds the button's place by: Iced's button
+/// passes none of its own on. A click sends [`Message::Pressed`], which also takes the keyboard
+/// to the button.
+pub(super) fn command_button(
+    paint: Paint,
+    command: Command,
+    enabled: bool,
+    focused: bool,
+) -> Element<'static, Message> {
+    ring(
+        paint,
+        container(tooltip(
+            button(text(command.label()).size(look::TEXT))
+                .height(look::TARGET)
+                .style(paint.button())
+                .on_press_maybe(enabled.then_some(Message::Pressed(command))),
+            container(text(command.hint()).size(look::SMALL_TEXT))
+                .padding(look::GAP)
+                .style(paint.panel()),
+            tooltip::Position::Bottom,
+        ))
+        .id(widget::Id::new(command.name())),
+        focused,
+    )
+    .into()
+}
+
+/// Draws a ring round a control if it has the keyboard. The space for the ring is always there
+/// (and is empty when the control does not have the keyboard), so that nothing moves when the
+/// keyboard does.
+pub(super) fn ring<'a>(
+    paint: Paint,
+    control: impl Into<Element<'a, Message>>,
+    focused: bool,
+) -> iced::widget::Container<'a, Message> {
+    container(control)
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(paint.ring(focused))
+}

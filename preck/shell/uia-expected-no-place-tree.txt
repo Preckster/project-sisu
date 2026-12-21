@@ -1,0 +1,41 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The accessibility tree of the browser window, as Windows' UI Automation reports it, for the
+# window as the step "Read the window through UI Automation" of `Windows build and test` starts
+# it for a page that is allowed to know the location while no place is chosen (issue #375, rule
+# LQ3 of docs/design/location.md and section 12 of docs/design/ux/permission-prompts.md): a page
+# of a small server on the loopback address (port 8731) that watches the position as it loads, and
+# a profile whose file says "Always allow" for the location from it and that has no place chosen.
+# The page is told that no position is available, and the label "No place chosen" stands beside
+# the site button, as a button, between the site button and the address field.
+#
+# The step compares this file with the running preck-shell.exe in the same way as with
+# uia-expected-tree.txt (see there for the form of a line), and fails, naming the control, if one
+# differs (docs/checks.md, "The window's tree on Windows"). The page's own tree is left out of the
+# comparison: it is Servo's.
+#
+# Change this file in the same pull request as a change to the words of the label
+# (preck/shell/src/strings/location.rs) or to how the window describes it
+# (preck/shell/src/access.rs). A unit test of access.rs reads it as well, so that it cannot drift
+# before the Windows run.
+Window "Location page - Preck"
+  Tab "Tabs"
+    TabItem "Location page"
+    Button "Open a new tab"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Button "No place chosen"
+    Edit "Address" value="http://127.0.0.1:8731/location.html"
+    Button "Bookmark this page"
+    Button "Bookmarks"
+    Button "History"
+    Button "Settings"
+  Group "Page"
+  StatusBar "Status"

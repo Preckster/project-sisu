@@ -1,0 +1,44 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+
+# The accessibility tree of the browser window as Windows' UI Automation reports it, for the
+# window as the step "Read the window through UI Automation" of `Windows build and test` starts it
+# on the page of history (`preck-shell.exe --profile FOLDER about:history`, issue #358), with a
+# profile folder that has no list yet: the names and types of its controls, and nothing about
+# where they are. The group `Page` holds the window's own page of history (a document named
+# "History").
+#
+# The format is that of `uia-expected-tree.txt`: a control type, a space and the name in double
+# quotes; two spaces of indentation put a control inside the one above it. A line of text is a
+# `Text` named by its words. The unit test `the_page_of_history_is_a_document_in_the_page_group_
+# with_its_search_and_its_list` (`preck/shell/src/access.rs`) builds the same tree from the
+# window's own code and fails if this file differs from it, so that the file and the code cannot
+# drift before the Windows run.
+#
+# Change this file in the same pull request as a change to what the empty page holds
+# (`preck/shell/src/history/`), and say why in the description.
+Window "History - Preck"
+  Tab "Tabs"
+    TabItem "History"
+    Button "Open a new tab"
+  ToolBar "Navigation"
+    Button "Back"
+    Button "Forward"
+    Button "Reload"
+    Button "Site information"
+    Edit "Address" value="about:history"
+    Button "Bookmark this page"
+    Button "Bookmarks"
+    Button "History"
+    Button "Settings"
+  Group "Page"
+    Document "History"
+      Text "History"
+      Edit "Search history"
+      Button "Clear browsing data"
+      Text "No page has been visited yet."
+  StatusBar "Status"

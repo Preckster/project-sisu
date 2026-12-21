@@ -18,7 +18,7 @@
 //! between the two. Nothing here knows about Iced, Windows or the engine, so the tests drive the
 //! keys themselves.
 
-use crate::access::{BUTTONS, State};
+use crate::access::{BUTTONS, PAGE_BUTTONS, State};
 use crate::commands::Command;
 use crate::panel::Control;
 use crate::permission::Answer;
@@ -52,6 +52,10 @@ pub enum Focus {
     /// `docs/design/ux/bookmarks.md`): after the field in the order of Tab. A page that is not
     /// kept has a star that cannot be pressed, which Tab skips.
     Star,
+    /// The field of the find bar (`docs/design/ux/find-and-zoom.md`, rule FP3). Its buttons are
+    /// [`Focus::Button`]s of their commands. The bar is between the line and the page in the
+    /// order of Tab, and the field has the keyboard when the bar opens.
+    Find,
     /// The heading of the site button's panel, which has the keyboard when the panel opens (rule
     /// SK1). It is not a control: Tab leaves it and does not come back to it (rule SK2).
     Heading,
@@ -119,9 +123,21 @@ impl Focus {
             .chain([Focus::Site])
             .chain(state.blocked.is_some().then_some(Focus::Blocked))
             .chain([Focus::Address])
+            .chain(state.zoom.map(|_| Focus::Button(Command::ZoomReset)))
             .chain(state.star.available.then_some(Focus::Star))
             .chain(state.downloads.is_some().then_some(Focus::Downloads))
+            // The buttons to the bookmarks, the history and the settings, at the right end of
+            // the toolbar (issue #472, W1).
+            .chain(PAGE_BUTTONS.into_iter().map(Focus::Button))
             .chain((0..state.line.as_ref().map_or(0, |line| line.buttons.len())).map(Focus::Line))
+            // The find bar: its field, then its buttons that can be pressed (rule FP3).
+            .chain(state.find.as_ref().map(|_| Focus::Find))
+            .chain(
+                [Command::FindPrevious, Command::FindNext, Command::FindClose]
+                    .into_iter()
+                    .filter(|command| state.enabled(*command))
+                    .map(Focus::Button),
+            )
             .chain(state.notification.is_some().then_some(Focus::Notification))
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
@@ -157,9 +173,20 @@ impl Focus {
                 .find(|focus| matches!(focus, Focus::Tab(_)))
                 .copied()
                 .unwrap_or(Focus::Address),
+            // A button of the find bar that can no longer be pressed, or has gone with the bar:
+            // the keyboard is in the field while the bar is there, and in the page when it is not.
+            Focus::Button(Command::FindPrevious | Command::FindNext | Command::FindClose) => {
+                if state.find.is_some() {
+                    Focus::Find
+                } else {
+                    Focus::Page
+                }
+            },
             Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star | Focus::Stop(_) => {
                 Focus::Address
             },
+            // The bar has been closed under the field: the keyboard is in the page.
+            Focus::Find => Focus::Page,
             // The label that stood beside the site button has gone: the keyboard is on the
             // button, which is where it can go next.
             Focus::Blocked => Focus::Site,
@@ -215,9 +242,18 @@ impl Focus {
         }
         let order = Focus::order(state);
         let here = match self.settled(state) {
-            // The page of a window's own page, with no stop of it chosen, stands at the address
-            // field: Tab goes to its first stop, and Shift+Tab to the control before the field.
-            Focus::Page if state.page_stops > 0 => Focus::Address,
+            // The page of a window's own page, with no stop of it chosen, stands at the end of
+            // the toolbar, after the buttons to the bookmarks, the history and the settings
+            // (issue #472): Tab goes to its first stop (or to the line's buttons, if there is a
+            // line), and Shift+Tab to what stands before the first stop, which is the settings
+            // button when nothing else is there.
+            Focus::Page if state.page_stops > 0 => {
+                if by > 0 {
+                    Focus::Button(Command::OpenSettings)
+                } else {
+                    Focus::Stop(0)
+                }
+            },
             here => here,
         };
         // With the downloads panel open the round is its buttons: from anywhere else Tab goes to
@@ -302,6 +338,12 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
             {
                 Focus::Line(0)
             },
+            // From the interface to the page it goes through the find bar, if one is open.
+            Focus::Tab(_) | Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star
+                if state.find.is_some() =>
+            {
+                Focus::Find
+            },
             _ => match here.switched() {
                 // On one of the window's own pages the keyboard goes to its first stop.
                 Focus::Page if state.page_stops > 0 => Focus::Stop(0),
@@ -320,6 +362,8 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::OpenSettings |
         Command::BookmarkPage |
         Command::ShowBookmarks |
+        Command::ShowHistory |
+        Command::ClearBrowsingData |
         Command::NewTab |
         Command::CloseTab |
         Command::NextTab |
@@ -329,7 +373,14 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::MoveTabRight |
         Command::GoToTab(_) |
         Command::OpenDownloads |
-        Command::GoToLastTab => None,
+        Command::GoToLastTab |
+        Command::Find |
+        Command::FindNext |
+        Command::FindPrevious |
+        Command::FindClose |
+        Command::ZoomIn |
+        Command::ZoomOut |
+        Command::ZoomReset => None,
     }
 }
 
@@ -376,7 +427,7 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Tab(0);
         let mut visited = vec![state.focus];
-        for _ in 0..7 {
+        for _ in 0..10 {
             key(&mut state, press(false, Key::Tab));
             visited.push(state.focus);
         }
@@ -390,6 +441,9 @@ mod tests {
                 Focus::Button(Command::Reload),
                 Focus::Site,
                 Focus::Address,
+                Focus::Button(Command::ShowBookmarks),
+                Focus::Button(Command::ShowHistory),
+                Focus::Button(Command::OpenSettings),
                 Focus::Page,
             ]
         );
@@ -408,13 +462,13 @@ mod tests {
         let mut state = state();
         state.focus = Focus::Page;
         let mut visited = vec![state.focus];
-        for _ in 0..7 {
+        let mut forwards = Focus::order(&state);
+        for _ in 1..forwards.len() {
             key(&mut state, press(true, Key::Tab));
             visited.push(state.focus);
         }
-        let mut forwards = Focus::order(&state);
         forwards.reverse();
-        assert_eq!(visited, forwards[..8]);
+        assert_eq!(visited, forwards);
         // And before the first control comes the page.
         key(&mut state, press(true, Key::Tab));
         assert_eq!(state.focus, Focus::Page);
@@ -498,7 +552,7 @@ mod tests {
         // The next control after one that has gone is still found.
         state.focus = Focus::Button(Command::Back);
         key(&mut state, press(false, Key::Tab));
-        assert_eq!(state.focus, Focus::Page);
+        assert_eq!(state.focus, Focus::Button(Command::ShowBookmarks));
     }
 
     #[test]
@@ -545,6 +599,8 @@ mod tests {
             Command::OpenSettings,
             Command::BookmarkPage,
             Command::ShowBookmarks,
+            Command::ShowHistory,
+            Command::ClearBrowsingData,
         ] {
             assert_eq!(after(command, &state), None, "{command:?}");
         }
@@ -647,6 +703,9 @@ mod tests {
                 Focus::Button(Command::NewTab),
                 Focus::Site,
                 Focus::Address,
+                Focus::Button(Command::ShowBookmarks),
+                Focus::Button(Command::ShowHistory),
+                Focus::Button(Command::OpenSettings),
                 Focus::Stop(0),
                 Focus::Stop(1),
                 Focus::Stop(2),
@@ -657,7 +716,7 @@ mod tests {
     #[test]
     fn tab_goes_from_the_address_field_through_every_stop_and_round() {
         let mut state = welcome();
-        state.focus = Focus::Address;
+        state.focus = Focus::Button(Command::OpenSettings);
         let mut visited = Vec::new();
         for _ in 0..4 {
             key(&mut state, press(false, Key::Tab));
@@ -677,10 +736,23 @@ mod tests {
     #[test]
     fn a_window_page_that_opens_with_the_keyboard_on_it_goes_to_its_first_stop() {
         // A window opens with the keyboard on the page, and the welcome page does not take it.
+        // The page stands where the toolbar ends, after the last of the three buttons to the
+        // window's own pages, so the first Tab is the first stop and the first Shift+Tab is the
+        // button before.
         let mut state = welcome();
         assert_eq!(state.focus, Focus::Page);
         key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::Stop(0));
+    }
+
+    #[test]
+    fn shift_tab_from_a_window_page_with_no_stop_chosen_goes_to_the_settings_button() {
+        // The page stands after the three buttons to the window's own pages: the button before
+        // it is the last of them, not the one before that (issue #472, review of W1).
+        let mut state = welcome();
+        assert_eq!(state.focus, Focus::Page);
+        key(&mut state, press(true, Key::Tab));
+        assert_eq!(state.focus, Focus::Button(Command::OpenSettings));
     }
 
     #[test]
@@ -690,7 +762,7 @@ mod tests {
         key(&mut state, press(true, Key::Tab));
         assert_eq!(state.focus, Focus::Stop(0));
         key(&mut state, press(true, Key::Tab));
-        assert_eq!(state.focus, Focus::Address);
+        assert_eq!(state.focus, Focus::Button(Command::OpenSettings));
     }
 
     #[test]
@@ -724,6 +796,9 @@ mod tests {
                 Focus::Button(Command::NewTab),
                 Focus::Site,
                 Focus::Address,
+                Focus::Button(Command::ShowBookmarks),
+                Focus::Button(Command::ShowHistory),
+                Focus::Button(Command::OpenSettings),
                 Focus::Page
             ]
         );
@@ -760,15 +835,18 @@ mod tests {
                 Focus::Button(Command::Reload),
                 Focus::Site,
                 Focus::Address,
+                Focus::Button(Command::ShowBookmarks),
+                Focus::Button(Command::ShowHistory),
+                Focus::Button(Command::OpenSettings),
                 Focus::Line(0),
                 Focus::Line(1),
                 Focus::Page,
             ]
         );
-        // Runs 1 and 2 of section 12.3: from the address field, Tab, Tab is the second button
-        // of the line and then the page.
+        // Runs 1 and 2 of section 12.3: from the last button of the toolbar, Tab, Tab is the
+        // second button of the line and then the page.
         let mut state = state;
-        state.focus = Focus::Address;
+        state.focus = Focus::Button(Command::OpenSettings);
         key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::Line(0));
         key(&mut state, press(false, Key::Tab));
@@ -780,7 +858,7 @@ mod tests {
         assert_eq!(state.focus, Focus::Line(1));
         key(&mut state, press(true, Key::Tab));
         key(&mut state, press(true, Key::Tab));
-        assert_eq!(state.focus, Focus::Address);
+        assert_eq!(state.focus, Focus::Button(Command::OpenSettings));
     }
 
     #[test]
@@ -852,8 +930,8 @@ mod tests {
         let order = Focus::order(&state);
         let after_address = order
             .iter()
-            .position(|focus| *focus == Focus::Address)
-            .expect("the address field");
+            .position(|focus| *focus == Focus::Button(Command::OpenSettings))
+            .expect("the last button of the toolbar");
         assert_eq!(
             order[after_address + 1..],
             [
@@ -900,7 +978,7 @@ mod tests {
                 .iter()
                 .any(|focus| matches!(focus, Focus::Question(_)))
         );
-        state.focus = Focus::Address;
+        state.focus = Focus::Button(Command::OpenSettings);
         key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::Page);
     }
@@ -1009,7 +1087,7 @@ mod tests {
         let order = Focus::order(&state);
         assert_eq!(order[order.len() - 2], Focus::Notification);
         assert_eq!(order[order.len() - 1], Focus::Page);
-        state.focus = Focus::Address;
+        state.focus = Focus::Button(Command::OpenSettings);
         key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::Notification);
         key(&mut state, press(false, Key::Tab));

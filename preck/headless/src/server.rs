@@ -26,6 +26,46 @@ use crate::error::{Result, ResultExt};
 
 const ISOLATION_PAGE: &str = include_str!("../tests/isolation/isolation.html");
 const CACHED_SCRIPT: &str = include_str!("../tests/isolation/cached.js");
+/// The page of the check that the first process refuses a `file:` request from an http page
+/// (issue #95).
+const FILE_REQUEST_PAGE: &str = include_str!("../tests/broker/file-request.html");
+/// The page and the script of the check that the process of a shared worker is checked too
+/// (issue #95).
+const SHARED_WORKER_PAGE: &str = include_str!("../tests/broker/shared-worker.html");
+const SHARED_WORKER_SCRIPT: &str = include_str!("../tests/broker/shared-worker.js");
+/// The page, the frame and the script of the check that a shared worker's manager lets go of a
+/// page that was closed (issue #400, check 37).
+const SHARED_WORKER_FRAME_PAGE: &str = include_str!("../tests/broker/shared-worker-frame.html");
+const SHARED_WORKER_FRAME_INNER: &str =
+    include_str!("../tests/broker/shared-worker-frame-inner.html");
+const SHARED_WORKER_QUIET_SCRIPT: &str = include_str!("../tests/broker/shared-worker-quiet.js");
+/// The page of the check that a page's WebXR registry is a gate of the first process (issue #400,
+/// check 38).
+const WEBXR_PAGE: &str = include_str!("../tests/broker/webxr.html");
+/// The page of the check of opaque response blocking (issue #395), and what it loads from another
+/// name of this server.
+const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
+/// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
+const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
+const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
+/// The page of the check that a frame of another site loads (issue #408), and the frame in it. The
+/// frame's text holds what the server was told about the request for it.
+const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
+const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
+const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
+/// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
+const CROSS_SITE_JSON: &str = "{\"name\": \"Ada\", \"balance\": 100}\n";
+/// A page of plain text, which ORB would decide by parsing it as JavaScript.
+const CROSS_SITE_TEXT: &str = "top\n";
+/// A PNG of one pixel.
+const CROSS_SITE_PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc, 0xcf, 0xc0, 0x50,
+    0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 /// The validator of the built-in cached script. A client that kept the script from an earlier run
 /// would send it back in `If-None-Match`.
 const CACHED_SCRIPT_ETAG: &str = "\"preck-cached-1\"";
@@ -158,17 +198,21 @@ fn handle(
     let mut if_none_match = None;
     let mut conditional = false;
     let mut content_length = 0usize;
+    let mut sec_fetch_site = None;
+    let mut cookie_header = String::new();
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         match name.trim().to_ascii_lowercase().as_str() {
+            "cookie" => cookie_header = value.trim().to_owned(),
             "if-none-match" => {
                 conditional = true;
                 if_none_match = Some(value.trim().to_owned());
             },
             "if-modified-since" => conditional = true,
             "content-length" => content_length = value.trim().parse().unwrap_or(0),
+            "sec-fetch-site" => sec_fetch_site = Some(value.trim().to_owned()),
             _ => {},
         }
     }
@@ -210,13 +254,180 @@ fn handle(
     }
     thread::sleep(pause);
     match path.as_str() {
-        "/isolation.html" => respond(
+        "/isolation.html" | "/redirected.html" => respond(
             &mut stream,
             200,
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             ISOLATION_PAGE.as_bytes(),
         ),
+        "/file-request.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            FILE_REQUEST_PAGE.as_bytes(),
+        ),
+        "/shared-worker.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_PAGE.as_bytes(),
+        ),
+        "/shared-worker-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_FRAME_PAGE.as_bytes(),
+        ),
+        "/shared-worker-frame-inner.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_FRAME_INNER.as_bytes(),
+        ),
+        "/webxr.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WEBXR_PAGE.as_bytes(),
+        ),
+        "/shared-worker-quiet.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_QUIET_SCRIPT.as_bytes(),
+        ),
+        "/cross-site-answers.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_PAGE.as_bytes(),
+        ),
+        // The pages of the smoke test of WebDriver's cookie commands (issue #399): one that sets
+        // a cookie that a script can read and one that it cannot (`HttpOnly`), and one that says
+        // which cookies the browser sent, as the network sends them, `HttpOnly` ones too.
+        "/webdriver-cookies.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[
+                ("Cache-Control", "no-store"),
+                ("Set-Cookie", "from-script-page=1; Path=/"),
+                ("Set-Cookie", "from-server=1; HttpOnly; Path=/"),
+            ],
+            b"<!doctype html><title>Cookies</title><p>A page that sets cookies.</p>",
+        ),
+        "/cookies-sent.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            format!(
+                "<!doctype html><title>Cookies sent</title><p id=\"sent\">sent: {cookie_header}</p>"
+            )
+            .as_bytes(),
+        ),
+        "/windows.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WINDOWS_PAGE.as_bytes(),
+        ),
+        "/windows-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WINDOWS_CHILD.as_bytes(),
+        ),
+        "/cross-site-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_FRAME_PAGE.as_bytes(),
+        ),
+        // The frame says which `Sec-Fetch-Site` its request carried: the request of a frame of
+        // another site is made for the page that framed it, so it is `cross-site`.
+        "/cross-site-frame-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_FRAME_CHILD
+                .replace(
+                    "{{SEC_FETCH_SITE}}",
+                    sec_fetch_site.as_deref().unwrap_or("absent"),
+                )
+                .as_bytes(),
+        ),
+        "/cross-site/pixel.png" => respond(
+            &mut stream,
+            200,
+            "image/png",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_PIXEL,
+        ),
+        "/cross-site/script.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_SCRIPT.as_bytes(),
+        ),
+        "/cross-site/style.css" => respond(
+            &mut stream,
+            200,
+            "text/css; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_STYLE.as_bytes(),
+        ),
+        "/cross-site/top.txt" => respond(
+            &mut stream,
+            200,
+            "text/plain; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_TEXT.as_bytes(),
+        ),
+        "/cross-site/account.json" => respond(
+            &mut stream,
+            200,
+            "application/json",
+            &[
+                ("Cache-Control", "no-store"),
+                ("Set-Cookie", "session=secret; HttpOnly; Path=/"),
+            ],
+            CROSS_SITE_JSON.as_bytes(),
+        ),
+        "/shared-worker.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SHARED_WORKER_SCRIPT.as_bytes(),
+        ),
+        // A redirect to the same server by another name, which is another site to the browser:
+        // the smoke test's check that a page that a redirect leads to another site can use its
+        // cookies and storage (issue #95).
+        "/to-localhost.html" => {
+            let port = stream.local_addr()?.port();
+            let location = format!("http://localhost:{port}/redirected.html");
+            respond(
+                &mut stream,
+                302,
+                "text/plain",
+                &[("Location", &location), ("Cache-Control", "no-store")],
+                b"moved",
+            )
+        },
         "/cached.js" => {
             if if_none_match.as_deref() == Some(CACHED_SCRIPT_ETAG) {
                 respond(
@@ -314,6 +525,7 @@ fn respond(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        302 => "Found",
         304 => "Not Modified",
         404 => "Not Found",
         _ => "Error",

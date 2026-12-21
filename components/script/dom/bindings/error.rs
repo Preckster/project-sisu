@@ -6,6 +6,7 @@
 
 use std::ffi::CString;
 use std::ptr::NonNull;
+#[cfg(feature = "spidermonkey")]
 use std::slice::from_raw_parts;
 
 #[cfg(feature = "js_backtrace")]
@@ -13,22 +14,26 @@ use backtrace::Backtrace;
 use embedder_traits::JavaScriptErrorInfo;
 use js::context::JSContext;
 use js::conversions::{ToJSValConvertible, jsstr_to_string};
+#[cfg(feature = "spidermonkey")]
 use js::error::{throw_range_error, throw_type_error};
 use js::gc::{HandleObject, HandleValue, MutableHandleValue};
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::ExceptionStackBehavior;
 #[cfg(feature = "js_backtrace")]
 use js::jsapi::StackFormat as JSStackFormat;
 use js::jsval::UndefinedValue;
 use js::realm::CurrentRealm;
-use js::rust::wrappers2::{
-    JS_ClearPendingException, JS_ErrorFromException, JS_GetPendingException,
-};
+#[cfg(feature = "spidermonkey")]
+use js::rust::wrappers2::JS_ErrorFromException;
+use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException};
 use js::rust::{describe_scripted_caller, error_info_from_exception_stack};
 use libc::c_uint;
 #[cfg(feature = "js_backtrace")]
 use script_bindings::cell::DomRefCell;
 pub(crate) use script_bindings::error::*;
-use script_bindings::js::{JS_GetProperty, JS_IsExceptionPending, JS_SetPendingException};
+#[cfg(feature = "spidermonkey")]
+use script_bindings::js::JS_SetPendingException;
+use script_bindings::js::{JS_GetProperty, JS_IsExceptionPending};
 use script_bindings::root::DomRoot;
 use script_bindings::str::DOMString;
 
@@ -57,7 +62,25 @@ pub(crate) enum JsEngineError {
     JSFailed,
 }
 
+/// Set a pending exception for the given `result` on `cx`, on Boa: `script_bindings::error::throw_error` does what
+/// every embedder does, and the `DOMException` is the one that this file makes (milestone 3's
+/// `script-bindings-errors.md`). A native function of Boa throws what is pending when it returns.
+#[cfg(feature = "boa")]
+pub(crate) fn throw_dom_exception(cx: &mut JSContext, global: &GlobalScope, result: Error) {
+    throw_error(cx, result, |cx, error, thrown| {
+        match create_dom_exception(cx, global, error) {
+            Ok(exception) => exception.to_jsval(cx, thrown),
+            // `throw_error` throws these three itself, and gives the closure the rest.
+            Err(JsEngineError::Type(message) | JsEngineError::Range(message)) => {
+                unreachable!("throw_error throws {message:?} itself")
+            },
+            Err(JsEngineError::JSFailed) => unreachable!("throw_error leaves JSFailed as it is"),
+        }
+    });
+}
+
 /// Set a pending exception for the given `result` on `cx`.
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn throw_dom_exception(cx: &mut JSContext, global: &GlobalScope, result: Error) {
     #[cfg(feature = "js_backtrace")]
     unsafe {
@@ -254,6 +277,25 @@ pub(crate) struct ErrorInfo {
 }
 
 impl ErrorInfo {
+    /// The report of an error object of the engine (`Error`, `TypeError` and the like), on Boa: the message, and
+    /// no place, as Boa does not record where an error was made in a way that the interface can read (`js::rust::
+    /// error_info_from_error_object`; the file is `none`, as SpiderMonkey's text has it when the report has none).
+    #[cfg(feature = "boa")]
+    fn from_native_error(cx: &mut JSContext, object: HandleObject) -> Option<ErrorInfo> {
+        let info = js::rust::error_info_from_error_object(cx, object)?;
+        Some(ErrorInfo {
+            filename: if info.filename.is_empty() {
+                "none".to_string()
+            } else {
+                info.filename
+            },
+            message: info.message,
+            lineno: info.line,
+            column: info.col,
+        })
+    }
+
+    #[cfg(feature = "spidermonkey")]
     fn from_native_error(cx: &JSContext, object: HandleObject) -> Option<ErrorInfo> {
         js::rust::borrowed_error_report(cx, |cx, report| {
             let success = unsafe { JS_ErrorFromException(cx, object, report) };

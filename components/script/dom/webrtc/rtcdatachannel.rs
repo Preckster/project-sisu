@@ -180,7 +180,6 @@ impl RTCDataChannel {
         let window = global.as_window();
         let init = RTCErrorInit {
             errorDetail: RTCErrorDetailType::Data_channel_failure,
-            httpRequestStatusCode: None,
             receivedAlert: None,
             sctpCauseCode: None,
             sdpLineNumber: None,
@@ -235,7 +234,7 @@ impl RTCDataChannel {
             self.upcast(),
             &global,
             message.handle(),
-            Some(global.origin().immutable().ascii_serialization().as_ref()),
+            Some(global.origin().immutable().ascii_serialization()),
             None,
             vec![],
         );

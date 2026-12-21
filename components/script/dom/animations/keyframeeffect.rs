@@ -14,11 +14,9 @@ use js::conversions::{
     ConversionResult, FromJSValConvertible, ToJSValConvertible, jsstr_to_string,
 };
 use js::gc::{HandleValue, RootedVec};
-use js::jsapi::{Heap, JS_GetPropertyById, JSITER_OWNONLY, JSObject};
+use js::jsapi::{Heap, JSITER_OWNONLY, JSObject};
 use js::jsval::{ObjectValue, UndefinedValue};
-use js::rust::{
-    ForOfIterationFailure, HandleObject, IdVector, IntoHandle, IntoMutableHandle, for_of,
-};
+use js::rust::{ForOfIterationFailure, HandleObject, IdVector, for_of};
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::{
@@ -30,7 +28,8 @@ use script_bindings::conversions::StringificationBehavior;
 use script_bindings::error::{Error, Fallible};
 use script_bindings::inheritance::Castable;
 use script_bindings::js::{
-    GetPropertyKeys, JS_DefineProperty, JS_IdToValue, JS_NewObject, PropertyFlags,
+    GetPropertyKeys, JS_DefineProperty, JS_GetPropertyById, JS_IdToValue, JS_NewObject,
+    PropertyFlags,
 };
 use script_bindings::num::Finite;
 use script_bindings::reflector::reflect_dom_object_with_proto;
@@ -433,14 +432,7 @@ fn get_property_declarations(
         // with property name as the property key and keyframe input as the receiver.
         // Step 6.2 Check the completion record of raw value.
         rooted!(&in(cx) let mut property_value = UndefinedValue());
-        if !unsafe {
-            JS_GetPropertyById(
-                cx.raw_cx(),
-                object.into_handle(),
-                id.handle().into_handle(),
-                property_value.handle_mut().into_handle_mut(),
-            )
-        } {
+        if !JS_GetPropertyById(cx, object, id.handle(), property_value.handle_mut()) {
             continue;
         }
 

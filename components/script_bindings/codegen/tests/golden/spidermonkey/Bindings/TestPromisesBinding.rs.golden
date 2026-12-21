@@ -297,6 +297,70 @@ impl<D: DomTypes> BindingTables<D> {
     ),
 };
 }
+unsafe extern "C" fn later<D: DomTypes>
+(cx: *mut RawJSContext, argc: libc::c_uint, vp: *mut JSVal) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let args = CallArgs::from_vp(vp, argc);
+        let global = D::GlobalScope::from_object(args.callee());
+        let global = DomRoot::downcast::<D::Window>(global).unwrap();
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let args = CallArgs::from_vp(vp, argc);
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestPromises.later\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: <D::Promise as PromiseHelpers<D>>::StackRoot = <D::TestPromises>::Later(cx, &global, arg0);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+            impl<D: DomTypes> BindingTables<D> {
+                const later_methodinfo: &'static JSJitInfo = &JSJitInfo {
+                    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+                        staticMethod: Some(later::<D>)
+                    },
+                    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+                        protoID: PrototypeList::ID::Last as u16,
+                    },
+                    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+                    _bitfield_align_1: [],
+                    _bitfield_1: __BindgenBitfieldUnit::new(
+                        new_jsjitinfo_bitfield_1!(
+                            JSJitInfo_OpType::StaticMethod as u8,
+                            JSJitInfo_AliasSet::AliasEverything as u8,
+                            JSValueType::JSVAL_TYPE_OBJECT as u8,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            0,
+                        ).to_ne_bytes()
+                    ),
+                };
+            }
+
 unsafe extern "C" fn _finalize<D: DomTypes>
 (_cx: *mut GCContext, obj: *mut JSObject){
     wrap_panic(&mut || {
@@ -339,6 +403,7 @@ DOMClass {
     type_id: crate::codegen::InheritTypes::TopTypeId { alone: () },
     malloc_size_of: malloc_size_of_including_raw_self::<D::TestPromises> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
+    downgrade_weak: None,
 },
     };
     crate::init::init_domjs_class(&CLASS_OPS, js_class_config, &Class, domjs_class_config);
@@ -365,6 +430,27 @@ pub trait TestPromisesMethods<D: DomTypes> {
     fn Read(&self, r#size: &D::Promise) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
     fn Ready(&self, r#cx: &mut JSContext) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
     fn Measure(&self, r#cx: &mut JSContext, r#size: i32) -> Fallible<<D::Promise as PromiseHelpers<D>>::StackRoot>;
+    fn Later(r#cx: &mut JSContext, r#global: &D::Window, r#text: DOMString) -> <D::Promise as PromiseHelpers<D>>::StackRoot;
+}
+
+impl<D: DomTypes> BindingTables<D> {
+    const sStaticMethods_specs: &'static [&'static [JSFunctionSpec]] = &[&[
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"later".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_static_promise_method), info: Self::later_methodinfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: ptr::null() },
+        call: JSNativeWrapper { op: None, info: ptr::null() },
+        nargs: 0,
+        flags: 0,
+        selfHostedName: ptr::null()
+    }]
+];
+    const sStaticMethods: &'static [Guard<&'static [JSFunctionSpec]>] = &[    Guard::new(&[Condition::Exposed(Globals::WINDOW)], (Self::sStaticMethods_specs)[0])];
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -509,7 +595,7 @@ unsafe fn CreateInterfaceObjects<D: DomTypes>
                                         global,
                                         interface_proto.handle(),
                                         INTERFACE_OBJECT_CLASS.get(),
-                                        &[],
+                                        BindingTables::<D>::sStaticMethods,
                                         &[],
                                         &[],
                                         prototype.handle(),

@@ -36,8 +36,13 @@ use std::hash::{BuildHasher, Hash};
 
 /// A trait to allow tracing (only) DOM objects.
 pub(crate) use js::gc::Traceable as JSTraceable;
+// The tracer functions below are SpiderMonkey's: Boa's collector has no tracer to hand to them, and no
+// `JSScript` (a compiled script is a milestone-5 matter).
+#[cfg(feature = "spidermonkey")]
 use js::glue::{CallScriptTracer, CallStringTracer, CallValueTracer};
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{GCTraceKindToAscii, Heap, JSScript, JSString, JSTracer, TraceKind};
+#[cfg(feature = "spidermonkey")]
 use js::jsval::JSVal;
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
 use rustc_hash::FxBuildHasher;
@@ -46,6 +51,7 @@ pub(crate) use script_bindings::trace::*;
 use crate::dom::bindings::refcounted::TrustedPromise;
 use crate::dom::html::htmlmediaelement::HTMLMediaElementFetchContext;
 use crate::dom::srcset::SourceSet;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::windowproxy::WindowProxyHandler;
 use crate::event_loop::script_thread::IncompleteParserContexts;
 use crate::runtime::script_runtime::StreamConsumer;
@@ -73,6 +79,8 @@ impl<T> From<T> for NoTrace<T> {
 unsafe impl<T> JSTraceable for NoTrace<T> {
     js::custom_trace!(this, mark, {});
 }
+// Boa's `Trace` asks for `Finalize` too; nothing on SpiderMonkey.
+js::impl_finalize!([<T>] [] NoTrace<T>);
 
 impl<T: MallocSizeOf> MallocSizeOf for NoTrace<T> {
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
@@ -219,9 +227,11 @@ unsafe impl<K, V: JSTraceable, S> JSTraceable for HashMapTracedValues<K, V, S> {
         }
     });
 }
+js::impl_finalize!([<K, V: JSTraceable, S>] [] HashMapTracedValues<K, V, S>);
 
 unsafe_no_jsmanaged_fields!(IncompleteParserContexts);
 
+#[cfg(feature = "spidermonkey")]
 #[expect(dead_code)]
 /// Trace a `JSScript`.
 pub(crate) fn trace_script(tracer: *mut JSTracer, description: &str, script: &Heap<*mut JSScript>) {
@@ -235,6 +245,7 @@ pub(crate) fn trace_script(tracer: *mut JSTracer, description: &str, script: &He
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(dead_code)]
 /// Trace a `JSVal`.
 pub(crate) fn trace_jsval(tracer: *mut JSTracer, description: &str, val: &Heap<JSVal>) {
@@ -252,6 +263,7 @@ pub(crate) fn trace_jsval(tracer: *mut JSTracer, description: &str, val: &Heap<J
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(dead_code)]
 /// Trace a `JSString`.
 pub(crate) fn trace_string(tracer: *mut JSTracer, description: &str, s: &Heap<*mut JSString>) {
@@ -267,6 +279,7 @@ pub(crate) fn trace_string(tracer: *mut JSTracer, description: &str, s: &Heap<*m
 
 unsafe_no_jsmanaged_fields!(TrustedPromise);
 
+#[cfg(feature = "spidermonkey")]
 unsafe_no_jsmanaged_fields!(WindowProxyHandler);
 unsafe_no_jsmanaged_fields!(SourceSet);
 unsafe_no_jsmanaged_fields!(HTMLMediaElementFetchContext);

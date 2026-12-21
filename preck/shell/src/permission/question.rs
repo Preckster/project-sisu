@@ -10,6 +10,7 @@
 //! one key or click at a time (section 11.3, rules PK1 to PK9).
 
 use super::kind::{Form, Kind};
+use super::location::System;
 use super::world::{Answer, GUARD_MS};
 use crate::strings::permission as words;
 
@@ -36,11 +37,47 @@ impl Question {
     /// The question for these kinds, put by the page of `host`. `taken_back` is the number of
     /// weeks after which an earlier allowance was taken back, if it was (rule PU6).
     pub fn new(kinds: &[Kind], host: &str, private: bool, taken_back: Option<u32>) -> Question {
+        Question::for_place(kinds, host, private, taken_back, None)
+    }
+
+    /// The same, with the place that the person chose as it is shown (rule LQ1), which the second
+    /// line of the question for the location names. Without one, that line says that none is
+    /// chosen (rule LQ2). The place changes nothing in the question of any other kind.
+    pub fn for_place(
+        kinds: &[Kind],
+        host: &str,
+        private: bool,
+        taken_back: Option<u32>,
+        place: Option<&str>,
+    ) -> Question {
+        Question::for_source(kinds, host, private, taken_back, place, None)
+    }
+
+    /// The same, when the position comes from the system's location service (rule LS2 of
+    /// `docs/design/location.md`): the second line of the question for the location says so, in
+    /// the words of the system (`system` is `Some`), and the place does not come into it (rule
+    /// LO4: no source stands in for another). With `None` it is the line of the place.
+    pub fn for_source(
+        kinds: &[Kind],
+        host: &str,
+        private: bool,
+        taken_back: Option<u32>,
+        place: Option<&str>,
+        system: Option<System>,
+    ) -> Question {
         let form = Form::of(kinds);
+        let more_location = match (system, place) {
+            (Some(System::Windows), _) => words::Q_MORE_LOCATION_WINDOWS.to_owned(),
+            (Some(System::Linux), _) => words::Q_MORE_LOCATION_LINUX.to_owned(),
+            (None, Some(place)) => words::fill(words::Q_MORE_LOCATION_PLACE, &[("place", place)]),
+            (None, None) => words::Q_MORE_LOCATION_NONE.to_owned(),
+        };
         let (label, sentence, more) = match form {
-            Form::One(Kind::Location) => {
-                (words::Q_LABEL_LOCATION, words::Q_SENTENCE_LOCATION, None)
-            },
+            Form::One(Kind::Location) => (
+                words::Q_LABEL_LOCATION,
+                words::Q_SENTENCE_LOCATION,
+                Some(more_location),
+            ),
             Form::One(Kind::Camera) => (words::Q_LABEL_CAMERA, words::Q_SENTENCE_CAMERA, None),
             Form::One(Kind::Microphone) => (
                 words::Q_LABEL_MICROPHONE,
@@ -55,16 +92,16 @@ impl Question {
             Form::One(Kind::Notifications) => (
                 words::Q_LABEL_NOTIFICATIONS,
                 words::Q_SENTENCE_NOTIFICATIONS,
-                Some(words::Q_MORE_NOTIFICATIONS),
+                Some(words::Q_MORE_NOTIFICATIONS.to_owned()),
             ),
             Form::One(Kind::Clipboard) => (
                 words::Q_LABEL_CLIPBOARD,
                 words::Q_SENTENCE_CLIPBOARD,
-                Some(words::Q_MORE_CLIPBOARD),
+                Some(words::Q_MORE_CLIPBOARD.to_owned()),
             ),
         };
         let mut lines = vec![words::fill(sentence, &[("host", host)])];
-        lines.extend(more.map(str::to_owned));
+        lines.extend(more);
         if let Some(weeks) = taken_back {
             lines.push(words::fill(
                 words::Q_TAKEN_BACK,
@@ -228,7 +265,27 @@ mod tests {
     fn the_three_questions_of_the_drawings_say_what_the_drawings_say() {
         let q = Question::new(&[Kind::Location], "example.org", false, None);
         assert_eq!(q.label, "Use your location?");
-        assert_eq!(q.lines, ["example.org wants to know your location."]);
+        assert_eq!(
+            q.lines,
+            [
+                "example.org wants to know your location.",
+                "You have not chosen a place yet. If you allow this, it will be told that your location is not known, until you choose a place in Settings."
+            ]
+        );
+        let q = Question::for_place(
+            &[Kind::Location],
+            "example.org",
+            false,
+            None,
+            Some("Tampere, Finland"),
+        );
+        assert_eq!(
+            q.lines,
+            [
+                "example.org wants to know your location.",
+                "It will be told the place you chose: Tampere, Finland. You can change the place in Settings."
+            ]
+        );
         assert_eq!(
             q.change,
             "You can change your answer later, in Site information."
@@ -269,7 +326,9 @@ mod tests {
                 &[Kind::Location],
                 "Use your location?",
                 "example.org wants to know your location.",
-                None,
+                Some(
+                    "You have not chosen a place yet. If you allow this, it will be told that your location is not known, until you choose a place in Settings.",
+                ),
             ),
             (
                 &[Kind::Camera],
@@ -345,7 +404,8 @@ mod tests {
         );
         assert_eq!(
             lines(&[Kind::Location], "example.org", false, true).len(),
-            2
+            3,
+            "the sentence, the place, and the allowance that was taken back"
         );
     }
 

@@ -7,27 +7,15 @@
 # The names that generated code uses and that are not on Boa. Written by
 #   python3 docs/design/boa-swap/measure/names_on_boa.py names . <compiler output of the probe>
 # (section 9 of docs/design/boa-swap/milestone-3.md has the commands). Read by codegen/boa.py.
-Call  # js: js::rust::wrappers2::Call, not on Boa
 CallArgs  # js: js::jsapi::CallArgs, not on Boa
 CheckedUnwrapStatic  # js: js::jsapi::CheckedUnwrapStatic, not on Boa
 CreateProxyHandler  # js: js::glue::CreateProxyHandler, not on Boa
-CustomAutoRooterGuard  # js: js::rust::CustomAutoRooterGuard, not on Boa
-CustomTrace  # js: js::rust::CustomTrace, not on Boa
 DOM_PROTO_UNFORGEABLE_HOLDER_SLOT  # crate::utils::DOM_PROTO_UNFORGEABLE_HOLDER_SLOT: crate file utils.rs names what is not on Boa
-GCMethods  # js: js::rust::GCMethods, not on Boa
 GetArrayLength  # js: js::rust::wrappers2::GetArrayLength, not on Boa
 GetNonCCWObjectGlobal  # js: js::jsapi::GetNonCCWObjectGlobal, not on Boa
 GetProxyReservedSlot  # js: js::glue::GetProxyReservedSlot, not on Boa
 GetRealmFunctionPrototype  # js: js::rust::wrappers2::GetRealmFunctionPrototype, not on Boa
 GetWellKnownSymbol  # js: js::rust::wrappers2::GetWellKnownSymbol, not on Boa
-HandleValueArray  # js: js::jsapi::HandleValueArray, not on Boa
-HeapArrayBuffer  # js: js::typedarray::HeapArrayBuffer, not on Boa
-HeapArrayBufferView  # js: js::typedarray::HeapArrayBufferView, not on Boa
-HeapFloat32Array  # js: js::typedarray::HeapFloat32Array, not on Boa
-HeapFloat64Array  # js: js::typedarray::HeapFloat64Array, not on Boa
-HeapUint8Array  # js: js::typedarray::HeapUint8Array, not on Boa
-HeapUint8ClampedArray  # js: js::typedarray::HeapUint8ClampedArray, not on Boa
-IsCallable  # js: js::jsapi::IsCallable, not on Boa
 JSCLASS_DOM_GLOBAL  # crate::utils::JSCLASS_DOM_GLOBAL: crate file utils.rs names what is not on Boa
 JSCLASS_GLOBAL_SLOT_COUNT  # js: js::JSCLASS_GLOBAL_SLOT_COUNT, not on Boa
 JSCLASS_IS_GLOBAL  # js: js::JSCLASS_IS_GLOBAL, not on Boa
@@ -45,9 +33,6 @@ JSJitInfo__bindgen_ty_3  # js: js::jsapi::JSJitInfo__bindgen_ty_3, not on Boa
 JSJitMethodCallArgs  # js: js::jsapi::JSJitMethodCallArgs, not on Boa
 JSJitSetterCallArgs  # js: js::jsapi::JSJitSetterCallArgs, not on Boa
 JSNativeWrapper  # js: js::jsapi::JSNativeWrapper, not on Boa
-JSPROP_ENUMERATE  # js: js::jsapi::JSPROP_ENUMERATE, not on Boa
-JSPROP_PERMANENT  # js: js::jsapi::JSPROP_PERMANENT, not on Boa
-JSPROP_READONLY  # js: js::jsapi::JSPROP_READONLY, not on Boa
 JSPropertySpec  # js: js::jsapi::JSPropertySpec, not on Boa
 JSPropertySpec_Accessor  # js: js::jsapi::JSPropertySpec_Accessor, not on Boa
 JSPropertySpec_AccessorsOrValue  # js: js::jsapi::JSPropertySpec_AccessorsOrValue, not on Boa
@@ -64,7 +49,6 @@ JS_DefineProperty  # crate::js::JS_DefineProperty: crate file js.rs names what i
 JS_DefinePropertyById2  # js: js::rust::wrappers2::JS_DefinePropertyById2, not on Boa
 JS_ForwardGetPropertyTo  # js: js::rust::wrappers2::JS_ForwardGetPropertyTo, not on Boa
 JS_GetElement  # js: js::rust::wrappers2::JS_GetElement, not on Boa
-JS_GetProperty  # crate::js::JS_GetProperty: crate file js.rs names what is not on Boa
 JS_GetPropertyDescriptorById  # js: js::rust::wrappers2::JS_GetPropertyDescriptorById, not on Boa
 JS_GetReservedSlot  # js: js::glue::JS_GetReservedSlot, not on Boa
 JS_GlobalObjectTraceHook  # js: js::jsapi::JS_GlobalObjectTraceHook, not on Boa
@@ -76,7 +60,6 @@ JS_SetImmutablePrototype  # js: js::rust::wrappers2::JS_SetImmutablePrototype, n
 JS_SetPrototype  # js: js::rust::wrappers2::JS_SetPrototype, not on Boa
 JS_SetReservedSlot  # js: js::jsapi::JS_SetReservedSlot, not on Boa
 ObjectOpResult  # js: js::jsapi::ObjectOpResult, not on Boa
-PropertyDescriptor  # js: js::jsapi::PropertyDescriptor, not on Boa
 ProxyTraps  # js: js::glue::ProxyTraps, not on Boa
 RUST_SYMBOL_TO_JSID  # js: js::rust::wrappers2::RUST_SYMBOL_TO_JSID, not on Boa
 RawHandle  # js: js::jsapi::Handle, not on Boa
@@ -84,16 +67,13 @@ RawHandleId  # js: js::jsapi::HandleId, not on Boa
 RawHandleObject  # js: js::jsapi::HandleObject, not on Boa
 RawHandleValue  # js: js::jsapi::HandleValue, not on Boa
 RawMutableHandle  # js: js::jsapi::MutableHandle, not on Boa
-RawMutableHandleIdVector  # js: js::jsapi::MutableHandleIdVector, not on Boa
 RawMutableHandleObject  # js: js::jsapi::MutableHandleObject, not on Boa
 RawMutableHandleValue  # js: js::jsapi::MutableHandleValue, not on Boa
 SymbolCode  # js: js::jsapi::SymbolCode, not on Boa
 __BindgenBitfieldUnit  # js: js::jsapi::__BindgenBitfieldUnit, not on Boa
 call_default_constructor  # crate::constructor::call_default_constructor: crate file constructor.rs names what is not on Boa
 call_policies  # crate::utils::call_policies: crate file utils.rs names what is not on Boa
-call_setup  # crate::callback::call_setup: crate file callback.rs names what is not on Boa
 create_callback_interface_objects  # crate::constructor::create_callback_interface_objects: crate file constructor.rs names what is not on Boa
-create_callback_rooted  # crate::callback::create_callback_rooted: crate file callback.rs names what is not on Boa
 create_global_object  # crate::interface::create_global_object: crate file interface.rs names what is not on Boa
 create_interface  # crate::constructor::create_interface: crate file constructor.rs names what is not on Boa
 create_named_constructors  # crate::interface::create_named_constructors: crate file interface.rs names what is not on Boa
@@ -114,19 +94,13 @@ get_expando_object  # crate::proxyhandler::get_expando_object: crate file proxyh
 get_per_interface_object_handle  # crate::interface::get_per_interface_object_handle: crate file interface.rs names what is not on Boa
 get_property_on_prototype  # crate::utils::get_property_on_prototype: crate file utils.rs names what is not on Boa
 has_property_on_prototype  # crate::utils::has_property_on_prototype: crate file utils.rs names what is not on Boa
-is_array_like  # crate::conversions::is_array_like: crate file conversions.rs names what is not on Boa
 is_exposed_in  # crate::interface::is_exposed_in: crate file interface.rs names what is not on Boa
 is_platform_object_same_origin  # crate::proxyhandler::is_platform_object_same_origin: crate file proxyhandler.rs names what is not on Boa
-jsid  # js: js::jsapi::jsid, not on Boa
-jsid_to_string  # crate::conversions::jsid_to_string: crate file conversions.rs names what is not on Boa
 may_resolve_global  # crate::utils::may_resolve_global: crate file utils.rs names what is not on Boa
 may_resolve_window  # crate::utils::may_resolve_window: crate file utils.rs names what is not on Boa
-native_from_handlevalue  # crate::conversions::native_from_handlevalue: crate file conversions.rs names what is not on Boa
 native_from_object_static  # crate::conversions::native_from_object_static: crate file conversions.rs names what is not on Boa
 resolve_global  # crate::utils::resolve_global: crate file utils.rs names what is not on Boa
 resolve_window  # crate::utils::resolve_window: crate file utils.rs names what is not on Boa
 set_property_descriptor  # crate::proxyhandler::set_property_descriptor: crate file proxyhandler.rs names what is not on Boa
 trace_global  # crate::utils::trace_global: crate file utils.rs names what is not on Boa
-typedarray  # js: js::typedarray, not on Boa
 windowproxy_from_handlevalue  # crate::conversions::windowproxy_from_handlevalue: crate file conversions.rs names what is not on Boa
-wrap_call_this_value  # crate::callback::wrap_call_this_value: crate file callback.rs names what is not on Boa

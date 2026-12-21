@@ -30,11 +30,15 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
-use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page};
+use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
 use crate::server::Server;
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
-use crate::shell::{end_content_processes, find_servoshell, running_content_processes};
+use crate::shell::{
+    end_content_processes, find_servoshell, give_back_broker_refusals, running_content_processes,
+    take_broker_passes, take_broker_refusals,
+};
+use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it.
@@ -86,9 +90,23 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // In one process and in several: the frame says the same.
+    report(check_frame_of_another_site_loads(&server, &options.load));
+    // In both modes, so that what WebDriver does in several processes is what it does in one.
+    report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
         report(check_killed_engine(&server, &pages[0], &options.load));
+        report(check_file_request_is_refused(&server, &options.load));
+        report(check_shared_worker_is_refused(&server, &options.load));
+        report(check_shared_worker_forgets_a_closed_page(
+            &server,
+            &options.load,
+        ));
+        report(check_webxr_registry_is_a_gate(&server, &options.load));
+        report(check_redirect_to_another_site(&server, &options.load));
+        report(check_opaque_answers_of_another_site(&server, &options.load));
+        report(check_pages_say_what_they_hold(&server, &options.load));
     }
     #[cfg(windows)]
     if options.load.shell.sandbox {
@@ -101,6 +119,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     if !options.skip_isolation {
         server.set_run(1_000);
         report(check_isolation(&server, options));
+    }
+    // Every shell of the runs above has been dropped and has said what the first process
+    // refused it.
+    if options.load.shell.multiprocess {
+        report(check_no_broker_refusals());
     }
     // Every shell of the runs above has been dropped and has said what the lockdown refused.
     #[cfg(target_os = "linux")]
@@ -190,6 +213,644 @@ fn check_no_refusals() -> CheckResult {
     result
 }
 
+/// With several processes, no content process may have been refused anything in any run above
+/// that the check before it did not take: every cookie, every storage and every request that a
+/// page makes is for a site that its process holds (issue #95, `docs/design/process-broker.md`).
+/// A refusal that is new fails this check and names what was asked for.
+fn check_no_broker_refusals() -> CheckResult {
+    let refusals = take_broker_refusals();
+    let mut result = CheckResult {
+        name: "broker: no content process asked for what it does not hold".to_owned(),
+        problems: Vec::new(),
+    };
+    if !refusals.is_empty() {
+        result.problems.push(format!(
+            "the first process refused {} message(s); the first are:",
+            refusals.len()
+        ));
+        result.problems.extend(refusals.iter().take(5).cloned());
+    }
+    result
+}
+
+/// Run `body`, with the refusals of the first process that came before it set aside, and give
+/// back what it caused. The refusals before it are put back for [`check_no_broker_refusals`].
+fn refusals_caused_by<T>(body: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let earlier = take_broker_refusals();
+    let outcome = body();
+    let caused = take_broker_refusals();
+    give_back_broker_refusals(earlier);
+    (outcome, caused)
+}
+
+/// WebDriver's cookie commands get, add and delete the cookies of a page, `HttpOnly` ones too,
+/// and the first process refuses nothing for them (issue #399). The `HTTP` cookie source, which
+/// sets an `HttpOnly` cookie, and `DeleteCookie`, which deletes one by name, are refused to a
+/// content process (checks 1 and 6 of `docs/design/process-broker.md`), so WebDriver asks the
+/// first process itself. What the browser sends to the server is read from a page that says it,
+/// because a script cannot read an `HttpOnly` cookie. It runs in both modes: what the commands do
+/// in several processes is what they do in one.
+fn check_webdriver_cookies(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "webdriver: the cookie commands get, add and delete cookies, HttpOnly ones too"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut problems = Vec::new();
+        let mut run = Run::start(options)?;
+        let outcome = exercise_cookie_commands(&mut run.client, server, &mut problems);
+        run.finish();
+        outcome.map(|()| problems)
+    });
+    match outcome {
+        Ok(problems) => result.problems.extend(problems),
+        Err(error) => result
+            .problems
+            .push(format!("the cookie commands failed: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// The names of the cookies in the answer to Get All Cookies.
+fn cookie_names(cookies: &serde_json::Value) -> Vec<String> {
+    cookies
+        .as_array()
+        .map(|cookies| {
+            cookies
+                .iter()
+                .filter_map(|cookie| cookie.get("name")?.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What the browser sends as `Cookie` to the server, `HttpOnly` cookies included.
+fn cookies_sent(client: &mut Client, server: &Server) -> Result<String> {
+    open_page(client, &server.url("/cookies-sent.html"))?;
+    client.page_text()
+}
+
+fn exercise_cookie_commands(
+    client: &mut Client,
+    server: &Server,
+    problems: &mut Vec<String>,
+) -> Result<()> {
+    let mut expect = |holds: bool, what: &str| {
+        if !holds {
+            problems.push(what.to_owned());
+        }
+    };
+    open_page(client, &server.url("/webdriver-cookies.html"))?;
+    // The page set one cookie that a script may read and one that it may not.
+    let names = cookie_names(&client.cookies()?);
+    expect(
+        names.iter().any(|name| name == "from-script-page"),
+        &format!("Get All Cookies does not give the cookie that the page set: {names:?}"),
+    );
+    let sent = cookies_sent(client, server)?;
+    expect(
+        sent.contains("from-server=1") && sent.contains("from-script-page=1"),
+        &format!("the page did not set its cookies: the server was sent {sent:?}"),
+    );
+
+    // Add: an ordinary cookie, and an HttpOnly one (the `HTTP` source).
+    client.add_cookie(serde_json::json!({ "name": "added", "value": "2" }))?;
+    client
+        .add_cookie(serde_json::json!({ "name": "added-http", "value": "3", "httpOnly": true }))?;
+    let names = cookie_names(&client.cookies()?);
+    expect(
+        names.iter().any(|name| name == "added"),
+        &format!("Get All Cookies does not give the cookie that Add Cookie added: {names:?}"),
+    );
+    let named = client.cookie("added")?;
+    expect(
+        named.get("value").and_then(serde_json::Value::as_str) == Some("2"),
+        &format!("Get Named Cookie gave {named} for the cookie \"added\""),
+    );
+    expect(
+        client.cookie("absent").is_err(),
+        "Get Named Cookie gave a cookie that is not there",
+    );
+    let sent = cookies_sent(client, server)?;
+    expect(
+        sent.contains("added=2"),
+        &format!("the cookie that Add Cookie added was not sent to the server: {sent:?}"),
+    );
+    expect(
+        sent.contains("added-http=3"),
+        &format!("the HttpOnly cookie that Add Cookie added was not sent to the server: {sent:?}"),
+    );
+
+    // Delete one by name: an ordinary cookie, and an HttpOnly one that the server set.
+    client.delete_cookie("added")?;
+    client.delete_cookie("added-http")?;
+    client.delete_cookie("from-server")?;
+    let sent = cookies_sent(client, server)?;
+    for gone in ["added=", "added-http=", "from-server="] {
+        expect(
+            !sent.contains(gone),
+            &format!("Delete Cookie did not delete {gone:?}: the server was sent {sent:?}"),
+        );
+    }
+    expect(
+        sent.contains("from-script-page=1"),
+        &format!("Delete Cookie deleted a cookie of another name: the server was sent {sent:?}"),
+    );
+
+    // Delete all.
+    client
+        .add_cookie(serde_json::json!({ "name": "added-http", "value": "3", "httpOnly": true }))?;
+    client.delete_all_cookies()?;
+    let names = cookie_names(&client.cookies()?);
+    expect(
+        names.is_empty(),
+        &format!("Delete All Cookies left cookies that Get All Cookies gives: {names:?}"),
+    );
+    let sent = cookies_sent(client, server)?;
+    expect(
+        !sent.contains('='),
+        &format!("Delete All Cookies left cookies that the server was sent: {sent:?}"),
+    );
+    Ok(())
+}
+
+/// An http page asks for a `file:` address. The first process does not pass the request on, logs
+/// it, and answers with a network error, so the page goes on. Without the check the network
+/// refuses the request itself, the page goes on all the same, and no line is logged: the line is
+/// what this check looks for.
+fn check_file_request_is_refused(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a file: request from an http page is refused, logged and answered"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/file-request.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("rejected") || page.text.contains("answered")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("fetch: rejected") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page did not go on with an error for its request: it says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    let wanted: Vec<&String> = refusals
+        .iter()
+        .filter(|line| {
+            line.contains(": refused resource::Fetch: ") &&
+                line.contains("file:///preck-smoke-no-such-file") &&
+                line.contains("holds no file: page")
+        })
+        .collect();
+    if wanted.len() != 1 || refusals.len() != 1 {
+        result.problems.push(format!(
+            "expected one logged refusal of the file: request, and there were {} refusal(s), {} of them that: {refusals:?}",
+            refusals.len(),
+            wanted.len()
+        ));
+    }
+    result
+}
+
+/// A shared worker's manager is a process of its own, and the first process checks it as it
+/// checks a page's process (issue #95, `docs/design/process-broker.md`, section 5.9): the worker,
+/// which belongs to an http origin, asks for a `file:` address. The request is refused under the
+/// manager's name, and the worker goes on. Without the manager's own channels the network refuses
+/// the request itself, the worker goes on all the same, and no line is logged: the line is what
+/// this check looks for.
+fn check_shared_worker_is_refused(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a file: request from a shared worker is refused under its manager's name"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/shared-worker.html");
+    // What passed on the manager's channels is looked for in the log of the run, like what was
+    // refused; the lines of the earlier runs are not this one's.
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("fetch rejected") || page.text.contains("fetch answered")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("worker: fetch rejected") => {},
+        Ok(page) => result.problems.push(format!(
+            "the worker did not go on with an error for its request: the page says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    let wanted: Vec<&String> =
+        refusals
+            .iter()
+            .filter(|line| {
+                line.starts_with(
+                    "preck-broker: content process SharedWorkerManager(http://127.0.0.1:",
+                ) && line.contains("): refused resource::Fetch: ") &&
+                    line.contains("file:///preck-smoke-no-such-file") &&
+                    line.contains("holds no file: page")
+            })
+            .collect();
+    if wanted.len() != 1 || refusals.len() != 1 {
+        result.problems.push(format!(
+            "expected one logged refusal of the worker's file: request, and there were {} refusal(s), {} of them that: {refusals:?}",
+            refusals.len(),
+            wanted.len()
+        ));
+    }
+    // **Check 37.** Each of the manager's channels is its own gate, and not a copy of the first
+    // process's sender: a message of the manager passed on it, and the first process said so under
+    // the manager's name. Without the gate there is no such line, and no refusal either, as
+    // nothing that the page does asks for what a copy would pass and the gate would not. The
+    // constellation's channel is the worker's own (what the worker sent when the page connected);
+    // the namespace channel is the manager's request for its pipeline namespace.
+    let passes = take_broker_passes();
+    for channel in MANAGER_CHANNELS_THAT_PASS {
+        let wanted = format!(": first message passed on {channel}");
+        if !passes.iter().any(|line| {
+            line.starts_with("preck-broker: content process SharedWorkerManager(http://127.0.0.1:") &&
+                line.ends_with(&wanted)
+        }) {
+            result.problems.push(format!(
+                "no message passed on the {channel} channel of the shared worker's manager: it is not its own gate (the manager's channel lines were {passes:?})"
+            ));
+        }
+    }
+    result
+}
+
+/// A page that connected to a shared worker and was closed is let go of by the worker's manager
+/// (check 37, the second review of round 1). The manager's record holds the page from the
+/// connection on; the constellation lets it go when the page exits
+/// (`Constellation::handle_pipeline_exited`, `release_pipeline_from_shared_worker_managers`), and
+/// the first process says so under the manager's name (`released page ...`). A frame of the page's
+/// own site connects to a shared worker and is removed. Without the call there is no such line,
+/// and nothing else that the page does shows it: the manager would name the closed page until the
+/// manager ended, and go on passing paint and port messages for its tab.
+fn check_shared_worker_forgets_a_closed_page(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a shared worker's manager lets go of a page that connected and was closed"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/shared-worker-frame.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("frame: gone")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("frame: gone") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page did not remove its frame after the worker answered: it says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    // The lines are in the log of the run, which the shell wrote when it was dropped. One page
+    // connected (the frame's), so one page is let go of.
+    let passes = take_broker_passes();
+    let released =
+        passes
+            .iter()
+            .filter(|line| {
+                line.starts_with(
+                    "preck-broker: content process SharedWorkerManager(http://127.0.0.1:",
+                ) && line.contains("): released page ")
+            })
+            .count();
+    if released != 1 {
+        result.problems.push(format!(
+            "expected the shared worker's manager to let go of the one page that connected (the frame) when it was closed, and the log says it {released} time(s): the constellation does not release a closed page from the managers' records (the manager's lines were {passes:?})"
+        ));
+    }
+    result
+}
+
+/// The channels of a shared worker's manager on which the smoke test's worker causes a message
+/// to pass under the manager's name (check 37): the constellation's, and the one for a pipeline
+/// namespace.
+const MANAGER_CHANNELS_THAT_PASS: [&str; 2] = ["script-to-constellation", "namespace"];
+
+/// The channel from a page's process to the first process's WebXR registry is the process's own
+/// gate (issue #400, check 38, F41 of `docs/design/process-broker.md`). A page asks whether a
+/// session is supported and asks for one, and a frame of its site makes its own `navigator.xr`
+/// (a callback for the frame's page) and is removed (the callback is removed). The answers come
+/// back through the gate, which wakes the first process's main thread when it has passed a request
+/// on, and nothing is refused. Without the gate nothing is refused either, so the line that the
+/// first process writes when the first request passes is what this check looks for.
+fn check_webxr_registry_is_a_gate(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a page's WebXR requests pass the first process's gate and are answered"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/webxr.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("finished") || page.text.contains("not exposed")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            for wanted in [
+                "supports answered",
+                "request answered",
+                "the frame had xr",
+                "the frame is removed",
+                "finished",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page did not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    let passes = take_broker_passes();
+    if !passes
+        .iter()
+        .any(|line| line.ends_with(": first message passed on webxr"))
+    {
+        result.problems.push(format!(
+            "no message of the page's process passed on the webxr channel: its registry is not its own gate (the lines were {passes:?})"
+        ));
+    }
+    result
+}
+
+/// A page whose address redirects to another site works there: it has its cookies, its local
+/// storage and its session storage. The first process learns the site from the answer that the
+/// network gives, before the page's process asks for anything of it. Without that it refuses the
+/// page's own request, and the page does not load.
+fn check_redirect_to_another_site(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a page that a redirect leads to another site has its cookies and storage"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let probe = server.url("/to-localhost.html");
+    let marks = ["cookie", "localStorage", "sessionStorage"];
+    server.set_run(2_000);
+    let (visited, refusals) = refusals_caused_by(|| visit_twice(&probe, options));
+    match visited {
+        Ok((first, control)) => {
+            for mark in marks {
+                if value(&first, mark) != "none" {
+                    result.problems.push(format!(
+                        "first visit: {mark} was \"{}\", expected \"none\"",
+                        value(&first, mark)
+                    ));
+                }
+                if value(&control, mark) != "seen" {
+                    result.problems.push(format!(
+                        "second visit: {mark} was \"{}\", expected \"seen\": the page after the redirect cannot keep its own state",
+                        value(&control, mark)
+                    ));
+                }
+            }
+        },
+        Err(error) => result.problems.push(format!(
+            "could not load the page after the redirect: {error}"
+        )),
+    }
+    if !server
+        .hits()
+        .iter()
+        .any(|hit| hit.run == 2_000 && hit.path == "/redirected.html")
+    {
+        result.problems.push(
+            "the redirect was not followed: the server never saw /redirected.html".to_owned(),
+        );
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A page loads an image, a script and a style sheet from another site, and asks it for a page of
+/// JSON with `fetch` in mode `no-cors`. The first three are what the web does all the time, and
+/// the first process lets them through. The fourth is an opaque answer that no page can read and
+/// no content process has any use for (a page of HTML, JSON or XML): the first process answers it
+/// with a network error (opaque response blocking, check 12 of `docs/design/process-broker.md`),
+/// as Chromium and Firefox do, so the page's promise is rejected. Without the check the answer,
+/// the whole body and the cookie that it set, is on its way to the content process, and the page
+/// is told "opaque". A page of plain text, asked for the same way, is answered by an empty
+/// opaque answer, so that the promise is resolved: ORB would parse the body as JavaScript to
+/// decide, which the first process does not do.
+fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: another site's image, script and style load; its opaque JSON does not reach the process"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/cross-site-answers.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            for wanted in [
+                "image: loaded",
+                "script: loaded",
+                "style: loaded",
+                "json: rejected",
+                "text: opaque",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page does not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A page with an iframe of its own site and one of another, each sent a message and sending one
+/// back, that changes its title and its history. A content process says all of this to the
+/// constellation and to painting about pages that the constellation put in it, or that it made for
+/// an iframe (checks 13 to 18 of `docs/design/process-broker.md`, issue #396): none may be refused,
+/// or the frames would not load, or would not answer.
+fn check_pages_say_what_they_hold(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a page with frames of its own site and of another says what it holds"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/windows.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                (page.text.contains("same-site frame: pong") &&
+                    page.text.contains("cross-site frame: pong")) ||
+                    page.text.contains("crashed")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            // The frame of the other site is asked about its parent, in another process, and the
+            // page does not crash for it, and it answers the page's message (it loads: issue
+            // #408 made the request for its document one that the first process passes on).
+            if page.text.contains("crashed") {
+                result
+                    .problems
+                    .push(format!("the page crashed: {:?}", page.text.trim()));
+            }
+            for wanted in [
+                "same-site frame: pong",
+                "cross-site frame: pong",
+                "history: pushed",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page does not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    // What a page says to the constellation and to painting is not refused (checks 13 to 18).
+    let refused: Vec<_> = refusals
+        .iter()
+        .filter(|line| line.contains("script-to-constellation") || line.contains("paint"))
+        .collect();
+    if !refused.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refused:?}"));
+    }
+    result
+}
+
+/// A page with a frame of another site, which says what it holds and what its server was told about
+/// the request for it (issue #408). With page content in several processes the frame's document is
+/// fetched by a process of the frame's own site, which does not hold the site of the page that
+/// framed it; the request is made for that page, as the Fetch Standard says (the server is told
+/// `Sec-Fetch-Site: cross-site`), and the first process passes it on because the constellation
+/// named that origin for that one navigation. Before, it refused the request (check 7) and the frame
+/// stayed empty. It is run in one process too, where it must give the same text.
+fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a frame of another site loads, and its server is told that it is cross-site"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/cross-site-frame.html");
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            for wanted in [
+                "the frame of another site loaded",
+                "Sec-Fetch-Site: cross-site",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page does not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
 fn print_result(result: &CheckResult) {
     if result.passed() {
         println!("ok    {}", result.name);
@@ -239,6 +900,11 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
             return result;
         },
     };
+    if expectation.skipped_here() {
+        // Said in the name, so that a log shows which pages did not run (F38 in the design).
+        result.name = format!("{name}.html (skipped on {})", std::env::consts::OS);
+        return result;
+    }
     // A page may finish after its load event (fetch.html does): read it until its rules hold.
     let url = server.url(&format!("/{name}.html"));
     let loaded = Run::start(&options.load).and_then(|mut run| {

@@ -141,7 +141,7 @@ enum ParseOperation {
         template: ParseNodeId,
         attributes: Vec<Attribute>,
         /// Used to notify the parser thread whether or not attaching the shadow root succeeded
-        #[no_trace]
+        #[cfg_attr(feature = "spidermonkey", no_trace)]
         sender: Sender<bool>,
     },
 }
@@ -211,7 +211,7 @@ pub(crate) struct Tokenizer {
     #[no_trace]
     from_parser_thread_receiver: Receiver<FromParserThreadMsg>,
     /// Sender from the main thread to the parser thread.
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     to_parser_thread_sender: Sender<ToParserThreadMsg>,
     nodes: RefCell<FxHashMap<ParseNodeId, Dom<Node>>>,
     #[no_trace]

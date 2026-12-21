@@ -21,7 +21,7 @@ use crate::dom::bindings::error::{Error, Fallible};
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) struct TextDecoderCommon {
     /// <https://encoding.spec.whatwg.org/#dom-textdecoder-encoding>
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     encoding: &'static Encoding,
 
     /// <https://encoding.spec.whatwg.org/#dom-textdecoder-fatal>

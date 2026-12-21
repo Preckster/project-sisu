@@ -1020,7 +1020,7 @@ This way of reporting asks a good deal of a person: an account with a service th
 
 ### 11.1 The rules
 
-**NL1. One public file.** The roadmap makes two promises about sites. It names 200 that the browser aims to work on, in [`compatibility-target-sites.csv`](../../../ROADMAP.md#compatibility-target). And among its privacy commitments: "Sites that block it are contacted and listed publicly." The public list is the second, widened to every site that is known not to work, whatever the cause. It is one file in the repository, beside the first; the name `known-site-problems.csv` is a proposal. It is changed by pull request like any file, so every row has a history that anyone can read.
+**NL1. One public file.** The roadmap makes two promises about sites. It names 200 that the browser aims to work on, in [`docs/measurements/compatibility-target-sites.csv`](../../../ROADMAP.md#compatibility-target). And among its privacy commitments: "Sites that block it are contacted and listed publicly." The public list is the second, widened to every site that is known not to work, whatever the cause. It is one file in the repository, beside the first; the name `known-site-problems.csv` is a proposal. It is changed by pull request like any file, so every row has a history that anyone can read.
 
 **NL2. A row is about a site, never about a person.** It holds the site name, what does not work, the cause, the state, the day it was confirmed, the issue where the work is followed, and the version that fixed it. It does not hold who reported, how many reported, or an address beyond the site name. The causes are four: the engine, the blocker, "refuses this browser", and the site itself. The states are three: confirmed, site contacted, fixed.
 

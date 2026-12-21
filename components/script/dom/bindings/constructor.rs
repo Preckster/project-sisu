@@ -9,14 +9,19 @@ use std::ptr;
 use html5ever::interface::QualName;
 use html5ever::{LocalName, local_name, ns};
 use js::conversions::ToJSValConvertible;
+#[cfg(feature = "spidermonkey")]
 use js::glue::{UnwrapObjectDynamic, UnwrapObjectStatic};
-use js::jsapi::{CallArgs, JSObject};
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::CallArgs;
+use js::jsapi::JSObject;
+#[cfg(feature = "spidermonkey")]
 use js::realm::AutoRealm;
 use js::rust::wrappers2::{JS_SetPrototype, JS_WrapObject};
 use js::rust::{HandleObject, MutableHandleObject, MutableHandleValue};
 use script_bindings::interface::get_desired_proto;
 use script_bindings::reflector::DomObject;
 
+#[cfg(feature = "spidermonkey")]
 use super::utils::ProtoOrIfaceArray;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::Bindings::{
@@ -57,6 +62,7 @@ use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::window::Window;
 
 /// <https://html.spec.whatwg.org/multipage/#htmlconstructor>
+#[cfg(feature = "spidermonkey")]
 fn html_constructor(
     cx: &mut js::context::JSContext,
     global: &GlobalScope,
@@ -247,7 +253,7 @@ fn html_constructor(
 /// given local name. This list should only include elements marked with the
 /// [HTMLConstructor](https://html.spec.whatwg.org/multipage/#htmlconstructor)
 /// extended attribute.
-fn get_constructor_object_from_local_name(
+pub(crate) fn get_constructor_object_from_local_name(
     name: LocalName,
     cx: &mut js::context::JSContext,
     global: HandleObject,
@@ -387,6 +393,7 @@ fn get_constructor_object_from_local_name(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn call_html_constructor<T: DerivedFrom<Element> + DomObject>(
     cx: &mut js::context::JSContext,
     args: &CallArgs,
@@ -408,3 +415,6 @@ pub(crate) fn call_html_constructor<T: DerivedFrom<Element> + DomObject>(
     )
     .is_ok()
 }
+
+#[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+pub(crate) use crate::boa::bindings::constructor::call_html_constructor;

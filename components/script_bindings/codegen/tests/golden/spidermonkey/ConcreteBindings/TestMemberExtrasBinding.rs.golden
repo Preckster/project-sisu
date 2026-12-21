@@ -8,30 +8,6 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestMemberExtrasB
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestMemberExtrasBinding::TestMemberExtras_Binding as TestMemberExtras_Binding;
 
 
-    impl TestMemberExtras {
-        fn __assert_parent_type(&self) {
-            use crate::dom::bindings::inheritance::HasParent;
-            // If this type assertion fails, make sure the first field of your
-            // DOM struct is of the correct type -- it must be the parent class.
-            let _: &Reflector<_> = self.as_parent();
-        }
-    }
-
-
-
-impl IDLInterface for TestMemberExtras {
-    #[inline]
-    fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { &crate::dom::bindings::codegen::GenericBindings::TestMemberExtrasBinding::TestMemberExtras_Binding::Class.get().dom_class })
-    }
-    const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMemberExtras;
-
-    const PROTO_FIRST: u16 = 17;
-    const PROTO_LAST: u16 = 17;
-}
-
-
-
 impl DomObjectWrap<crate::DomTypeHolder> for TestMemberExtras {
     const WRAP: unsafe fn(
         &mut JSContext,
@@ -41,15 +17,4 @@ impl DomObjectWrap<crate::DomTypeHolder> for TestMemberExtras {
     ) -> Root<Dom<Self>> = crate::dom::bindings::codegen::GenericBindings::TestMemberExtrasBinding::TestMemberExtras_Binding::Wrap::<crate::DomTypeHolder>;
 }
 
-
-
-impl Drop for TestMemberExtras {
-    fn drop(&mut self) {
-    }
-}
-
-
-pub(crate) use self::TestMemberExtras_Binding::TestMemberExtrasMethods as TestMemberExtrasMethods;
-
-pub(crate) use self::TestMemberExtras_Binding::Wrap;
 

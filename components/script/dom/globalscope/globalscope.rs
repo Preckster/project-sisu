@@ -27,12 +27,15 @@ use fonts::{FontContext, WebFontDocumentContext};
 use js::context::{JSContext, NoGC};
 use js::jsapi::{GetNonCCWObjectGlobal, HandleObject, Heap, JSObject};
 use js::jsval::UndefinedValue;
+#[cfg(feature = "spidermonkey")]
 use js::panic::maybe_resume_unwind;
 use js::realm::CurrentRealm;
-use js::rust::wrappers2::{Compile1, CurrentGlobalOrNull, JS_ExecuteScript};
-use js::rust::{
-    HandleValue, MutableHandleValue, ParentRuntime, get_object_class, transform_str_to_source_text,
-};
+#[cfg(feature = "spidermonkey")]
+use js::rust::transform_str_to_source_text;
+use js::rust::wrappers2::CurrentGlobalOrNull;
+#[cfg(feature = "spidermonkey")]
+use js::rust::wrappers2::{Compile1, JS_ExecuteScript};
+use js::rust::{HandleValue, MutableHandleValue, ParentRuntime, get_object_class};
 use js::{JSCLASS_IS_DOMJSCLASS, JSCLASS_IS_GLOBAL};
 use net_traits::blob_url_store::BlobBuf;
 use net_traits::filemanager_thread::{
@@ -94,8 +97,10 @@ use crate::dom::bindings::codegen::Bindings::WorkerGlobalScopeBinding::WorkerGlo
 use crate::dom::bindings::conversions::{root_from_object, root_from_object_static};
 #[cfg(feature = "js_backtrace")]
 use crate::dom::bindings::error::LAST_EXCEPTION_BACKTRACE;
+use crate::dom::bindings::error::{ErrorInfo, Fallible};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{
-    ErrorInfo, Fallible, report_pending_exception, take_and_report_pending_exception_for_api,
+    report_pending_exception, take_and_report_pending_exception_for_api,
 };
 use crate::dom::bindings::frozenarray::CachedFrozenArray;
 use crate::dom::bindings::inheritance::Castable;
@@ -158,8 +163,10 @@ use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoop
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::runtime::script_runtime::ThreadSafeJSContext;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::import_map::ImportMap;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::script_execution::{
     ScriptOptions, fill_compile_options, maybe_associate_with_script,
 };
@@ -1094,7 +1101,7 @@ impl GlobalScope {
                                 destination.upcast(),
                                 &global,
                                 message.handle(),
-                                Some(origin.ascii_serialization().as_ref()),
+                                Some(origin.ascii_serialization()),
                                 None,
                                 ports,
                             );
@@ -1264,7 +1271,7 @@ impl GlobalScope {
                             message_event_target,
                             self,
                             message_clone.handle(),
-                            Some(origin.ascii_serialization().as_ref()),
+                            Some(origin.ascii_serialization()),
                             None,
                             ports,
                         );
@@ -2310,6 +2317,25 @@ impl GlobalScope {
         }
     }
 
+    /// The origin and the URL that a check of whether an interface is exposed here reads (the
+    /// `Func` of an interface's `ConstructorEnabled`). Boa defines every interface object of a
+    /// window when the window is made (D7 of the Boa plan's milestone 3), before the window has its
+    /// document, and `origin` and `get_url` of a window without one panic. A window's creation URL
+    /// is its document's URL until the document is set, and its origin comes from that URL (the
+    /// origin of a document that inherits one, a `blob:` or `about:blank` page, is not what the URL
+    /// says, and no check of ours depends on that). SpiderMonkey defines an interface when script
+    /// asks for it, when the document is there, and gets what `origin` and `get_url` say.
+    pub(crate) fn url_and_origin_for_exposure(&self) -> (ServoUrl, ImmutableOrigin) {
+        if let Some(window) = self.downcast::<Window>() &&
+            !window.has_document()
+        {
+            let url = self.creation_url();
+            let origin = url.origin();
+            return (url, origin);
+        }
+        (self.get_url(), self.origin().immutable().clone())
+    }
+
     /// Get the creation_url for this global scope
     pub(crate) fn creation_url(&self) -> ServoUrl {
         self.creation_url.borrow().clone()
@@ -2340,6 +2366,9 @@ impl GlobalScope {
             return worker.image_cache();
         }
         if let Some(worker) = self.downcast::<PaintWorkletGlobalScope>() {
+            return worker.image_cache();
+        }
+        if let Some(worker) = self.downcast::<ServiceWorkerGlobalScope>() {
             return worker.image_cache();
         }
         unreachable!();
@@ -2395,6 +2424,7 @@ impl GlobalScope {
             upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
             has_trustworthy_ancestor_origin: false,
             network_partition_key: None,
+            top_level_url: None,
         }
     }
 
@@ -2699,6 +2729,7 @@ impl GlobalScope {
     }
 
     /// Evaluate JS code on this global scope.
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn evaluate_js_on_global(
         &self,
@@ -2710,7 +2741,7 @@ impl GlobalScope {
     ) -> Result<(), JavaScriptEvaluationError> {
         run_a_script::<DomTypeHolder, _, _>(cx, self, |cx| {
             let url = self.api_base_url();
-            let fetch_options = ScriptFetchOptions::default_classic_script();
+            let fetch_options = ScriptFetchOptions::default();
 
             let mut script_options = ScriptOptions::empty();
             script_options.set(ScriptOptions::ReturnsAValue, rval.is_some());
@@ -2745,6 +2776,20 @@ impl GlobalScope {
             maybe_resume_unwind();
             Ok(())
         })
+    }
+
+    /// Evaluate JS code on this global scope: **a stub on Boa** (compiling and running a script is milestone 5's;
+    /// `Compile1` and `JS_ExecuteScript` have no Boa counterpart yet). A page with no script does not call it.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn evaluate_js_on_global(
+        &self,
+        _cx: &mut CurrentRealm,
+        _code: Cow<'_, str>,
+        _filename: &str,
+        _introduction_type: Option<&'static CStr>,
+        _rval: Option<MutableHandleValue>,
+    ) -> Result<(), JavaScriptEvaluationError> {
+        js::boa_stub!("evaluating script on a global", "5")
     }
 
     /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
@@ -3260,7 +3305,7 @@ impl GlobalScope {
     pub(crate) fn add_module_to_resolved_module_set(
         &self,
         base_url: &str,
-        specifier: &str,
+        specifier: Cow<'_, str>,
         specifier_url: Option<ServoUrl>,
     ) {
         // Step 1. Let global be settingsObject's global object.
@@ -3270,7 +3315,7 @@ impl GlobalScope {
             // set to serializedBaseURL, specifier set to normalizedSpecifier, and specifier as
             // a URL set to asURL.
             let record =
-                ResolvedModule::new(base_url.to_owned(), specifier.to_owned(), specifier_url);
+                ResolvedModule::new(base_url.to_owned(), specifier.into_owned(), specifier_url);
             // Step 4. Append record to global's resolved module set.
             self.resolved_module_set.borrow_mut().insert(record);
         }

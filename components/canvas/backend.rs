@@ -48,11 +48,24 @@ pub(crate) trait GenericDrawTarget {
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
     );
-    fn draw_surface_with_shadow(
-        &self,
+    /// Draws the shadow of `surface`, a shape that has been drawn on a surface of its own (and
+    /// not the shape itself): the alpha channel of the surface, blurred with a Gaussian of the
+    /// standard deviation `shadow_options.blur / 2` and painted in `shadow_options.color`.
+    ///
+    /// The surface is at `dest` in the canvas, and the shadow is drawn from there as it is: the
+    /// caller has applied the shadow's offset to `dest` already. The part of the shadow outside
+    /// of the canvas is not drawn, so a back end needs no memory for it, and the surface only
+    /// has to hold what lies within the reach of the blur around the canvas; what is outside
+    /// of the surface is transparent. The blur is capped at a standard deviation of 100, as
+    /// Firefox does.
+    ///
+    /// The shadow is composited as `composition_options` say, except for the `alpha`, which
+    /// is not used: the surface has been drawn with it.
+    fn draw_shadow_of_surface(
+        &mut self,
         surface: Self::SourceSurface,
-        dest: &Point2D<f32>,
-        shadow_options: ShadowOptions,
+        dest: Point2D<i32>,
+        shadow_options: &ShadowOptions,
         composition_options: CompositionOptions,
     );
     fn fill(
@@ -65,7 +78,7 @@ pub(crate) trait GenericDrawTarget {
     );
     fn fill_text(
         &mut self,
-        text_runs: Vec<TextRun>,
+        text_runs: &[TextRun],
         style: FillOrStrokeStyle,
         composition_options: CompositionOptions,
         transform: Transform2D<f64>,
@@ -91,7 +104,7 @@ pub(crate) trait GenericDrawTarget {
     );
     fn stroke_text(
         &mut self,
-        text_runs: Vec<TextRun>,
+        text_runs: &[TextRun],
         style: FillOrStrokeStyle,
         line_options: LineOptions,
         composition_options: CompositionOptions,

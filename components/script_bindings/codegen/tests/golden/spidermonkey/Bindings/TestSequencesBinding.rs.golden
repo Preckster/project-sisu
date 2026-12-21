@@ -2,11 +2,13 @@
 
 #![allow(non_camel_case_types,non_upper_case_globals,unsafe_op_in_unsafe_fn,unused_imports,unused_variables,unused_assignments,unused_mut,clippy::approx_constant,clippy::enum_variant_names,clippy::let_unit_value,clippy::needless_return,clippy::too_many_arguments,clippy::unnecessary_cast,clippy::upper_case_acronyms)]
 
+pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding;
 pub(crate) use crate::import::base::*;
 pub(crate) use crate::record::Record;
 
 pub use self::TestSequences_Binding::{Wrap, TestSequencesMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestSequences_Binding {
+pub(crate) use crate::codegen::GenericBindings::EventTargetBinding::EventTarget_Binding;
 pub(crate) use crate::import::module::*;
 pub(crate) use crate::record::Record;
 
@@ -230,6 +232,312 @@ impl<D: DomTypes> BindingTables<D> {
     ),
 };
 }
+unsafe extern "C" fn echo<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestSequences);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestSequences.echo\".");
+            return false;
+        }
+        let arg0: Vec<JSVal> = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        auto_root!(&in(cx) let arg0 = arg0);
+        rooted_vec!(let mut retval);
+        let result: () = this.Echo(arg0, &mut retval);
+
+        (retval).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const echo_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(echo::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestSequences as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_OBJECT as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn keep<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestSequences);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestSequences.keep\".");
+            return false;
+        }
+        let arg0: Vec<*mut JSObject> = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        auto_root!(&in(cx) let arg0 = arg0);
+        let result: () = this.Keep(arg0);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const keep_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(keep::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestSequences as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_UNDEFINED as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn continue_<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestSequences);
+        let args = &*args;
+        let argc = args.argc_;
+        let arg0: HandleValue = if args.get(0).is_undefined() {
+            HandleValue::undefined()
+        } else {
+            HandleValue::from_raw(args.get(0))
+        };
+        rooted!(&in(cx) let mut retval: JSVal);
+        let result: () = this.Continue(arg0, retval.handle_mut());
+
+        (retval).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const continue_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(continue_::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestSequences as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_UNKNOWN as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn adopt<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestSequences);
+        let args = &*args;
+        let argc = args.argc_;
+
+        rooted_vec!(let mut arg0);
+        if argc > 0 {
+            arg0.reserve(argc as usize);
+            for variadicArg in 0..argc {
+                let slot: *const D::Node = if HandleValue::from_raw(args.get(variadicArg)).get().is_object() {
+                    match native_from_handlevalue(cx, HandleValue::from_raw(args.get(variadicArg))) {
+                        Ok(val) => val,
+                        Err(()) => {
+                            throw_type_error(cx, c"value does not implement interface Node.");
+                            return false;
+
+                        }
+                    }
+
+                } else {
+                    throw_type_error(cx, c"Value is not an object.");
+                    return false;
+
+                };
+                arg0.push(Dom::from_ref(&*slot));
+            }
+        }
+        let result: u32 = this.Adopt(arg0.as_ref_slice());
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const adopt_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(adopt::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestSequences as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_DOUBLE as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
+unsafe extern "C" fn gather<D: DomTypes>
+(cx: *mut RawJSContext, _obj: RawHandleObject, this: *mut libc::c_void, args: *const JSJitMethodCallArgs) -> bool{
+    let mut result = false;
+    wrap_panic(&mut || result = (|| {
+        let mut cx = JSContext::from_ptr(ptr::NonNull::new(cx).unwrap());
+        let cx = &mut cx;
+        let this = &*(this as *const D::TestSequences);
+        let args = &*args;
+        let argc = args.argc_;
+
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestSequences.gather\".");
+            return false;
+        }
+        let arg0: Vec<DomRoot<D::Node>> = match FromJSValConvertible::from_jsval(cx, HandleValue::from_raw(args.get(0)), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: u32 = this.Gather(arg0);
+
+        (result).to_jsval(cx, MutableHandleValue::from_raw(args.rval()));
+        return true;
+    })());
+    result
+}
+
+
+impl<D: DomTypes> BindingTables<D> {
+    const gather_methodinfo: &'static JSJitInfo = &JSJitInfo {
+    __bindgen_anon_1: JSJitInfo__bindgen_ty_1 {
+        method: Some(gather::<D>)
+    },
+    __bindgen_anon_2: JSJitInfo__bindgen_ty_2 {
+        protoID: PrototypeList::ID::TestSequences as u16,
+    },
+    __bindgen_anon_3: JSJitInfo__bindgen_ty_3 { depth: 0 },
+    _bitfield_align_1: [],
+    _bitfield_1: __BindgenBitfieldUnit::new(
+        new_jsjitinfo_bitfield_1!(
+            JSJitInfo_OpType::Method as u8,
+            JSJitInfo_AliasSet::AliasEverything as u8,
+            JSValueType::JSVAL_TYPE_DOUBLE as u8,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0,
+        ).to_ne_bytes()
+    ),
+};
+}
 unsafe extern "C" fn _finalize<D: DomTypes>
 (_cx: *mut GCContext, obj: *mut JSObject){
     wrap_panic(&mut || {
@@ -272,6 +580,7 @@ DOMClass {
     type_id: crate::codegen::InheritTypes::TopTypeId { alone: () },
     malloc_size_of: malloc_size_of_including_raw_self::<D::TestSequences> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
+    downgrade_weak: None,
 },
     };
     crate::init::init_domjs_class(&CLASS_OPS, js_class_config, &Class, domjs_class_config);
@@ -298,6 +607,11 @@ pub trait TestSequencesMethods<D: DomTypes> {
     fn Sizes(&self, r#names: Vec<DOMString>) -> Vec<i32>;
     fn Counts(&self, r#input: Record<DOMString, DOMString>) -> Record<DOMString, i32>;
     fn Describe(&self, r#value: HandleValue, r#rval: MutableHandle<*mut JSObject>);
+    fn Echo(&self, r#values: CustomAutoRooterGuard<Vec<JSVal>>, r#rval: &mut RootedVec<Box<Heap<Value>>>);
+    fn Keep(&self, r#things: CustomAutoRooterGuard<Vec<*mut JSObject>>);
+    fn Continue(&self, r#key: HandleValue, r#rval: MutableHandle<Value>);
+    fn Adopt(&self, r#nodes: &[&D::Node]) -> u32;
+    fn Gather(&self, r#nodes: Vec<DomRoot<D::Node>>) -> u32;
 }
 
 impl<D: DomTypes> BindingTables<D> {
@@ -319,6 +633,41 @@ impl<D: DomTypes> BindingTables<D> {
     JSFunctionSpec {
         name: JSPropertySpec_Name { string_: c"describe".as_ptr() },
         call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::describe_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"echo".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::echo_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"keep".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::keep_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 1,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"continue".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::continue_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 0,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"adopt".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::adopt_methodinfo as *const _ as *const JSJitInfo },
+        nargs: 0,
+        flags: (JSPROP_ENUMERATE) as u16,
+        selfHostedName: ptr::null()
+    },
+    JSFunctionSpec {
+        name: JSPropertySpec_Name { string_: c"gather".as_ptr() },
+        call: JSNativeWrapper { op: Some(generic_method::<D, call_policies::Normal, false>), info: Self::gather_methodinfo as *const _ as *const JSJitInfo },
         nargs: 1,
         flags: (JSPROP_ENUMERATE) as u16,
         selfHostedName: ptr::null()

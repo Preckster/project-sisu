@@ -1,0 +1,602 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the window tells the accessibility interface of the system: the look at the window's
+//! parts, the tree made from it, and what a screen reader asks the window to do.
+
+use super::*;
+
+impl App {
+    /// What the window shows, as far as a screen reader is concerned. The window is drawn from
+    /// this, and so is its accessibility tree, so that the two cannot disagree about it.
+    pub(super) fn access_state(&self) -> access::State {
+        let tab = self.tabs.active();
+        let ours = self.ours();
+        let report = self.report_screen();
+        let mut tabs: Vec<String> = self.tabs.iter().map(|tab| self.tab_name(tab)).collect();
+        if let (Some(screen), Some(label)) = (&ours, tabs.get_mut(self.tabs.active_index())) {
+            // The heading of a page of ours is the tab's title (NA5).
+            label.clone_from(&screen.heading);
+        }
+        let mut state = access::State {
+            title: self.title(),
+            tabs,
+            active_tab: self.tabs.active_index(),
+            can_go_back: tab.page.can_go_back ||
+                matches!(
+                    tab.content,
+                    Content::Report | Content::Downloads | Content::Settings
+                ),
+            can_go_forward: tab.page.can_go_forward,
+            can_reload: self.engine.is_some() && tab.content == Content::Web,
+            address: tab.address.clone(),
+            caret: self.access.caret,
+            site: self.site.button(&self.page_address()),
+            panel: self.site_panel(),
+            status: self.status_text(),
+            settings: self.settings_for_tree(),
+            bookmarks: self.bookmarks_for_tree(),
+            history: self.history_for_tree(),
+            star: self.star_state(),
+            find: self.find.bar.facts(),
+            zoom: self.zoom_indicator(),
+            suggestions: self.suggestions.as_ref().map(|(rows, highlighted)| {
+                access::SuggestionList {
+                    rows: rows.iter().map(Suggested::name).collect(),
+                    highlighted: *highlighted,
+                }
+            }),
+            question: if self.shows_a_site() {
+                self.permissions.question()
+            } else {
+                None
+            },
+            blocked: if self.shows_a_site() && self.permissions.question().is_none() {
+                // A label that says something is blocked comes before the one that says that no
+                // place is chosen (rule PI8 with LQ3).
+                self.permissions.blocked_label().or_else(|| {
+                    self.engine
+                        .as_ref()
+                        .is_some_and(Engine::told_no_place)
+                        .then(|| strings::location::NO_PLACE_LABEL.to_owned())
+                })
+            } else {
+                None
+            },
+            line: self.notice.row(&self.line_host()),
+            notification: self.notifications.shown(),
+            downloads: self.downloads_bar(),
+            downloads_page: self.downloads_screen(),
+            page_stops: match (&ours, &report) {
+                (Some(screen), _) => screen.buttons.len(),
+                (None, Some(screen)) => screen.stops.len(),
+                (None, None) => match self.downloads_screen() {
+                    Some(screen) => screen.stops().len(),
+                    None => self.page_stops().len(),
+                },
+            },
+            focus: Focus::default(),
+            page_tree: self.access.page_tree.map(|id| access::PageTree {
+                id,
+                sent: self.access.page_sent,
+                shown: tab.content == Content::Web && ours.is_none(),
+            }),
+            ours,
+            report,
+        };
+        // The control that has the keyboard, or the one that took its place if it has gone.
+        state.focus = self.focus.settled(&state);
+        state
+    }
+
+    /// What the window shows, as far as a survey is concerned: the same as the tree's, without
+    /// the caret, which only a survey finds out.
+    pub(super) fn surveyable_state(&self) -> access::State {
+        access::State {
+            caret: None,
+            ..self.access_state()
+        }
+    }
+
+    /// Asks Iced where the parts of the window are, and where the address field's caret is. The
+    /// answer comes back as [`Message::Surveyed`], and the tree is made again from it.
+    pub(super) fn survey(&mut self) -> Task<Message> {
+        self.access.surveyed = Some(self.surveyable_state());
+        let mut wanted = surveyed_parts(
+            self.tabs.len(),
+            self.site_panel().as_ref(),
+            self.settings_items.len(),
+        );
+        wanted.extend(notice_view::wanted(&self.surveyable_state()));
+        wanted.extend(self.find_parts(&self.surveyable_state()));
+        wanted.extend(question_view::wanted(&self.surveyable_state()));
+        wanted.extend(notification_view::wanted(&self.surveyable_state()));
+        wanted.extend(report_view::wanted(&self.surveyable_state()));
+        wanted.extend(download_view::wanted(&self.surveyable_state()));
+        wanted.extend(bookmarks_view::wanted(
+            &self.surveyable_state(),
+            self.bookmarks_items.len(),
+        ));
+        wanted.extend(history_view::wanted(
+            &self.surveyable_state(),
+            self.history_items.len(),
+        ));
+        // The items of the bookmarks page that stand in the part that scrolls: those from the
+        // list on. The same for the history page, which is the only one of the two that is
+        // shown when it has items.
+        let list_at = self
+            .bookmarks_items
+            .iter()
+            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+        let history_list_at = self
+            .history_items
+            .iter()
+            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+        widget::operate(Survey {
+            wanted,
+            found: Surveyed {
+                of: Some(Box::new(self.surveyable_state())),
+                ..Surveyed::default()
+            },
+            scrolled: self
+                .settings_items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
+                .map(|(index, _)| index)
+                .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
+                .chain(history_list_at.map_or(0..0, |at| at..self.history_items.len()))
+                .collect(),
+            scroll: 0.0,
+            tab_scroll: 0.0,
+        })
+        .map(Message::Surveyed)
+    }
+
+    /// Looks for the parts again, if the window shows something other than it did last time.
+    pub(super) fn survey_if_changed(&mut self) -> Option<Task<Message>> {
+        if !self.watched() || self.access.surveyed.as_ref() == Some(&self.surveyable_state()) {
+            return None;
+        }
+        self.access.survey_retries = 0;
+        Some(self.survey())
+    }
+
+    /// A look at the window that was made before Iced had drawn the page of settings as it now
+    /// is does not find every item of it. The look is made again a moment later, a few times at
+    /// most, so that the tree has a place for every item (and says so, if it still has not).
+    pub(super) fn look_again_if_items_are_missing(&mut self) -> Task<Message> {
+        const LIMIT: u8 = 30;
+        if self.tabs.active().content != Content::Settings || self.settings.is_none() {
+            return Task::none();
+        }
+        let wanted = self
+            .settings_items
+            .iter()
+            .filter(|item| settings_view::drawn(item))
+            .count();
+        let found = self
+            .access
+            .parts
+            .keys()
+            .filter(|part| matches!(part, Part::Settings(_)))
+            .count();
+        if found >= wanted {
+            self.access.survey_retries = 0;
+            return Task::none();
+        }
+        if self.access.survey_retries >= LIMIT {
+            if self.access.survey_retries == LIMIT {
+                self.access.survey_retries += 1;
+                eprintln!(
+                    "preck-shell: the window found the place of {found} of {wanted} items of the \
+                     settings page"
+                );
+            }
+            return Task::none();
+        }
+        if self.access.survey_retries == 0 {
+            eprintln!(
+                "preck-shell: the look at the window found the place of {found} of {wanted} items \
+                 of the settings page; it is made again"
+            );
+        }
+        self.access.survey_retries += 1;
+        let (send, wait) = iced::futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = send.send(());
+        });
+        Task::perform(
+            async move {
+                let _ = wait.await;
+            },
+            |()| Message::Input,
+        )
+    }
+
+    /// Makes the tree from what the window shows and where it is, and hands it to the adapter,
+    /// unless the adapter has it already. With `again`, it is handed over in any case. The
+    /// self-check has no adapter on most systems, and reads what the adapter would be given.
+    pub(super) fn publish_tree(&mut self, again: bool) {
+        if !self.access.attached && self.script.is_none() {
+            return;
+        }
+        let state = self.access_state();
+        // The places of the settings page's items are those of the items of the last survey, and
+        // are numbered by their place in the list: after the list has changed and before the
+        // window has been looked at again, they would be those of other items.
+        let mut parts = self.access.parts.clone();
+        if self.access.answered.as_deref() != Some(&self.surveyable_state()) {
+            parts.retain(|part, _| !matches!(part, Part::Settings(_)));
+        }
+        let layout = Layout {
+            scale: f64::from(self.pixel_scale()),
+            parts,
+        };
+        if !again && self.access.published.as_ref() == Some(&(state.clone(), layout.clone())) {
+            return;
+        }
+        let update = access::build(&state, &layout);
+        self.access.published = Some((state, layout));
+        if self.script.is_some() {
+            match &mut self.access.reader {
+                Some(reader) => reader.apply(update.clone()),
+                None => self.access.reader = Some(Reader::new(update.clone())),
+            }
+        }
+        if !self.access.attached {
+            return;
+        }
+        let handed_over = bridge::publish(vec![update]);
+        if self.access.handed_over != Some(handed_over) {
+            eprintln!("preck-shell: the window's tree was handed to the adapter: {handed_over:?}");
+            self.access.handed_over = Some(handed_over);
+        }
+    }
+
+    /// Hands over what the engine has sent of the page's tree since the last time, in order. The
+    /// window's own tree follows when this changes it (the keyboard may now be on the page).
+    pub(super) fn forward_page_updates(&mut self) {
+        let Some(updates) = self.engine.as_ref().map(Engine::take_tree_updates) else {
+            return;
+        };
+        if updates.is_empty() {
+            return;
+        }
+        let Some(id) = self.access.page_tree else {
+            return;
+        };
+        if let Some(reader) = &mut self.access.reader {
+            for update in &updates {
+                reader.apply(update.clone());
+            }
+        }
+        let first = updates.iter().any(|update| update.tree_id == id);
+        self.access.page_updates += updates.len() as u64;
+        // The node that the tree hangs from comes first, whatever changed it.
+        self.publish_tree(false);
+        if self.access.attached {
+            bridge::publish_page(updates);
+        }
+        if first && !self.access.page_sent {
+            self.access.page_sent = true;
+            eprintln!(
+                "preck-shell: the page's tree was handed to the adapter ({} updates so far)",
+                self.access.page_updates
+            );
+        }
+        self.publish_tree(false);
+    }
+
+    /// Does what an assistive tool asked of a node of the page's tree: the request goes to the
+    /// engine, which knows the node (press it, give it the keyboard). When it is the keyboard
+    /// that was asked for, the window's own idea of where the keyboard is follows: it is on the
+    /// page, and the window's tree says so (issue #119).
+    pub(super) fn page_action(&mut self, request: ActionRequest) -> Task<Message> {
+        let Some(engine) = &self.engine else {
+            return Task::none();
+        };
+        if self.access.page_tree.is_none() {
+            return Task::none();
+        }
+        eprintln!(
+            "preck-shell: an assistive tool asked the page for {:?}",
+            request.action
+        );
+        let keyboard = request.action == AccessAction::Focus;
+        engine.forward_page_action(request);
+        if keyboard {
+            self.set_focus(Focus::Page)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Does what an assistive tool asked for: pressing a button, putting the keyboard on a
+    /// control, and, in the address field, putting in a new text or moving the caret.
+    pub(super) fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
+        if request.target_tree != TreeId::ROOT {
+            return self.page_action(request);
+        }
+        if matches!(request.action, AccessAction::Click | AccessAction::Focus) &&
+            self.settings.is_some() &&
+            access::settings_item_of(request.target_node).is_some()
+        {
+            return self.settings_node_action(&request);
+        }
+        if matches!(request.action, AccessAction::Click | AccessAction::Focus) &&
+            self.tabs.active().content == Content::Bookmarks &&
+            access::bookmarks_item_of(request.target_node).is_some()
+        {
+            return self.bookmarks_node_action(&request);
+        }
+        if matches!(request.action, AccessAction::Click | AccessAction::Focus) &&
+            self.tabs.active().content == Content::History &&
+            access::history_item_of(request.target_node).is_some()
+        {
+            return self.history_node_action(&request);
+        }
+        match request.action {
+            AccessAction::Click if request.target_node == access::STAR => {
+                eprintln!("preck-shell: an assistive tool pressed the star");
+                self.bookmark_this_page()
+            },
+            AccessAction::Click if access::suggestion_of(request.target_node).is_some() => {
+                match access::suggestion_of(request.target_node) {
+                    Some(index) => self.open_suggestion(index),
+                    None => Task::none(),
+                }
+            },
+            // The three answers and the label after a blocked request, as an assistive tool
+            // presses them (section 12 of the specification).
+            AccessAction::Click if access::answer_of(request.target_node).is_some() => {
+                match access::answer_of(request.target_node) {
+                    Some(answer) => {
+                        eprintln!("preck-shell: an assistive tool pressed the answer {answer:?}");
+                        self.answer_question(answer)
+                    },
+                    None => Task::none(),
+                }
+            },
+            AccessAction::Click if request.target_node == access::BLOCKED => {
+                eprintln!(
+                    "preck-shell: an assistive tool pressed the label after a blocked request"
+                );
+                self.blocked_press()
+            },
+            // The downloads button, and the buttons of its panel and of its page: what a press does
+            // is what the pointer and the keyboard do (rules DL5 to DL8).
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if request.target_node == access::DOWNLOADS_BUTTON =>
+            {
+                let open = self.downloads_open;
+                match request.action {
+                    AccessAction::Expand if open => Task::none(),
+                    AccessAction::Collapse if !open => Task::none(),
+                    _ => {
+                        eprintln!("preck-shell: an assistive tool pressed the downloads button");
+                        self.handle(Message::DownloadsButton)
+                    },
+                }
+            },
+            AccessAction::Click
+                if access::download_panel_stop_of(request.target_node).is_some() =>
+            {
+                let index = access::download_panel_stop_of(request.target_node).unwrap_or_default();
+                eprintln!(
+                    "preck-shell: an assistive tool pressed button {index} of the downloads panel"
+                );
+                self.handle(Message::DownloadsPanelPressed(index))
+            },
+            AccessAction::Click
+                if self.tabs.active().content == Content::Downloads &&
+                    access::ours_button_of(request.target_node).is_some() =>
+            {
+                let index = access::ours_button_of(request.target_node).unwrap_or_default();
+                eprintln!(
+                    "preck-shell: an assistive tool pressed button {index} of the downloads page"
+                );
+                self.handle(Message::DownloadsPagePressed(index))
+            },
+            AccessAction::Click if request.target_node == access::NOTIFICATION_CLOSE => {
+                eprintln!("preck-shell: an assistive tool pressed Close on a notification");
+                self.close_notification()
+            },
+            AccessAction::Click if request.target_node == access::SITE_BUTTON => {
+                eprintln!("preck-shell: an assistive tool pressed the site button");
+                self.toggle_site_panel()
+            },
+            // The button keeps a state (its panel is open or not), so UI Automation gives it
+            // Expand and Collapse and no Invoke: a request that the panel be in the state it is
+            // in already does nothing.
+            AccessAction::Expand | AccessAction::Collapse
+                if request.target_node == access::SITE_BUTTON =>
+            {
+                let wanted = request.action == AccessAction::Expand;
+                if wanted == self.site.is_open() {
+                    return Task::none();
+                }
+                eprintln!(
+                    "preck-shell: an assistive tool {} the site panel",
+                    if wanted { "opened" } else { "closed" }
+                );
+                self.toggle_site_panel()
+            },
+            // A row of the list of what was blocked opens and closes its addresses the same way.
+            AccessAction::Expand | AccessAction::Collapse
+                if access::control_of(request.target_node).is_some() =>
+            {
+                let Some(control) = access::control_of(request.target_node) else {
+                    return Task::none();
+                };
+                let wanted = request.action == AccessAction::Expand;
+                if self.panel_row_expanded(control) == Some(wanted) {
+                    return Task::none();
+                }
+                self.panel_press(control)
+            },
+            AccessAction::Click
+                if self.site.is_open() && access::control_of(request.target_node).is_some() =>
+            {
+                let control = access::control_of(request.target_node);
+                match control {
+                    Some(control)
+                        if self
+                            .access_state()
+                            .panel
+                            .is_some_and(|panel| panel.controls().contains(&control)) =>
+                    {
+                        eprintln!(
+                            "preck-shell: an assistive tool pressed {:?} of the panel",
+                            control.id()
+                        );
+                        self.panel_press(control)
+                    },
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::Click if access::line_button_of(request.target_node).is_some() => {
+                let Some(index) = access::line_button_of(request.target_node) else {
+                    return Task::none();
+                };
+                eprintln!("preck-shell: an assistive tool pressed button {index} of the line");
+                self.line_press(index)
+            },
+            // The controls of the report page. A choice of "What goes wrong?" is a node of its
+            // own; every other control is a stop of the page, numbered as the keyboard numbers
+            // them. Pressing one does what the keyboard and the pointer do.
+            AccessAction::Click
+                if self.tabs.active().content == Content::Report &&
+                    access::report_radio_of(request.target_node).is_some() =>
+            {
+                let at = access::report_radio_of(request.target_node).unwrap_or_default();
+                let kind = self.tabs.active().report.as_ref().map(ReportPage::kind);
+                let problem = kind.and_then(|kind| Problem::of(kind).get(at).copied());
+                match problem {
+                    Some(problem) => {
+                        eprintln!("preck-shell: an assistive tool chose {problem:?} on the report");
+                        self.handle(Message::ReportChoose(problem))
+                    },
+                    None => Task::none(),
+                }
+            },
+            AccessAction::SetValue
+                if self.tabs.active().content == Content::Report &&
+                    access::ours_button_of(request.target_node)
+                        .and_then(|index| self.report_stop_at(index)) ==
+                        Some(ReportStop::Describe) =>
+            {
+                match request.data {
+                    Some(ActionData::Value(value)) => {
+                        eprintln!(
+                            "preck-shell: an assistive tool wrote {} characters in the report's \
+                             description",
+                            value.chars().count()
+                        );
+                        self.handle(Message::ReportDescribe(value.to_string()))
+                    },
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if self.tabs.active().content == Content::Report &&
+                    access::ours_button_of(request.target_node).is_some() =>
+            {
+                let Some(index) = access::ours_button_of(request.target_node) else {
+                    return Task::none();
+                };
+                if request.action != AccessAction::Click {
+                    return Task::none();
+                }
+                eprintln!("preck-shell: an assistive tool pressed stop {index} of the report");
+                self.handle(Message::ReportPressed(index))
+            },
+            // The buttons of a page of ours: "Details" and "More" keep a state, so that
+            // UI Automation gives them Expand and Collapse as well as Invoke.
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if access::ours_button_of(request.target_node).is_some() =>
+            {
+                let Some(index) = access::ours_button_of(request.target_node) else {
+                    return Task::none();
+                };
+                let Some(screen) = self.ours() else {
+                    return Task::none();
+                };
+                let toggle = screen
+                    .buttons
+                    .get(index)
+                    .is_some_and(notice::Action::is_toggle);
+                match request.action {
+                    AccessAction::Click => {},
+                    // A request that the page be in the state it is in already does nothing.
+                    _ if !toggle || (request.action == AccessAction::Expand) == screen.open => {
+                        return Task::none();
+                    },
+                    _ => {},
+                }
+                eprintln!("preck-shell: an assistive tool pressed button {index} of the page");
+                self.notice_press(index)
+            },
+            AccessAction::Click
+                if matches!(
+                    access::focus_of(request.target_node, self.tabs.len()),
+                    Some(Focus::Tab(_))
+                ) =>
+            {
+                // A tab is chosen, as a screen reader's user chooses it (rule TB6).
+                match access::focus_of(request.target_node, self.tabs.len()) {
+                    Some(Focus::Tab(index)) => {
+                        eprintln!("preck-shell: an assistive tool chose tab {}", index + 1);
+                        self.show_tab(index)
+                    },
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::Click => match access::command_of(request.target_node) {
+                Some(command) if self.access_state().enabled(command) => {
+                    eprintln!(
+                        "preck-shell: an assistive tool pressed {:?}",
+                        command.name()
+                    );
+                    self.run(command)
+                },
+                _ => Task::none(),
+            },
+            AccessAction::Focus => {
+                let state = self.access_state();
+                match access::focus_of(request.target_node, state.tabs.len()) {
+                    // A control that Tab would skip (a disabled button) cannot be given the
+                    // keyboard from outside either.
+                    Some(focus)
+                        if Focus::order(&state).contains(&focus) ||
+                            (matches!(focus, Focus::Question(_)) &&
+                                state.question.is_some()) =>
+                    {
+                        eprintln!("preck-shell: an assistive tool moved the keyboard to {focus:?}");
+                        self.set_focus(focus)
+                    },
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::SetValue if request.target_node == access::ADDRESS => {
+                match request.data {
+                    Some(ActionData::Value(value)) => self.set_address_from_outside(&value),
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::SetTextSelection if request.target_node == access::ADDRESS => {
+                match request.data {
+                    Some(ActionData::SetTextSelection(selection)) => {
+                        self.select_from_outside(selection)
+                    },
+                    _ => Task::none(),
+                }
+            },
+            _ => Task::none(),
+        }
+    }
+}

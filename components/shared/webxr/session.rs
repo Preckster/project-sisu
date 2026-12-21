@@ -101,6 +101,9 @@ enum SessionMsg {
     UpdateFrameRate(f32, ProfileGenericCallback<f32>),
     Quit,
     GetBoundsGeometry(GenericSender<Option<Vec<Point2D<f32, Floor>>>>),
+    /// Asks nothing and does nothing: a send that fails says the session has ended
+    /// ([`Quitter::is_running`]).
+    Ping,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -111,6 +114,14 @@ pub struct Quitter {
 impl Quitter {
     pub fn quit(&self) {
         let _ = self.sender.send(SessionMsg::Quit);
+    }
+
+    /// Whether the session's thread still reads its channel: it does until the session has
+    /// ended. A session that was told to quit during a frame ends after the frame. The first
+    /// process counts the sessions that a content process holds with this (`preck-broker`,
+    /// check 38 of `docs/design/process-broker.md`).
+    pub fn is_running(&self) -> bool {
+        self.sender.send(SessionMsg::Ping).is_ok()
     }
 }
 
@@ -135,6 +146,13 @@ pub struct SessionId(pub(crate) u32);
 impl Session {
     pub fn id(&self) -> SessionId {
         self.id
+    }
+
+    /// A [`Quitter`] for this session, which ends it from any thread or process that has it.
+    pub fn quitter(&self) -> Quitter {
+        Quitter {
+            sender: self.sender.clone(),
+        }
     }
 
     pub fn floor_transform(&self) -> Option<RigidTransform3D<f32, Native, Floor>> {
@@ -406,6 +424,7 @@ where
                 let bounds = self.device.reference_space_bounds();
                 let _ = sender.send(bounds);
             },
+            SessionMsg::Ping => {},
         }
         true
     }

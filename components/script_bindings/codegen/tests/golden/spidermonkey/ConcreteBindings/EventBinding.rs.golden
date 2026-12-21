@@ -24,12 +24,12 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::EventBinding::Eve
 impl IDLInterface for Event {
     #[inline]
     fn derives(class: &'static DOMClass) -> bool {
-        ptr::eq(class, unsafe { &crate::dom::bindings::codegen::GenericBindings::EventBinding::Event_Binding::Class.get().dom_class })
+        class.interface_chain[0] == PrototypeList::ID::Event
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::Event;
 
     const PROTO_FIRST: u16 = 2;
-    const PROTO_LAST: u16 = 2;
+    const PROTO_LAST: u16 = 3;
 }
 
 
@@ -54,4 +54,12 @@ impl Drop for Event {
 pub(crate) use self::Event_Binding::EventMethods as EventMethods;
 
 pub(crate) use self::Event_Binding::Wrap;
+
+
+pub(crate) fn GetConstructorObject(
+    cx: &mut JSContext, global: HandleObject, rval: MutableHandleObject
+) {
+    self::Event_Binding::GetConstructorObject::<crate::DomTypeHolder>(cx, global, rval)
+}
+
 

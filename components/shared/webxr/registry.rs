@@ -18,7 +18,11 @@ use crate::{
 #[derive(Clone, Serialize, Deserialize, MallocSizeOf)]
 pub struct Registry {
     sender: GenericSender<RegistryMsg>,
-    waker: MainThreadWakerImpl,
+    /// What wakes the main thread after a request is sent. A registry that the first process
+    /// made for one content process has none: its gate (`preck-broker`, check 38) sends the
+    /// request on once it has checked it, and wakes the main thread then (see
+    /// [`Registry::for_process`]).
+    waker: Option<MainThreadWakerImpl>,
 }
 
 pub struct MainThreadRegistry<GL> {
@@ -52,13 +56,51 @@ impl MainThreadWakerImpl {
 }
 
 impl Registry {
+    /// A registry for one content process, whose requests go to `sender` and wake nothing: the
+    /// first process checks what the process asks for before it is passed on to this registry's
+    /// own sender ([`Registry::sender`]), and wakes the main thread ([`Registry::wake`]) when it
+    /// has passed one on (`preck-broker`, check 38 of `docs/design/process-broker.md`, F41).
+    pub fn for_process(sender: GenericSender<RegistryMsg>) -> Registry {
+        Registry {
+            sender,
+            waker: None,
+        }
+    }
+
+    /// A registry that sends to `sender` and wakes whoever reads it with `waker`. The main
+    /// thread's registry makes its own ([`MainThreadRegistry::registry`]); this is for whatever
+    /// stands in for the main thread, which is a test of `preck-broker`'s gate.
+    pub fn with_waker(
+        sender: GenericSender<RegistryMsg>,
+        waker: Box<dyn EventLoopWaker>,
+    ) -> Result<Registry, Error> {
+        Ok(Registry {
+            sender,
+            waker: Some(MainThreadWakerImpl::new(waker)?),
+        })
+    }
+
+    /// The sender of the main thread's registry, for the first process's gate of a content
+    /// process (see [`Registry::for_process`]).
+    pub fn sender(&self) -> GenericSender<RegistryMsg> {
+        self.sender.clone()
+    }
+
+    /// Wake the main thread, so that it reads what was sent to [`Registry::sender`]. A registry
+    /// made by [`Registry::for_process`] does not wake it itself.
+    pub fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+    }
+
     pub fn supports_session(
         &mut self,
         mode: SessionMode,
         dest: ProfileGenericCallback<Result<(), Error>>,
     ) {
         let _ = self.sender.send(RegistryMsg::SupportsSession(mode, dest));
-        self.waker.wake();
+        self.wake();
     }
 
     pub fn request_session(
@@ -70,7 +112,7 @@ impl Registry {
         let _ = self
             .sender
             .send(RegistryMsg::RequestSession(mode, init, dest));
-        self.waker.wake();
+        self.wake();
     }
 
     pub fn simulate_device_connection(
@@ -81,7 +123,7 @@ impl Registry {
         let _ = self
             .sender
             .send(RegistryMsg::SimulateDeviceConnection(init, dest));
-        self.waker.wake();
+        self.wake();
     }
 
     pub fn set_device_change_callback(
@@ -92,14 +134,14 @@ impl Registry {
         let _ = self
             .sender
             .send(RegistryMsg::SetDeviceChangeCallback(pipeline_id, callback));
-        self.waker.wake();
+        self.wake();
     }
 
     pub fn remove_device_change_callbacks(&mut self, pipeline_id: PipelineId) {
         let _ = self
             .sender
             .send(RegistryMsg::RemoveDeviceChangeCallbacks(pipeline_id));
-        self.waker.wake();
+        self.wake();
     }
 }
 
@@ -133,7 +175,7 @@ impl<GL: 'static + GLTypes> MainThreadRegistry<GL> {
     pub fn registry(&self) -> Registry {
         Registry {
             sender: self.sender.clone(),
-            waker: self.waker.clone(),
+            waker: Some(self.waker.clone()),
         }
     }
 
@@ -263,9 +305,12 @@ impl<GL: 'static + GLTypes> MainThreadRegistry<GL> {
     }
 }
 
+/// What a [`Registry`] sends to the main thread's registry. It is public so that the first
+/// process can read what a content process sends and check it before passing it on
+/// (`preck-broker`, check 38 of `docs/design/process-broker.md`, F41).
 #[derive(Serialize, Deserialize)]
 #[expect(clippy::large_enum_variant)]
-enum RegistryMsg {
+pub enum RegistryMsg {
     RequestSession(
         SessionMode,
         SessionInit,

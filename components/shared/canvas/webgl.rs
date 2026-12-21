@@ -125,6 +125,8 @@ pub enum WebGLMsg {
         WebGLContextId,
         Size2D<u32>,
         GenericSender<Result<(), String>>,
+        /// Returns which size it was actually resized to.
+        GenericSender<Size2D<u32>>,
     ),
     /// Drops a WebGLContext.
     RemoveContext(WebGLContextId),
@@ -166,6 +168,8 @@ pub struct WebGLCreateContextResult {
     pub glsl_version: WebGLSLVersion,
     /// The GL API used by the context.
     pub api_type: GlType,
+    /// The size the context choose.
+    pub size: Size2D<u32>,
 }
 
 /// Defines the WebGL version
@@ -228,9 +232,14 @@ impl WebGLMsgSender {
         &self,
         size: Size2D<u32>,
         sender: GenericSender<Result<(), String>>,
+        size_returner: GenericSender<Size2D<u32>>,
     ) -> WebGLSendResult {
-        self.sender
-            .send(WebGLMsg::ResizeContext(self.ctx_id, size, sender))
+        self.sender.send(WebGLMsg::ResizeContext(
+            self.ctx_id,
+            size,
+            sender,
+            size_returner,
+        ))
     }
 
     #[inline]
@@ -1143,6 +1152,91 @@ gl_enums! {
         Float = gl::FLOAT,
         HalfFloat = gl::HALF_FLOAT_OES,
         Float32UnsignedInt248Rev = gl::FLOAT_32_UNSIGNED_INT_24_8_REV,
+    }
+}
+
+/// How many bytes of pixel data GL reads from the memory it is given for an upload of
+/// `width` by `height` by `depth` texels of `format` and `effective_data_type` (the GL type that
+/// the call is made with), when each row is aligned to `alignment` bytes and nothing else is set
+/// (no row length, image height or skips: the first process refuses them,
+/// `docs/design/process-broker.md` check 34).
+///
+/// This is `(rows - 1) * stride + width * bytes per pixel`, the least that WebGL and GL ask for:
+/// the last row is not padded. `None` for an alignment that GL does not take (1, 2, 4, 8) and for
+/// a type that is not one of GL's. It saturates, so a size that cannot be real is never small.
+///
+/// The memory is a message's, and the first process hands its address to GL, which reads as many
+/// bytes as this says whatever the length of what was sent.
+pub fn tex_upload_len(
+    format: TexFormat,
+    effective_data_type: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    alignment: u32,
+) -> Option<u64> {
+    if !matches!(alignment, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    let components = u64::from(format.components());
+    let bytes_per_pixel = match effective_data_type {
+        // Packed types hold a whole pixel.
+        gl::UNSIGNED_BYTE_3_3_2 | gl::UNSIGNED_BYTE_2_3_3_REV => 1,
+        gl::UNSIGNED_SHORT_4_4_4_4 |
+        gl::UNSIGNED_SHORT_5_5_5_1 |
+        gl::UNSIGNED_SHORT_5_6_5 |
+        gl::UNSIGNED_SHORT_5_6_5_REV |
+        gl::UNSIGNED_SHORT_4_4_4_4_REV |
+        gl::UNSIGNED_SHORT_1_5_5_5_REV => 2,
+        gl::UNSIGNED_INT_8_8_8_8 |
+        gl::UNSIGNED_INT_8_8_8_8_REV |
+        gl::UNSIGNED_INT_10_10_10_2 |
+        gl::UNSIGNED_INT_2_10_10_10_REV |
+        gl::UNSIGNED_INT_10F_11F_11F_REV |
+        gl::UNSIGNED_INT_5_9_9_9_REV |
+        gl::UNSIGNED_INT_24_8 => 4,
+        gl::FLOAT_32_UNSIGNED_INT_24_8_REV => 8,
+        gl::BYTE | gl::UNSIGNED_BYTE => components,
+        gl::SHORT | gl::UNSIGNED_SHORT | gl::HALF_FLOAT | gl::HALF_FLOAT_OES => components * 2,
+        gl::INT | gl::UNSIGNED_INT | gl::FLOAT => components * 4,
+        _ => return None,
+    };
+    let (width, height, depth) = (u64::from(width), u64::from(height), u64::from(depth));
+    if width == 0 || height == 0 || depth == 0 {
+        return Some(0);
+    }
+    let row = width.saturating_mul(bytes_per_pixel);
+    let alignment = u64::from(alignment);
+    let stride = row.div_ceil(alignment).saturating_mul(alignment);
+    let rows = height.saturating_mul(depth);
+    Some((rows - 1).saturating_mul(stride).saturating_add(row))
+}
+
+/// How many bytes the `data` of an upload message must hold, as it is sent (before the WebGL
+/// thread makes it what GL is given): [`tex_upload_len`] for pixels that are laid out as the
+/// upload names, and the image's own `width * height * depth * 4` for those of an image
+/// (`pixel_format`, which the thread turns into the format and type of the upload). `None` for
+/// what the thread could not take (it has no conversion from the other pixel formats), and for
+/// what [`tex_upload_len`] gives `None` for.
+pub fn tex_upload_data_len(
+    format: TexFormat,
+    effective_data_type: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    alignment: u32,
+    pixel_format: Option<PixelFormat>,
+) -> Option<u64> {
+    let laid_out = tex_upload_len(format, effective_data_type, width, height, depth, alignment)?;
+    match pixel_format {
+        None => Some(laid_out),
+        Some(PixelFormat::RGBA8 | PixelFormat::BGRA8) => Some(
+            u64::from(width)
+                .saturating_mul(u64::from(height))
+                .saturating_mul(u64::from(depth))
+                .saturating_mul(4),
+        ),
+        Some(PixelFormat::K8 | PixelFormat::KA8 | PixelFormat::RGB8) => None,
     }
 }
 

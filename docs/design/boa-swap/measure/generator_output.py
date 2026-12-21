@@ -4,9 +4,14 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Counts the lines that each part of the binding generator writes, for the SpiderMonkey back end.
+"""Counts the lines that each part of the binding generator writes, for either back end.
 
 Usage: python3 generator_output.py <checkout>/components/script_bindings <css-properties.json> [--files]
+       [--engine spidermonkey|boa]
+
+`--engine` is the one of `codegen/run.py` (SpiderMonkey is the default). With `--engine boa` the classes of
+`codegen/boa.py` are counted as well as those of `codegen.py`, so that the table of the classes shows what the Boa back
+end writes, and the two runs can be put beside each other (milestone 3's check, issue 23).
 
 It does what `codegen/run.py` does for the generic bindings (`Bindings/`) and the concrete ones
 (`ConcreteBindings/`), in the same process and with every optional feature kept in, and counts
@@ -64,11 +69,16 @@ class Counter:
         self.by_group: collections.Counter[str] = collections.Counter()
         self.tables = 0
 
-    def install(self, codegen: Any) -> None:  # noqa: ANN401
+    def install(self, codegen: Any, module: Any = None) -> None:  # noqa: ANN401
+        """Counts the classes of `module` (default: `codegen` itself) that derive from `codegen.CGThing`."""
         counter = self
-        for name in dir(codegen):
-            cls = getattr(codegen, name)
+        module = module or codegen
+        for name in dir(module):
+            cls = getattr(module, name)
             if not isinstance(cls, type) or not issubclass(cls, codegen.CGThing) or "define" not in cls.__dict__:
+                continue
+            if cls.__module__ != module.__name__:
+                # A class that the module only imports is counted with its own module.
                 continue
             original = cls.__dict__["define"]
 
@@ -99,7 +109,7 @@ class Counter:
         setattr(codegen.PropertyArrays, "__str__", tables)
 
 
-def main(root: str, css_json: str, show_files: bool) -> None:
+def main(root: str, css_json: str, show_files: bool, engine: str) -> None:
     root = os.path.abspath(root)
     css_json = os.path.abspath(css_json)
     for feature in FEATURES:
@@ -112,6 +122,7 @@ def main(root: str, css_json: str, show_files: bool) -> None:
     import codegen  # noqa: I001
     import run
     import WebIDL
+    from backend import for_engine
     from configuration import Configuration
 
     cache = os.path.join(os.environ.get("TMPDIR", "/tmp"), "generator_output_cache")
@@ -128,10 +139,14 @@ def main(root: str, css_json: str, show_files: bool) -> None:
             continue
         parser.parse(run.filter_conditional_blocks(contents), path)
     run.add_css_properties_attributes(css_json, parser)
-    config = Configuration("Bindings.conf", parser.finish())
+    config = Configuration("Bindings.conf", parser.finish(), for_engine(engine))
 
     counter = Counter()
     counter.install(codegen)
+    if engine == "boa":
+        import boa
+
+        counter.install(codegen, boa)
 
     all_descriptors = {d.interface.identifier.name.replace("'", "") for d in config.descriptors}
     webcrypto = set(config.sub_crates["script_webcrypto"])
@@ -153,7 +168,10 @@ def main(root: str, css_json: str, show_files: bool) -> None:
         "DomTypeHolder",
         "ContentEventHandlerNames",
     ):
-        size = lines(getattr(codegen.GlobalGenRoots, global_root)(config).define())
+        root_thing = config.backend.global_root(global_root, config) or getattr(codegen.GlobalGenRoots, global_root)(
+            config
+        )
+        size = lines(root_thing.define())
         total[f"{global_root}.rs (one file for the whole crate)"] += size
         globals_total += size
     # The classes that those files use are counted on their own, and the counters start again.
@@ -184,6 +202,7 @@ def main(root: str, css_json: str, show_files: bool) -> None:
             ).define()
             total[f"concrete bindings for script_{crate.lower()}"] += lines(text)
 
+    print(f"Back end: {engine}")
     print("What the generator writes (lines), by output:")
     for key, value in sorted(total.items(), key=lambda item: -item[1]):
         print(f"{value:9d}  {key}")
@@ -198,7 +217,8 @@ def main(root: str, css_json: str, show_files: bool) -> None:
     counter.by_class["CGGeneric"] -= counter.tables
     counted = sum(counter.by_class.values()) + counter.tables
     print(
-        f"\nWhat each class of `codegen.py` writes in the per-file bindings ({per_interface} lines in the files; "
+        f"\nWhat each class of `codegen.py`{' and `boa.py`' if engine == 'boa' else ''} writes in the per-file bindings "
+        f"({per_interface} lines in the files; "
         f"the classes add up to {counted}, because each class's text is counted on its own, joiners left out):"
     )
     print(f"{'lines':>9}  {'share':>6}  {'objects':>7}  class")
@@ -217,4 +237,6 @@ def main(root: str, css_json: str, show_files: bool) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], "--files" in sys.argv[3:])
+    extra = sys.argv[3:]
+    engine_name = extra[extra.index("--engine") + 1] if "--engine" in extra else "spidermonkey"
+    main(sys.argv[1], sys.argv[2], "--files" in extra, engine_name)

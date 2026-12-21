@@ -198,11 +198,13 @@ pub fn shortcut(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<S
         keyboard::Key::Named(Named::Escape) => CommandKey::Escape,
         keyboard::Key::Named(Named::Tab) => CommandKey::Tab,
         keyboard::Key::Named(Named::Space) => CommandKey::Space,
+        keyboard::Key::Named(Named::F3) => CommandKey::F3,
         keyboard::Key::Named(Named::F4) => CommandKey::F4,
         keyboard::Key::Named(Named::F5) => CommandKey::F5,
         keyboard::Key::Named(Named::F6) => CommandKey::F6,
         keyboard::Key::Named(Named::PageUp) => CommandKey::PageUp,
         keyboard::Key::Named(Named::PageDown) => CommandKey::PageDown,
+        keyboard::Key::Named(Named::Delete) => CommandKey::Delete,
         keyboard::Key::Character(text) => {
             let mut letters = text.chars();
             match (letters.next(), letters.next()) {
@@ -215,7 +217,11 @@ pub fn shortcut(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<S
     Some(Shortcut {
         ctrl: modifiers.control(),
         alt: modifiers.alt(),
-        shift: modifiers.shift(),
+        // The Shift that types a plus is not a modifier of the key (rule PZ1 of
+        // `docs/design/ux/find-and-zoom.md`): Ctrl+Plus is the same press on a keyboard where
+        // the plus needs Shift (its key is then the equals sign, with Shift) and on one where
+        // it does not.
+        shift: modifiers.shift() && !matches!(key, CommandKey::Char('+' | '=')),
         key,
     })
 }

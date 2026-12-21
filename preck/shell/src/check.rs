@@ -18,6 +18,7 @@
 use std::path::PathBuf;
 
 use crate::check_downloads::{self, Facts as DownloadFacts};
+use crate::check_place::{self, Facts as PlaceFacts};
 use crate::check_tabs::{self, TabFact};
 use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
@@ -27,6 +28,14 @@ use crate::page_tree::{FORBIDDEN, PageFacts};
 use crate::report_page::{Screen, Stop as ReportStop};
 use crate::start_page::{self, StartPage};
 use crate::tab::REPORT_ADDRESS;
+
+mod downloads;
+mod location;
+mod report;
+mod tabs;
+
+#[cfg(test)]
+mod tests;
 
 /// A key as a person presses it, with nothing held down with it.
 fn press(key: Key) -> Shortcut {
@@ -71,6 +80,14 @@ pub enum Action {
     AccessFocusLink(String),
     /// An assistive tool presses the link of the page's tree with this name.
     AccessPressLink(String),
+    /// Open Settings at the place, in the tab that shows the page, as the button beside the site
+    /// button will (rule LQ3 of `docs/design/location.md`).
+    OpenSettingsAtPlace,
+    /// Type this text into the field that Settings has open, as a person's keys do.
+    TypeText(String),
+    /// The Down arrow on Settings, as a person's key does (the arrow keys of Settings come from
+    /// the window's own reading of the keyboard, not from a command's shortcut).
+    SettingsDown,
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -241,10 +258,13 @@ pub fn tour() -> Vec<TourStep> {
         tab(Focus::Site, "site"),
         tab(Focus::Address, "address"),
         tab(Focus::Star, "star"),
+        tab(Focus::Button(Command::ShowBookmarks), "bookmarks"),
+        tab(Focus::Button(Command::ShowHistory), "history"),
+        tab(Focus::Button(Command::OpenSettings), "settings"),
         tab(Focus::Page, "page"),
         TourStep {
             key: key(true, Key::Tab),
-            expect: Focus::Star,
+            expect: Focus::Button(Command::OpenSettings),
             shot: None,
         },
         TourStep {
@@ -307,6 +327,7 @@ fn describe(focus: Focus) -> String {
         Focus::Blocked => "the label beside the site button".to_owned(),
         Focus::Question(_) => "the question of a site".to_owned(),
         Focus::Notification => "the button of a notification".to_owned(),
+        Focus::Find => "the field of the find bar".to_owned(),
         Focus::Downloads => "the downloads button".to_owned(),
         Focus::Download(_) => "a button of the downloads panel".to_owned(),
     }
@@ -416,6 +437,12 @@ enum Stage {
         step: usize,
         asked: bool,
     },
+    /// The page test of the place in Settings (`check_place.rs`): this step is next, or was asked
+    /// when the window had been drawn `asked_at` times and has not yet shown what it should.
+    Place {
+        step: usize,
+        asked_at: Option<u64>,
+    },
 }
 
 /// How many times the window must have been drawn, after the last step, before the screenshot
@@ -455,6 +482,9 @@ pub struct Script {
     /// files go to, and what the window said of downloads when it last looked.
     download_plan: Option<(check_downloads::Server, PathBuf)>,
     downloads: DownloadFacts,
+    /// What the window says of the place in Settings, while the page test of it runs
+    /// (`check_place.rs`).
+    place: Option<PlaceFacts>,
     /// What the window says of its tabs, which is shown, and the addresses written for the next
     /// start, as it last saw them.
     tabs: Vec<TabFact>,
@@ -486,6 +516,7 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -513,6 +544,7 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -543,25 +575,12 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
             wait_for_notification: false,
             notification_shown: false,
-        }
-    }
-
-    /// The page test of the tabs (`check_tabs.rs`), on the three pages at these addresses. `again`
-    /// is the run after the first one, at the start with the tabs of last time.
-    pub fn tabs(pages: [String; 3], again: bool, screenshot: Option<PathBuf>) -> Self {
-        Script {
-            stage: Stage::Tabs {
-                step: 0,
-                asked: false,
-            },
-            tab_pages: Some(pages),
-            tabs_again: again,
-            ..Script::screenshot_only_with(screenshot)
         }
     }
 
@@ -584,81 +603,13 @@ impl Script {
             tabs_again: false,
             download_plan: None,
             downloads: DownloadFacts::default(),
+            place: None,
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
             wait_for_notification: false,
             notification_shown: false,
         }
-    }
-
-    /// The page test of downloads (`check_downloads.rs`): the window is on the page of the server,
-    /// and the files go to `folder`.
-    pub fn downloads(
-        server: check_downloads::Server,
-        folder: PathBuf,
-        screenshot: Option<PathBuf>,
-    ) -> Self {
-        Script {
-            stage: Stage::Downloads {
-                step: 0,
-                asked: false,
-            },
-            download_plan: Some((server, folder)),
-            ..Script::screenshot_only_with(screenshot)
-        }
-    }
-
-    /// Tells the script what the window says of downloads. Call it before [`Script::poll`].
-    pub fn see_downloads(&mut self, facts: DownloadFacts) {
-        self.downloads = facts;
-    }
-
-    /// What the window said of downloads when the page test last looked, for the message of a
-    /// step that never came true.
-    pub fn downloads_seen(&self) -> Option<String> {
-        self.download_plan
-            .as_ref()
-            .map(|_| check_downloads::found(&self.downloads))
-    }
-
-    /// One step of the page test of downloads: it is asked, and then waits until the window shows
-    /// what it should ([`check_downloads::holds`]). After the last, the window settles for its
-    /// screenshot, as the other checks do.
-    fn downloads_step(&mut self, step: usize, asked: bool, redraws: u64) -> Option<Action> {
-        let (server, folder) = self.download_plan.clone()?;
-        let plan = check_downloads::plan(&server);
-        let Some(current) = plan.get(step) else {
-            return self.settle(redraws);
-        };
-        if !asked {
-            self.stage = Stage::Downloads { step, asked: true };
-            if let Some(action) = current.ask.clone() {
-                return Some(action);
-            }
-        }
-        if !check_downloads::holds(current, &self.downloads, &folder) {
-            return None;
-        }
-        self.report.push(current.said.to_owned());
-        // A picture of the window at this step, beside the final one, if one was asked for.
-        if let Some(path) = current.shot.and_then(|word| self.tour_shot(word)) {
-            self.stage = Stage::DownloadsShot { step };
-            return Some(Action::Screenshot(path));
-        }
-        self.stage = Stage::Downloads {
-            step: step + 1,
-            asked: false,
-        };
-        None
-    }
-
-    /// Tells the script what the window says of its tabs, which is shown, and the addresses that
-    /// were written for the next start. Call it before [`Script::poll`].
-    pub fn see_tabs(&mut self, tabs: Vec<TabFact>, active: usize, remembered: Vec<String>) {
-        self.tabs = tabs;
-        self.active_tab = active;
-        self.remembered = remembered;
     }
 
     /// Tells the script what the window knows. Call it before every [`Script::poll`].
@@ -676,12 +627,6 @@ impl Script {
         self.field = Some((address.to_owned(), caret));
     }
 
-    /// Tells the script what the report page shows, if the window shows it. Call it before
-    /// [`Script::poll`].
-    pub fn see_report(&mut self, report: Option<Screen>) {
-        self.report_page = report;
-    }
-
     /// The picture is taken only once a notification is shown (`--after-notification`, issue
     /// #333): the page makes one a moment after it loads, and the picture is to show the card.
     #[must_use]
@@ -694,19 +639,6 @@ impl Script {
     /// [`Script::poll`].
     pub fn see_notification(&mut self, shown: bool) {
         self.notification_shown = self.notification_shown || shown;
-    }
-
-    /// What the steps have shown so far, one line per step, for the program to print.
-    pub fn report(&self) -> &[String] {
-        &self.report
-    }
-
-    /// What the window said of its tabs when the page test of the tabs last looked, for the
-    /// message of a step that never came true.
-    pub fn tabs_seen(&self) -> Option<String> {
-        self.tab_pages
-            .as_ref()
-            .map(|_| check_tabs::found(&self.tabs, self.active_tab, &self.remembered))
     }
 
     /// The name of the step that is waiting, for a message when it never finishes.
@@ -742,6 +674,7 @@ impl Script {
             Stage::Downloads { .. } | Stage::DownloadsShot { .. } => {
                 "downloads to show what the last step did to them"
             },
+            Stage::Place { .. } => "the place in Settings to show what the last step did to it",
             Stage::Done => "nothing",
         }
     }
@@ -1260,39 +1193,8 @@ impl Script {
             Stage::Shot | Stage::Done => None,
             Stage::Tabs { step, asked } => self.tabs_step(step, asked, redraws),
             Stage::Downloads { step, asked } => self.downloads_step(step, asked, redraws),
+            Stage::Place { step, asked_at } => self.place_step(step, asked_at, redraws),
         }
-    }
-
-    /// One step of the page test of the tabs: it is asked, and then waits until the window shows
-    /// what it should ([`check_tabs::holds`]). After the last, the window settles for its
-    /// screenshot, as the other checks do.
-    fn tabs_step(&mut self, step: usize, asked: bool, redraws: u64) -> Option<Action> {
-        let pages = self.tab_pages.clone()?;
-        let plan = check_tabs::plan(&pages, self.tabs_again);
-        let Some(current) = plan.get(step) else {
-            return self.settle(redraws);
-        };
-        if !asked {
-            self.stage = Stage::Tabs { step, asked: true };
-            if let Some(action) = current.ask.clone() {
-                return Some(action);
-            }
-        }
-        if !check_tabs::holds(
-            current,
-            &pages,
-            &self.tabs,
-            self.active_tab,
-            &self.remembered,
-        ) {
-            return None;
-        }
-        self.report.push(current.said.to_owned());
-        self.stage = Stage::Tabs {
-            step: step + 1,
-            asked: false,
-        };
-        None
     }
 
     /// Why the run must fail, if the engine was asked for, or reports, anything but the blank
@@ -1322,82 +1224,6 @@ impl Script {
         None
     }
 
-    /// One step of the work on the report page. Each waits until the window shows what the step
-    /// before it should have caused, and fails if the page is not there. The steps are the ones of
-    /// a person who chooses with an arrow key, writes a description, goes by Tab to the report's
-    /// text and to "Copy the report", presses it with Space, and leaves with Back. None of them
-    /// may cause a request: [`Script::network`] looks at that at every poll.
-    fn report_step(&mut self, step: usize, focus: Focus, redraws: u64) -> Option<Action> {
-        let Some(screen) = self.report_page.clone() else {
-            if step < 6 {
-                return Some(self.fail(&format!(
-                    "the report page went away at step {step} of working on it"
-                )));
-            }
-            // Back: the page the report was opened from is shown again, with the keyboard in the
-            // address field as the new tab page has it.
-            if self.shown != Some(StartPage::NewTab) || focus != Focus::Address {
-                return None;
-            }
-            self.report.push(
-                "the report page was worked on (an arrow key, a description, Tab, Space on the button \
-                 that copies) and left with Back; the engine was still asked for about:blank only"
-                    .to_string(),
-            );
-            return self.settle(redraws);
-        };
-        let at = |stop: ReportStop| screen.stops.iter().position(|other| *other == stop);
-        match step {
-            0 => {
-                if !screen.problems.iter().any(|(_, chosen)| *chosen) {
-                    return None;
-                }
-                self.stage = Stage::Report { step: 1 };
-                Some(Action::Key(press(Key::Tab)))
-            },
-            1 => {
-                if Some(focus) != at(ReportStop::Describe).map(Focus::Stop) {
-                    return None;
-                }
-                self.stage = Stage::Report { step: 2 };
-                Some(Action::ReportDescribe(REPORT_DESCRIPTION.to_string()))
-            },
-            2 => {
-                if screen.description != REPORT_DESCRIPTION ||
-                    !screen
-                        .text
-                        .contains(&format!("Description: {REPORT_DESCRIPTION}"))
-                {
-                    return None;
-                }
-                self.stage = Stage::Report { step: 3 };
-                Some(Action::Key(press(Key::Tab)))
-            },
-            3 => {
-                if Some(focus) != at(ReportStop::Text).map(Focus::Stop) {
-                    return None;
-                }
-                self.stage = Stage::Report { step: 4 };
-                Some(Action::Key(press(Key::Tab)))
-            },
-            4 => {
-                if Some(focus) != at(ReportStop::Copy).map(Focus::Stop) {
-                    return None;
-                }
-                self.stage = Stage::Report { step: 5 };
-                Some(Action::Key(press(Key::Space)))
-            },
-            5 => {
-                if !screen.copied {
-                    return None;
-                }
-                self.stage = Stage::Report { step: 6 };
-                Some(Action::Back)
-            },
-            _ => None,
-        }
-    }
-
     fn fail(&mut self, message: &str) -> Action {
         self.stage = Stage::Done;
         Action::Finish(Err(message.to_string()))
@@ -1413,909 +1239,5 @@ impl Script {
             "the page's tree did not show what an assistive tool asked of it ({JOIN_PATIENCE} \
              redraws later): found {found}"
         )))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use accesskit::{NodeId, TreeId};
-
-    use super::*;
-    use crate::broken::report::Facts;
-    use crate::page_tree::Link;
-    use crate::report_page::ReportPage;
-
-    const ONE: &str = "file:///tmp/one.html";
-    const TWO: &str = "file:///tmp/two.html";
-
-    fn page(url: &str, title: &str, loaded: bool, loads: u64, changes: u64) -> PageState {
-        PageState {
-            url: Some(url.to_string()),
-            title: Some(title.to_string()),
-            loaded,
-            loads,
-            changes,
-            can_go_back: true,
-            can_go_forward: true,
-            crashed: None,
-            failure: None,
-        }
-    }
-
-    fn script() -> Script {
-        Script::check(
-            ONE.to_string(),
-            TWO.to_string(),
-            Some(PathBuf::from("out/shot.png")),
-        )
-    }
-
-    /// The script, asked with the keyboard on the page.
-    fn ask(script: &mut Script, page: &PageState, frames: u64, redraws: u64) -> Option<Action> {
-        script.poll(page, frames, redraws, Focus::Page)
-    }
-
-    /// Runs a script to the start of the tour of the controls, and returns the number of times
-    /// the window has been drawn so far.
-    fn to_the_tour(script: &mut Script) -> u64 {
-        let mut first = page(ONE, "Page one 0.1", true, 1, 3);
-        first.can_go_back = false;
-        first.can_go_forward = false;
-        assert_eq!(
-            ask(script, &first, 1, 1),
-            Some(Action::TypeAddress(TWO.to_string()))
-        );
-        let second = page(TWO, "Page two 0.2", true, 2, 7);
-        assert_eq!(ask(script, &second, 1, 2), Some(Action::Back));
-        let back = page(ONE, "Page one 0.3", true, 3, 9);
-        assert_eq!(ask(script, &back, 1, 3), Some(Action::Forward));
-        let forward = page(TWO, "Page two 0.4", true, 4, 11);
-        assert_eq!(ask(script, &forward, 1, 4), Some(Action::Reload));
-        let reloaded = page(TWO, "Page two 0.5", true, 5, 14);
-        assert_eq!(
-            ask(script, &reloaded, 1, 5),
-            Some(Action::TypeAddress(ONE.to_string()))
-        );
-        let again = page(ONE, "Page one 0.6", true, 6, 17);
-        assert_eq!(ask(script, &again, 1, 6), Some(Action::Back));
-        let both = page(TWO, "Page two 0.7", true, 7, 20);
-        assert_eq!(ask(script, &both, 1, 7), None);
-        7
-    }
-
-    #[test]
-    fn a_whole_run_passes() {
-        let mut script = script();
-        let nothing = PageState::default();
-        assert_eq!(ask(&mut script, &nothing, 1, 0), None);
-
-        // Still on the first page: nothing to do yet.
-        let loading = page(ONE, "Page one", false, 0, 2);
-        assert_eq!(ask(&mut script, &loading, 1, 0), None);
-
-        let mut redraws = to_the_tour(&mut script);
-        let both = page(TWO, "Page two 0.7", true, 7, 20);
-        let steps = tour();
-        let mut focus = Focus::Page;
-        for (index, step) in steps.iter().enumerate() {
-            // The script presses the key, and the window moves the keyboard.
-            assert_eq!(
-                script.poll(&both, 1, redraws, focus),
-                Some(Action::Key(step.key)),
-                "step {index}"
-            );
-            focus = step.expect;
-            match step.shot {
-                Some(word) => {
-                    // The window is drawn a few times with the keyboard in its new place first.
-                    assert_eq!(script.poll(&both, 1, redraws + 9, focus), None);
-                    redraws += 10;
-                    let path = PathBuf::from(format!("out/shot-{word}.png"));
-                    assert_eq!(
-                        script.poll(&both, 1, redraws, focus),
-                        Some(Action::Screenshot(path))
-                    );
-                    assert_eq!(script.screenshot_taken(Ok("saved".to_string())), None);
-                },
-                None => assert_eq!(script.poll(&both, 1, redraws, focus), None),
-            }
-        }
-
-        // The tour is over: an assistive tool works on the address field, and then the keyboard
-        // goes to the field and the panel is shown.
-        let focus = through_the_edits(&mut script, &both, redraws, focus);
-        assert_eq!(focus, Focus::Address);
-
-        // The page's tree is joined on, and an assistive tool uses it. The window ends with the
-        // keyboard in the address field and the panel shown.
-        let focus = through_the_join(&mut script, redraws);
-        assert_eq!(focus, Focus::Page);
-        let ended_on = page(ONE, "Page one 0.8", true, 8, 24);
-        assert_eq!(
-            script.poll(&ended_on, 1, redraws, Focus::Address),
-            Some(Action::FocusAddress)
-        );
-        let focus = Focus::Address;
-        let both = ended_on;
-        assert_eq!(script.poll(&both, 1, redraws, focus), None);
-        assert_eq!(script.poll(&both, 1, redraws + 9, focus), None);
-        assert_eq!(
-            script.poll(&both, 1, redraws + 10, focus),
-            Some(Action::Screenshot(PathBuf::from("out/shot.png")))
-        );
-        assert_eq!(
-            script.screenshot_taken(Ok("saved".to_string())),
-            Some(Action::Finish(Ok(())))
-        );
-        // Seven steps of the pages loading and going back and forth, seventeen moves of the keyboard
-        // (ten of them with a picture), seven edits of the address field, four of the page's
-        // tree, and the last picture.
-        assert_eq!(script.report().len(), 7 + 17 + 10 + 7 + 4 + 1);
-    }
-
-    /// What the reader of the window's tree finds on the second test page.
-    fn found_on_page_two(focused_link: bool) -> PageFacts {
-        let link = Link {
-            name: JOIN_LINK.to_owned(),
-            tree: TreeId::ROOT,
-            node: NodeId(3),
-        };
-        PageFacts {
-            headings: vec![
-                JOIN_HEADING.to_owned(),
-                "What stays out of reach".to_owned(),
-            ],
-            links: vec![link.clone()],
-            kept: 12,
-            focused: focused_link.then(|| format!("Link {JOIN_LINK:?}")),
-            focused_link: focused_link.then_some(link),
-            breaches: Vec::new(),
-        }
-    }
-
-    fn observe_tree(script: &mut Script, updates: u64, asked: bool, tree: Option<&PageFacts>) {
-        script.observe(Observed {
-            requested: &[],
-            shown: None,
-            tree_updates: updates,
-            tree_asked: asked,
-            tree,
-        });
-    }
-
-    /// Plays what the check does with the page's tree, from the end of the edits: the engine has
-    /// built nothing, an assistive tool asks, the reader finds the heading and the link, the
-    /// keyboard is put on the link, and the link is pressed. Returns where the window says the
-    /// keyboard is at the end of it.
-    fn through_the_join(script: &mut Script, redraws: u64) -> Focus {
-        let on_two = page(TWO, "Page two 0.7", true, 7, 20);
-        // The first poll after the edits only notices that they are over.
-        assert_eq!(script.poll(&on_two, 1, redraws, Focus::Address), None);
-        observe_tree(script, 0, false, None);
-        assert_eq!(
-            script.poll(&on_two, 1, redraws, Focus::Address),
-            Some(Action::AssistiveToolAsks)
-        );
-        // The engine has not sent the tree yet: the script waits.
-        assert_eq!(script.poll(&on_two, 1, redraws + 1, Focus::Address), None);
-        let found = found_on_page_two(false);
-        observe_tree(script, 3, true, Some(&found));
-        assert_eq!(
-            script.poll(&on_two, 1, redraws + 2, Focus::Address),
-            Some(Action::AccessFocusLink(JOIN_LINK.to_owned()))
-        );
-        // The window has not moved the keyboard yet; then it has, and the reader agrees.
-        assert_eq!(script.poll(&on_two, 1, redraws + 3, Focus::Address), None);
-        let on_link = found_on_page_two(true);
-        observe_tree(script, 4, true, Some(&on_link));
-        assert_eq!(
-            script.poll(&on_two, 1, redraws + 4, Focus::Page),
-            Some(Action::AccessPressLink(JOIN_LINK.to_owned()))
-        );
-        // The page has not moved on yet.
-        assert_eq!(script.poll(&on_two, 1, redraws + 5, Focus::Page), None);
-        Focus::Page
-    }
-
-    /// Plays what an assistive tool does to the address field, as the check asks for it: each
-    /// edit is asked for once, waited for while the field still shows the old text, and reported
-    /// when the field shows the new one. The keyboard starts on the address field; it ends where
-    /// the last edit leaves it, which is returned.
-    fn through_the_edits(
-        script: &mut Script,
-        page: &PageState,
-        redraws: u64,
-        mut focus: Focus,
-    ) -> Focus {
-        let restored = page.url.clone().unwrap_or_default();
-        let mut before = ("an older text".to_owned(), None);
-        for (index, edit) in edits(&restored).into_iter().enumerate() {
-            // The first poll after the tour only notices that the tour is over.
-            let mut asked = script.poll(page, 1, redraws, focus);
-            if asked.is_none() {
-                asked = script.poll(page, 1, redraws, focus);
-            }
-            assert_eq!(asked, Some(edit.ask.clone()), "edit {index}");
-            // The field has not changed yet: the script waits.
-            script.see_field(&before.0, before.1);
-            assert_eq!(
-                script.poll(page, 1, redraws + 1, focus),
-                None,
-                "edit {index}"
-            );
-            let caret = edit.caret.or(Some(Caret::at(5)));
-            focus = edit.focus;
-            script.see_field(&edit.address, caret);
-            assert_eq!(
-                script.poll(page, 1, redraws + 2, focus),
-                None,
-                "edit {index}"
-            );
-            before = (edit.address, caret);
-        }
-        focus
-    }
-
-    #[test]
-    fn the_edits_of_an_assistive_tool_cover_a_text_a_selection_both_ways_a_caret_and_an_accent() {
-        let steps = edits("file:///page");
-        assert_eq!(steps.len(), 7);
-        // The keyboard is sent to the page first, so that an assistive tool has to bring it back.
-        assert_eq!(steps[0].focus, Focus::Page);
-        // A text put in from outside leaves the keyboard where it was, and the caret goes to
-        // its end.
-        assert_eq!(
-            steps[1].ask,
-            Action::AccessSetValue(SET_FROM_OUTSIDE.to_owned())
-        );
-        assert_eq!(steps[1].focus, Focus::Page);
-        assert_eq!(steps[1].caret, Some(Caret::at(36)));
-        // The selection is asked for both ways round, and then as a caret only.
-        let asked: Vec<Caret> = steps
-            .iter()
-            .filter_map(|step| match step.ask {
-                Action::AccessSelect(caret) => Some(caret),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            asked,
-            [
-                Caret {
-                    anchor: 8,
-                    focus: 15
-                },
-                Caret {
-                    anchor: 15,
-                    focus: 8
-                },
-                Caret::at(20)
-            ]
-        );
-        for step in &steps[2..5] {
-            assert_eq!(
-                step.caret,
-                Some(match step.ask {
-                    Action::AccessSelect(caret) => caret,
-                    _ => unreachable!(),
-                })
-            );
-            // Asking for a caret brings the keyboard to the field, from where it was.
-            assert_eq!(step.focus, Focus::Address);
-        }
-        // A letter with its accent is one character: the caret at the end is after 11, and the
-        // text has 12 code points.
-        assert_eq!(steps[5].caret, Some(Caret::at(11)));
-        assert_eq!(WITH_AN_ACCENT.chars().count(), 12);
-        // Escape puts the page's own address back.
-        assert_eq!(steps[6].address, "file:///page");
-        // No step starts from a field that already shows what it wants, or the wait would end
-        // before the window had done anything.
-        for pair in steps.windows(2) {
-            assert!(
-                pair[0].address != pair[1].address ||
-                    pair[0].caret != pair[1].caret ||
-                    pair[0].focus != pair[1].focus,
-                "{:?} and {:?} would look the same",
-                pair[0].ask,
-                pair[1].ask
-            );
-        }
-    }
-
-    #[test]
-    fn a_page_tree_that_was_built_for_nobody_fails_the_check() {
-        let mut script = script();
-        script.stage = Stage::NoTreeYet;
-        observe_tree(&mut script, 5, false, None);
-        let two = page(TWO, "Page two", true, 7, 20);
-        match script.poll(&two, 1, 10, Focus::Address) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains("built 5 tree updates"), "{message}")
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_tool_that_asked_before_the_check_leaves_nothing_to_show() {
-        let mut script = script();
-        script.stage = Stage::NoTreeYet;
-        observe_tree(&mut script, 0, true, None);
-        let two = page(TWO, "Page two", true, 7, 20);
-        assert!(matches!(
-            script.poll(&two, 1, 10, Focus::Address),
-            Some(Action::Finish(Err(_)))
-        ));
-    }
-
-    #[test]
-    fn a_forbidden_word_in_the_page_tree_fails_whatever_else_is_found() {
-        let mut script = script();
-        script.stage = Stage::TreeAsked { since: 0 };
-        let mut found = found_on_page_two(false);
-        found.breaches = vec!["\"secret\" is in the node Password".to_owned()];
-        observe_tree(&mut script, 3, true, Some(&found));
-        let two = page(TWO, "Page two", true, 7, 20);
-        match script.poll(&two, 1, 1, Focus::Page) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains("secret"), "{message}")
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_page_tree_without_the_heading_and_the_link_fails_after_a_wait() {
-        let mut script = script();
-        script.stage = Stage::TreeAsked { since: 0 };
-        let mut found = found_on_page_two(false);
-        found.links.clear();
-        observe_tree(&mut script, 3, true, Some(&found));
-        let two = page(TWO, "Page two", true, 7, 20);
-        assert_eq!(script.poll(&two, 1, JOIN_PATIENCE - 1, Focus::Page), None);
-        match script.poll(&two, 1, JOIN_PATIENCE, Focus::Page) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains(JOIN_HEADING), "{message}")
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_keyboard_that_does_not_reach_the_link_or_a_press_that_leads_nowhere_fails() {
-        let two = page(TWO, "Page two", true, 7, 20);
-        // The window says the page has the keyboard, but the reader's focus is not the link.
-        let mut script = script();
-        script.stage = Stage::LinkFocused { since: 0 };
-        let found = found_on_page_two(false);
-        observe_tree(&mut script, 3, true, Some(&found));
-        assert_eq!(script.poll(&two, 1, JOIN_PATIENCE - 1, Focus::Page), None);
-        assert!(matches!(
-            script.poll(&two, 1, JOIN_PATIENCE, Focus::Page),
-            Some(Action::Finish(Err(_)))
-        ));
-        // The link is pressed, and the page stays where it was.
-        let mut script = script_for_the_press();
-        assert_eq!(script.poll(&two, 1, JOIN_PATIENCE - 1, Focus::Page), None);
-        assert!(matches!(
-            script.poll(&two, 1, JOIN_PATIENCE, Focus::Page),
-            Some(Action::Finish(Err(_)))
-        ));
-    }
-
-    fn script_for_the_press() -> Script {
-        let mut script = script();
-        script.stage = Stage::LinkPressed { since: 0 };
-        script
-    }
-
-    #[test]
-    fn an_edit_that_never_shows_in_the_field_fails_and_says_what_was_found() {
-        let mut script = script();
-        let mut redraws = to_the_tour(&mut script);
-        let both = page(TWO, "Page two 0.7", true, 7, 20);
-        let mut focus = Focus::Page;
-        for step in tour() {
-            assert_eq!(
-                script.poll(&both, 1, redraws, focus),
-                Some(Action::Key(step.key))
-            );
-            focus = step.expect;
-            if step.shot.is_some() {
-                script.poll(&both, 1, redraws + 9, focus);
-                redraws += 10;
-                script.poll(&both, 1, redraws, focus);
-                script.screenshot_taken(Ok("saved".to_string()));
-            } else {
-                script.poll(&both, 1, redraws, focus);
-            }
-        }
-        let first = edits(TWO).remove(0);
-        let mut asked = script.poll(&both, 1, redraws, focus);
-        if asked.is_none() {
-            asked = script.poll(&both, 1, redraws, focus);
-        }
-        assert_eq!(asked, Some(first.ask));
-        // The field still holds the old text, with the caret at its start, and keeps doing so.
-        script.see_field("old text", Some(Caret::at(0)));
-        assert_eq!(script.poll(&both, 1, redraws + 299, focus), None);
-        match script.poll(&both, 1, redraws + 300, focus) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains("address field"), "{message}");
-                let expected = format!("expected {} characters", field::length(TWO));
-                assert!(message.contains(&expected), "{message}");
-                assert!(message.contains("found 8 characters"), "{message}");
-                assert!(message.contains("the keyboard on the page"), "{message}");
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_caret_in_the_wrong_place_is_not_taken_for_the_right_one() {
-        let mut script = script();
-        // The third edit: characters 8 to 15 are to be selected.
-        script.stage = Stage::Edit {
-            index: 2,
-            asked: None,
-        };
-        let both = page(TWO, "Page two 0.7", true, 7, 20);
-        assert_eq!(
-            script.poll(&both, 1, 0, Focus::Address),
-            Some(Action::AccessSelect(Caret {
-                anchor: 8,
-                focus: 15
-            }))
-        );
-        // Selected the other way round, which is another selection.
-        script.see_field(
-            SET_FROM_OUTSIDE,
-            Some(Caret {
-                anchor: 15,
-                focus: 8,
-            }),
-        );
-        assert_eq!(script.poll(&both, 1, 1, Focus::Address), None);
-        assert_eq!(script.report().len(), 0);
-        // The right selection, but the keyboard is somewhere else.
-        script.see_field(
-            SET_FROM_OUTSIDE,
-            Some(Caret {
-                anchor: 8,
-                focus: 15,
-            }),
-        );
-        assert_eq!(script.poll(&both, 1, 2, Focus::Page), None);
-        assert_eq!(script.report().len(), 0);
-        assert_eq!(script.poll(&both, 1, 3, Focus::Address), None);
-        assert_eq!(script.report().len(), 1);
-    }
-
-    #[test]
-    fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
-        let steps = tour();
-        let words: Vec<&str> = steps.iter().filter_map(|step| step.shot).collect();
-        assert_eq!(
-            words,
-            [
-                "tab", "new-tab", "back", "forward", "reload", "site", "address", "star", "page",
-                "panel"
-            ]
-        );
-        // Every control that Tab stops at is in it once, before the keyboard comes round.
-        let stops: Vec<Focus> = steps
-            .iter()
-            .filter(|step| step.shot.is_some() && step.expect != Focus::Heading)
-            .map(|step| step.expect)
-            .collect();
-        let state = crate::access::State {
-            tabs: vec!["Page".to_owned()],
-            can_go_back: true,
-            can_go_forward: true,
-            can_reload: true,
-            star: crate::access::Star {
-                available: true,
-                kept: false,
-            },
-            ..crate::access::State::default()
-        };
-        let mut order = Focus::order(&state);
-        assert_eq!(stops, order);
-        order.sort_by_key(|focus| format!("{focus:?}"));
-        order.dedup();
-        assert_eq!(order.len(), stops.len());
-    }
-
-    #[test]
-    fn a_key_that_does_not_move_the_keyboard_to_the_right_control_fails() {
-        let mut script = script();
-        let mut redraws = to_the_tour(&mut script);
-        let both = page(TWO, "Page two 0.7", true, 7, 20);
-        let first = tour()[0];
-        assert_eq!(
-            script.poll(&both, 1, redraws, Focus::Page),
-            Some(Action::Key(first.key))
-        );
-        redraws += 1;
-        // Tab was pressed, and the keyboard is still on the page.
-        match script.poll(&both, 1, redraws, Focus::Page) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains("Tab"), "{message}");
-                assert!(message.contains("the tab"), "{message}");
-                assert!(message.contains("the page"), "{message}");
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn without_a_screenshot_the_tour_still_checks_the_keys() {
-        let mut script = Script::check(ONE.to_string(), TWO.to_string(), None);
-        let mut redraws = to_the_tour(&mut script);
-        let both = page(TWO, "Page two 0.7", true, 7, 20);
-        let mut focus = Focus::Page;
-        for step in tour() {
-            assert_eq!(
-                script.poll(&both, 1, redraws, focus),
-                Some(Action::Key(step.key))
-            );
-            focus = step.expect;
-            // No picture to wait for: the next step comes at once.
-            assert_eq!(script.poll(&both, 1, redraws, focus), None);
-            redraws += 1;
-        }
-        // The tour is over; the first thing an assistive tool does to the address field is next.
-        let mut next = script.poll(&both, 1, redraws, focus);
-        if next.is_none() {
-            next = script.poll(&both, 1, redraws, focus);
-        }
-        assert_eq!(next, Some(edits(TWO).remove(0).ask));
-    }
-
-    #[test]
-    fn three_pages_in_the_history_are_needed_for_the_tour() {
-        let mut script = script();
-        let first = page(ONE, "Page one", true, 1, 3);
-        assert!(ask(&mut script, &first, 1, 1).is_some());
-        script.stage = Stage::BackAgain { changes: 3 };
-        let mut only_back = page(TWO, "Page two", true, 5, 9);
-        only_back.can_go_forward = false;
-        match ask(&mut script, &only_back, 1, 2) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains("Back and Forward"), "{message}")
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_page_that_is_still_loading_is_waited_for() {
-        let mut script = script();
-        let loading = page(ONE, "Page one", false, 0, 2);
-        assert_eq!(ask(&mut script, &loading, 1, 0), None);
-    }
-
-    #[test]
-    fn a_reload_that_changes_nothing_fails() {
-        let mut script = script();
-        script.stage = Stage::Reload {
-            loads: 4,
-            title: Some("Page two 0.4".to_string()),
-        };
-        let same = page(TWO, "Page two 0.4", true, 5, 14);
-        match ask(&mut script, &same, 1, 5) {
-            Some(Action::Finish(Err(message))) => assert!(message.contains("title did not change")),
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_crash_ends_the_script() {
-        let mut script = script();
-        let mut crashed = page(ONE, "Page one", true, 1, 3);
-        crashed.crashed = Some("out of memory".to_string());
-        match ask(&mut script, &crashed, 1, 1) {
-            Some(Action::Finish(Err(message))) => assert!(message.contains("out of memory")),
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_picture_after_a_notification_waits_until_one_is_shown() {
-        let mut script = Script::screenshot_only(PathBuf::from("a.png")).after_notification();
-        let any = page(
-            "http://127.0.0.1:8731/n.html",
-            "Notification page",
-            true,
-            1,
-            3,
-        );
-        // The page has loaded and has been drawn for long enough, but shows nothing yet.
-        for redraws in [4, 14, 40] {
-            assert_eq!(ask(&mut script, &any, 1, redraws), None);
-            assert_eq!(script.waiting_for(), "a notification to be shown");
-        }
-        // The notification appears: the picture follows once the window has been drawn with it.
-        script.see_notification(true);
-        assert_eq!(ask(&mut script, &any, 1, 41), None);
-        assert_eq!(ask(&mut script, &any, 1, 50), None);
-        assert_eq!(
-            ask(&mut script, &any, 1, 51),
-            Some(Action::Screenshot(PathBuf::from("a.png")))
-        );
-        // A notification that was closed again in the meantime has been seen all the same.
-        script.see_notification(false);
-        assert!(script.notification_shown);
-    }
-
-    #[test]
-    fn screenshot_only_takes_the_first_page_as_it_is() {
-        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
-        let any = page("https://example.org/", "Example", true, 1, 3);
-        assert_eq!(ask(&mut script, &any, 1, 4), None);
-        assert_eq!(ask(&mut script, &any, 1, 13), None);
-        assert_eq!(
-            ask(&mut script, &any, 1, 14),
-            Some(Action::Screenshot(PathBuf::from("a.png")))
-        );
-        assert_eq!(
-            script.screenshot_taken(Ok("saved".to_string())),
-            Some(Action::Finish(Ok(())))
-        );
-    }
-
-    const BLANK_PAGE: &str = "about:blank";
-
-    fn blank() -> PageState {
-        page(BLANK_PAGE, "", true, 1, 3)
-    }
-
-    fn blank_request() -> Vec<String> {
-        vec![BLANK_PAGE.to_string()]
-    }
-    fn observe_nothing_shown(script: &mut Script, requested: &[String]) {
-        script.observe(Observed {
-            requested,
-            shown: None,
-            tree_updates: 0,
-            tree_asked: false,
-            tree: None,
-        });
-    }
-
-    fn observe(script: &mut Script, requested: &[String], shown: StartPage) {
-        script.observe(Observed {
-            requested,
-            shown: Some(shown),
-            tree_updates: 0,
-            tree_asked: false,
-            tree: None,
-        });
-    }
-
-    #[test]
-    fn the_start_page_check_passes_when_the_engine_is_asked_for_nothing() {
-        let mut script = Script::start_pages(Some(PathBuf::from("shot.png")));
-        let asked = blank_request();
-
-        // The window is still being drawn.
-        observe(&mut script, &asked, StartPage::Welcome);
-        assert_eq!(script.poll(&blank(), 1, 3, Focus::Page), None);
-
-        // Tab, three times, each time to the next stop; the last of them is Continue.
-        let tab = Some(Action::Key(press(Key::Tab)));
-        observe(&mut script, &asked, StartPage::Welcome);
-        assert_eq!(
-            script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page),
-            tab.clone()
-        );
-        // The key has not moved the keyboard yet: the script waits.
-        assert_eq!(script.poll(&blank(), 1, 11, Focus::Page), None);
-        assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab.clone());
-        assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), None);
-        assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(1)), tab);
-        observe(&mut script, &asked, StartPage::Welcome);
-        assert_eq!(
-            script.poll(&blank(), 1, 11, Focus::Stop(2)),
-            Some(Action::Key(press(Key::Space)))
-        );
-
-        // Continue has not shown the new tab page yet.
-        observe(&mut script, &asked, StartPage::Welcome);
-        assert_eq!(script.poll(&blank(), 1, 12, Focus::Address), None);
-
-        observe(&mut script, &asked, StartPage::NewTab);
-        assert_eq!(script.poll(&blank(), 1, 13, Focus::Address), None);
-        observe(&mut script, &asked, StartPage::NewTab);
-        assert_eq!(
-            script.poll(&blank(), 1, 13 + SETTLE_REDRAWS, Focus::Address),
-            Some(Action::TypeAddress("about:report".to_string()))
-        );
-
-        // The report page is not there yet, and then it is, with the keyboard on its first stop.
-        let mut report = ReportPage::new(Facts::browser("1.4.2", "windows-x86_64"));
-        script.see_report(None);
-        observe_nothing_shown(&mut script, &asked);
-        assert_eq!(script.poll(&blank(), 1, 30, Focus::Address), None);
-        script.see_report(Some(report.screen()));
-        assert_eq!(
-            script.poll(&blank(), 1, 31, Focus::Stop(0)),
-            Some(Action::Key(press(Key::Down)))
-        );
-        // Nothing is chosen yet: the script waits for the choice.
-        assert_eq!(script.poll(&blank(), 1, 32, Focus::Stop(0)), None);
-        report.step_problem(1);
-        script.see_report(Some(report.screen()));
-        assert_eq!(
-            script.poll(&blank(), 1, 33, Focus::Stop(0)),
-            Some(Action::Key(press(Key::Tab)))
-        );
-        assert_eq!(script.poll(&blank(), 1, 34, Focus::Stop(0)), None);
-        assert_eq!(
-            script.poll(&blank(), 1, 35, Focus::Stop(1)),
-            Some(Action::ReportDescribe(REPORT_DESCRIPTION.to_string()))
-        );
-        assert_eq!(script.poll(&blank(), 1, 36, Focus::Stop(1)), None);
-        report.describe(REPORT_DESCRIPTION);
-        script.see_report(Some(report.screen()));
-        assert_eq!(
-            script.poll(&blank(), 1, 37, Focus::Stop(1)),
-            Some(Action::Key(press(Key::Tab)))
-        );
-        // Tab, Tab: the report's text, then "Copy the report", which Space presses.
-        assert_eq!(
-            script.poll(&blank(), 1, 38, Focus::Stop(2)),
-            Some(Action::Key(press(Key::Tab)))
-        );
-        assert_eq!(
-            script.poll(&blank(), 1, 39, Focus::Stop(3)),
-            Some(Action::Key(press(Key::Space)))
-        );
-        assert_eq!(script.poll(&blank(), 1, 40, Focus::Stop(3)), None);
-        let copy = report
-            .screen()
-            .stops
-            .iter()
-            .position(|stop| *stop == ReportStop::Copy)
-            .unwrap();
-        report.press(copy);
-        script.see_report(Some(report.screen()));
-        assert_eq!(
-            script.poll(&blank(), 1, 41, Focus::Stop(3)),
-            Some(Action::Back)
-        );
-
-        // Back leaves it, and the new tab page is there with the keyboard in the address field.
-        script.see_report(Some(report.screen()));
-        assert_eq!(script.poll(&blank(), 1, 42, Focus::Stop(3)), None);
-        script.see_report(None);
-        observe(&mut script, &asked, StartPage::NewTab);
-        assert_eq!(script.poll(&blank(), 1, 43, Focus::Address), None);
-        observe(&mut script, &asked, StartPage::NewTab);
-        assert_eq!(
-            script.poll(&blank(), 1, 43 + SETTLE_REDRAWS, Focus::Address),
-            Some(Action::Screenshot(PathBuf::from("shot.png")))
-        );
-        assert_eq!(
-            script.screenshot_taken(Ok("saved".to_string())),
-            Some(Action::Finish(Ok(())))
-        );
-        assert_eq!(script.report().len(), 5);
-    }
-
-    #[test]
-    fn the_start_page_check_fails_when_the_engine_is_asked_for_an_address() {
-        // The opening of the welcome page loads an address (a request to the internet).
-        let mut script = Script::start_pages(None);
-        let asked = vec![
-            BLANK_PAGE.to_string(),
-            "http://127.0.0.1:18093/".to_string(),
-        ];
-        observe(&mut script, &asked, StartPage::Welcome);
-        match script.poll(&blank(), 1, 0, Focus::Page) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains("http://127.0.0.1:18093/"), "{message}")
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_start_page_check_fails_when_the_new_tab_page_asks_for_an_address() {
-        // Continue passes, and then the new tab page is opened with a load.
-        let mut script = Script::start_pages(None);
-        let asked = blank_request();
-        observe(&mut script, &asked, StartPage::Welcome);
-        script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page);
-        for stop in 0..3 {
-            script.poll(&blank(), 1, 11, Focus::Stop(stop));
-        }
-        let asked = vec![BLANK_PAGE.to_string(), "https://example.org/".to_string()];
-        observe(&mut script, &asked, StartPage::NewTab);
-        assert!(matches!(
-            script.poll(&blank(), 1, 12, Focus::Address),
-            Some(Action::Finish(Err(_)))
-        ));
-    }
-
-    #[test]
-    fn the_start_page_check_fails_when_the_engine_reports_another_address() {
-        let mut script = Script::start_pages(None);
-        let asked = blank_request();
-        observe(&mut script, &asked, StartPage::Welcome);
-        let elsewhere = page("https://example.org/", "Example", true, 1, 3);
-        match script.poll(&elsewhere, 1, 0, Focus::Page) {
-            Some(Action::Finish(Err(message))) => {
-                assert!(message.contains("https://example.org/"), "{message}")
-            },
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_start_page_check_keeps_watching_while_it_waits_for_the_screenshot() {
-        let mut script = Script::start_pages(None);
-        script.stage = Stage::Settle { redraws: 20 };
-        let asked = vec!["http://example.org/".to_string()];
-        observe(&mut script, &asked, StartPage::NewTab);
-        assert!(matches!(
-            script.poll(&blank(), 1, 21, Focus::Page),
-            Some(Action::Finish(Err(_)))
-        ));
-    }
-
-    #[test]
-    fn the_other_scripts_may_load_any_address() {
-        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
-        let asked = vec!["https://example.org/".to_string()];
-        script.observe(Observed {
-            requested: &asked,
-            shown: None,
-            tree_updates: 0,
-            tree_asked: false,
-            tree: None,
-        });
-        let any = page("https://example.org/", "Example", true, 1, 3);
-        assert_eq!(script.poll(&any, 1, 4, Focus::Page), None);
-    }
-
-    #[test]
-    fn the_screenshot_waits_for_a_first_picture_of_the_page() {
-        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
-        let any = page("https://example.org/", "Example", true, 1, 3);
-        assert_eq!(ask(&mut script, &any, 0, 0), None);
-        assert_eq!(ask(&mut script, &any, 0, 99), None);
-        assert_eq!(
-            ask(&mut script, &any, 1, 99),
-            Some(Action::Screenshot(PathBuf::from("a.png")))
-        );
-    }
-
-    #[test]
-    fn the_screenshot_waits_for_the_window_to_read_the_engines_page_for_a_failed_load() {
-        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
-        let mut failed = page("http://127.0.0.1:25/", "Error loading page", true, 1, 3);
-        assert_eq!(ask(&mut script, &failed, 1, 4), None);
-        assert_eq!(ask(&mut script, &failed, 1, 99), None);
-        failed.failure = Some(crate::page::LoadFailure {
-            kind: crate::page::LoadFailureKind::Error,
-            reason: "Request attempted on bad port".to_owned(),
-            address: "http://127.0.0.1:25/".to_owned(),
-        });
-        assert_eq!(ask(&mut script, &failed, 1, 100), None);
-        assert_eq!(
-            ask(&mut script, &failed, 1, 110),
-            Some(Action::Screenshot(PathBuf::from("a.png")))
-        );
-    }
-
-    #[test]
-    fn a_screenshot_that_could_not_be_saved_ends_the_script() {
-        let mut script = Script::screenshot_only(PathBuf::from("a.png"));
-        assert_eq!(
-            script.screenshot_taken(Err("no room".to_string())),
-            Some(Action::Finish(Err("no room".to_string())))
-        );
     }
 }

@@ -25,12 +25,6 @@ extern crate log;
 extern crate malloc_size_of_derive;
 
 pub mod assert;
-// not yet ported: issue 19
-#[cfg(feature = "spidermonkey")]
-pub mod buffer_source;
-// The names of the buffer sources, with nothing behind them, so that what mentions them compiles (issue 19).
-#[cfg(not(feature = "spidermonkey"))]
-#[path = "boa/buffer_source.rs"]
 pub mod buffer_source;
 pub mod callback;
 #[cfg(feature = "spidermonkey")]
@@ -63,7 +57,9 @@ mod finalize;
 pub mod guard;
 mod import;
 pub mod inheritance;
-// not yet ported: issue 22
+// SpiderMonkey's: the `JSClass` of an interface and of a global (`init_domjs_class`). Boa has no classes (D5): what a
+// global's class gives it (`JSCLASS_DOM_GLOBAL`, the table of prototypes, the hooks) is `create_global_object`'s,
+// a realm that is a world (issue 22, `docs/design/boa-swap/global-interfaces.md`).
 #[cfg(feature = "spidermonkey")]
 mod init;
 #[cfg(feature = "spidermonkey")]
@@ -78,12 +74,18 @@ pub mod js;
 pub mod like;
 mod lock;
 mod mem;
-// not yet ported: issue 22
+// SpiderMonkey's: `create_namespace_object` and `create_namespace_interface_objects`. Boa's are in `boa/interface.rs`
+// (`create_namespace_interface_objects`, over `js::dom::interface::create_namespace_object`), which writes the
+// members of a namespace as well since issue 22.
 #[cfg(feature = "spidermonkey")]
 mod namespace;
 pub mod num;
-// not yet ported: issue 20
+// The observable arrays (milestone 3, issue 20): the attribute's getter and setter and the two algorithms that the
+// generated glue calls; the arrays themselves are `js::dom::observable_array`'s.
 #[cfg(feature = "spidermonkey")]
+pub mod observablearray;
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/observablearray.rs"]
 pub mod observablearray;
 #[cfg(feature = "spidermonkey")]
 pub mod permanent_root;
@@ -91,10 +93,14 @@ pub mod permanent_root;
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "boa/permanent_root.rs"]
 pub mod permanent_root;
-// not yet ported: issue 22
-#[cfg(feature = "spidermonkey")]
+// The principals of a realm: a `JSPrincipals` of the engine on SpiderMonkey, a value in the realm's host data on Boa
+// (milestone 4, issue 5).
 pub mod principals;
-// not yet ported: issue 20
+// The proxies of interfaces with indexed or named properties (milestone 3, issue 20): the five functions that the
+// generated operations are written around; the traps are `js::dom::proxy`'s.
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/proxyhandler.rs"]
+pub mod proxyhandler;
 #[cfg(feature = "spidermonkey")]
 pub mod proxyhandler;
 pub mod realms;

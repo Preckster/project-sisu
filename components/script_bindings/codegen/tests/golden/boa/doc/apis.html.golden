@@ -49,7 +49,17 @@
 
 <li><a href="#TestEnums">TestEnums</a></li>
 
+<li><a href="#TestForward">TestForward</a></li>
+
+<li><a href="#TestIndexed">TestIndexed</a></li>
+
+<li><a href="#TestJson">TestJson</a></li>
+
+<li><a href="#TestJsonChild">TestJsonChild</a></li>
+
 <li><a href="#TestLegacyAlias">TestLegacyAlias</a></li>
+
+<li><a href="#TestListener">TestListener</a></li>
 
 <li><a href="#TestMaplike">TestMaplike</a></li>
 
@@ -57,11 +67,17 @@
 
 <li><a href="#TestMemberExtras">TestMemberExtras</a></li>
 
+<li><a href="#TestNamed">TestNamed</a></li>
+
 <li><a href="#TestNoInterfaceObject">TestNoInterfaceObject</a></li>
+
+<li><a href="#TestObservableArray">TestObservableArray</a></li>
 
 <li><a href="#TestObserver">TestObserver</a></li>
 
 <li><a href="#TestOverloads">TestOverloads</a></li>
+
+<li><a href="#TestOverride">TestOverride</a></li>
 
 <li><a href="#TestPromises">TestPromises</a></li>
 
@@ -71,7 +87,13 @@
 
 <li><a href="#TestSetOfNamesSetlike">TestSetOfNamesSetlike</a></li>
 
+<li><a href="#TestUnforgeable">TestUnforgeable</a></li>
+
 <li><a href="#TestUnions">TestUnions</a></li>
+
+<li><a href="#TestWorkerGlobalScope">TestWorkerGlobalScope</a></li>
+
+<li><a href="#UIEvent">UIEvent</a></li>
 
 <li><a href="#URL">URL</a></li>
 
@@ -269,6 +291,14 @@
 </tr>
 
 <tr>
+  <td>target</td>
+</tr>
+
+<tr>
+  <td>maybe</td>
+</tr>
+
+<tr>
   <td>length</td>
 </tr>
 
@@ -299,6 +329,26 @@
 </tr>
 
 <tr>
+  <td>byteLength()</td>
+</tr>
+
+<tr>
+  <td>transfer()</td>
+</tr>
+
+<tr>
+  <td>keep()</td>
+</tr>
+
+<tr>
+  <td>kept()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
   <td>samples</td>
 </tr>
 
@@ -317,7 +367,39 @@
 </tr>
 
 <tr>
+  <td>listen()</td>
+</tr>
+
+<tr>
+  <td>compute()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
+  <td>fire()</td>
+</tr>
+
+<tr>
+  <td>configure()</td>
+</tr>
+
+<tr>
+  <td>current()</td>
+</tr>
+
+<tr>
   <td>onmessage</td>
+</tr>
+
+<tr>
+  <td>onhandler</td>
+</tr>
+
+<tr>
+  <td>action</td>
 </tr>
 
 </table>
@@ -350,12 +432,90 @@
 
 </table>
 
+<table id="TestForward">
+<tr>
+<th>TestForward</th>
+</tr>
+<tr>
+  <td>value</td>
+</tr>
+
+</table>
+
+<table id="TestIndexed">
+<tr>
+<th>TestIndexed</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>item()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
+<table id="TestJson">
+<tr>
+<th>TestJson</th>
+</tr>
+<tr>
+  <td>toJSON()</td>
+</tr>
+
+<tr>
+  <td>kind</td>
+</tr>
+
+<tr>
+  <td>id</td>
+</tr>
+
+</table>
+
+<table id="TestJsonChild">
+<tr>
+<th>TestJsonChild</th>
+</tr>
+<tr>
+  <td>toJSON()</td>
+</tr>
+
+<tr>
+  <td>flag</td>
+</tr>
+
+</table>
+
 <table id="TestLegacyAlias">
 <tr>
 <th>TestLegacyAlias</th>
 </tr>
 <tr>
   <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestListener">
+<tr>
+<th>TestListener</th>
+</tr>
+<tr>
+  <td>start()</td>
+</tr>
+
+<tr>
+  <td>finish()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>
@@ -442,12 +602,48 @@
 
 </table>
 
+<table id="TestNamed">
+<tr>
+<th>TestNamed</th>
+</tr>
+<tr>
+  <td>namedItem()</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
 <table id="TestNoInterfaceObject">
 <tr>
 <th>TestNoInterfaceObject</th>
 </tr>
 <tr>
   <td>name</td>
+</tr>
+
+</table>
+
+<table id="TestObservableArray">
+<tr>
+<th>TestObservableArray</th>
+</tr>
+<tr>
+  <td>names</td>
+</tr>
+
+<tr>
+  <td>targets</td>
+</tr>
+
+<tr>
+  <td>count</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
 </tr>
 
 </table>
@@ -472,6 +668,20 @@
 
 </table>
 
+<table id="TestOverride">
+<tr>
+<th>TestOverride</th>
+</tr>
+<tr>
+  <td>length</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+</table>
+
 <table id="TestPromises">
 <tr>
 <th>TestPromises</th>
@@ -490,6 +700,10 @@
 
 <tr>
   <td>measure()</td>
+</tr>
+
+<tr>
+  <td>later()</td>
 </tr>
 
 </table>
@@ -512,6 +726,26 @@
 
 <tr>
   <td>describe()</td>
+</tr>
+
+<tr>
+  <td>echo()</td>
+</tr>
+
+<tr>
+  <td>keep()</td>
+</tr>
+
+<tr>
+  <td>continue()</td>
+</tr>
+
+<tr>
+  <td>adopt()</td>
+</tr>
+
+<tr>
+  <td>gather()</td>
 </tr>
 
 </table>
@@ -572,6 +806,28 @@
 
 </table>
 
+<table id="TestUnforgeable">
+<tr>
+<th>TestUnforgeable</th>
+</tr>
+<tr>
+  <td>id</td>
+</tr>
+
+<tr>
+  <td>label</td>
+</tr>
+
+<tr>
+  <td>describe()</td>
+</tr>
+
+<tr>
+  <td>ordinary</td>
+</tr>
+
+</table>
+
 <table id="TestUnions">
 <tr>
 <th>TestUnions</th>
@@ -590,6 +846,30 @@
 
 </table>
 
+<table id="TestWorkerGlobalScope">
+<tr>
+<th>TestWorkerGlobalScope</th>
+</tr>
+<tr>
+  <td>label</td>
+</tr>
+
+</table>
+
+<table id="UIEvent">
+<tr>
+<th>UIEvent</th>
+</tr>
+<tr>
+  <td>detail</td>
+</tr>
+
+<tr>
+  <td>isTrusted</td>
+</tr>
+
+</table>
+
 <table id="URL">
 <tr>
 <th>URL</th>
@@ -600,6 +880,10 @@
 
 <tr>
   <td>scheme</td>
+</tr>
+
+<tr>
+  <td>lastError</td>
 </tr>
 
 <tr>
@@ -614,6 +898,18 @@
 </tr>
 <tr>
   <td>window</td>
+</tr>
+
+<tr>
+  <td>name</td>
+</tr>
+
+<tr>
+  <td>note()</td>
+</tr>
+
+<tr>
+  <td>ANSWER</td>
 </tr>
 
 </table>

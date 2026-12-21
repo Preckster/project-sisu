@@ -36,12 +36,32 @@ pub enum Content {
     /// the window like the settings page (`bookmarks_view.rs`). The engine is not asked for
     /// anything.
     Bookmarks,
+    /// The history page (`about:history`, `docs/design/ux/history.md`, rule HI4), drawn by the
+    /// window like the bookmarks page (`history_view.rs`). The engine is not asked for anything.
+    History,
 }
 
 impl Default for Content {
     /// A tab with no address shows the new tab page.
     fn default() -> Self {
         Content::Start(StartPage::NewTab)
+    }
+}
+
+impl Content {
+    /// Whether this is a page of the window's own that stands in front of the engine's page and
+    /// leaves it behind, as it was, with the same document: Settings, the report, the downloads,
+    /// the bookmarks and the history. The new tab page is not one: the engine's page behind it is
+    /// the blank page.
+    pub fn leaves_the_page_behind(self) -> bool {
+        matches!(
+            self,
+            Content::Settings |
+                Content::Report |
+                Content::Downloads |
+                Content::Bookmarks |
+                Content::History
+        )
     }
 }
 
@@ -62,12 +82,36 @@ pub struct Tab {
     pub address_edited: bool,
     /// A message for the status panel: an address that was refused.
     pub notice: Option<String>,
+    /// The words of `notice` when it says why the address that was typed was refused. That
+    /// message stands under the address field, where the person is looking, and not at the
+    /// corner of the window (issue #472, W5). Only the text that is equal to `notice` counts,
+    /// so that a notice that was put after it, whoever put it, is shown in the corner.
+    pub refusal: Option<String>,
     /// The report, while the tab shows the report page. It lives and dies with the page (rule
     /// NR13): nothing keeps it.
     pub report: Option<ReportPage>,
     /// What the tab shows again when the report page is left with Back: the page it was opened
     /// from.
     pub return_to: Content,
+    /// What the history was last told of this tab's page (rule HI1).
+    pub recorded: Recorded,
+}
+
+/// What the history was told of a tab's page: the number of loads then, its address and title.
+#[derive(Clone, Debug, Default)]
+pub struct Recorded {
+    loads: u64,
+    url: Option<String>,
+    title: Option<String>,
+}
+
+/// What a tab's page gives the history (rule HI1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Visited {
+    /// A page finished loading, and is not the one the tab was on: a visit.
+    Visit { url: String, title: Option<String> },
+    /// The page that was visited set its title after it loaded.
+    Retitled { url: String, title: String },
 }
 
 /// The address the field shows on the report page: it has the address that a person types to
@@ -75,6 +119,19 @@ pub struct Tab {
 pub const REPORT_ADDRESS: &str = "about:report";
 
 impl Tab {
+    /// Says why the address that was typed was refused, at the address field (issue #472, W5).
+    pub fn refuse_address(&mut self, error: &crate::address::AddressError) {
+        let said = error.to_string();
+        self.notice = Some(said.clone());
+        self.refusal = Some(said);
+    }
+
+    /// Whether the notice is the refusal of the address that was typed, which is shown at the
+    /// field.
+    pub fn notice_is_refusal(&self) -> bool {
+        self.notice.is_some() && self.notice == self.refusal
+    }
+
     /// The address that the tab is opened again at, if it is one that can be (rule TB8): a page
     /// of the web, or the page of settings. The new tab page and the welcome page have nothing
     /// to open again, and the report page lives and dies with the page it was made on (rule
@@ -93,6 +150,7 @@ impl Tab {
             Content::Settings => Some(crate::strings::settings::ADDRESS.to_string()),
             Content::Start(_) | Content::Report | Content::Downloads => None,
             Content::Bookmarks => Some(crate::strings::bookmarks::ADDRESS.to_string()),
+            Content::History => Some(crate::strings::history::ADDRESS.to_string()),
         }
     }
 
@@ -103,6 +161,7 @@ impl Tab {
             Content::Settings => crate::strings::settings::TITLE.to_string(),
             Content::Downloads => crate::strings::downloads::TITLE.to_string(),
             Content::Bookmarks => crate::strings::bookmarks::TITLE.to_string(),
+            Content::History => crate::strings::history::TITLE.to_string(),
             // The heading of the page is the tab's title (NA5).
             Content::Report => match &self.report {
                 Some(report) => report.screen().heading.to_string(),
@@ -166,6 +225,49 @@ impl Tab {
         }
     }
 
+    /// What the tab's page gives the history now, once (rule HI1): a visit when a page of the web
+    /// finished loading and is not the one the tab was on (a reload is not a visit), and the
+    /// title of that page when it is set later. Nothing for the window's own pages, for a page
+    /// that failed or crashed, or for the engine's blank page. The engine says that a load failed
+    /// only after it has said that the load is complete (`PageState::failure`), so a page that
+    /// may still turn out to be a failure is held back until that is known: a failed load is
+    /// never a visit.
+    pub fn take_visited(&mut self) -> Option<Visited> {
+        if self.content != Content::Web ||
+            self.page.failure.is_some() ||
+            self.page.crashed.is_some() ||
+            self.page.reading_failure
+        {
+            return None;
+        }
+        let url = self.page.url.clone().filter(|url| url != "about:blank")?;
+        if !self.page.loaded {
+            return None;
+        }
+        if self.page.loads > self.recorded.loads {
+            self.recorded.loads = self.page.loads;
+            let reload = self.recorded.url.as_deref() == Some(url.as_str());
+            self.recorded.url = Some(url.clone());
+            self.recorded.title.clone_from(&self.page.title);
+            return (!reload).then(|| Visited::Visit {
+                url,
+                title: self.page.title.clone(),
+            });
+        }
+        let title = self
+            .page
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())?;
+        if self.recorded.url.as_deref() == Some(url.as_str()) &&
+            self.recorded.title.as_deref() != Some(title.as_str())
+        {
+            self.recorded.title = Some(title.clone());
+            return Some(Visited::Retitled { url, title });
+        }
+        None
+    }
+
     /// Puts the page's own address back in the field.
     pub fn restore_address(&mut self) {
         self.address = match self.content {
@@ -177,6 +279,7 @@ impl Tab {
             Content::Settings => crate::strings::settings::ADDRESS.to_string(),
             Content::Downloads => crate::strings::downloads::ADDRESS.to_string(),
             Content::Bookmarks => crate::strings::bookmarks::ADDRESS.to_string(),
+            Content::History => crate::strings::history::ADDRESS.to_string(),
         };
         self.address_edited = false;
         self.notice = None;
@@ -365,6 +468,24 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::{LoadFailure, LoadFailureKind};
+
+    #[test]
+    fn a_page_of_the_window_in_front_leaves_the_document_behind_it_the_new_tab_page_does_not() {
+        // Rules PQ9 and PA4 with LQ3 of `docs/design/location.md`: what a page was allowed "this
+        // time" goes on while Settings (and the like) stands in front of it.
+        for content in [
+            Content::Settings,
+            Content::Report,
+            Content::Downloads,
+            Content::Bookmarks,
+            Content::History,
+        ] {
+            assert!(content.leaves_the_page_behind(), "{content:?}");
+        }
+        assert!(!Content::Web.leaves_the_page_behind());
+        assert!(!Content::Start(StartPage::NewTab).leaves_the_page_behind());
+    }
 
     #[test]
     fn there_is_one_active_tab_from_the_start() {
@@ -385,6 +506,23 @@ mod tests {
         assert_eq!(tab.label("New tab"), "New tab");
         tab.page.title = Some("Page one".to_string());
         assert_eq!(tab.label("New tab"), "Page one");
+    }
+
+    #[test]
+    fn a_refused_address_is_said_at_the_field_until_another_notice_comes() {
+        use crate::address::AddressError;
+        let mut tab = Tab::default();
+        assert!(!tab.notice_is_refusal());
+        tab.refuse_address(&AddressError::NotAnAddress);
+        assert_eq!(tab.notice.as_deref(), Some(crate::strings::NOT_AN_ADDRESS));
+        assert!(tab.notice_is_refusal());
+        // A notice that something else put after it is not the refusal: it stays at the corner.
+        tab.notice = Some(crate::strings::LIST_COPIED.to_owned());
+        assert!(!tab.notice_is_refusal());
+        // Escape takes the message away with the text.
+        tab.refuse_address(&AddressError::NotAnAddress);
+        tab.restore_address();
+        assert!(!tab.notice_is_refusal());
     }
 
     #[test]
@@ -655,5 +793,166 @@ mod tests {
         assert_eq!(tabs.place_by_number(Some(4)), None);
         assert_eq!(tabs.place_by_number(Some(0)), None);
         assert_eq!(tabs.place_by_number(None), Some(2));
+    }
+
+    /// A page of the web as the engine reports it: loaded, the `loads`-th time.
+    fn loaded(url: &str, title: &str, loads: u64) -> PageState {
+        PageState {
+            url: Some(url.to_string()),
+            title: Some(title.to_string()),
+            loaded: true,
+            loads,
+            ..PageState::default()
+        }
+    }
+
+    fn on_the_web() -> Tab {
+        Tab {
+            content: Content::Web,
+            ..Tab::default()
+        }
+    }
+
+    fn visit_of(url: &str, title: &str) -> Visited {
+        Visited::Visit {
+            url: url.to_string(),
+            title: Some(title.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_page_that_finished_loading_is_one_visit() {
+        // Rule HI1.
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://one.example/", "One"))
+        );
+        // Told once: the same page again gives nothing.
+        assert_eq!(tab.take_visited(), None);
+        // A page that is still loading is not a visit yet.
+        let mut loading = on_the_web();
+        let mut page = loaded("https://two.example/", "Two", 0);
+        page.loaded = false;
+        loading.adopt(page);
+        assert_eq!(loading.take_visited(), None);
+    }
+
+    #[test]
+    fn a_reload_of_the_page_the_tab_is_on_is_not_a_visit() {
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert!(tab.take_visited().is_some());
+        tab.adopt(loaded("https://one.example/", "One", 2));
+        assert_eq!(tab.take_visited(), None);
+        // Another page is a visit, and going back to the first is another.
+        tab.adopt(loaded("https://two.example/", "Two", 3));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://two.example/", "Two"))
+        );
+        tab.adopt(loaded("https://one.example/", "One", 4));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://one.example/", "One"))
+        );
+    }
+
+    #[test]
+    fn a_failed_load_is_never_a_visit() {
+        // The engine says that the load is complete, and that it failed on a later update.
+        let mut tab = on_the_web();
+        let mut page = loaded("http://127.0.0.1:1/refused", "Error loading page", 1);
+        page.reading_failure = true;
+        tab.adopt(page.clone());
+        assert_eq!(tab.take_visited(), None);
+        page.reading_failure = false;
+        page.failure = Some(LoadFailure {
+            kind: LoadFailureKind::Error,
+            reason: "connection refused".to_string(),
+            address: "http://127.0.0.1:1/refused".to_string(),
+        });
+        tab.adopt(page);
+        assert_eq!(tab.take_visited(), None);
+        assert_eq!(tab.take_visited(), None);
+        // A page that has the engine's title but is not the engine's page is a visit once it
+        // has been read.
+        let mut like = on_the_web();
+        let mut page = loaded("https://one.example/", "Error loading page", 1);
+        page.reading_failure = true;
+        like.adopt(page.clone());
+        assert_eq!(like.take_visited(), None);
+        page.reading_failure = false;
+        like.adopt(page);
+        assert_eq!(
+            like.take_visited(),
+            Some(visit_of("https://one.example/", "Error loading page"))
+        );
+    }
+
+    #[test]
+    fn a_failure_after_a_page_does_not_make_the_next_load_of_it_a_reload() {
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert!(tab.take_visited().is_some());
+        let mut failed = loaded("https://two.example/", "Error loading page", 2);
+        failed.failure = Some(LoadFailure {
+            kind: LoadFailureKind::Certificate,
+            reason: "expired".to_string(),
+            address: "https://two.example/".to_string(),
+        });
+        tab.adopt(failed);
+        assert_eq!(tab.take_visited(), None);
+        // The address works the next time: that is a visit.
+        tab.adopt(loaded("https://two.example/", "Two", 3));
+        assert_eq!(
+            tab.take_visited(),
+            Some(visit_of("https://two.example/", "Two"))
+        );
+    }
+
+    #[test]
+    fn a_crashed_page_and_the_blank_page_are_not_visits() {
+        let mut crashed = on_the_web();
+        let mut page = loaded("https://one.example/", "One", 1);
+        page.crashed = Some("gone".to_string());
+        crashed.adopt(page);
+        assert_eq!(crashed.take_visited(), None);
+        let mut blank = on_the_web();
+        blank.adopt(loaded("about:blank", "", 1));
+        assert_eq!(blank.take_visited(), None);
+        // A page of the window's own is none either, whatever the engine holds behind it.
+        let mut settings = Tab {
+            content: Content::Settings,
+            ..Tab::default()
+        };
+        settings.page = loaded("https://one.example/", "One", 1);
+        assert_eq!(settings.take_visited(), None);
+    }
+
+    #[test]
+    fn a_title_set_after_the_load_retitles_the_visit_and_is_not_a_visit() {
+        let mut tab = on_the_web();
+        tab.adopt(loaded("https://one.example/", "", 1));
+        assert_eq!(
+            tab.take_visited(),
+            Some(Visited::Visit {
+                url: "https://one.example/".to_string(),
+                title: Some(String::new()),
+            })
+        );
+        tab.adopt(loaded("https://one.example/", "One", 1));
+        assert_eq!(
+            tab.take_visited(),
+            Some(Visited::Retitled {
+                url: "https://one.example/".to_string(),
+                title: "One".to_string(),
+            })
+        );
+        // Told once, and a blank title is not one.
+        assert_eq!(tab.take_visited(), None);
+        tab.adopt(loaded("https://one.example/", "  ", 1));
+        assert_eq!(tab.take_visited(), None);
     }
 }

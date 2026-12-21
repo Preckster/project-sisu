@@ -1,0 +1,141 @@
+test	without --sandbox	with --sandbox	refused calls	traced	marked
+/_mozilla/memory/media-does-not-leak-document.https.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	
+/_mozilla/memory/playing_media_no_gc.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/_mozilla/mozilla/video-load-during-pending-seek.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/content-security-policy/media-src/media-src-7_1.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/content-security-policy/media-src/media-src-7_2.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/content-security-policy/media-src/media-src-7_2_2.sub.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	TIMEOUT, 2 of 3 subtests passed; TIMEOUT, 2 of 3 subtests passed		not traced	
+/content-security-policy/media-src/media-src-7_3.sub.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	TIMEOUT, 0 of 2 subtests passed; TIMEOUT, 0 of 2 subtests passed		not traced	
+/content-security-policy/media-src/media-src-blocked.sub.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	TIMEOUT, 1 of 4 subtests passed; TIMEOUT, 1 of 4 subtests passed		not traced	
+/content-security-policy/media-src/media-src-redir-bug.sub.html	OK, 5 of 5 subtests passed; OK, 5 of 5 subtests passed	CRASH; CRASH		not traced	
+/css/compositing/mix-blend-mode/mix-blend-mode-video.html	PASS; PASS	FAIL; FAIL		not traced	
+/css/css-conditional/container-queries/container-for-cue.html	PASS; PASS	TIMEOUT; TIMEOUT		not traced	
+/css/css-overflow/overflow-video-hidden.html	PASS; PASS	TIMEOUT; TIMEOUT		not traced	
+/css/css-sizing/aspect-ratio/replaced-element-003.html	PASS; PASS	CRASH; CRASH		not traced	
+/custom-elements/reactions/customized-builtins/HTMLMediaElement.html	OK, 28 of 28 subtests passed; OK, 28 of 28 subtests passed	CRASH; CRASH		not traced	
+/custom-elements/reactions/customized-builtins/HTMLSourceElement.html	OK, 10 of 10 subtests passed; OK, 10 of 10 subtests passed	CRASH; CRASH		not traced	
+/fetch/metadata/track.https.sub.html	OK, 20 of 20 subtests passed; OK, 20 of 20 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/audio_loop_base.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/audio_loop_seek_to_eos.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/autoplay-allowed-by-permissions-policy.https.sub.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	TIMEOUT, 0 of 3 subtests passed; TIMEOUT, 0 of 3 subtests passed		not traced	
+/html/semantics/embedded-content/media-elements/autoplay-with-broken-track.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/error-codes/error.html	OK, 6 of 6 subtests passed; OK, 6 of 6 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_canplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_canplay_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_canplaythrough.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_canplaythrough_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_loadeddata.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_loadeddata_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_loadedmetadata.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_loadedmetadata_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_loadstart.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_loadstart_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_order_canplay_canplaythrough.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_order_canplay_playing.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_order_durationchange_resize_loadedmetadata.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_order_loadedmetadata_loadeddata.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_order_loadstart_progress.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_pause.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_pause_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_play.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_play_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_playing.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_playing_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_progress.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_progress_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_timeupdate.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/event_timeupdate_noautoplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/interfaces/TextTrack/activeCues.html	OK, 6 of 6 subtests passed; OK, 6 of 6 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/autoplay-overrides-preload.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/load-events-networkState.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/load-removes-queued-error-event.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/media-blob-url-revoked.window.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-insert-before.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-remove-no-listener.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-encoding-parse.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-invoke-insert-source-networkState.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-control.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-br.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-source.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-text.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-source-after.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-source.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-text.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-source-media-env-change.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/location-of-the-media-resource/currentSrc.html	OK, 18 of 18 subtests passed; OK, 18 of 18 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/media-playback-while-not-visible-permission-policy/viewport.tentative.sub.html?origin=same-origin&media=audio	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	
+/html/semantics/embedded-content/media-elements/media-playback-while-not-visible-permission-policy/viewport.tentative.sub.html?origin=same-origin&media=video	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	
+/html/semantics/embedded-content/media-elements/media_fragment_seek.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/networkState_during_loadstart.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/networkState_during_progress.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/no-autoplay-audio-history-back-does-not-play.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	OK, 0 of 1 subtests passed; OK, 0 of 1 subtests passed		not traced	
+/html/semantics/embedded-content/media-elements/offsets-into-the-media-resource/currentTime-move-within-document.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/offsets-into-the-media-resource/currentTime.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/paused_false_during_play.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/paused_true_during_pause.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-move-to-other-document.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-move-within-document.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-remove-from-document-different-load.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-remove-from-document.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/ready-states/autoplay.html	OK, 10 of 10 subtests passed; OK, 10 of 10 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/readyState_during_canplay.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/readyState_during_canplaythrough.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/readyState_during_loadeddata.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/readyState_during_loadedmetadata.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/readyState_during_playing.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/seeking/seek-to-currentTime.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/seeking/seek-to-max-value.htm	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/seeking/seek-to-negative-time.htm	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/src_object_blob.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/no-cuechange-before-play.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-api-texttracks.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-mutable-fragment.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-negative-duration.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-negative-timestamp-events.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-after-controls-added.html	PASS; PASS	TIMEOUT; TIMEOUT		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-after-controls-removed.html	PASS; PASS	TIMEOUT; TIMEOUT		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-empty-cue.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-line-doesnt-fit.html	PASS; PASS	TIMEOUT; TIMEOUT		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-transformed-video.html	PASS; PASS	TIMEOUT; TIMEOUT		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-cuechange-dynamically-created-track-element.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-cuechange.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-enter-exit.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-enter-seeking.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-missed-no-immediate-events.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-pause-on-exit.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-seeking.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-cues-sorted-before-dispatch.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-delete-during-setup.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-disabled-addcue.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-disabled.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-insert-after-load.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-mode-disabled.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-mode-not-changed-by-new-track.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-mode-triggers-loading.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-mode.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-remove-active-cue.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-remove-by-setting-innerHTML.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-remove-insert-ready-state.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-webvtt-non-snap-to-lines.html	PASS; PASS	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/media-elements/track/track-element/track-webvtt-two-cue-layout-after-first-end.html	PASS; PASS	TIMEOUT; TIMEOUT		not traced	
+/html/semantics/embedded-content/media-elements/xml-empty-element-loadedmetadata.xhtml	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-audio-element/audio-loading-eager.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-in-scroller.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-audio-element/audio-with-replaced-after-pseudo-crash.html	PASS; PASS	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-iframe-element/sandbox_002.htm	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-video-element/intrinsic_sizes.htm	OK, 5 of 5 subtests passed; OK, 5 of 5 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-video-element/resize-during-playback.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	OK, 0 of 2 subtests passed; OK, 0 of 2 subtests passed		not traced	
+/html/semantics/embedded-content/the-video-element/video-loading-eager.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-video-element/video-loading-lazy-in-scroller.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-video-element/video-poster-shown-preload-auto.html	PASS; PASS	CRASH; CRASH		not traced	
+/html/semantics/embedded-content/the-video-element/video_size_preserved_after_ended.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	
+/html/semantics/the-button-element/command-and-commandfor/on-audio-invalid-behavior.tentative.html	OK, 8 of 8 subtests passed; OK, 8 of 8 subtests passed	CRASH; CRASH		not traced	
+/html/webappapis/dynamic-markup-insertion/document-write/contentType.window.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	CRASH; CRASH		not traced	
+/infrastructure/assumptions/allowed-to-play.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	
+/mimesniff/media/media-sniff.window.html	OK, 42 of 42 subtests passed; OK, 42 of 42 subtests passed	CRASH; CRASH		not traced	
+/mixed-content/tentative/autoupgrades/audio-upgrade.https.sub.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	
+/mixed-content/tentative/autoupgrades/mixed-content-cors.https.sub.html	OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed	CRASH; CRASH		not traced	
+/mixed-content/tentative/autoupgrades/video-upgrade.https.sub.html	OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed	CRASH; CRASH		not traced	marked
+/resource-timing/initiator-type/audio.html	OK, 4 of 4 subtests passed; OK, 4 of 4 subtests passed	OK, 1 of 4 subtests passed; OK, 1 of 4 subtests passed		not traced	
+/resource-timing/initiator-type/video.html	OK, 5 of 5 subtests passed; OK, 5 of 5 subtests passed	CRASH; CRASH		not traced	
+/webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-multi-channels.html	OK, 1 of 1 subtests passed; OK, 1 of 1 subtests passed	TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed		not traced	

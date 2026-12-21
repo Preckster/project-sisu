@@ -24,6 +24,7 @@
 *.json | JSON data
 *.csv | CSV data
 docs/design/*/results/* | result files: what a measurement or a test run printed, kept beside the document that reports it
+docs/measurements/*/results/* | result files: what a measurement printed, kept beside the report; figures.py reads them, so they carry no header
 docs/design/*/model/expected.txt | expected output that a model's own run is compared with
 docs/design/accessibility-page-content/census/expected-tree.txt | expected output that the page census is compared with
 preck/shell/uia-expected-tree.txt | expected output that the `uia-dump` check is compared with
@@ -35,11 +36,18 @@ components/script_bindings/codegen/tests/golden/* | golden file: what the bindin
 docs/design/shaping-harfrust/measure/*.patch | the diff that a measurement ran with, kept beside the document that reports it; a header would not be part of the patch
 docs/design/process-split/wpt-multiprocess/reftest-timeouts/screenshot-trace.patch | the diff that the traced runs were made with, kept beside the document that reports it; a header would not be part of the patch
 docs/design/process-split/wpt-multiprocess/reftest-timeouts/trace-nofix-1.txt | output of `stuck_screenshots.py` for the first run without the fix, kept beside the document that reports it
+docs/design/process-split/wpt-multiprocess/window-remeasure/counts.txt | output of `wpt_window_counts.py` for the 80 runs of #356, kept beside the document that reports it
+docs/design/process-split/wpt-multiprocess/window-remeasure/win-ids.txt | list of the 228 test ids that #356 ran, one per line, read by `wpt_window_counts.py`
+docs/design/process-split/wpt-multiprocess/window-remeasure/win-args.txt | the 217 paths that #356 gave to `./mach test-wpt`, one per line, read by `window_passes.sh`
+docs/design/process-split/wpt-multiprocess/suite-sandbox/*.txt | results of #357 (the output of `wpt_mode_diff.py`, `wpt_compare.py`, `wpt_lockdown.py` and `wpt_sandbox_trace.py`, and the list of the 79 tests of #355 that `wpt_sandbox_trace.py --mark` reads), kept beside the document that reports them
+docs/design/process-split/wpt-multiprocess/suite-sandbox/*.tsv | results of #357 (the output of `wpt_lockdown.py`, `wpt_sandbox_trace.py` and `wpt_sandbox_times.py`), kept beside the document that reports them
 docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that Cargo writes
 
 # Files from other projects, which keep the licence they came with (docs/licences.md).
 components/fonts/tests/support/*/OFL.txt | licence text of the font project, unchanged
 docs/third-party-licences/windows-build/*-* | licence texts of the libraries that travel with the Windows download, taken from those projects; only index.txt is ours and has the header
+preck/shell/data/towns/towns.tsv | the list of towns: data from GeoNames under Creative Commons Attribution 4.0, changed by the script beside it; it carries no header of ours, and its first line is the credit that the licence asks for (preck/shell/data/towns/README.md, docs/licences.md)
+preck/shell/data/towns/GeoNames-readme.txt | GeoNames' own readme, as GeoNames publishes it, byte for byte (preck/shell/data/towns/README.md, docs/licences.md)
 
 # Pages that a program shows, written by a script. (resources/resource_protocol/license.html, the page of
 # servoshell, needs no line: Servo has that file, so it is not a file of ours.)

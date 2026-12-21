@@ -4,6 +4,148 @@
 
 pub(crate) use crate::import::base::*;
 
+pub type TestHandler<D> = Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestHandlerNonNull<D>>>;
+
+pub use self::GenericUnionTypes::TestCallbackOrString as TestCallbackOrString;
+
+#[derive(JSTraceable)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+pub struct TestCallbackOptions<D: DomTypes> {
+    pub observer: Option<Option<TracedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>>>>,
+    pub onDone: Option<TracedCallback<TestCallback<D>>>,
+    pub onHandler: Option<Option<TracedCallback<TestHandlerNonNull<D>>>>,
+}
+
+impl<D: DomTypes> Default for TestCallbackOptions<D> {
+    fn default() -> Self {
+        Self {
+            observer: None,
+            onDone: None,
+            onHandler: None,
+        }
+    }
+}
+
+impl<D: DomTypes> TestCallbackOptions<D> {
+    pub fn empty() -> RootedTraceableBox<Self> {
+        RootedTraceableBox::new(Self::default())
+    }
+
+    pub fn new(cx: &mut JSContext, val: HandleValue)
+                      -> Result<ConversionResult<RootedTraceableBox<TestCallbackOptions<D>>>, ()> {
+            let object = if val.get().is_null_or_undefined() {
+                ptr::null_mut()
+            } else if val.get().is_object() {
+                val.get().to_object()
+            } else {
+                return Ok(ConversionResult::Failure(c"Value is not an object.".into()));
+            };
+            rooted!(&in(cx) let object = object);
+        let dictionary = RootedTraceableBox::new(TestCallbackOptions {
+                observer: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<Option<RootedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>>>> = if get_dictionary_property(cx, object.handle(), c"observer", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                Some(unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(cx, rval.handle().get().to_object()) })
+                            } else if rval.handle().get().is_null_or_undefined() {
+                                None
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value.map(|val| val.map(|val| val.to_traced()))
+                },
+                onDone: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<RootedCallback<TestCallback<D>>> = if get_dictionary_property(cx, object.handle(), c"onDone", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                if unsafe { IsCallable(rval.handle().get().to_object()) } {
+                                    unsafe { TestCallback::<D>::new(cx, rval.handle().get().to_object()) }
+                                } else {
+                                    throw_type_error(cx, c"Value is not callable.");
+                                    return Err(());
+
+                                }
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value.map(|val| val.to_traced())
+                },
+                onHandler: {
+                    rooted!(&in(cx) let mut rval = UndefinedValue());
+                    let value: Option<Option<RootedCallback<TestHandlerNonNull<D>>>> = if get_dictionary_property(cx, object.handle(), c"onHandler", rval.handle_mut())? && !rval.is_undefined() {
+                            Some(if rval.handle().get().is_object() {
+                                if unsafe { IsCallable(rval.handle().get().to_object()) } {
+                                    Some(unsafe { TestHandlerNonNull::<D>::new(cx, rval.handle().get().to_object()) })
+                                } else {
+                                    throw_type_error(cx, c"Value is not callable.");
+                                    return Err(());
+
+                                }
+                            } else if rval.handle().get().is_null_or_undefined() {
+                                None
+                            } else {
+                                throw_type_error(cx, c"Value is not an object.");
+                                return Err(());
+
+                            })
+                    } else {
+                            None
+                    };
+                    value.map(|val| val.map(|val| val.to_traced()))
+                },
+        });
+            Ok(ConversionResult::Success(dictionary))
+        }
+}
+
+impl<D: DomTypes> FromJSValConvertible for RootedTraceableBox<TestCallbackOptions<D>> {
+    type Config = ();
+    fn from_jsval(cx: &mut JSContext, value: HandleValue, _option: ())
+                         -> Result<ConversionResult<RootedTraceableBox<TestCallbackOptions<D>>>, ()> {
+        TestCallbackOptions::new(cx, value)
+    }
+}
+
+impl<D: DomTypes> TestCallbackOptions<D> {
+    #[allow(clippy::wrong_self_convention)]
+    pub fn to_jsobject(&self, cx: &mut JSContext, mut obj: MutableHandleObject) {
+        if let Some(ref observer) = self.observer {
+            rooted!(&in(cx) let mut observer_js = UndefinedValue());
+            observer.to_jsval(cx, observer_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"observer", observer_js.handle()).unwrap();
+        }
+        if let Some(ref onDone) = self.onDone {
+            rooted!(&in(cx) let mut onDone_js = UndefinedValue());
+            onDone.to_jsval(cx, onDone_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"onDone", onDone_js.handle()).unwrap();
+        }
+        if let Some(ref onHandler) = self.onHandler {
+            rooted!(&in(cx) let mut onHandler_js = UndefinedValue());
+            onHandler.to_jsval(cx, onHandler_js.handle_mut());
+            set_dictionary_property(cx, obj.handle(), c"onHandler", onHandler_js.handle()).unwrap();
+        }
+    }
+}
+
+impl<D: DomTypes> ToJSValConvertible for TestCallbackOptions<D> {
+    fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
+        rooted!(&in(cx) let mut obj = JS_NewObject(cx, None));
+        self.to_jsobject(cx, obj.handle_mut());
+        rval.set(ObjectOrNullValue(obj.get()))
+    }
+}
+
+
 #[derive(JSTraceable, MallocSizeOf, PartialEq)]
 #[cfg_attr(crown, allow(crown::unrooted_must_root))]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_interior)]
@@ -14,20 +156,53 @@ pub struct TestCallback<D: DomTypes> {
 impl<D: DomTypes> TestCallback<D> {
 
     pub unsafe fn new(cx: &JSContext, aCallback: *mut JSObject) -> RootedCallback<TestCallback<D>> {
-    js::boa_stub!("callback function TestCallback: new", "issue 17")
-}
+        let obj = TestCallback {     parent: CallbackFunction::new_with_exterior_root() };
+        create_callback_rooted(cx, obj, aCallback)
+
+    }
 
     pub fn Call_<T: ThisReflector + OwnerWindow<D>>(&self, cx: &mut JSContext, thisObj: &T, message: DOMString, aExceptionHandling: ExceptionHandling) -> Fallible<()> {
-    js::boa_stub!("callback function TestCallback: Call_", "issue 17")
-}
+        let owner_window = thisObj.owner_window();
+        call_setup(cx, self, owner_window.as_deref(), aExceptionHandling, |cx| {
+            rooted!(&in(cx) let mut thisValue: JSVal);
+            let wrap_result = wrap_call_this_value(cx, thisObj, thisValue.handle_mut());
+            if !wrap_result {
+                return Err(JSFailed);
+            }
+            unsafe { self.Call(cx, thisValue.handle(), message) }})
+    }
 
     pub fn Call__<>(&self, cx: &mut JSContext, message: DOMString, aExceptionHandling: ExceptionHandling) -> Fallible<()> {
-    js::boa_stub!("callback function TestCallback: Call__", "issue 17")
-}
+        call_setup(cx, self, None, aExceptionHandling, |cx| {
+            unsafe { self.Call(cx, HandleValue::undefined(), message) }})
+    }
 
     unsafe fn Call<>(&self, cx: &mut JSContext, aThisObj: HandleValue, message: DOMString) -> Fallible<()> {
-    js::boa_stub!("callback function TestCallback: Call", "issue 17")
-}
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        rooted!(&in(cx) let mut argv = vec![]);
+        argv.extend((0..1).map(|_| JSVal::default()));
+
+        let argc = 1;
+
+
+        (message).to_jsval(cx, argv.handle_mut_at(0));
+
+        rooted!(&in(cx) let callable = ObjectValue(self.callback()));
+        rooted!(&in(cx) let rootedThis = aThisObj.get());
+        let ok = Call(
+            cx, rootedThis.handle(), callable.handle(),
+            &HandleValueArray {
+                length_: argc as ::libc::size_t,
+                elements_: std::ops::Deref::deref(&argv).as_ptr()
+            }, rval.handle_mut());
+        maybe_resume_unwind();
+        if !ok {
+            return Err(JSFailed);
+        }
+
+        Ok(())
+
+    }
 }
 
 impl<'a, D: DomTypes> From<&'a CallbackObject<D>> for TestCallback<D> {
@@ -55,18 +230,675 @@ impl<D: DomTypes> CallbackContainer for TestCallback<D> {
 
 impl<D: DomTypes> ToJSValConvertible for TestCallback<D> {
     fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
-    js::boa_stub!("callback function TestCallback: to_jsval", "issue 17")
+        self.callback().to_jsval(cx, rval);
+    }
 }
+
+
+#[derive(JSTraceable, MallocSizeOf, PartialEq)]
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_interior)]
+pub struct TestResultCallback<D: DomTypes> {
+    pub parent: CallbackFunction<D>,
+}
+
+impl<D: DomTypes> TestResultCallback<D> {
+
+    pub unsafe fn new(cx: &JSContext, aCallback: *mut JSObject) -> RootedCallback<TestResultCallback<D>> {
+        let obj = TestResultCallback {     parent: CallbackFunction::new_with_exterior_root() };
+        create_callback_rooted(cx, obj, aCallback)
+
+    }
+
+    pub fn Call_<T: ThisReflector + OwnerWindow<D>>(&self, cx: &mut JSContext, thisObj: &T, first: i32, second: Option<DOMString>, rest: Vec<HandleValue>, aExceptionHandling: ExceptionHandling) -> Fallible<DOMString> {
+        let owner_window = thisObj.owner_window();
+        call_setup(cx, self, owner_window.as_deref(), aExceptionHandling, |cx| {
+            rooted!(&in(cx) let mut thisValue: JSVal);
+            let wrap_result = wrap_call_this_value(cx, thisObj, thisValue.handle_mut());
+            if !wrap_result {
+                return Err(JSFailed);
+            }
+            unsafe { self.Call(cx, thisValue.handle(), first, second, rest) }})
+    }
+
+    pub fn Call__<>(&self, cx: &mut JSContext, first: i32, second: Option<DOMString>, rest: Vec<HandleValue>, aExceptionHandling: ExceptionHandling) -> Fallible<DOMString> {
+        call_setup(cx, self, None, aExceptionHandling, |cx| {
+            unsafe { self.Call(cx, HandleValue::undefined(), first, second, rest) }})
+    }
+
+    unsafe fn Call<>(&self, cx: &mut JSContext, aThisObj: HandleValue, first: i32, second: Option<DOMString>, rest: Vec<HandleValue>) -> Fallible<DOMString> {
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        rooted!(&in(cx) let mut argv = vec![]);
+        argv.extend((0..2 + rest.len()).map(|_| JSVal::default()));
+
+        let mut argc = 2 + rest.len();
+
+        for (idx, rest) in rest.iter().enumerate() {
+
+            (rest.get()).to_jsval(cx, argv.handle_mut_at(2 + idx));
+        }
+
+        if let Some(second) = second {
+
+            (second).to_jsval(cx, argv.handle_mut_at(1));
+        } else if argc == 2 {
+            // This is our current trailing argument; reduce argc
+            argc -= 1;
+        } else {
+            argv.set_index(1, Default::default());
+        }
+
+
+        (first).to_jsval(cx, argv.handle_mut_at(0));
+
+        rooted!(&in(cx) let callable = ObjectValue(self.callback()));
+        rooted!(&in(cx) let rootedThis = aThisObj.get());
+        let ok = Call(
+            cx, rootedThis.handle(), callable.handle(),
+            &HandleValueArray {
+                length_: argc as ::libc::size_t,
+                elements_: std::ops::Deref::deref(&argv).as_ptr()
+            }, rval.handle_mut());
+        maybe_resume_unwind();
+        if !ok {
+            return Err(JSFailed);
+        }
+        let retval: DOMString = match FromJSValConvertible::from_jsval(cx, rval.handle(), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return Err(JSFailed);
+
+            }
+            _ => {
+                return Err(JSFailed);
+
+            },
+        }
+        ;
+        Ok(retval)
+
+    }
+}
+
+impl<'a, D: DomTypes> From<&'a CallbackObject<D>> for TestResultCallback<D> {
+    fn from(base: &'a CallbackObject<D>) -> Self {
+        Self { parent: base.into() }
+    }
+}
+
+impl<D: DomTypes> HasCallbackHolder for TestResultCallback<D> {
+    type D = D;
+    fn callback_holder(&self) -> &CallbackObject<D> {
+        self.parent.callback_holder()
+    }
+
+    fn callback_holder_mut(&mut self) -> &mut CallbackObject<D> {
+        self.parent.callback_holder_mut()
+    }
+}
+
+impl<D: DomTypes> CallbackContainer for TestResultCallback<D> {
+    unsafe fn new(cx: &JSContext, callback: *mut JSObject) -> RootedCallback<TestResultCallback<D>> {
+        TestResultCallback::new(cx, callback)
+    }
+}
+
+impl<D: DomTypes> ToJSValConvertible for TestResultCallback<D> {
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        self.callback().to_jsval(cx, rval);
+    }
+}
+
+
+#[derive(JSTraceable, MallocSizeOf, PartialEq)]
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_interior)]
+pub struct TestHandlerNonNull<D: DomTypes> {
+    pub parent: CallbackFunction<D>,
+}
+
+impl<D: DomTypes> TestHandlerNonNull<D> {
+
+    pub unsafe fn new(cx: &JSContext, aCallback: *mut JSObject) -> RootedCallback<TestHandlerNonNull<D>> {
+        let obj = TestHandlerNonNull {     parent: CallbackFunction::new_with_exterior_root() };
+        create_callback_rooted(cx, obj, aCallback)
+
+    }
+
+    pub fn Call_<T: ThisReflector + OwnerWindow<D>>(&self, cx: &mut JSContext, thisObj: &T, event: DOMString, rval: MutableHandle<Value>, aExceptionHandling: ExceptionHandling) -> Fallible<()> {
+        let owner_window = thisObj.owner_window();
+        call_setup(cx, self, owner_window.as_deref(), aExceptionHandling, |cx| {
+            rooted!(&in(cx) let mut thisValue: JSVal);
+            let wrap_result = wrap_call_this_value(cx, thisObj, thisValue.handle_mut());
+            if !wrap_result {
+                return Err(JSFailed);
+            }
+            unsafe { self.Call(cx, thisValue.handle(), event, rval) }})
+    }
+
+    pub fn Call__<>(&self, cx: &mut JSContext, event: DOMString, rval: MutableHandle<Value>, aExceptionHandling: ExceptionHandling) -> Fallible<()> {
+        call_setup(cx, self, None, aExceptionHandling, |cx| {
+            unsafe { self.Call(cx, HandleValue::undefined(), event, rval) }})
+    }
+
+    unsafe fn Call<>(&self, cx: &mut JSContext, aThisObj: HandleValue, event: DOMString, rval: MutableHandle<Value>) -> Fallible<()> {
+        rooted!(&in(cx) let mut argv = vec![]);
+        argv.extend((0..1).map(|_| JSVal::default()));
+
+        let argc = 1;
+
+
+        (event).to_jsval(cx, argv.handle_mut_at(0));
+
+        rooted!(&in(cx) let callable = ObjectValue(self.callback()));
+        rooted!(&in(cx) let rootedThis = aThisObj.get());
+        let ok = !IsCallable(self.callback()) || Call(
+            cx, rootedThis.handle(), callable.handle(),
+            &HandleValueArray {
+                length_: argc as ::libc::size_t,
+                elements_: std::ops::Deref::deref(&argv).as_ptr()
+            }, rval);
+        maybe_resume_unwind();
+        if !ok {
+            return Err(JSFailed);
+        }
+
+        Ok(())
+
+    }
+}
+
+impl<'a, D: DomTypes> From<&'a CallbackObject<D>> for TestHandlerNonNull<D> {
+    fn from(base: &'a CallbackObject<D>) -> Self {
+        Self { parent: base.into() }
+    }
+}
+
+impl<D: DomTypes> HasCallbackHolder for TestHandlerNonNull<D> {
+    type D = D;
+    fn callback_holder(&self) -> &CallbackObject<D> {
+        self.parent.callback_holder()
+    }
+
+    fn callback_holder_mut(&mut self) -> &mut CallbackObject<D> {
+        self.parent.callback_holder_mut()
+    }
+}
+
+impl<D: DomTypes> CallbackContainer for TestHandlerNonNull<D> {
+    unsafe fn new(cx: &JSContext, callback: *mut JSObject) -> RootedCallback<TestHandlerNonNull<D>> {
+        TestHandlerNonNull::new(cx, callback)
+    }
+}
+
+impl<D: DomTypes> ToJSValConvertible for TestHandlerNonNull<D> {
+    fn to_jsval(&self, cx: &mut JSContext, rval: MutableHandleValue) {
+        self.callback().to_jsval(cx, rval);
+    }
 }
 
 
 pub use self::TestCallbacks_Binding::{Wrap, TestCallbacksMethods, GetProtoObject, DefineDOMInterface};
 pub mod TestCallbacks_Binding {
 pub(crate) use crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback;
+pub(crate) use crate::codegen::GenericBindings::TestCallbacksBinding::TestCallbackOptions;
+pub(crate) use crate::codegen::GenericBindings::TestCallbacksBinding::TestHandlerNonNull;
+pub(crate) use crate::codegen::GenericBindings::TestCallbacksBinding::TestResultCallback;
 pub(crate) use crate::import::module::*;
 
-// boa: not yet written: entry points and member tables of the members that need callbacks (issue 17)
+fn each<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.each\".");
+            return false;
+        }
+        let arg0: RootedCallback<TestCallback<D>> = if args.get(0).get().is_object() {
+            if unsafe { IsCallable(args.get(0).get().to_object()) } {
+                unsafe { TestCallback::<D>::new(cx, args.get(0).get().to_object()) }
+            } else {
+                throw_type_error(cx, c"Value is not callable.");
+                return false;
+
+            }
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+
+        };
+        let result: Result<(), Error> = this.Each(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn observe<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.observe\".");
+            return false;
+        }
+        let arg0: RootedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>> = if args.get(0).get().is_object() {
+            unsafe { crate::codegen::GenericBindings::TestObserverBinding::TestObserver::new(cx, args.get(0).get().to_object()) }
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+        };
+        let result: () = this.Observe(cx, arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn listen<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.listen\".");
+            return false;
+        }
+        let arg0: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>> = if args.get(0).get().is_object() {
+            unsafe { crate::codegen::GenericBindings::TestListenerBinding::TestListener::new(cx, args.get(0).get().to_object()) }
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+        };
+        let result: Result<DOMString, Error> = this.Listen(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn compute<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.compute\".");
+            return false;
+        }
+        let arg0: RootedCallback<TestResultCallback<D>> = if args.get(0).get().is_object() {
+            if unsafe { IsCallable(args.get(0).get().to_object()) } {
+                unsafe { TestResultCallback::<D>::new(cx, args.get(0).get().to_object()) }
+            } else {
+                throw_type_error(cx, c"Value is not callable.");
+                return false;
+
+            }
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+
+        };
+        let result: Result<DOMString, Error> = this.Compute(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn describe<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.describe\".");
+            return false;
+        }
+        let arg0: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>> = if args.get(0).get().is_object() {
+            unsafe { crate::codegen::GenericBindings::TestListenerBinding::TestListener::new(cx, args.get(0).get().to_object()) }
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+        };
+        let result: Result<DOMString, Error> = this.Describe(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn fire<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        if argc < 1 {
+            throw_type_error(cx, c"Not enough arguments to \"TestCallbacks.fire\".");
+            return false;
+        }
+        let arg0: DOMString = match FromJSValConvertible::from_jsval(cx, args.get(0), StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: Result<DOMString, Error> = this.Fire(cx, arg0);
+        let result = match result {
+            Ok(result) => result,
+            Err(e) => {
+                let global = &D::GlobalScope::from_current_realm(&mut CurrentRealm::assert(cx));
+                <D as DomHelpers<D>>::throw_dom_exception(cx, global, e);
+                return false;
+            },
+        };
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn configure<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 1, |cx, this, args, rval| {
+        let argc = args.argc();
+        let arg0: RootedTraceableBox<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallbackOptions<D>> = if args.get(0).is_undefined() {
+            crate::codegen::GenericBindings::TestCallbacksBinding::TestCallbackOptions::empty()
+        } else {
+            match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+                Ok(ConversionResult::Success(value)) => value,
+                Ok(ConversionResult::Failure(error)) => {
+                    throw_type_error(cx, error.as_ref());
+            return false;
+
+                }
+                _ => {
+                    return false;
+
+                },
+            }
+
+        };
+        let result: () = this.Configure(&arg0);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn current<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_method::<D::TestCallbacks>(this, args, context, 0, |cx, this, args, rval| {
+        let argc = args.argc();
+        let result: Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback<D>>> = this.Current(cx);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn get_onmessage<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::TestCallbacks>(this, args, context, |cx, this, rval| {
+        let result: Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback<D>>> = this.GetOnmessage(cx);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn set_onmessage<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_setter::<D::TestCallbacks>(this, args, context, |cx, this, args| {
+        let arg0: Option<RootedCallback<TestCallback<D>>> = if args.get(0).get().is_object() {
+            if unsafe { IsCallable(args.get(0).get().to_object()) } {
+                Some(unsafe { TestCallback::<D>::new(cx, args.get(0).get().to_object()) })
+            } else {
+                throw_type_error(cx, c"Value is not callable.");
+                return false;
+
+            }
+        } else if args.get(0).get().is_null_or_undefined() {
+            None
+        } else {
+            throw_type_error(cx, c"Value is not an object.");
+            return false;
+
+        };
+        let result: () = this.SetOnmessage(arg0);
+
+        true
+    })
+}
+
+fn get_onhandler<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::TestCallbacks>(this, args, context, |cx, this, rval| {
+        let result: Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestHandlerNonNull<D>>> = this.GetOnhandler(cx);
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn set_onhandler<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_setter::<D::TestCallbacks>(this, args, context, |cx, this, args| {
+        let arg0: Option<RootedCallback<TestHandlerNonNull<D>>> = if args.get(0).get().is_object() {
+            Some(unsafe { TestHandlerNonNull::<D>::new(cx, args.get(0).get().to_object()) })
+        } else {
+            None
+        };
+        let result: () = this.SetOnhandler(arg0);
+
+        true
+    })
+}
+
+fn get_action<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_getter::<D::TestCallbacks>(this, args, context, |cx, this, rval| {
+        let result: GenericUnionTypes::TestCallbackOrString::<D> = this.Action();
+
+        (result).to_jsval(cx, rval);
+        return true;
+    })
+}
+
+fn set_action<D: DomTypes>(
+    this: &js::dom::interface::JsValue,
+    args: &[js::dom::interface::JsValue],
+    context: &mut js::dom::interface::Context,
+) -> js::dom::interface::JsResult<js::dom::interface::JsValue> {
+    generic_setter::<D::TestCallbacks>(this, args, context, |cx, this, args| {
+        let arg0: GenericUnionTypes::TestCallbackOrString::<D> = match FromJSValConvertible::from_jsval(cx, args.get(0), ()) {
+            Ok(ConversionResult::Success(value)) => value,
+            Ok(ConversionResult::Failure(error)) => {
+                throw_type_error(cx, error.as_ref());
+        return false;
+
+            }
+            _ => {
+                return false;
+
+            },
+        }
+        ;
+        let result: () = this.SetAction(arg0);
+
+        true
+    })
+}
+
 pub struct BindingTables<D: DomTypes>(std::marker::PhantomData<D>);
+
+impl<D: DomTypes> BindingTables<D> {
+    /// The members of the interface's prototype object that step a writes, in the order of
+    /// SpiderMonkey's tables (`js::dom::interface::prototype_object` makes the object).
+    pub const MEMBERS: &'static [js::dom::interface::Member] = &[
+        js::dom::interface::Member {
+            name: "each",
+            length: 1,
+            function: js::dom::interface::Function::Method(each::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "observe",
+            length: 1,
+            function: js::dom::interface::Function::Method(observe::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "listen",
+            length: 1,
+            function: js::dom::interface::Function::Method(listen::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "compute",
+            length: 1,
+            function: js::dom::interface::Function::Method(compute::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "describe",
+            length: 1,
+            function: js::dom::interface::Function::Method(describe::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "fire",
+            length: 1,
+            function: js::dom::interface::Function::Method(fire::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "configure",
+            length: 0,
+            function: js::dom::interface::Function::Method(configure::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "current",
+            length: 0,
+            function: js::dom::interface::Function::Method(current::<D>),
+            attributes: js::dom::interface::Attributes::OPERATION,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "onmessage",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_onmessage::<D>,
+                setter: Some(set_onmessage::<D>),
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "onhandler",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_onhandler::<D>,
+                setter: Some(set_onhandler::<D>),
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+        js::dom::interface::Member {
+            name: "action",
+            length: 0,
+            function: js::dom::interface::Function::Accessor {
+                getter: get_action::<D>,
+                setter: Some(set_action::<D>),
+            },
+            attributes: js::dom::interface::Attributes::ATTRIBUTE,
+            condition: None,
+        },
+    ];
+}
 
 /// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.
 ///
@@ -79,14 +911,24 @@ pub unsafe fn Wrap<D: DomTypes>(
     given_proto: Option<HandleObject>,
     object: Box<D::TestCallbacks>,
 ) -> DomRoot<D::TestCallbacks> {
-    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+    unsafe { crate::utils::wrap_dom_object_with_prototype(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object, GetProtoObject::<D>) }
 }
 
 pub trait TestCallbacksMethods<D: DomTypes> {
-    fn Each(&self, r#callback: RootedCallback<TestCallback<D>>);
-    fn Observe(&self, r#observer: RootedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>>);
-    fn GetOnmessage(&self, ) -> Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback<D>>>;
+    fn Each(&self, r#cx: &mut JSContext, r#callback: RootedCallback<TestCallback<D>>) -> Fallible<()>;
+    fn Observe(&self, r#cx: &mut JSContext, r#observer: RootedCallback<crate::codegen::GenericBindings::TestObserverBinding::TestObserver<D>>);
+    fn Listen(&self, r#cx: &mut JSContext, r#listener: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>>) -> Fallible<DOMString>;
+    fn Compute(&self, r#cx: &mut JSContext, r#callback: RootedCallback<TestResultCallback<D>>) -> Fallible<DOMString>;
+    fn Describe(&self, r#cx: &mut JSContext, r#listener: RootedCallback<crate::codegen::GenericBindings::TestListenerBinding::TestListener<D>>) -> Fallible<DOMString>;
+    fn Fire(&self, r#cx: &mut JSContext, r#event: DOMString) -> Fallible<DOMString>;
+    fn Configure(&self, r#options: &crate::codegen::GenericBindings::TestCallbacksBinding::TestCallbackOptions<D>);
+    fn Current(&self, r#cx: &mut JSContext) -> Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback<D>>>;
+    fn GetOnmessage(&self, r#cx: &mut JSContext) -> Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback<D>>>;
     fn SetOnmessage(&self, r#value: Option<RootedCallback<TestCallback<D>>>);
+    fn GetOnhandler(&self, r#cx: &mut JSContext) -> Option<RootedCallback<crate::codegen::GenericBindings::TestCallbacksBinding::TestHandlerNonNull<D>>>;
+    fn SetOnhandler(&self, r#value: Option<RootedCallback<TestHandlerNonNull<D>>>);
+    fn Action(&self, ) -> GenericUnionTypes::TestCallbackOrString::<D>;
+    fn SetAction(&self, r#value: GenericUnionTypes::TestCallbackOrString::<D>);
 }
 pub fn GetProtoObject<D: DomTypes>
 (cx: &mut JSContext, global: HandleObject, mut rval: MutableHandleObject){
@@ -119,7 +961,7 @@ fn CreateInterfaceObjects<D: DomTypes>(cx: &mut JSContext, global: HandleObject)
             length: 0,
             constructor: None,
             factory_functions: &[],
-            members: &[],
+            members: BindingTables::<D>::MEMBERS,
             static_members: &[],
             constants: &[],
         },

@@ -7,25 +7,39 @@
 
 #![expect(dead_code)]
 
-use std::cell::{Cell, LazyCell, RefCell};
+#[cfg(feature = "spidermonkey")]
+use std::cell::{Cell, LazyCell};
+#[cfg(feature = "spidermonkey")]
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
+#[cfg(feature = "spidermonkey")]
+use std::ffi::CString;
+#[cfg(feature = "spidermonkey")]
 use std::io::{Write, stdout};
+#[cfg(feature = "spidermonkey")]
 use std::ops::{Deref, DerefMut};
+#[cfg(feature = "spidermonkey")]
 use std::os::raw::c_void;
+#[cfg(feature = "spidermonkey")]
 use std::ptr::NonNull;
+#[cfg(feature = "spidermonkey")]
 use std::rc::{Rc, Weak};
+#[cfg(feature = "spidermonkey")]
 use std::time::Instant;
+#[cfg(feature = "spidermonkey")]
 use std::{os, ptr};
 
 use background_hang_monitor_api::ScriptHangAnnotation;
 use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
 use js::gc::StackGCVector;
+#[cfg(feature = "spidermonkey")]
 use js::glue::{
     DispatchablePointer, RUST_js_GetErrorMessage, RegisterScriptEnvironmentPreparer,
     RunScriptEnvironmentPreparerClosure, SetBuildId, StreamConsumerConsumeChunk,
     StreamConsumerNoteResponseURLs, StreamConsumerStreamEnd, StreamConsumerStreamError,
 };
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     AsmJSOption, BuildIdCharVector, CompilationType, Dispatchable_MaybeShuttingDown, GCDescription,
     GCOptions, GCProgress, GCReason, Handle as RawHandle, HandleObject, HandleString,
@@ -34,70 +48,119 @@ use js::jsapi::{
     MutableHandleString, PromiseRejectionHandlingState, RuntimeCode,
     ScriptEnvironmentPreparer_Closure, SetProcessBuildIdOp, StreamConsumer as JSStreamConsumer,
 };
-use js::jsval::{JSVal, UndefinedValue};
+#[cfg(feature = "spidermonkey")]
+use js::jsval::JSVal;
+use js::jsval::UndefinedValue;
+#[cfg(feature = "spidermonkey")]
 use js::panic::wrap_panic;
+#[cfg(feature = "spidermonkey")]
 use js::realm::CurrentRealm;
+// `ThreadSafeJSContext` is `js::rust`'s on both engines; Boa's is the one that `js::rust` gives (`preck/js/src/boa/script/runtime.rs`).
 pub(crate) use js::rust::ThreadSafeJSContext;
+use js::rust::wrappers2::JS_GetPromiseResult;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     CollectServoSizes, ContextOptionsRef, DispatchableRun, InitConsumeStreamCallback,
-    JS_AddExtraGCRootsTracer, JS_GetPromiseResult, JS_InitDestroyPrincipalsCallback,
-    JS_InitReadPrincipalsCallback, JS_NewStringCopyUTF8N, JS_SetGCCallback, JS_SetGCParameter,
-    JS_SetGlobalJitCompilerOption, JS_SetOffthreadIonCompilationEnabled, JS_SetSecurityCallbacks,
-    SetDOMCallbacks, SetGCSliceCallback, SetPreserveWrapperCallbacks,
-    SetPromiseRejectionTrackerCallback, SetUpEventLoopDispatch,
+    JS_AddExtraGCRootsTracer, JS_InitDestroyPrincipalsCallback, JS_InitReadPrincipalsCallback,
+    JS_NewStringCopyUTF8N, JS_SetGCCallback, JS_SetGCParameter, JS_SetGlobalJitCompilerOption,
+    JS_SetOffthreadIonCompilationEnabled, JS_SetSecurityCallbacks, SetDOMCallbacks,
+    SetGCSliceCallback, SetPreserveWrapperCallbacks, SetPromiseRejectionTrackerCallback,
+    SetUpEventLoopDispatch,
 };
+use js::rust::{Handle, IntoHandle};
+#[cfg(feature = "spidermonkey")]
 use js::rust::{
-    Handle, HandleObject as RustHandleObject, HandleValue, IntoHandle, ParentRuntime,
-    Runtime as RustRuntime, Trace,
+    HandleObject as RustHandleObject, HandleValue, ParentRuntime, Runtime as RustRuntime, Trace,
 };
+#[cfg(feature = "spidermonkey")]
 use malloc_size_of::MallocSizeOfOps;
+#[cfg(feature = "spidermonkey")]
 use malloc_size_of_derive::MallocSizeOf;
+#[cfg(feature = "spidermonkey")]
 use profile_traits::mem::{Report, ReportKind};
+#[cfg(feature = "spidermonkey")]
 use profile_traits::path;
 use profile_traits::time::ProfilerCategory;
+#[cfg(feature = "spidermonkey")]
+use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::DomObject;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::script_runtime::{mark_runtime_dead, runtime_is_alive, temp_cx};
 use script_bindings::settings_stack::run_a_script;
+#[cfg(feature = "spidermonkey")]
 use servo_config::opts::{self, DiagnosticsLoggingOption};
+#[cfg(feature = "spidermonkey")]
 use servo_config::pref;
+#[cfg(feature = "spidermonkey")]
 use servo_url::ServoUrl;
+#[cfg(feature = "spidermonkey")]
 use style::thread_state::{self, ThreadState};
 
+use crate::DomTypeHolder;
+#[cfg(feature = "spidermonkey")]
+use crate::ScriptThread;
+// The runtime of the script thread on Boa, and the figures it reports, are in `boa/runtime/script_runtime.rs`
+// (milestone 4, issue 4); everything above and below that is gated to SpiderMonkey is its callbacks, which
+// the file lists one by one with what replaces each.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) use crate::boa::runtime::script_runtime::{
+    PerGlobalInterfaceSizes, Runtime, StreamConsumer, compute_size, get_reports,
+};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::ResponseBinding::Response_Binding::ResponseMethods;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::ResponseBinding::ResponseType as DOMResponseType;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptOrString;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::conversions::{
     get_dom_class, private_from_object, root_from_handleobject, root_from_object,
 };
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{Error, report_pending_exception, throw_dom_exception};
 use crate::dom::bindings::inheritance::Castable;
-use crate::dom::bindings::refcounted::{
-    LivePromiseReferences, Trusted, TrustedPromise, trace_refcounted_objects,
-};
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::refcounted::{LivePromiseReferences, trace_refcounted_objects};
+use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::reflector::DomGlobal;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::root::trace_roots;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::str::DOMString;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::utils::DOM_CALLBACKS;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::{principals, settings_stack};
 use crate::dom::console::{Console, stringify_handle_value};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::csp::CspReporting;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::promise::Promise;
 use crate::dom::promiserejectionevent::PromiseRejectionEvent;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::response::Response;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::trustedtypes::trustedscript::TrustedScript;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
+#[cfg(feature = "spidermonkey")]
 use crate::engine::handle::current_js_engine_handle;
+#[cfg(feature = "spidermonkey")]
 use crate::fetch::body::BodyMixin;
+#[cfg(feature = "spidermonkey")]
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
+#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
+#[cfg(feature = "spidermonkey")]
 use crate::runtime::job_queue::{JobQueue, job_queue_clear};
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::script_module::EnsureModuleHooksInitialized;
+#[cfg(feature = "spidermonkey")]
 use crate::tasks::task_source::TaskSourceName;
-use crate::{DomTypeHolder, ScriptThread};
 
+#[cfg(feature = "spidermonkey")]
 static SECURITY_CALLBACKS: JSSecurityCallbacks = JSSecurityCallbacks {
     contentSecurityPolicyAllows: Some(content_security_policy_allows),
     codeForEvalGets: Some(code_for_eval_gets),
@@ -242,6 +305,7 @@ impl From<ScriptThreadEventCategory> for ScriptHangAnnotation {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 /// <https://html.spec.whatwg.org/multipage/#the-hostpromiserejectiontracker-implementation>
 unsafe extern "C" fn promise_rejection_tracker(
@@ -329,6 +393,7 @@ unsafe extern "C" fn promise_rejection_tracker(
     })
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 fn safely_convert_null_to_string(cx: &JSContext, str_: HandleString) -> DOMString {
     unsafe {
@@ -338,6 +403,7 @@ fn safely_convert_null_to_string(cx: &JSContext, str_: HandleString) -> DOMStrin
     .unwrap_or_default()
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn code_for_eval_gets(
     cx: *mut RawJSContext,
@@ -361,6 +427,7 @@ unsafe extern "C" fn code_for_eval_gets(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn content_security_policy_allows(
     cx: *mut RawJSContext,
@@ -537,6 +604,7 @@ pub(crate) fn notify_about_rejected_promises(cx: &mut JSContext, global: &Global
     );
 }
 
+#[cfg(feature = "spidermonkey")]
 /// Data that is sent to SpiderMonkey runtime callbacks as a pointer, which allows access
 /// to the `Runtime` state.
 #[derive(Default, JSTraceable, MallocSizeOf)]
@@ -547,6 +615,7 @@ struct RuntimeCallbackData {
     script_thread: Option<Weak<ScriptThread>>,
 }
 
+#[cfg(feature = "spidermonkey")]
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) struct Runtime {
     #[ignore_malloc_size_of = "Type from mozjs"]
@@ -556,6 +625,7 @@ pub(crate) struct Runtime {
     runtime_callback_data: Box<RuntimeCallbackData>,
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Runtime {
     /// Create a new runtime, optionally with the given [`SendableTaskSource`] for networking.
     ///
@@ -874,6 +944,7 @@ impl Runtime {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Drop for Runtime {
     fn drop(&mut self) {
         // Clear our main microtask_queue.
@@ -885,6 +956,7 @@ impl Drop for Runtime {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Deref for Runtime {
     type Target = RustRuntime;
     fn deref(&self) -> &RustRuntime {
@@ -892,12 +964,14 @@ impl Deref for Runtime {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl DerefMut for Runtime {
     fn deref_mut(&mut self) -> &mut RustRuntime {
         &mut self.rt
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 fn in_range<T: PartialOrd + Copy>(val: T, min: T, max: T) -> Option<T> {
     if val < min || val >= max {
         None
@@ -906,8 +980,10 @@ fn in_range<T: PartialOrd + Copy>(val: T, min: T, max: T) -> Option<T> {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 thread_local!(static MALLOC_SIZE_OF_OPS: Cell<*mut MallocSizeOfOps> = const { Cell::new(ptr::null_mut()) });
 
+#[cfg(feature = "spidermonkey")]
 #[derive(Default)]
 struct InterfaceSizeData {
     /// How many live instances of this interface exist.
@@ -916,6 +992,7 @@ struct InterfaceSizeData {
     bytes: usize,
 }
 
+#[cfg(feature = "spidermonkey")]
 struct GlobalSizeData {
     /// The URL associated with this global.
     url: ServoUrl,
@@ -925,17 +1002,20 @@ struct GlobalSizeData {
     is_zombie: bool,
 }
 
+#[cfg(feature = "spidermonkey")]
 #[derive(Default)]
 /// A map of globals to size information for those globals.
 /// The key is the global's JS reflector pointer as an integer.
 pub(crate) struct PerGlobalInterfaceSizes(HashMap<usize, GlobalSizeData>);
 
+#[cfg(feature = "spidermonkey")]
 thread_local!(
-    static DOM_OBJECT_SIZES: LazyCell<RefCell<PerGlobalInterfaceSizes>> = const {
+    static DOM_OBJECT_SIZES: LazyCell<DomRefCell<PerGlobalInterfaceSizes>> = const {
         LazyCell::new(Default::default)
     }
 );
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_size(obj: *mut JSObject) -> usize {
     let ops = MALLOC_SIZE_OF_OPS.get();
@@ -953,9 +1033,12 @@ unsafe extern "C" fn get_size(obj: *mut JSObject) -> usize {
     })
 }
 
+#[cfg(feature = "spidermonkey")]
 thread_local!(static GC_CYCLE_START: Cell<Option<Instant>> = const { Cell::new(None) });
+#[cfg(feature = "spidermonkey")]
 thread_local!(static GC_SLICE_START: Cell<Option<Instant>> = const { Cell::new(None) });
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn gc_slice_callback(
     _cx: *mut RawJSContext,
@@ -994,6 +1077,7 @@ unsafe extern "C" fn gc_slice_callback(
     let _ = stdout().flush();
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn debug_gc_callback(
     _cx: *mut RawJSContext,
@@ -1007,6 +1091,7 @@ unsafe extern "C" fn debug_gc_callback(
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn trace_rust_roots(tr: *mut JSTracer, data: *mut os::raw::c_void) {
     if !runtime_is_alive() {
@@ -1032,12 +1117,14 @@ unsafe extern "C" fn trace_rust_roots(tr: *mut JSTracer, data: *mut os::raw::c_v
     trace!("done custom root handler");
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn servo_build_id(build_id: *mut BuildIdCharVector) -> bool {
     let servo_id = c"Servo";
     unsafe { SetBuildId(build_id, servo_id.as_ptr(), servo_id.count_bytes()) }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 #[cfg(feature = "debugmozjs")]
 unsafe fn set_gc_zeal_options(cx: *mut RawJSContext) {
@@ -1057,14 +1144,17 @@ unsafe fn set_gc_zeal_options(cx: *mut RawJSContext) {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 #[cfg(not(feature = "debugmozjs"))]
 unsafe fn set_gc_zeal_options(_: *mut RawJSContext) {}
 
-thread_local!(static ALREADY_COMPUTED_OBJECTS: LazyCell<RefCell<HashSet<*const JSObject>>> = const {
+#[cfg(feature = "spidermonkey")]
+thread_local!(static ALREADY_COMPUTED_OBJECTS: LazyCell<DomRefCell<HashSet<*const JSObject>>> = const {
     LazyCell::new(Default::default)
 });
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 pub(crate) fn compute_size(
     obj: *mut JSObject,
@@ -1117,6 +1207,7 @@ pub(crate) fn compute_size(
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 pub(crate) fn get_reports(
     cx: &mut JSContext,
@@ -1126,7 +1217,7 @@ pub(crate) fn get_reports(
 ) -> Vec<Report> {
     MALLOC_SIZE_OF_OPS.with(|ops_tls| ops_tls.set(ops));
     ALREADY_COMPUTED_OBJECTS.with(|objects| {
-        *objects.borrow_mut() = already_computed_objects;
+        *objects.safe_borrow_mut(cx) = already_computed_objects;
     });
 
     let stats = unsafe {
@@ -1138,7 +1229,7 @@ pub(crate) fn get_reports(
     };
     MALLOC_SIZE_OF_OPS.with(|ops| ops.set(ptr::null_mut()));
     ALREADY_COMPUTED_OBJECTS.with(|objects| {
-        let mut objects = objects.borrow_mut();
+        let mut objects = objects.safe_borrow_mut(cx);
         objects.clear();
         objects.shrink_to_fit();
     });
@@ -1151,7 +1242,7 @@ pub(crate) fn get_reports(
     };
 
     DOM_OBJECT_SIZES.with(|sizes| {
-        let mut sizes = sizes.borrow_mut();
+        let mut sizes = sizes.safe_borrow_mut(cx);
         let mut known_globals = HashMap::new();
         for global_size_data in sizes.0.values() {
             let url = global_size_data.url.as_str();
@@ -1220,8 +1311,10 @@ pub(crate) fn get_reports(
     reports
 }
 
+#[cfg(feature = "spidermonkey")]
 pub(crate) struct StreamConsumer(*mut JSStreamConsumer);
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 impl StreamConsumer {
     pub(crate) fn consume_chunk(&self, stream: &[u8]) -> bool {
@@ -1266,6 +1359,7 @@ impl StreamConsumer {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 /// Implements the steps to compile webassembly response mentioned here
 /// <https://webassembly.github.io/spec/web-api/#compile-a-potential-webassembly-response>
 #[expect(unsafe_code)]
@@ -1387,6 +1481,7 @@ unsafe extern "C" fn consume_stream(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn report_stream_error(cx: *mut RawJSContext, error_code: usize) {
     let mut cx = unsafe {
@@ -1409,6 +1504,7 @@ unsafe extern "C" fn report_stream_error(cx: *mut RawJSContext, error_code: usiz
     );
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn invoke_script_environment_preparer(
     global: HandleObject,
@@ -1427,13 +1523,17 @@ unsafe extern "C" fn invoke_script_environment_preparer(
     });
 }
 
+#[cfg(feature = "spidermonkey")]
 pub(crate) struct Runnable(*mut DispatchablePointer);
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe impl Sync for Runnable {}
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe impl Send for Runnable {}
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 impl Runnable {
     fn run(&self, cx: &mut JSContext, maybe_shutting_down: Dispatchable_MaybeShuttingDown) {

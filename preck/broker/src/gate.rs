@@ -1,0 +1,187 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A channel of a content process's own.
+//!
+//! Servo gives every content process copies of the same sending ends: the one to the network, the
+//! ones to storage. The thread that receives cannot tell which process a message came from, and
+//! so it cannot refuse a process anything (gap G7 of `docs/design/process-split.md`).
+//!
+//! A gate is a channel made for one process. The content process gets its sending end, in place
+//! of the one that all of them shared. In the first process, a thread of the gate receives each
+//! message, asks a rule whether this process may send it, and passes it on to the channel that
+//! the network or storage reads, or answers a refusal.
+
+use std::sync::Arc;
+use std::thread;
+
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{self, GenericSender};
+
+use crate::record::ProcessRecord;
+
+/// Make a channel for the content process that `record` stands for. What a content process sends
+/// into the returned sender goes through `rule`, on a thread of its own, and then into `target`.
+///
+/// `rule` takes the message and returns it if it may go on. A rule that does not pass a message on
+/// says so itself, with [`ProcessRecord::refuse`], and answers the sender if one is waiting.
+///
+/// The thread ends when every copy of the returned sender is gone: the content process's, which
+/// goes with the process, and the first process's, which is dropped once the process has been
+/// started.
+pub fn gate<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    let (sender, receiver) =
+        generic_channel::channel().expect("a channel for the content process's own gate");
+    let routed = receiver.route_preserving_errors();
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name(format!("Gate:{channel}"))
+        .spawn(move || {
+            while let Ok(received) = routed.recv() {
+                let message = match received {
+                    Ok(message) => message,
+                    Err(error) => {
+                        // A message that does not read as what the channel carries is not
+                        // passed on; the process that sent it is the one at fault.
+                        record.refuse(channel, "(unreadable)", error.to_string());
+                        continue;
+                    },
+                };
+                let Some(message) = rule(&record, message) else {
+                    continue;
+                };
+                if target.send(message).is_err() {
+                    // What the message was for has gone: the first process is shutting down.
+                    break;
+                }
+                record.note_passed(channel);
+            }
+        })
+        .expect("a thread for the content process's own gate");
+    sender
+}
+
+/// A channel of a content process's own, like [`gate`], that **reads its channel itself**, one
+/// message at a time, and not through the IPC router.
+///
+/// The router reads every message that arrives at once, into a queue of its own that has no
+/// end, and each message that carries a sender (a reply) is then a descriptor of the first
+/// process. A gate that waits for something (an answer that a process never reads, a service that
+/// has fallen behind) then has a queue that a process fills with descriptors, until the first
+/// process has none left (found by the second review of #400, rounds 2 to 5, for the namespace
+/// gate, and for the font gate in slice 2: 12 to 4,736 descriptors in 0.36 seconds). Read
+/// directly, a message that the gate has not taken yet is bytes in the kernel's buffer of the
+/// channel, which cost the first process nothing and which is as large as the socket makes it, so
+/// the descriptors that the first process holds are those of the message in hand.
+///
+/// **Not on Windows**: there the gate reads through the router, as [`gate`] does (F32 of
+/// `docs/design/process-broker.md`: the direct read made `test_notify_crashed` fail there, and
+/// the cause was not found). So on Windows the router's queue is still unbounded.
+pub fn gate_direct<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_then(record, channel, target, rule, |_, _| {})
+}
+
+/// [`gate_direct`], and `finish` runs when the gate's thread ends: when every copy of the sender
+/// is gone (the process has ended), or when `target` is. It is given the record and `target`, so
+/// that what the process still held in the first process (a canvas, a context) can be let go of
+/// there.
+pub fn gate_direct_then<T, R, F>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+{
+    gate_direct_notify(record, channel, target, rule, finish, || {})
+}
+
+/// [`gate_direct_then`], and `passed` runs on the gate's thread after each message that was sent
+/// on to `target`. For a target that sleeps until it is woken (the WebXR registry of the main
+/// thread, check 38): the wake must come after the message is in the target's channel, so that
+/// the target finds it; a wake that the process made before the gate had passed the message on
+/// would come too early.
+pub fn gate_direct_notify<T, R, F, N>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+    passed: N,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+    N: Fn() + Send + 'static,
+{
+    let (sender, receiver) =
+        generic_channel::channel().expect("a channel for the content process's own gate");
+    #[cfg(windows)]
+    let routed = receiver.route_preserving_errors();
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name(format!("Gate:{channel}"))
+        .spawn(move || {
+            loop {
+                #[cfg(windows)]
+                let received = match routed.recv() {
+                    Ok(received) => received,
+                    Err(_) => break,
+                };
+                #[cfg(not(windows))]
+                let received = match receiver.recv() {
+                    Ok(message) => Ok(message),
+                    // Every copy of the sender is gone: the process has ended.
+                    Err(generic_channel::ReceiveError::Disconnected) => break,
+                    Err(error) => Err(error),
+                };
+                let message = match received {
+                    Ok(message) => message,
+                    Err(error) => {
+                        // A message that does not read as what the channel carries is not
+                        // passed on; the process that sent it is the one at fault.
+                        record.refuse(channel, "(unreadable)", error.to_string());
+                        continue;
+                    },
+                };
+                let Some(message) = rule(&record, message) else {
+                    continue;
+                };
+                if target.send(message).is_err() {
+                    // What the message was for has gone: the first process is shutting down.
+                    break;
+                }
+                record.note_passed(channel);
+                passed();
+            }
+            finish(&record, &target);
+        })
+        .expect("a thread for the content process's own gate");
+    sender
+}

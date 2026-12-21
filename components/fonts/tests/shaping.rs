@@ -43,8 +43,8 @@ use skrifa::font::Blob;
 use style::computed_values::font_optical_sizing::T as FontOpticalSizing;
 use style::properties::longhands::font_variant_caps::computed_value::T as FontVariantCaps;
 use style::values::computed::font::{
-    FontStyle, FontSynthesis, FontVariantEastAsian, FontVariantLigatures, FontVariantNumeric,
-    FontVariantPosition, FontWeight, FontWidth,
+    FontStyle, FontSynthesis, FontSynthesisStyle, FontVariantEastAsian, FontVariantLigatures,
+    FontVariantNumeric, FontVariantPosition, FontWeight, FontWidth,
 };
 use style::values::generics::font::{FeatureTagValue, FontSettings, FontTag};
 use stylo_atoms::Atom;
@@ -471,6 +471,7 @@ impl TestFont {
             pt_size: Au::from_px(size_in_px),
             variation_settings: vec![],
             synthesis_weight: FontSynthesis::Auto,
+            synthesis_style: FontSynthesisStyle::Auto,
             optical_sizing: FontOpticalSizing::Auto,
         };
         let font = Font::new(

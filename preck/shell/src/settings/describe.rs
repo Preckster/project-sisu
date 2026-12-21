@@ -11,7 +11,7 @@
 
 use super::page::{ListButton, Page, Stop};
 use super::tree::{Cat, Control, Mode, Thing};
-use crate::strings::settings as words;
+use crate::strings::{location as location_words, settings as words};
 
 /// Where an item stands on the page (rule EL2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +35,8 @@ pub enum Act {
     Choose(&'static str, String),
     /// A button inside a list of sites, of answers or of commands.
     InList(&'static str, ListButton),
+    /// A town that the field of the place found, by its place among them.
+    Town(usize),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -324,17 +326,26 @@ fn main(page: &Page, items: &mut Vec<Item>) {
         ));
     }
     // What follows from the person's own act is said without moving the keyboard (rule ED5).
+    // A line that stands under its own row (the two after a switch of the mode, rule EP3) is
+    // said there, as a status, and is not said a second time at the top of the page (issue #472,
+    // W9).
+    let shown = page.shown();
     for line in &page.said {
-        if !items
+        let under_its_row = page
+            .after_act
             .iter()
-            .any(|item| item.kind == Kind::Status && item.name == *line)
+            .any(|(id, other)| other == line && shown.iter().any(|entry| entry.id == *id));
+        if !under_its_row &&
+            !items
+                .iter()
+                .any(|item| item.kind == Kind::Status && item.name == *line)
         {
             items.push(Item::new(1, Region::Main, Kind::Status, line.clone()));
         }
     }
     let mut last_cat: Option<Cat> = None;
     let mut last_group: Option<&str> = None;
-    for entry in page.shown() {
+    for entry in shown {
         let listing = found.is_some() || page.leaves;
         if listing && last_cat != Some(entry.cat) {
             items.push(Item::new(
@@ -582,6 +593,66 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
             for line in &description {
                 items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
             }
+        },
+        Control::Place => {
+            let stored = page.value(entry.id);
+            let state = page.context.words_of(entry, &stored);
+            let editing = page.placing.as_ref();
+            // The name and the place as it is kept, or the words that none is chosen.
+            items.push(
+                Item::new(depth, region, Kind::Text, format!("{name}  {state}")).with(|item| {
+                    item.description = description.clone();
+                    item.changed = changed;
+                    item.fixed = fixed;
+                }),
+            );
+            let button = if editing.is_some() {
+                location_words::PLACE_USE
+            } else if stored.is_empty() {
+                location_words::NO_PLACE_BUTTON
+            } else {
+                location_words::PLACE_CHANGE
+            };
+            items.push(
+                Item::new(depth + 1, region, Kind::Button, button).with(|item| {
+                    item.stop = Some(stop);
+                    item.act = Act::Press(stop);
+                }),
+            );
+            if let Some(field) = editing {
+                items.push(Item::new(
+                    depth + 1,
+                    region,
+                    Kind::Text,
+                    location_words::PLACE_FIELD,
+                ));
+                items.push(
+                    Item::new(depth + 1, region, Kind::Field, location_words::PLACE_FIELD)
+                        .with(|item| item.value = field.text.clone()),
+                );
+                if let Some(bad) = &field.bad {
+                    items.push(Item::new(depth + 1, region, Kind::Status, bad.clone()));
+                }
+                // The towns that begin as the text does, each a button that picks it.
+                for (at, shown) in field.matches.iter().enumerate() {
+                    items.push(
+                        Item::new(depth + 2, region, Kind::Button, shown.clone()).with(|item| {
+                            item.stop = Some(stop);
+                            item.act = Act::Town(at);
+                        }),
+                    );
+                }
+            }
+            under(
+                page,
+                entry,
+                &name,
+                &description,
+                &lines,
+                changed,
+                items,
+                depth,
+            );
         },
         Control::Button => {
             items.push(
@@ -862,12 +933,46 @@ fn keys_items(
     }
 }
 
+/// The items of the row for the place, as places in the list: the line with its name, the button,
+/// the form and the towns that open under it, and the lines under them. They are the item with
+/// the name and all that follows it and stands deeper, so that the next row is not in it (issue
+/// #472, W6: the window brings the whole of them into view when the label "No place chosen"
+/// opens the page, and when the list of towns appears). `None` when the page shows no such row.
+pub fn place_group(items: &[Item]) -> Option<(usize, usize)> {
+    let button = items.iter().position(|item| {
+        item.kind == Kind::Button && item.stop == Some(Stop::Thing(super::place::ID))
+    })?;
+    let first = button.checked_sub(1)?;
+    let depth = items[first].depth;
+    let last = items[first + 1..]
+        .iter()
+        .position(|item| item.depth <= depth)
+        .map_or(items.len() - 1, |ahead| first + ahead);
+    Some((first, last))
+}
+
 /// Whether this item of the list is where the keyboard is now.
 pub fn has_keyboard(page: &Page, item: &Item) -> bool {
     let Some(stop) = item.stop else {
         return false;
     };
     if page.focus != stop {
+        return false;
+    }
+    // A town that the field of the place found has the keyboard when the arrow keys are on it,
+    // and the button of the place does not while they are.
+    if let Act::Town(at) = item.act {
+        return page
+            .placing
+            .as_ref()
+            .is_some_and(|field| field.chosen == Some(at));
+    }
+    if item.kind == Kind::Button &&
+        item.inside.is_none() &&
+        page.placing
+            .as_ref()
+            .is_some_and(|field| field.chosen.is_some())
+    {
         return false;
     }
     match item.inside {
@@ -1060,6 +1165,27 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Issue #472, W9: after a switch of the mode the page said its two lines twice, once at the
+    /// top and once under the row of the mode. Each is said once, under the row.
+    #[test]
+    fn the_two_lines_after_a_switch_of_the_mode_are_said_once() {
+        use crate::settings::page::Key;
+        let mut p = page(
+            Profile::new(&Context::model()).in_mode(Mode::PrivacyFirst),
+            OpenAt::ChangeMode,
+        );
+        p.press(Key::Up);
+        p.press(Key::Space);
+        assert!(p.said.iter().any(|line| line == words::MODE_UF_ON));
+        let items = describe(&p);
+        for line in [words::MODE_UF_ON, words::MODE_PAGES] {
+            let places: Vec<&Item> = items.iter().filter(|item| item.name == line).collect();
+            assert_eq!(places.len(), 1, "{line:?} is said {} times", places.len());
+            assert_eq!(places[0].kind, Kind::Status);
+            assert!(places[0].depth > 1, "it stands under the row of the mode");
         }
     }
 }

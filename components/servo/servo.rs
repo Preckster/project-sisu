@@ -6,6 +6,7 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use accesskit::ActionRequest;
@@ -271,6 +272,9 @@ struct ServoInner {
     /// Geolocation watches that have been handed to a GeolocationDelegate grouped by the pipeline
     /// that asked for them.
     geolocation_watches: RefCell<FxHashMap<PipelineId, Vec<GeolocationWatchId>>>,
+    /// This thread needs to be joined when exiting to prevent us initializing the RNG
+    /// during shutdown, which caused aborts.
+    tls_prewarm_thread: Option<JoinHandle<()>>,
 }
 
 impl ServoInner {
@@ -375,6 +379,7 @@ impl ServoInner {
         }
 
         self.paint.borrow_mut().perform_updates();
+        self.run_pending_paint_callbacks();
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();
         self.handle_delegate_errors();
@@ -385,6 +390,14 @@ impl ServoInner {
         }
 
         true
+    }
+
+    /// Calls the callbacks that [`Paint`] queued while it was borrowed.
+    fn run_pending_paint_callbacks(&self) {
+        let pending_paint_callbacks = self.paint.borrow().take_pending_callbacks();
+        for callback in pending_paint_callbacks {
+            callback();
+        }
     }
 
     /// Resend the root accessibility node for any [`WebView`] whose viewport geometry changed
@@ -630,6 +643,11 @@ impl ServoInner {
                     webview.clipboard_delegate().set_text(webview, string);
                 }
             },
+            EmbedderMsg::RegisterCursor(webview_id, cursor_id, image, metadata) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.register_cursor(cursor_id, image, metadata);
+                }
+            },
             EmbedderMsg::SetCursor(webview_id, cursor) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_cursor(cursor);
@@ -638,6 +656,11 @@ impl ServoInner {
             EmbedderMsg::SetFavicon(webview_id, image) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_favicon(image);
+                }
+            },
+            EmbedderMsg::ClearCursors(webview_id, cursor_ids) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.clear_cursors(cursor_ids);
                 }
             },
             EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status) => {
@@ -731,9 +754,11 @@ impl ServoInner {
                         gamepad_index,
                         GamepadHapticEffectRequestType::Play(gamepad_haptic_effect_type),
                         Box::new(move |success| {
-                            callback
-                                .send(success)
-                                .expect("Could not send message via callback")
+                            // The callback is the page's, and may have no receiver (check 36):
+                            // that does not end the embedder.
+                            if let Err(error) = callback.send(success) {
+                                warn!("A haptic effect's answer was not received ({error})");
+                            }
                         }),
                     );
                     webview
@@ -748,9 +773,11 @@ impl ServoInner {
                         gamepad_index,
                         GamepadHapticEffectRequestType::Stop,
                         Box::new(move |success| {
-                            callback
-                                .send(success)
-                                .expect("Could not send message via callback")
+                            // The callback is the page's, and may have no receiver (check 36):
+                            // that does not end the embedder.
+                            if let Err(error) = callback.send(success) {
+                                warn!("A haptic effect's answer was not received ({error})");
+                            }
                         }),
                     );
                     webview
@@ -952,6 +979,9 @@ impl Drop for ServoInner {
         while self.spin_event_loop() {
             std::thread::sleep(Duration::from_micros(500));
         }
+        if let Some(join_handle) = self.tls_prewarm_thread.take() {
+            let _ = join_handle.join();
+        }
     }
 }
 
@@ -1006,7 +1036,10 @@ impl Servo {
         // standard error: the default log level shows errors only, and this is not one.
         if opts.multiprocess && opts.sandbox {
             let mut off = opts.off_in_locked_down_content_processes();
-            off.push("media (no audio or video is decoded in a content process)");
+            off.push(
+                "media (no audio or video is decoded in a content process; a media element \
+                 gets an error event at once)",
+            );
             eprintln!(
                 "--sandbox: these are off in content processes: {}",
                 off.join(", ")
@@ -1118,7 +1151,7 @@ impl Servo {
             private_storage_threads.clone(),
         );
 
-        net::connector::prewarm_tls();
+        let tls_prewarm_thread = net::connector::prewarm_tls();
 
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
@@ -1156,6 +1189,7 @@ impl Servo {
             pending_handled_input_events: Default::default(),
             event_loop_waker,
             geolocation_watches: Default::default(),
+            tls_prewarm_thread,
         }))
     }
 
@@ -1240,6 +1274,10 @@ impl Servo {
 
     pub(crate) fn paint_mut<'a>(&'a self) -> RefMut<'a, Paint> {
         self.0.paint.borrow_mut()
+    }
+
+    pub(crate) fn run_pending_paint_callbacks(&self) {
+        self.0.run_pending_paint_callbacks();
     }
 
     pub(crate) fn event_loop_waker(&self) -> &dyn EventLoopWaker {
@@ -1442,10 +1480,11 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// The media library (GStreamer) scans directories for plug-ins, reads and writes its registry,
 /// starts `gst-plugin-scanner` and reads glib's character set tables, all of which a locked-down
 /// process may not do (gap G6 of `docs/design/process-split.md`). With `--sandbox` the process gets
-/// the backend that decodes nothing, the one that a build without GStreamer has, so that a page
-/// that asks for a player or `canPlayType` gets the answer "no" and does not wait for a library
-/// that is not there. Upstream Servo starts the library in every content process; where media
-/// decoding should live is in `docs/design/process-other-files.md`.
+/// the backend that decodes nothing, the one that a build without GStreamer has. Its
+/// players say so when they are made, so that a media element fires `error` at once, and a page
+/// that asks for `canPlayType` gets the answer "no"; the page does not wait for a library that is
+/// not there (issue #454). Upstream Servo starts the library in every content process; where media
+/// decoding should live is in `docs/design/process-broker.md` (section 8).
 #[cfg(feature = "multiprocess")]
 fn init_media_in_content_process() {
     if opts::get().sandbox {
@@ -1520,7 +1559,9 @@ pub fn run_content_process(token: String) {
         UnprivilegedContent::ServiceWorker(content) => {
             // Without the join, this process would end as soon as the manager's thread started.
             content
-                .start::<ServiceWorkerManager>()
+                .start::<ServiceWorkerManager>(Arc::new(ImageCacheFactoryImpl::new(
+                    resources::read_bytes(resources::Resource::BrokenImageIcon),
+                )))
                 .join()
                 .expect("Failed to join on the service worker manager thread.");
             FetchThread::exit();

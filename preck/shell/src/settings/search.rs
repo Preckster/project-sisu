@@ -330,12 +330,14 @@ mod tests {
                 what: "Use your camera".to_owned(),
                 state: "always allowed".to_owned(),
                 last_use: None,
+                source: None,
             },
             Answer {
                 host: "news.example.org".to_owned(),
                 what: "Show notifications".to_owned(),
                 state: "blocked".to_owned(),
                 last_use: None,
+                source: None,
             },
         ];
         profile
@@ -481,11 +483,12 @@ mod tests {
                     "General: Show how much was blocked",
                     "Privacy and protection: Cookies of a site shown inside another site",
                     "Privacy and protection: Block ads and trackers",
+                    "Privacy and protection: Your place",
                     "Search: Search engine",
                     "Search: Show suggestions from Qwant as you type",
                     "About: Report a problem",
                 ],
-                "6 settings match \"sent\".",
+                "7 settings match \"sent\".",
             ),
             (
                 "administrator",
@@ -632,10 +635,10 @@ mod tests {
     }
 
     #[test]
-    fn seventeen_things_can_send_something_and_the_button_shows_them() {
+    fn nineteen_things_can_send_something_and_the_button_shows_them() {
         let context = Context::model();
         let profile = Profile::new(&context);
-        assert_eq!(can_leave(&context, &profile).len(), 17);
+        assert_eq!(can_leave(&context, &profile).len(), 19);
     }
 
     #[test]

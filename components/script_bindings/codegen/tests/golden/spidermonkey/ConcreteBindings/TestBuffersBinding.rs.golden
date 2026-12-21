@@ -3,6 +3,8 @@
 pub(crate) use crate::dom::bindings::import::module::*;
 pub(crate) use crate::dom::types::*;
 
+pub(crate) type TestBufferOptions = crate::dom::bindings::codegen::GenericBindings::TestBuffersBinding::TestBufferOptions;
+
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestBuffersBinding as GenericBindings;
 
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestBuffersBinding::TestBuffers_Binding as TestBuffers_Binding;
@@ -26,8 +28,8 @@ impl IDLInterface for TestBuffers {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestBuffers;
 
-    const PROTO_FIRST: u16 = 10;
-    const PROTO_LAST: u16 = 10;
+    const PROTO_FIRST: u16 = 11;
+    const PROTO_LAST: u16 = 11;
 }
 
 

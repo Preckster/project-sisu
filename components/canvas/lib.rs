@@ -9,4 +9,5 @@ mod backend;
 pub mod canvas_data;
 pub mod canvas_paint_thread;
 mod peniko_conversions;
+mod shadow;
 mod vello_cpu_backend;

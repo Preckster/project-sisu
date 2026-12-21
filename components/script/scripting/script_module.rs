@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::ffi::CStr;
 use std::fmt::Debug;
+#[cfg(feature = "spidermonkey")]
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,24 +18,35 @@ use bytes::{Bytes, BytesMut};
 use encoding_rs::UTF_8;
 use headers::{HeaderMapExt, ReferrerPolicy as ReferrerPolicyHeader};
 use hyper_serde::Serde;
-use js::context::JSContext;
+use js::context::{JSContext, NoGC};
+#[cfg(feature = "spidermonkey")]
 use js::conversions::{ToJSValConvertible, jsstr_to_string};
-use js::gc::{HandleObject, MutableHandleValue};
+use js::gc::HandleObject;
+#[cfg(feature = "spidermonkey")]
+use js::gc::MutableHandleValue;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     CallArgs, ColumnNumberOneOrigin, GetFunctionNativeReserved, GetModuleLoadHook,
-    Handle as RawHandle, HandleValue as RawHandleValue, Heap, JS_GetFunctionObject,
-    JSContext as RawJSContext, JSObject, JSPROP_ENUMERATE, JSRuntime, JSScript, ModuleType,
-    SetFunctionNativeReserved, SetModuleLoadHook, SetModuleMetadataHook, SetModulePrivate,
-    SetScriptPrivateReferenceHooks, Value,
+    Handle as RawHandle, HandleValue as RawHandleValue, JS_GetFunctionObject,
+    JSContext as RawJSContext, JSPROP_ENUMERATE, JSRuntime, JSScript, SetFunctionNativeReserved,
+    SetModuleLoadHook, SetModuleMetadataHook, SetModulePrivate, SetScriptPrivateReferenceHooks,
+    Value,
 };
-use js::jsval::{JSVal, ObjectValue, PrivateValue, UndefinedValue};
+use js::jsapi::{Heap, JSObject, ModuleType};
+use js::jsval::{JSVal, UndefinedValue};
+#[cfg(feature = "spidermonkey")]
+use js::jsval::{ObjectValue, PrivateValue};
 use js::realm::CurrentRealm;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     CompileJsonModule1, CompileModule1, CreateDefaultExportSyntheticModule,
-    DefineFunctionWithReserved, GetModuleRequestSpecifier, JS_ClearPendingException,
-    JS_DefineProperty4, JS_GetModulePrivate, JS_GetPendingException, JS_NewStringCopyN,
+    DefineFunctionWithReserved, GetModuleRequestSpecifier, JS_DefineProperty4, JS_GetModulePrivate,
+    JS_NewStringCopyN,
 };
-use js::rust::{Handle, HandleValue, ToString, transform_str_to_source_text};
+use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException};
+use js::rust::{Handle, HandleValue};
+#[cfg(feature = "spidermonkey")]
+use js::rust::{ToString, transform_str_to_source_text};
 use mime::Mime;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::mime_classifier::MimeClassifier;
@@ -45,20 +57,26 @@ use net_traits::request::{
 };
 use net_traits::{FetchMetadata, Metadata, NetworkError, ReferrerPolicy, ResourceFetchTiming};
 use script_bindings::cell::DomRefCell;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::reflector::DomObject;
 use servo_config::pref;
 use servo_url::ServoUrl;
 
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::CSSStyleSheetBinding::{
     CSSStyleSheetInit, CSSStyleSheetMethods,
 };
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::UnionTypes::MediaListOrString;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{ErrorToJsval, throw_dom_exception};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::str::{DOMString, USVString};
 use crate::dom::bindings::trace::RootedTraceableBox;
 use crate::dom::csp::{GlobalCspReporting, Violation};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::css::cssstylesheet::CSSStyleSheet;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmlscriptelement::substitute_with_local_script;
@@ -71,13 +89,18 @@ use crate::dom::window::Window;
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::IntroductionType;
-use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
+#[cfg(feature = "spidermonkey")]
+use crate::scripting::fetching_options::BaseScript;
+use crate::scripting::fetching_options::ScriptFetchOptions;
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::import_map::{ImportMap, ReferringScript};
-use crate::scripting::module_loading::{
-    LoadState, host_load_imported_module, load_requested_modules,
-};
+#[cfg(feature = "spidermonkey")]
+use crate::scripting::module_loading::host_load_imported_module;
+use crate::scripting::module_loading::{LoadState, load_requested_modules};
+#[cfg(feature = "spidermonkey")]
 use crate::scripting::script_execution::{ScriptOptions, fill_compile_options};
 use crate::tasks::task::NonSendTaskBox;
+#[cfg(feature = "spidermonkey")]
 use crate::unminify::{ScriptSource, unminify_js};
 
 #[derive(JSTraceable)]
@@ -149,8 +172,8 @@ pub(crate) struct ModuleTree {
 }
 
 impl ModuleTree {
-    fn set_record(&self, record: HandleObject) {
-        *self.record.borrow_mut() = Some(Heap::default());
+    fn set_record(&self, no_gc: &NoGC, record: HandleObject) {
+        *self.record.safe_borrow_mut(no_gc) = Some(Heap::default());
         self.record.borrow().as_ref().unwrap().set(record.get());
     }
 
@@ -160,8 +183,8 @@ impl ModuleTree {
             .map(|record| RootedTraceableBox::from_box(Heap::boxed(record.get())))
     }
 
-    fn set_parse_error(&self, error: HandleValue) {
-        *self.parse_error.borrow_mut() = Some(Heap::default());
+    fn set_parse_error(&self, no_gc: &NoGC, error: HandleValue) {
+        *self.parse_error.safe_borrow_mut(no_gc) = Some(Heap::default());
         self.parse_error.borrow().as_ref().unwrap().set(error.get());
     }
 
@@ -171,8 +194,8 @@ impl ModuleTree {
             .map(|error| RethrowError::new(Heap::boxed(error.get())))
     }
 
-    pub(crate) fn set_rethrow_error(&self, error: HandleValue) {
-        *self.rethrow_error.borrow_mut() = Some(Heap::default());
+    pub(crate) fn set_rethrow_error(&self, no_gc: &NoGC, error: HandleValue) {
+        *self.rethrow_error.safe_borrow_mut(no_gc) = Some(Heap::default());
         self.rethrow_error
             .borrow()
             .as_ref()
@@ -190,6 +213,7 @@ impl ModuleTree {
         self.rethrow_error.borrow().is_some()
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     #[expect(clippy::too_many_arguments)]
     /// <https://html.spec.whatwg.org/multipage/#creating-a-javascript-module-script>
@@ -235,7 +259,7 @@ impl ModuleTree {
 
                 // Step 8.1. Set script's parse error to result[0].
                 let exception = RethrowError::from_pending_exception(cx);
-                module.set_parse_error(exception.handle());
+                module.set_parse_error(cx.no_gc(), exception.handle());
 
                 // Step 8.2. Return script.
                 return module;
@@ -254,13 +278,14 @@ impl ModuleTree {
             );
 
             // Step 9. Set script's record to result.
-            module.set_record(module_script.handle());
+            module.set_record(cx.no_gc(), module_script.handle());
         }
 
         // Step 10. Return script.
         module
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     /// <https://html.spec.whatwg.org/multipage/#creating-a-json-module-script>
     fn create_a_json_module_script(
@@ -295,17 +320,18 @@ impl ModuleTree {
             warn!("fail to compile module script of {}", url);
 
             let exception = RethrowError::from_pending_exception(cx);
-            module.set_parse_error(exception.handle());
+            module.set_parse_error(cx.no_gc(), exception.handle());
             return module;
         }
 
         // Step 6. Set script's record to result.
-        module.set_record(module_script.handle());
+        module.set_record(cx.no_gc(), module_script.handle());
 
         // Step 7. Return script.
         module
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     /// <https://html.spec.whatwg.org/multipage/#creating-a-css-module-script>
     fn create_a_css_module_script(
@@ -339,19 +365,20 @@ impl ModuleTree {
             rooted!(&in(cx) let mut exception = UndefinedValue());
             error.to_jsval(cx, global, exception.handle_mut());
 
-            script.set_parse_error(exception.handle());
+            script.set_parse_error(cx.no_gc(), exception.handle());
             return script;
         }
 
         // Step 7. Set script's record to the result of CreateDefaultExportSyntheticModule(sheet).
         rooted!(&in(cx) let sheet = ObjectValue(sheet.reflector().get_jsobject().get()));
         rooted!(&in(cx) let module_script = unsafe { CreateDefaultExportSyntheticModule(cx, sheet.handle()) });
-        script.set_record(module_script.handle());
+        script.set_record(cx.no_gc(), module_script.handle());
 
         // Step 8. Return script.
         script
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     /// <https://html.spec.whatwg.org/multipage/#creating-a-text-module-script>
     fn create_a_text_module_script(cx: &mut CurrentRealm, source: &str) -> Rc<ModuleTree> {
@@ -369,10 +396,51 @@ impl ModuleTree {
         rooted!(&in(cx) let result = unsafe { CreateDefaultExportSyntheticModule(cx, text.handle()) });
 
         // Step 6. Set script's record to result.
-        script.set_record(result.handle());
+        script.set_record(cx.no_gc(), result.handle());
 
         // Step 7. Return script.
         script
+    }
+}
+
+/// On Boa the module scripts are stubs: making one means parsing and instantiating a module (and a CSS or a text
+/// module a synthetic one) of the engine, which is milestone 6c's. A page with no script reaches none of them.
+#[cfg(not(feature = "spidermonkey"))]
+impl ModuleTree {
+    #[allow(clippy::too_many_arguments)]
+    fn create_a_javascript_module_script(
+        _cx: &mut CurrentRealm,
+        _source: Cow<'_, str>,
+        _global: &GlobalScope,
+        _url: &ServoUrl,
+        _options: ScriptFetchOptions,
+        _external: bool,
+        _line_number: u32,
+        _introduction_type: Option<&'static CStr>,
+    ) -> Rc<ModuleTree> {
+        js::boa_stub!("creating a JavaScript module script", "6c")
+    }
+
+    fn create_a_json_module_script(
+        _cx: &mut CurrentRealm,
+        _source: &str,
+        _url: &ServoUrl,
+        _introduction_type: Option<&'static CStr>,
+    ) -> Rc<ModuleTree> {
+        js::boa_stub!("creating a JSON module script", "6c")
+    }
+
+    fn create_a_css_module_script(
+        _cx: &mut CurrentRealm,
+        _source: &str,
+        _global: &GlobalScope,
+        _url: ServoUrl,
+    ) -> Rc<ModuleTree> {
+        js::boa_stub!("creating a CSS module script", "6c")
+    }
+
+    fn create_a_text_module_script(_cx: &mut CurrentRealm, _source: &str) -> Rc<ModuleTree> {
+        js::boa_stub!("creating a text module script", "6c")
     }
 }
 
@@ -392,7 +460,7 @@ impl ModuleHandler {
 
 impl Callback for ModuleHandler {
     fn callback(&self, cx: &mut CurrentRealm, _v: HandleValue) {
-        let task = self.task.borrow_mut().take().unwrap();
+        let task = self.task.safe_borrow_mut(cx.no_gc()).take().unwrap();
         task.run_box(cx);
     }
 }
@@ -466,7 +534,9 @@ impl FetchResponseListener for ModuleContext {
             // Step 1.1. Let callbacks be moduleMap[(url, moduleType)].
             // Step 1.2. Remove moduleMap[(url, moduleType)].
             let Some(ModuleStatus::Fetching(callbacks)) = global.with_module_map(|module_map| {
-                module_map.safe_borrow_mut(cx).remove(&self.module_request)
+                module_map
+                    .safe_borrow_mut(cx.no_gc())
+                    .remove(&self.module_request)
             }) else {
                 return error!("Processing response for a non pending module request");
             };
@@ -572,7 +642,7 @@ impl FetchResponseListener for ModuleContext {
 
         let callbacks = global.with_module_map(|module_map| {
             match module_map
-                .safe_borrow_mut(cx)
+                .safe_borrow_mut(cx.no_gc())
                 .entry(self.module_request.clone())
             {
                 Entry::Occupied(mut entry) => {
@@ -633,6 +703,7 @@ impl ResourceTimingListener for ModuleContext {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 #[expect(non_snake_case)]
 /// A function to register module hooks (e.g. listening on resolving modules,
@@ -653,6 +724,7 @@ pub(crate) unsafe fn EnsureModuleHooksInitialized(rt: *mut JSRuntime) {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn host_add_ref_top_level_script(value: *const Value) {
     let val = unsafe { Rc::from_raw((*value).to_private() as *const BaseScript) };
@@ -660,11 +732,13 @@ unsafe extern "C" fn host_add_ref_top_level_script(value: *const Value) {
     std::mem::forget(val);
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn host_release_top_level_script(value: *const Value) {
     let _val = unsafe { Rc::from_raw((*value).to_private() as *const BaseScript) };
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 pub(crate) unsafe fn module_script_from_reference_private<'a>(
     reference_private: Handle<'a, JSVal>,
@@ -675,6 +749,7 @@ pub(crate) unsafe fn module_script_from_reference_private<'a>(
     unsafe { (reference_private.get().to_private() as *const BaseScript).as_ref() }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 #[expect(non_snake_case)]
 /// <https://tc39.es/ecma262/#sec-HostLoadImportedModule>
@@ -713,8 +788,10 @@ unsafe extern "C" fn HostLoadImportedModule(
 }
 
 /// <https://searchfox.org/firefox-main/rev/9a8a80db6ce10ffc2fc91a1e25685eed59ce3501/js/loader/ModuleLoaderBase.h#597>
+#[cfg(feature = "spidermonkey")]
 const MODULE_RECORD_SLOT: usize = 0;
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 #[expect(non_snake_case)]
 /// <https://tc39.es/ecma262/#sec-hostgetimportmetaproperties>
@@ -782,6 +859,7 @@ unsafe extern "C" fn HostPopulateImportMeta(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn import_meta_resolve(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
     // SAFETY: it is safe to construct a JSContext from engine hook.
@@ -1058,7 +1136,7 @@ fn fetch_the_descendants_and_link_module_script(
         let parse_error = module_script.parse_error().unwrap();
 
         // Step 2.1. Set moduleScript's error to rethrow to moduleScript's parse error.
-        module_script.set_rethrow_error(parse_error.handle());
+        module_script.set_rethrow_error(cx.no_gc(), parse_error.handle());
 
         // Step 2.2. Run onComplete given moduleScript.
         on_complete(cx, Some(module_script));
@@ -1113,7 +1191,7 @@ pub(crate) fn fetch_a_single_module_script(
 
     // Step 4. Let moduleMap be settingsObject's module map.
     let occupied = global.with_module_map(|module_map| {
-        let mut module_map_borrow = module_map.safe_borrow_mut(cx);
+        let mut module_map_borrow = module_map.safe_borrow_mut(cx.no_gc());
 
         let entry = module_map_borrow.entry(module_request.clone());
 

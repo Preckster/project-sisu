@@ -1,0 +1,646 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The rules that the first process applies to what a content process says to the embedder (the
+//! user's window): every message names a window that the process holds a page of, the clipboard
+//! is written and read only on the user's own acts, a position or a notification follows only the
+//! user's "allow", and a document that is named as the one that asks is one of the process's own.
+//!
+//! The channel to the embedder is a callback, not a sender, so it has no gate of its own; the
+//! rule runs in the callback (`ScriptToEmbedderChan::new_checked` in `servo-embedder-traits`),
+//! on the router thread of the first process, which is where the gate's thread is for the others.
+//!
+//! [`check`] has **no wildcard arm**: a new variant of `EmbedderMsg` does not compile until
+//! someone has said what is checked of it (section 5.6 of the design note has a row for each).
+//! It uses up the act of the user that it finds (a read) and counts the question that it lets by:
+//! it is the rule, and [`rule`] is what a callback calls.
+
+use std::sync::Arc;
+
+use embedder_traits::{
+    AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse,
+    EmbedderControlId, EmbedderMsg, GeolocationError, GeolocationWatchId, InputEvent,
+    MouseButtonAction, PermissionAnswer, PermissionFeature, PermissionSource, PromptResponse,
+    SimpleDialogRequest, TouchEventType,
+};
+use keyboard_types::{Key, KeyState, Modifiers, NamedKey};
+use servo_base::Epoch;
+use servo_base::generic_channel::GenericCallback;
+use servo_base::id::WebViewId;
+
+use crate::Refused;
+use crate::record::{
+    Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, UserInput, WRITE_WINDOW,
+};
+
+pub const CHANNEL: &str = "embedder";
+
+/// What kind of act of the user an input event that the constellation forwards to a page is
+/// (checks 5 and 28). An **activation** is what the HTML standard calls an "activation triggering
+/// input event": a mouse button going down, a key going down that is not Escape and not a
+/// modifier, a touch ending. **A paste** is a paste command from the window, or Ctrl+V or Cmd+V
+/// (with any other modifier too: the script's own shortcut is one of these, and the rule must not
+/// refuse what the script would do). **A command** is a copy or a cut from the window.
+///
+/// A move of the pointer, a wheel, the end of a mouse press, text from an input method and a
+/// gamepad are no act that any rule reads.
+pub fn input_of(event: &InputEvent) -> UserInput {
+    match event {
+        InputEvent::MouseButton(button) => UserInput {
+            activation: matches!(button.action, MouseButtonAction::Down),
+            ..UserInput::default()
+        },
+        InputEvent::Touch(touch) => UserInput {
+            activation: matches!(touch.event_type, TouchEventType::Up),
+            ..UserInput::default()
+        },
+        InputEvent::Keyboard(keyboard) => {
+            let event = &keyboard.event;
+            if event.state != KeyState::Down {
+                return UserInput::default();
+            }
+            let is_v = matches!(&event.key, Key::Character(text) if text.eq_ignore_ascii_case("v"));
+            let shortcut_modifier = event
+                .modifiers
+                .intersects(Modifiers::CONTROL | Modifiers::META);
+            UserInput {
+                activation: !matches!(
+                    &event.key,
+                    Key::Named(
+                        NamedKey::Escape |
+                            NamedKey::Alt |
+                            NamedKey::AltGraph |
+                            NamedKey::CapsLock |
+                            NamedKey::Control |
+                            NamedKey::Fn |
+                            NamedKey::FnLock |
+                            NamedKey::Meta |
+                            NamedKey::NumLock |
+                            NamedKey::ScrollLock |
+                            NamedKey::Shift |
+                            NamedKey::Symbol |
+                            NamedKey::SymbolLock
+                    )
+                ),
+                paste: is_v && shortcut_modifier,
+                command: false,
+            }
+        },
+        InputEvent::EditingAction(action) => UserInput {
+            activation: false,
+            paste: matches!(action, ClipboardAction::Paste),
+            command: matches!(action, ClipboardAction::Copy | ClipboardAction::Cut),
+        },
+        #[cfg(feature = "gamepad")]
+        InputEvent::Gamepad(_) => UserInput::default(),
+        InputEvent::Ime(_) |
+        InputEvent::MouseLeftViewport(_) |
+        InputEvent::MouseMove(_) |
+        InputEvent::Wheel(_) => UserInput::default(),
+    }
+}
+
+/// **Check 26, the window that a message is for.** A message names a web view (or a control or a
+/// watch, which name a web view and a page of it). The process may speak only for a web view that
+/// it holds a page of; the embedder looks the web view up by its number, and the number of
+/// another tab's is easy to write. Without this a taken-over process could set another tab's
+/// title and icon, show a dialog over it, make it fullscreen, or ask for its window's size.
+fn window_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+) -> Result<(), Refused> {
+    if record.holds_webview(webview) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it spoke for the window {webview:?}, of which it holds no page"),
+    ))
+}
+
+/// As [`window_held`], for a message that names the web view in an `Option`: `None` is a message
+/// that is for no window (a service worker's), and goes on.
+fn optional_window_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: Option<WebViewId>,
+) -> Result<(), Refused> {
+    webview.map_or(Ok(()), |webview| window_held(record, message, webview))
+}
+
+/// **Check 26, for a control.** A control of the window (a dialog, a menu, a picker) names the
+/// web view and the page that it is for; the pair must be one that the constellation put into the
+/// process, as in check 13.
+fn control_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &EmbedderControlId,
+) -> Result<(), Refused> {
+    if record.holds_pipeline_of(id.pipeline_id, id.webview_id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it spoke for a control of the page {:?} in the window {:?}, which are not a page of its own and its window",
+            id.pipeline_id, id.webview_id
+        ),
+    ))
+}
+
+/// **Check 26, for a watch of the position.** The same, for the pair that names a watch.
+fn watch_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &GeolocationWatchId,
+) -> Result<(), Refused> {
+    if record.holds_pipeline_of(id.pipeline_id, id.webview_id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it spoke for a watch of the page {:?} in the window {:?}, which are not a page of its own and its window",
+            id.pipeline_id, id.webview_id
+        ),
+    ))
+}
+
+/// **Check 27, what is the first process's own.** Developer tools and Bluetooth are started by
+/// the first process (a content process has neither's channel); a content process that sends one
+/// has been taken over, and `OnDevtoolsStarted` would put a port and a token of its choosing in
+/// front of the window.
+fn first_process_only(message: &'static str) -> Result<(), Refused> {
+    Err(Refused::new(
+        message,
+        "only the first process sends it".to_owned(),
+    ))
+}
+
+/// **Check 26, the page that sets the tab's own things.** The title, the icon and the load status
+/// of a window are those of the page at the top of it, and a message that sets one names only the
+/// window. It is passed on only from a process that holds a page at the top of the window that
+/// **is the window's page now, or is loading and has not been made it yet** (the constellation
+/// says which: `ProcessRecord::activate_top_level`). An iframe has no say in them (a frame of
+/// another site, in a process of its own, would set the tab's title), nor has a page that another
+/// page took the place of (it is in the session history, and a taken-over process would keep the
+/// old tab's name on screen), nor one that was closed (the window rule names it for a few seconds
+/// after it was closed, `RELEASED_GRACE`; this one not at all).
+fn top_page_held(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+) -> Result<(), Refused> {
+    if record.speaks_for_the_top_of(webview) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it spoke for the top of the window {webview:?}, and it holds no page there that is the window's page now or is loading (an iframe, a page that was left, or one that was closed)"
+        ),
+    ))
+}
+
+/// **Check 26, the accessibility tree.** An update is the tree of the window's page: it is passed
+/// on only from the process that holds the web view's **active top-level page**, for **that
+/// page's own tree** (the tree's number is made from the page's), and with an epoch that the
+/// constellation set (not above the current one). The window grafts the tree that it is sent
+/// into the tab's own, so a process that sent a tree of its own choosing, for a window of which it
+/// holds only an iframe, or a page that was left, would be read out to the person as the tab.
+fn accessibility_of_the_active_page(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+    tree_id: accesskit::TreeId,
+    epoch: Epoch,
+) -> Result<(), Refused> {
+    if record.may_update_accessibility_tree(webview, tree_id, epoch) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it sent the accessibility tree {tree_id:?}, epoch {}, for the window {webview:?}, and it holds no active top-level page there with that tree and an epoch that the constellation set",
+            epoch.0
+        ),
+    ))
+}
+
+/// **Check 28, writing to the clipboard.** A write or a clear is passed on only within
+/// [`WRITE_WINDOW`] of an activation of a page of that window, or of a copy or cut command of the
+/// window (or a choice in a menu of it). A write is not used up, as the standard's is not: the
+/// page's own script holds a write to the same five seconds (`has_transient_activation`), so this
+/// is the script's rule, kept where a process that has been taken over cannot skip it. Without it
+/// the process writes to the clipboard when it likes: it can replace what the user copied (an
+/// address, a password) with its own text.
+fn written(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+) -> Result<(), Refused> {
+    if record.user_acted_on_webview(webview, WRITE_WINDOW) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it wrote to the clipboard, and the user has done nothing to a page of {webview:?} in the last {} s",
+            WRITE_WINDOW.as_secs()
+        ),
+    ))
+}
+
+/// **Check 5, the clipboard, read.** What the process says of who reads is believed only as far as
+/// the user's acts bear it out.
+///
+/// * `ClipboardReader::Person`: a paste command (Ctrl+V or Cmd+V, or the window's paste) that the
+///   constellation forwarded to a page of the window within [`PASTE_WINDOW`], **used up by the
+///   read**: one paste, one read. The window does not ask for the person, so this is all that
+///   stands between a process that says "the person reads" and the clipboard. (It used to be
+///   "any input event in the last 5 seconds": F3.)
+/// * `ClipboardReader::Page(source)`: the document that reads, named by its page, must be a page
+///   of this window that the process holds, and it must have been activated (the standard's
+///   transient activation: per document) within [`READ_WINDOW`] by an act that no read has used
+///   up. The standard's activation is consumed by use, and so is this one: a second read needs a
+///   second act, and a read in a timer 4 seconds after a click is refused (F12). The window asks
+///   its own questions on top of this (`preck/shell`, rules PG and PA5).
+fn read_of_the_clipboard(
+    record: &ProcessRecord,
+    webview: WebViewId,
+    reader: &ClipboardReader,
+) -> Result<(), Refused> {
+    match reader {
+        ClipboardReader::Person => {
+            if record.use_paste(webview, PASTE_WINDOW) {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "GetClipboardText",
+                format!(
+                    "it asked for the clipboard for the person, and no paste command has been given to a page of {webview:?} in the last {} s that an earlier read has not used",
+                    PASTE_WINDOW.as_secs()
+                ),
+            ))
+        },
+        ClipboardReader::Page(source) => {
+            document_that_asks(record, "GetClipboardText", webview, source)?;
+            if record.use_activation(source.pipeline_id, webview, READ_WINDOW) {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "GetClipboardText",
+                format!(
+                    "the page {:?} asked for the clipboard, and the user has done nothing to that page in the last {} s that an earlier read has not used",
+                    source.pipeline_id,
+                    READ_WINDOW.as_secs()
+                ),
+            ))
+        },
+    }
+}
+
+/// **Check 11, the document that asks.** A request for a permission, and a read of the clipboard
+/// for a page, name the document that asks by its origin, as text, and the window looks the
+/// stored answer up by that text: "always allow" for a site is an answer for that site. A
+/// process may name only an origin whose site it holds, in the form that the web serialises it
+/// (an opaque origin, `null`, names no site). Without this a content process could ask in the
+/// name of another site and be given the answer that the person stored for it.
+///
+/// **What the process says of the document besides its origin is bounded too** (F3): the page
+/// that it names must be one that it holds, in the window that the message names, and `is_frame`
+/// must be what the constellation made it (a page at the top of its window is not a frame, an
+/// iframe is), because the window words the question by it.
+fn document_that_asks(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+    source: &PermissionSource,
+) -> Result<(), Refused> {
+    if !record.holds_site_of_serialised_origin(&source.origin) {
+        let sites = record.sites();
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked in the name of the document {:?}, whose site it does not hold (it holds {})",
+                source.origin,
+                if sites.is_empty() {
+                    "none".to_owned()
+                } else {
+                    sites.join(", ")
+                }
+            ),
+        ));
+    }
+    if !record.holds_pipeline_of(source.pipeline_id, webview) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked in the name of the page {:?}, which is not a page of its own in the window {webview:?}",
+                source.pipeline_id
+            ),
+        ));
+    }
+    match record.is_frame(source.pipeline_id) {
+        // A page that was closed lately is not known any more: it says what it says.
+        None => Ok(()),
+        Some(is_frame) if is_frame == source.is_frame => Ok(()),
+        Some(is_frame) => Err(Refused::new(
+            message,
+            format!(
+                "it said that the page {:?} {} a frame, and the constellation made it {}",
+                source.pipeline_id,
+                if source.is_frame { "is" } else { "is not" },
+                if is_frame {
+                    "an iframe"
+                } else {
+                    "the top of its window"
+                }
+            ),
+        )),
+    }
+}
+
+/// **Check 29, what follows the user's "allow".** A position and a notification are asked of the
+/// window with no question of their own: the page asks the window for the permission first
+/// (`RequestPermission`), and the window answers. The first process sees that answer (`rule` wraps
+/// the callback), and passes on a request for a position, a watch of the position or a
+/// notification only for a window in which the answer was "allow" to a page of this process.
+/// Without this a process that has been taken over is given the person's place by the window
+/// (which answers positions for every page, `LocationGate`) and can show notifications, with no
+/// question. What is not bounded: the answer is for the window and not for the site that was
+/// asked, and the person's later "Remove" is not seen (F28).
+fn allowed(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+    what: Allowed,
+    words: &str,
+) -> Result<(), Refused> {
+    if record.was_allowed(webview, what) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for {words} for the window {webview:?}, and the window has not allowed it to a page of the process"
+        ),
+    ))
+}
+
+/// Whether `record`'s process may send `message` to the embedder. Section 5.6 of the design note
+/// has a row for each message.
+pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refused> {
+    let name: &'static str = message.into();
+    match message {
+        // The window is the process's own, and nothing more is checked: what these say is what a
+        // page may say by the standard, and what the window does with it is the window's.
+        EmbedderMsg::Status(webview, _) |
+        EmbedderMsg::MoveTo(webview, _) |
+        EmbedderMsg::ResizeTo(webview, _) |
+        EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
+        EmbedderMsg::AllowUnload(webview, _) |
+        EmbedderMsg::RegisterCursor(webview, ..) |
+        EmbedderMsg::SetCursor(webview, _) |
+        EmbedderMsg::ClearCursors(webview, _) |
+        EmbedderMsg::GetWindowRect(webview, _) |
+        EmbedderMsg::GetScreenMetrics(webview, _) |
+        EmbedderMsg::NotifyFullscreenStateChanged(webview, _) |
+        EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview),
+        // What is the window's own, not an iframe's or a history page's: the title, the icon and
+        // the load status of the tab (check 26).
+        EmbedderMsg::ChangePageTitle(webview, _) |
+        EmbedderMsg::SetFavicon(webview, _) |
+        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => {
+            window_held(record, name, *webview)?;
+            top_page_held(record, name, *webview)
+        },
+        // The accessibility tree of the window is the active top-level page's (check 26).
+        EmbedderMsg::AccessibilityTreeUpdate(webview, update, epoch) => {
+            window_held(record, name, *webview)?;
+            accessibility_of_the_active_page(record, name, *webview, update.tree_id, *epoch)
+        },
+        #[cfg(feature = "gamepad")]
+        EmbedderMsg::PlayGamepadHapticEffect(webview, ..) |
+        EmbedderMsg::StopGamepadHapticEffect(webview, ..) => window_held(record, name, *webview),
+        EmbedderMsg::ShowConsoleApiMessage(webview, ..) => {
+            optional_window_held(record, name, *webview)
+        },
+        EmbedderMsg::ShowSimpleDialog(webview, dialog) => {
+            window_held(record, name, *webview)?;
+            let (SimpleDialogRequest::Alert { id, .. } |
+            SimpleDialogRequest::Confirm { id, .. } |
+            SimpleDialogRequest::Prompt { id, .. }) = dialog;
+            control_held(record, name, id)?;
+            if id.webview_id != *webview {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it showed a dialog in the window {webview:?} for a control of the window {:?}",
+                        id.webview_id
+                    ),
+                ));
+            }
+            Ok(())
+        },
+        EmbedderMsg::ShowEmbedderControl(id, ..) | EmbedderMsg::HideEmbedderControl(id) => {
+            control_held(record, name, id)
+        },
+        // The clipboard (checks 28 and 5).
+        EmbedderMsg::ClearClipboard(webview) | EmbedderMsg::SetClipboardText(webview, _) => {
+            window_held(record, name, *webview)?;
+            written(record, name, *webview)
+        },
+        EmbedderMsg::GetClipboardText(webview, reader, _) => {
+            window_held(record, name, *webview)?;
+            read_of_the_clipboard(record, *webview, reader)
+        },
+        // A permission (check 11, and what follows it, check 29).
+        EmbedderMsg::RequestPermission(webview, _feature, source, _) => {
+            window_held(record, name, *webview)?;
+            document_that_asks(record, name, *webview, source)?;
+            if !record.open_question() {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it has {MOST_OPEN_QUESTIONS} questions open that the window has not answered"
+                    ),
+                ));
+            }
+            Ok(())
+        },
+        EmbedderMsg::RequestGeolocationPosition(webview, ..) => {
+            window_held(record, name, *webview)?;
+            allowed(
+                record,
+                name,
+                *webview,
+                Allowed::Geolocation,
+                "the person's position",
+            )
+        },
+        EmbedderMsg::StartGeolocationWatch(watch, ..) => {
+            watch_held(record, name, watch)?;
+            allowed(
+                record,
+                name,
+                watch.webview_id,
+                Allowed::Geolocation,
+                "a watch of the person's position",
+            )
+        },
+        EmbedderMsg::StopGeolocationWatch(watch) => watch_held(record, name, watch),
+        EmbedderMsg::ShowNotification(webview, notification) => {
+            optional_window_held(record, name, *webview)?;
+            // The origin that the window shows with the notification is the process's to say, so
+            // it must be one of a site that the process holds (the same rule as a request for a
+            // permission, check 11), with a window and with none.
+            if !record.holds_site_of_serialised_origin(&notification.origin) {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it showed a notification in the name of {:?}, whose site it does not hold",
+                        notification.origin
+                    ),
+                ));
+            }
+            let allowed_here = match webview {
+                Some(webview) => record.was_allowed(*webview, Allowed::Notifications),
+                None => record.was_allowed_anywhere(Allowed::Notifications),
+            };
+            if allowed_here {
+                return Ok(());
+            }
+            Err(Refused::new(
+                name,
+                "it showed a notification, and the window has not allowed notifications to a page of the process".to_owned(),
+            ))
+        },
+        // Check 27: the first process starts these, not a content process.
+        EmbedderMsg::OnDevtoolsStarted(..) |
+        EmbedderMsg::RequestDevtoolsConnection(_) |
+        EmbedderMsg::GetSelectedBluetoothDevice(..) => first_process_only(name),
+    }
+}
+
+/// Answer a message that was not passed on, where its sender waits for an answer: a clipboard
+/// read gets an error, a request for a permission gets `NotNow` (this request is refused and the
+/// document remembers nothing), a request for a position gets an error, and a question that
+/// carries a channel of its own gets the answer that says no.
+pub fn answer_refusal(message: EmbedderMsg, reason: &str) {
+    match message {
+        EmbedderMsg::GetClipboardText(_, _, callback) => {
+            let _ = callback.send(Err(format!("refused by the broker: {reason}")));
+        },
+        EmbedderMsg::RequestPermission(_, _, _, callback) => {
+            let _ = callback.send(PermissionAnswer::NotNow);
+        },
+        EmbedderMsg::RequestGeolocationPosition(_, _, callback) |
+        EmbedderMsg::StartGeolocationWatch(_, _, callback) => {
+            let _ = callback.send(Err(GeolocationError::permission_denied(format!(
+                "refused by the broker: {reason}"
+            ))));
+        },
+        EmbedderMsg::ShowSimpleDialog(_, dialog) => match dialog {
+            SimpleDialogRequest::Alert {
+                response_sender, ..
+            } => {
+                let _ = response_sender.send(AlertResponse::Ok);
+            },
+            SimpleDialogRequest::Confirm {
+                response_sender, ..
+            } => {
+                let _ = response_sender.send(ConfirmResponse::Cancel);
+            },
+            SimpleDialogRequest::Prompt {
+                response_sender, ..
+            } => {
+                let _ = response_sender.send(PromptResponse::Cancel);
+            },
+        },
+        EmbedderMsg::AllowProtocolHandlerRequest(_, _, sender) |
+        EmbedderMsg::RequestDevtoolsConnection(sender) => {
+            let _ = sender.send(AllowOrDeny::Deny);
+        },
+        EmbedderMsg::AllowUnload(_, sender) => {
+            let _ = sender.send(AllowOrDeny::Allow);
+        },
+        EmbedderMsg::GetSelectedBluetoothDevice(_, _, sender) => {
+            let _ = sender.send(None);
+        },
+        EmbedderMsg::GetWindowRect(_, sender) => {
+            let _ = sender.send(Default::default());
+        },
+        EmbedderMsg::GetScreenMetrics(_, sender) => {
+            let _ = sender.send(Default::default());
+        },
+        #[cfg(feature = "gamepad")]
+        EmbedderMsg::PlayGamepadHapticEffect(_, _, _, callback) |
+        EmbedderMsg::StopGamepadHapticEffect(_, _, callback) => {
+            let _ = callback.send(false);
+        },
+        _ => {},
+    }
+}
+
+/// A request for a permission, as the window will get it: the answer that the window gives goes
+/// through the first process on its way back, so that a later request for a position or a
+/// notification can be told from one that the person never allowed (check 29), and so that the
+/// question counts as answered (check 11).
+fn watch_the_answer(
+    record: &Arc<ProcessRecord>,
+    webview: WebViewId,
+    feature: PermissionFeature,
+    callback: GenericCallback<PermissionAnswer>,
+) -> GenericCallback<PermissionAnswer> {
+    let record = Arc::clone(record);
+    let what = match feature {
+        PermissionFeature::Geolocation => Some(Allowed::Geolocation),
+        PermissionFeature::Notifications => Some(Allowed::Notifications),
+        _ => None,
+    };
+    GenericCallback::new(move |answer: Result<PermissionAnswer, _>| {
+        record.close_question();
+        match answer {
+            Ok(answer) => {
+                if answer == PermissionAnswer::Allow &&
+                    let Some(what) = what
+                {
+                    record.note_allowed(webview, what);
+                }
+                let _ = callback.send(answer);
+            },
+            // The window went away without an answer: the process is told "not now".
+            Err(_) => {
+                let _ = callback.send(PermissionAnswer::NotNow);
+            },
+        }
+    })
+    .expect("Failed to create the channel for the window's answer")
+}
+
+/// Check `message` and pass it on, or refuse it, record the refusal and answer it.
+pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<EmbedderMsg> {
+    match check(record, &message) {
+        Ok(()) => Some(match message {
+            EmbedderMsg::RequestPermission(webview, feature, source, callback) => {
+                EmbedderMsg::RequestPermission(
+                    webview,
+                    feature,
+                    source,
+                    watch_the_answer(record, webview, feature, callback),
+                )
+            },
+            other => other,
+        }),
+        Err(refused) => {
+            record.refuse(CHANNEL, refused.message, refused.reason.clone());
+            answer_refusal(message, &refused.reason);
+            None
+        },
+    }
+}

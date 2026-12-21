@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use super::place;
 use super::tree::{Back, Build, Control, MODE_SETTINGS, Mode, Thing, Usual, thing};
 use crate::strings::settings as words;
 
@@ -78,8 +79,12 @@ impl Context {
             .collect()
     }
 
-    /// The words for a value of a thing.
+    /// The words for a value of a thing. No place has the words of the state, which stand where
+    /// the place's name would.
     pub fn words_of(&self, thing: &Thing, value: &str) -> String {
+        if thing.id == place::ID && value.is_empty() {
+            return crate::strings::location::NO_PLACE_LABEL.to_owned();
+        }
         self.values_of(thing)
             .into_iter()
             .find(|(stored, _)| stored == value)
@@ -97,6 +102,30 @@ pub struct Answer {
     /// The day of last use of an "Always allow", as `2026-12-10` (rule PU5). Kept with the answer,
     /// and gone with it. Nothing for "Block", which is never taken back.
     pub last_use: Option<String>,
+    /// For the location only, and only for an "Always allow": `system` when it was given while
+    /// the position came from the system's location service, and nothing when it was given for
+    /// a place (rule LO5 of `docs/design/location.md`). A lasting allowance is carried out only
+    /// while the setting is what it was when it was given, and "Block" holds under both, so it
+    /// has none.
+    pub source: Option<String>,
+}
+
+impl Answer {
+    /// The value of `source` of an allowance that was given while the position came from the
+    /// system's location service (rule LO5 of `docs/design/location.md`).
+    pub const SYSTEM: &'static str = "system";
+
+    /// The row that the list of answers shows, and that removing it is found by: the host, what
+    /// it is about and the state, with the source that a lasting allowance for the location was
+    /// given under, when that was not the usual one.
+    pub fn row(&self) -> String {
+        let mut row = format!("{}   {}   {}", self.host, self.what, self.state);
+        if self.source.as_deref() == Some(Answer::SYSTEM) {
+            row.push(' ');
+            row.push_str(crate::strings::location::ANSWER_UNDER_SYSTEM);
+        }
+        row
+    }
 }
 
 /// A note that an allowance was taken back, with the day it was (permission prompts, rule PU6):
@@ -386,9 +415,17 @@ pub fn change(context: &Context, profile: &Profile, id: &str, value: &str) -> Ch
     if !target.free && !known.iter().any(|(stored, _)| stored == value) {
         panic!("{id} has no value {value}");
     }
+    // The place is the one setting that is typed: only coordinates that can be read are kept,
+    // as they are shown, or the name of a town of the list as the list shows it (`place.rs`), and
+    // none is the usual value, which is not kept (rule EN2).
+    if id == place::ID && !value.is_empty() && !place::is_kept(value) {
+        return nothing(false, vec![crate::strings::location::PLACE_BAD.to_owned()]);
+    }
     let mut after = profile.clone();
     after.own.insert(id.to_owned(), value.to_owned());
-    if profile.usual(context, target).as_deref() == Some(value) {
+    if profile.usual(context, target).as_deref() == Some(value) ||
+        (id == place::ID && value.is_empty())
+    {
         // Rule EN2: only what differs from the usual value is kept.
         after.own.remove(id);
     }

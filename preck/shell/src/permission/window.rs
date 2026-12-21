@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use super::location::{Source, System};
 use super::world::TAKE_BACK_WEEKS;
 use super::{
     Answer, Closed, Date, Feature, Kind, OFFERED, Open, Outcome, Page, Pressed, Question,
@@ -216,6 +217,16 @@ impl Permissions {
                         .as_deref()
                         .and_then(Date::parse)
                         .unwrap_or_else(no_day),
+                    // Only an allowance for the location has a source (rule LO5): a value that
+                    // is not `system` is the usual one.
+                    source: if kind == Kind::Location &&
+                        answer == Stored::Always &&
+                        line.source.as_deref() == Some(Line::SYSTEM)
+                    {
+                        Source::System
+                    } else {
+                        Source::Place
+                    },
                 }),
                 _ => self.others.push(line.clone()),
             }
@@ -253,6 +264,10 @@ impl Permissions {
                     Stored::Block => STATE_BLOCK.to_owned(),
                 },
                 last_use: (saved.answer == Stored::Always).then(|| saved.last_use.to_string()),
+                source: (saved.kind == Kind::Location &&
+                    saved.answer == Stored::Always &&
+                    saved.source == Source::System)
+                    .then(|| Line::SYSTEM.to_owned()),
             })
             .chain(self.others.iter().cloned())
             .collect();
@@ -292,6 +307,25 @@ impl Permissions {
     pub fn set_settings(&mut self, no_ask: &[Kind], weeks: u32) {
         self.world.set_no_ask(no_ask);
         self.world.set_weeks(weeks);
+    }
+
+    /// The place that the person chose, as the question for the location shows it (rule LQ1), or
+    /// none (rule LQ2). A question that is open shows the new place at once.
+    pub fn set_place(&mut self, place: Option<String>) {
+        self.world.set_place(place);
+    }
+
+    /// Where the position comes from (rule LO1 of `docs/design/location.md`), and the system
+    /// whose service that is if it is the system's (the question says it in that system's
+    /// words, rule LS2). What was allowed under the other source is asked again (rule LO5), and a
+    /// question that is open shows the line of the new one. Returns whether the source changed.
+    pub fn set_source(&mut self, source: Source, system: Option<System>) -> bool {
+        self.world.set_source(source, system)
+    }
+
+    /// Where the position comes from now.
+    pub fn source(&self) -> Source {
+        self.world.source()
     }
 
     // ---------- the page ----------
@@ -505,6 +539,7 @@ mod tests {
                     what: (*what).to_owned(),
                     state: (*state).to_owned(),
                     last_use: day.map(str::to_owned),
+                    source: None,
                 })
                 .collect(),
             ..Lists::default()
@@ -517,20 +552,52 @@ mod tests {
     }
 
     #[test]
-    fn the_location_has_no_question_in_this_build() {
-        // Rule PQ3 and note 5 of section 17: until it is known and said where a position comes
-        // from, a request for the location is refused without a question.
+    fn the_location_has_a_question_in_this_build_and_the_camera_and_the_microphone_have_none() {
+        // Rule PQ3 and rule LQ4 of the location: the location is offered, with its question,
+        // since issue #375; the camera and the microphone wait for capture and are refused
+        // without one.
         let mut permissions = Permissions::on(day("2026-12-12"));
         permissions.show(Some("https://example.org/"));
         permissions.click_on_page();
         assert_eq!(
             permissions.request(Feature::Geolocation),
+            Outcome::Question(vec![Kind::Location])
+        );
+        assert_eq!(
+            permissions.question().expect("the question").lines.len(),
+            2,
+            "the sentence and the line that says which place"
+        );
+        assert_eq!(permissions.request(Feature::Camera), Outcome::NotOffered);
+        assert_eq!(
+            permissions.request(Feature::Microphone),
             Outcome::NotOffered
         );
-        assert!(matches!(
-            permissions.request(Feature::Notifications),
-            Outcome::Question(_)
-        ));
+    }
+
+    #[test]
+    fn the_question_for_the_location_follows_the_place_while_it_is_open() {
+        // Rule LQ1: the line shows the place as it is at that moment, also when the place is
+        // changed while the question is open, and says so when there is none (LQ2).
+        let mut permissions = Permissions::on(day("2026-12-12"));
+        permissions.show(Some("https://example.org/"));
+        permissions.click_on_page();
+        permissions.request(Feature::Geolocation);
+        assert!(
+            permissions.question().expect("the question").lines[1]
+                .starts_with("You have not chosen a place yet.")
+        );
+        permissions.set_place(Some("Tampere, Finland".to_owned()));
+        assert_eq!(
+            permissions.question().expect("the question").lines[1],
+            "It will be told the place you chose: Tampere, Finland. You can change the place in \
+             Settings."
+        );
+        permissions.set_place(None);
+        assert!(
+            permissions.question().expect("the question").lines[1]
+                .starts_with("You have not chosen a place yet.")
+        );
     }
 
     fn day(text: &str) -> Date {
@@ -569,12 +636,14 @@ mod tests {
                     what: "Use your location".to_owned(),
                     state: "always allowed".to_owned(),
                     last_use: Some("2026-12-12".to_owned()),
+                    source: None,
                 },
                 Line {
                     host: "example.org".to_owned(),
                     what: "Show notifications".to_owned(),
                     state: "blocked".to_owned(),
                     last_use: None,
+                    source: None,
                 },
             ]
         );

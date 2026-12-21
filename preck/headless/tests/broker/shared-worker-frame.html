@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame that connects to a shared worker is removed</title>
+<!-- The smoke test's check that the first process lets a shared worker's manager forget a page
+     that was closed (issue #400, check 37): a frame of this page's own site connects to a shared
+     worker and tells this page when the worker answered; this page then removes the frame, which
+     closes the frame's page, and waits so that the constellation has heard of it before the test
+     ends the run. The manager's record held the frame's page from the connection on; the first
+     process logs the moment it lets it go. The test reads the text. -->
+<pre id="state">frame: waiting</pre>
+<iframe id="frame" src="/shared-worker-frame-inner.html"></iframe>
+<script>
+  function show(what) {
+    document.getElementById("state").textContent = "frame: " + what;
+  }
+  window.addEventListener("message", function (event) {
+    if (event.data !== "worker answered") { return; }
+    var frame = document.getElementById("frame");
+    frame.parentNode.removeChild(frame);
+    show("removed");
+    // The frame's page exits some time after it was removed, and the constellation hears of it
+    // then; the run must not end before.
+    setTimeout(function () { show("gone"); }, 2000);
+  });
+</script>

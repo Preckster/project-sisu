@@ -14,26 +14,34 @@
 //! | `define_dom_interface` | [`define_dom_interface`]: the same, with `enabled` first |
 //! | `create_interface` and `InterfaceInit` of `constructor.rs`, `create_interface_prototype_object`, `create_noncallback_interface_object`, `create_object`, `define_name`, `define_length`, `JS_LinkConstructorAndPrototype`, `define_on_global_object` | [`create_interface`] and [`InterfaceInit`]: the generated table and the handles of the parent go in, `js::dom::interface::create_interface` makes the prototype object and the interface object |
 //! | `create_callback_interface_object`, `create_callback_interface_objects` | [`create_callback_interface_objects`] |
-//! | `namespace.rs`: `create_namespace_object`, `create_namespace_interface_objects` | [`create_namespace_interface_objects`] (the common part: the object, `Symbol.toStringTag`, the constants, the name on the global; its members are issue 22's) |
+//! | `namespace.rs`: `create_namespace_object`, `create_namespace_interface_objects` | [`create_namespace_interface_objects`] (the common part: the object, `Symbol.toStringTag`, the constants, the name on the global; its members are in the `STATIC_MEMBERS` table that the generated entry points pass) |
 //! | `is_exposed_in(global, globals)`: the `global` of the class of the global object | [`is_exposed_in`]`(cx, global, globals)`: the globals that the realm's world is exposed as (`js::dom::set_world_exposure`) |
 //! | the resolve hook of the global (`resolve_global`, `enumerate_global`, `may_resolve_global`), `InterfaceObjectMap` made lazily | [`define_exposed_interfaces`] and [`define_all_exposed_interfaces`]: every interface that the global exposes is defined when the realm is made, **eagerly** (D7) |
 //! | `define_guarded_methods`, `define_guarded_properties`, `define_guarded_constants`: `Guard<&[JSFunctionSpec]>` | `js::dom::interface::define_members` and `define_constants`: each member or group has a `condition`, a function that the generator writes over [`Guard`](crate::guard::Guard) |
+//! | `InitLegacyUnforgeablePropertiesOnHolder` and the holder in the prototype object's reserved slot, `CopyLegacyUnforgeablePropertiesToInstance` | [`create_unforgeable_holder`]: the world's holder for the interface, made once for the realm; `js::dom::wrap` copies its properties to each new wrapper (issue 16) |
+//! | `CGDefineProxyHandler`, `RegisterProxyHandlers` and the handler in a static | [`create_proxy_handler`]: the handler of the interface's proxies in the realm, made with the other objects of the interface; `js::dom::wrap` makes the proxy (issue 20) |
 //!
 //! Not matched: the classes (`NonCallbackInterfaceObjectClass`, `InterfaceConstructorBehavior`, `JSClass`, the
 //! `funToString` hook, which gives an interface object the text `function Node() { [native code] }` on
 //! SpiderMonkey; Boa gives a native function its own), the global object (`create_global_object`,
-//! `select_compartment`, issue 22), unscopables and
-//! the aliases on the global (issue 13), and the named properties object of a global (issues 20 and 22).
+//! `select_compartment`: [`create_global_object`] makes a realm instead), and the named properties object of a global (6e).
 
 use std::ptr::NonNull;
 
 use js::context::JSContext;
 use js::dom::interface::{
-    ConstantGroup, FactoryFunction, InterfaceSpec, JsObject, JsValue, Member, NativeFn,
-    PrototypeBase, create_callback_interface_object, create_interface as create_interface_objects,
-    create_namespace_object, prototype_of_new_target,
+    ConstantGroup, FactoryFunction, InterfaceObjects, InterfaceSpec, JsObject, JsValue, Member,
+    NativeFn, PrototypeBase, create_callback_interface_object,
+    create_interface as create_interface_objects, create_namespace_object,
+    create_unforgeable_holder as create_unforgeable_holder_object, define_constants,
+    define_legacy_window_aliases as define_legacy_window_aliases_of, define_members,
+    define_unscopables as define_unscopables_of, prototype_of_new_target,
 };
-use js::dom::{ContextAccess, world_exposure, world_interface_object, world_prototype};
+use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
+use js::dom::{
+    ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
+    world_exposure, world_interface_object, world_prototype,
+};
 use js::interop::{object_to_pointer, pointer_to_object};
 use js::rust::{HandleObject, MutableHandleObject};
 
@@ -214,8 +222,14 @@ pub struct InterfaceInit<'a> {
 }
 
 /// Makes the prototype object and the interface object of an interface in the realm of `global` and defines the
-/// interface object on it. See [`js::dom::interface::create_interface`] for what they have.
-pub fn create_interface(cx: &mut JSContext, global: HandleObject, init: InterfaceInit<'_>) {
+/// interface object on it. See [`js::dom::interface::create_interface`] for what they have. The objects are
+/// returned for what is done to them after: `Symbol.unscopables` ([`define_unscopables`]) and the aliases of the
+/// interface on the global ([`define_legacy_window_aliases`]), which issue 13 writes.
+pub fn create_interface(
+    cx: &mut JSContext,
+    global: HandleObject,
+    init: InterfaceInit<'_>,
+) -> InterfaceObjects {
     let global = object_of(global);
     let parent_prototype = init.parent_prototype.map(object_of);
     let parent_interface = init.parent_interface.map(object_of);
@@ -237,7 +251,122 @@ pub fn create_interface(cx: &mut JSContext, global: HandleObject, init: Interfac
             constructor: init.constructor,
             factory_functions: init.factory_functions,
         },
+    )
+}
+
+/// `Symbol.unscopables` of the prototype object of an interface, which has the names of its members that have
+/// `[Unscopable]` (SpiderMonkey's `unscopable_names`, which `create_interface_prototype_object` makes the object
+/// of). Called by the interface's `CreateInterfaceObjects`, after `create_interface`.
+pub fn define_unscopables(cx: &mut JSContext, objects: &InterfaceObjects, names: &[&str]) {
+    define_unscopables_of(cx, objects, names);
+}
+
+/// The names of the interface's `[LegacyWindowAlias]`: more properties of `global` that are its interface object
+/// (SpiderMonkey's `legacy_window_alias_names`). Called by `CreateInterfaceObjects` after `create_interface`,
+/// where the global is one that a window is exposed on (`is_exposed_in(cx, global, Globals::WINDOW)`).
+pub fn define_legacy_window_aliases(
+    cx: &mut JSContext,
+    global: HandleObject,
+    objects: &InterfaceObjects,
+    aliases: &[&str],
+) {
+    let global = object_of(global);
+    define_legacy_window_aliases_of(cx, &global, objects, aliases);
+}
+
+/// Makes the holder of the `[LegacyUnforgeable]` members of the interface `id` in the realm of `global`, from the
+/// table that the generator writes (`BindingTables::<D>::UNFORGEABLE_MEMBERS`): SpiderMonkey's
+/// `InitLegacyUnforgeablePropertiesOnHolder` followed by the store in a reserved slot of the prototype object. The
+/// holder is the world's for the interface, and every wrapper of the interface that is made after this has its
+/// properties (`js::dom::wrap`; SpiderMonkey's `CopyLegacyUnforgeablePropertiesToInstance`). Called by the interface's
+/// `CreateInterfaceObjects`, after `create_interface`, so before a wrapper of the interface can exist.
+pub fn create_unforgeable_holder(
+    cx: &mut JSContext,
+    global: HandleObject,
+    id: PrototypeList::ID,
+    members: &'static [Member],
+) {
+    let global = object_of(global);
+    create_unforgeable_holder_object(cx, &global, id as u16, members);
+}
+
+/// Makes the handler of the proxies of the interface `id` in the current realm, from the traps that the generator
+/// writes (`BindingTables::<D>::PROXY_TRAPS`): the interface has indexed or named properties, and the wrapper of
+/// each of its objects that `wrap` makes after this is a proxy that has this handler (`js::dom::proxy`,
+/// issue 20). SpiderMonkey's `CGDefineProxyHandler` and the `RegisterProxyHandlers` that stores it have no
+/// counterpart: nothing is registered before a realm exists, and each realm has handlers of its own. Called by the
+/// interface's `CreateInterfaceObjects`, after `create_interface`, so before a wrapper of the interface can exist.
+pub fn create_proxy_handler(cx: &mut JSContext, id: PrototypeList::ID, traps: &'static ProxyTraps) {
+    create_proxy_handler_object(cx, id as u16, traps);
+}
+
+/// Makes the global object of a global interface: SpiderMonkey's `create_global_object` and what the generated `Wrap`
+/// of a global does with it (issue 22 of `docs/design/boa-swap/milestone-3.md`). A new realm is made whose global
+/// object is the wrapper of `object` (`js::dom::MaybeUnreflectedDom::reflect_as_global`, over the host's
+/// `create_global_object` hook), the realm is a world (`install_world`) with the number that is next on this thread
+/// (the first is the page's), and it is exposed as `exposure`, which is what `Exposed=` of every interface is checked
+/// against. `global` is given the global object, and the object is returned as a root.
+///
+/// What it leaves to the generated `Wrap`, which enters the new realm after it: the interface objects
+/// ([`define_all_exposed_interfaces`]), the prototype ([`set_global_prototype`]) and the global's own properties
+/// ([`define_global_properties`]). The `origin` of SpiderMonkey's version, which becomes the realm's principals, is not
+/// kept: Boa has no principals, and the checks that read them are 6e's (`docs/design/boa-swap/global-interfaces.md`).
+///
+/// # Panics
+/// If the context is not a runtime's (`js::rust::Runtime`).
+pub fn create_global_object<T>(
+    cx: &mut JSContext,
+    object: Box<T>,
+    exposure: Globals,
+    mut global: MutableHandleObject,
+) -> DomRoot<T>
+where
+    T: DomObject + HasPrototype + PrototypeInitializer,
+{
+    // The global of a `Window` has a plain object for its `this`, which its `WindowProxy` is made from (issue 6 of
+    // milestone 4); every other global is its own `this`.
+    let object = MaybeUnreflectedDom::from_box(object);
+    let (root, global_object) = if exposure.contains(Globals::WINDOW) {
+        object.reflect_as_window_global(cx, u32::from(exposure.bits()))
+    } else {
+        object.reflect_as_global(cx, u32::from(exposure.bits()))
+    };
+    global.set(object_to_pointer(cx, &global_object));
+    root
+}
+
+/// Makes `prototype` the prototype of the global object, which is its interface's prototype object: SpiderMonkey's
+/// `JS_SetPrototype` of the generated `Wrap`. The prototype is not immutable, as WebIDL says it is for the global
+/// object of an interface that has `[Global]` (`JS_SetImmutablePrototype`): Boa has no such object without a proxy
+/// around it, and the proxy is `WindowProxy`, which is 6e's.
+///
+/// # Panics
+/// If the global object cannot have its prototype set.
+pub fn set_global_prototype(cx: &mut JSContext, global: HandleObject, prototype: HandleObject) {
+    let global = object_of(global);
+    let prototype = object_of(prototype);
+    assert!(
+        global.set_prototype(Some(prototype)),
+        "the global object of a new realm has an ordinary prototype"
     );
+}
+
+/// Defines what a global interface's global object has as its own properties: the attributes and operations of the
+/// interface (`members`), its constants and its `[LegacyUnforgeable]` members (which are not configurable), in the
+/// order of SpiderMonkey's `Wrap`. On a global these are not on the prototype object (WebIDL's "interface
+/// members of a global interface are properties of the global object") and not in a holder; `cx` must be in the
+/// global's realm.
+pub fn define_global_properties(
+    cx: &mut JSContext,
+    global: HandleObject,
+    members: &'static [Member],
+    constants: &'static [ConstantGroup],
+    unforgeable: &'static [Member],
+) {
+    let global = object_of(global);
+    define_members(cx, &global, &global, members);
+    define_constants(cx, &global, &global, constants);
+    define_members(cx, &global, &global, unforgeable);
 }
 
 /// What the object of a callback interface is made from.

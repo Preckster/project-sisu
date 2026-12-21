@@ -643,3 +643,57 @@ fn runtime_get_survives_moving_the_runtime() {
         assert!(Runtime::get().is_none());
     });
 }
+
+// --- The context of the thread -----------------------------------------------------------------
+
+/// Reads `1 + 1` with the context that `JSContext::get_from_thread` gives, as `global_from_reflector` does, inside
+/// a native function that is not using its own `JSContext` meanwhile.
+fn read_with_thread_context(
+    _this: &JsValue,
+    _args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    in_native_function(context, |_cx| {
+        // SAFETY: the native function's own `JSContext` is not used while this one is.
+        let mut found = unsafe { JSContext::get_from_thread() }.expect("a runtime");
+        let value = eval(&mut found, "1 + 1").expect("script runs through the thread's context");
+        JsValue::from(value.as_number().expect("a number") + f64::from(native_functions_running()))
+    })
+}
+
+#[test]
+fn the_context_of_the_thread_is_the_runtimes_and_inside_a_native_function_that_functions() {
+    testing::on_a_thread_of_its_own(|| {
+        // SAFETY: nothing else uses a context.
+        assert!(
+            unsafe { JSContext::get_from_thread() }.is_none(),
+            "no runtime yet"
+        );
+        let mut runtime = Runtime::new(engine_handle());
+        js::interop::context(runtime.cx())
+            .register_global_builtin_callable(
+                js_string!("readWithThreadContext"),
+                0,
+                NativeFunction::from_fn_ptr(read_with_thread_context),
+            )
+            .expect("the function can be installed");
+        // SAFETY: the runtime's own `JSContext` is not used while this one is.
+        let mut found = unsafe { JSContext::get_from_thread() }.expect("the runtime's context");
+        assert_eq!(
+            // SAFETY: the pointer is not kept.
+            unsafe { found.raw_cx() },
+            // SAFETY: the pointer is not kept.
+            unsafe { runtime.cx().raw_cx() }
+        );
+        // Inside a native function that runs: the same context, with the depth of that function (1), so that
+        // the answer is `2 + 1`.
+        check(runtime.cx(), "readWithThreadContext() === 3");
+        assert_eq!(native_functions_running(), 0);
+        drop(runtime);
+        // SAFETY: nothing else uses a context.
+        assert!(
+            unsafe { JSContext::get_from_thread() }.is_none(),
+            "the runtime has ended"
+        );
+    });
+}

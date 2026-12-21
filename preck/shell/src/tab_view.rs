@@ -55,6 +55,9 @@ pub struct Handlers<M> {
     pub moved: fn(Point) -> M,
     /// The left button was pressed on a tab (not on its button).
     pub pressed: M,
+    /// The left button was let go over the tabs. It reaches the window in the order of the
+    /// press, which the release that is heard anywhere does not (rule TB7).
+    pub released: M,
     /// The middle button was let go over the tabs.
     pub middle: M,
     /// The button that closes the tab with this number was pressed.
@@ -102,11 +105,17 @@ fn tab<'a, M: Clone + 'a>(
         .padding(0)
         .style(paint.button())
         .on_press(close(index));
-    let words = text(label.to_owned())
-        .size(look::SMALL_TEXT)
-        .font(if shown { BOLD } else { Font::DEFAULT })
-        .wrapping(text::Wrapping::None)
-        .width(Fill);
+    // The words are cut at the edge of their own room, so that a long title does not run under
+    // the button that closes the tab (issue #472, W9). The text itself is not cut by Iced.
+    let words = container(
+        text(label.to_owned())
+            .size(look::SMALL_TEXT)
+            .font(if shown { BOLD } else { Font::DEFAULT })
+            .wrapping(text::Wrapping::None)
+            .width(Fill),
+    )
+    .width(Fill)
+    .clip(true);
     let face = container(
         column![
             container(Space::new())
@@ -171,6 +180,7 @@ pub fn tab_row<'a, M: Clone + 'a>(
     let strip = mouse_area(strip)
         .on_move(moved)
         .on_press(handlers.pressed.clone())
+        .on_release(handlers.released.clone())
         .on_middle_release(handlers.middle.clone());
     let open = ring(
         paint,
@@ -184,7 +194,9 @@ pub fn tab_row<'a, M: Clone + 'a>(
             container(text(Command::NewTab.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
-            tooltip::Position::Bottom,
+            // To the left, over the row of tabs: below it the tip would cover the buttons at the
+            // right end of the toolbar (issue #472, W9).
+            tooltip::Position::Left,
         ))
         .id(new_tab_id()),
         tabs.button_keyboard,

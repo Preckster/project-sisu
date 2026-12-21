@@ -1,0 +1,137 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The seven tasks of the first round, done the way that works, in a window of 1100 by 800 at the
+# top left of a screen of 1280 by 1024. The places clicked are those of the build of 19 December
+# 2026; README.md beside this file says how to find them again when the window has changed.
+
+# First look: the welcome page of a new profile.
+start --welcome --profile $TMP/p
+wait 2
+shot 00-welcome
+
+# Task 1: tick "bring bookmarks in", Continue, choose the file or type where it is, open Wikipedia
+# from the list.
+click 58 381
+click 92 472
+wait 1.5
+shot 01-import-form
+# W2 (issue #472): the button "Choose a file" opens the system's file window. The machine of this
+# walk has no desktop portal, so no window opens and the form stays as it was (the title is the same
+# and the walk goes on); a person on a desktop chooses the file there, and it is put in the field.
+# The place is then clicked into and typed, which still works.
+click 107 384
+wait 3
+shot 01-choose-file
+click 500 336
+type $KIT/bookmarks.html
+click 234 384
+wait 1.5
+shot 01-imported
+click 164 425
+wait 25
+shot 01-wikipedia
+
+# Task 2: a second tab with the map, by its address; to the first tab by a click, and to the
+# second and back by keys. (A second click, on the other tab, moved the first tab in every walk:
+# W10 of the plan. The keys go round that.)
+click 1074 27
+wait 1
+type openstreetmap.org
+key Return
+wait 25
+shot 02-map
+click 100 27
+wait 2
+key ctrl+Tab
+wait 2
+key ctrl+shift+Tab
+wait 2
+
+# Task 3: the panel of the site button, on Wikipedia.
+click 291 72
+wait 1
+shot 03-panel
+key Escape
+
+# Task 4: the location, this once. The question, "Allow this time", the label, the place, back.
+click 1074 27
+wait 1
+type permission.site
+key Return
+wait 15
+click 762 278
+wait 2
+shot 04-question
+click 286 245
+wait 3
+shot 04-allowed-no-place
+click 388 70
+wait 2
+shot 04-settings-at-place
+click 429 662
+wait 1
+type Tampere
+wait 2
+shot 04-town-typed
+click 456 693
+wait 1
+shot 04-town-taken
+click 40 72
+wait 3
+click 762 278
+wait 3
+shot 04-green
+
+# Task 5a: the settings by the button at the right end of the toolbar (W1, issue #472), and the
+# search field.
+click 1047 72
+wait 2
+click 550 219
+type update
+wait 1.5
+shot 05a-search-update
+
+# Task 5b: the other mode. The settings are left by the button "Bookmarks" and entered again by
+# the button "Settings", so that the search field is empty and the categories stand where they
+# stood the first time. No key is pressed.
+click 844 72
+wait 1.5
+click 1047 72
+wait 2
+click 172 365
+wait 1
+click 370 428
+wait 1
+shot 05b-question
+click 455 470
+wait 1
+shot 05b-switched
+
+# Task 6: the same site in a new tab. The question names the place chosen before.
+click 1074 27
+wait 1
+type permission.site
+key Return
+wait 15
+click 762 278
+wait 3
+shot 06-question-names-place
+key Escape
+
+# Task 7: a page that fails, and the report page. Which page of failure appears was not the same
+# in every walk (W4 of the plan: the site resets about one connection in three), so the button "Report this site" is reached by keys: it is the
+# fourth stop on both pages that were seen for a name typed alone.
+click 1074 27
+wait 1
+type expired.badssl.com
+key Return
+wait 15
+shot 07-failed
+key Tab Tab Tab Return
+wait 3
+shot 07-report
+stop

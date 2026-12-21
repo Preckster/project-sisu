@@ -34,15 +34,25 @@ pub(crate) mod types {
     pub(crate) use super::testcallbacks::TestCallbacks;
     pub(crate) use super::testdictionaries::TestDictionaries;
     pub(crate) use super::testenums::TestEnums;
+    pub(crate) use super::testforward::TestForward;
+    pub(crate) use super::testindexed::TestIndexed;
+    pub(crate) use super::testjson::TestJson;
+    pub(crate) use super::testjsonchild::TestJsonChild;
     pub(crate) use super::testlegacyalias::TestLegacyAlias;
     pub(crate) use super::testmaplike::TestMaplike;
     pub(crate) use super::testmemberextras::TestMemberExtras;
+    pub(crate) use super::testnamed::TestNamed;
     pub(crate) use super::testnointerfaceobject::TestNoInterfaceObject;
+    pub(crate) use super::testobservablearray::TestObservableArray;
     pub(crate) use super::testoverloads::TestOverloads;
+    pub(crate) use super::testoverride::TestOverride;
     pub(crate) use super::testpromises::TestPromises;
     pub(crate) use super::testsequences::TestSequences;
     pub(crate) use super::testsetofnames::TestSetOfNames;
+    pub(crate) use super::testunforgeable::TestUnforgeable;
     pub(crate) use super::testunions::TestUnions;
+    pub(crate) use super::testworkerglobalscope::TestWorkerGlobalScope;
+    pub(crate) use super::uievent::UIEvent;
     pub(crate) use super::url::URL;
     pub(crate) use super::window::Window;
     pub(crate) use super::windowproxy::WindowProxy;
@@ -72,6 +82,7 @@ macro_rules! interfaces {
     };
     (@struct $name:ident) => {
         #[dom_struct]
+        #[allow(clippy::upper_case_acronyms)]
         pub(crate) struct $name {
             reflector_: Reflector,
         }
@@ -88,6 +99,7 @@ macro_rules! interfaces {
     };
     (@struct $name:ident : $parent:ident) => {
         #[dom_struct]
+        #[allow(clippy::upper_case_acronyms)]
         pub(crate) struct $name {
             parent: $parent,
         }
@@ -107,13 +119,11 @@ macro_rules! interfaces {
 interfaces! {
     cssstyleproperties::CSSStyleProperties,
     document::Document: Node,
-    domtokenlist::DOMTokenList,
     element::Element: Node,
     event::Event,
     eventtarget::EventTarget,
     filelist::FileList,
     globalscope::GlobalScope: EventTarget,
-    headers::Headers,
     htmlcollection::HTMLCollection,
     htmlformcontrolscollection::HTMLFormControlsCollection: HTMLCollection,
     htmloptionscollection::HTMLOptionsCollection: HTMLCollection,
@@ -128,16 +138,34 @@ interfaces! {
     testcallbacks::TestCallbacks,
     testdictionaries::TestDictionaries,
     testenums::TestEnums,
+    testforward::TestForward,
+    testindexed::TestIndexed,
+    testjson::TestJson,
+    testjsonchild::TestJsonChild: TestJson,
     testlegacyalias::TestLegacyAlias,
-    testmaplike::TestMaplike,
     testmemberextras::TestMemberExtras,
+    testnamed::TestNamed,
     testnointerfaceobject::TestNoInterfaceObject,
+    testobservablearray::TestObservableArray,
     testoverloads::TestOverloads,
+    testoverride::TestOverride,
     testpromises::TestPromises,
     testsequences::TestSequences,
-    testsetofnames::TestSetOfNames,
+    testunforgeable::TestUnforgeable,
     testunions::TestUnions,
+    testworkerglobalscope::TestWorkerGlobalScope,
+    uievent::UIEvent: Event,
     url::URL,
     window::Window: GlobalScope,
     windowproxy::WindowProxy,
+}
+
+// The four interfaces that have an iterable, maplike or setlike declaration, with a struct that does nothing under
+// SpiderMonkey; on Boa they hold what their tests iterate over (`iterable_dom.rs`, issue 21).
+#[cfg(feature = "spidermonkey")]
+interfaces! {
+    domtokenlist::DOMTokenList,
+    headers::Headers,
+    testmaplike::TestMaplike,
+    testsetofnames::TestSetOfNames,
 }

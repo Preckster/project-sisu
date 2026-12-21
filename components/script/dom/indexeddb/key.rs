@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+#[cfg(feature = "boa")]
+use std::ffi::CStr;
 use std::ffi::CString;
 use std::ptr;
 
@@ -9,16 +11,19 @@ use itertools::Itertools;
 use js::context::JSContext;
 use js::conversions::{ToJSValConvertible, jsstr_to_string};
 use js::jsapi::{
-    ClippedTime, IsArrayBufferObject, IsDetachedArrayBufferObject, JS_GetArrayBufferViewBuffer,
-    JS_GetStringLength, JS_IsArrayBufferViewObject, JSPROP_ENUMERATE, NewArrayObject1, PropertyKey,
+    ClippedTime, IsArrayBufferObject, IsDetachedArrayBufferObject, JS_GetStringLength,
+    JS_IsArrayBufferViewObject, JSPROP_ENUMERATE, PropertyKey,
 };
 use js::jsval::{DoubleValue, ObjectValue, UndefinedValue};
 use js::rust::wrappers2::{
-    GetArrayLength, IsArrayObject, JS_DefinePropertyById2, JS_HasOwnPropertyById, JS_IndexToId,
-    JS_IsIdentifier, JS_StringToId, NewDateObject, ObjectIsDate, SameValue,
+    GetArrayLength, IsArrayObject, JS_DefinePropertyById2, JS_GetArrayBufferViewBuffer,
+    JS_HasOwnPropertyById, JS_IndexToId, JS_IsIdentifier, JS_StringToId, NewArrayObject1,
+    NewDateObject, ObjectIsDate, SameValue,
 };
 use js::rust::{HandleId, HandleObject, HandleValue, MutableHandleId, MutableHandleValue};
 use js::typedarray::{ArrayBuffer, ArrayBufferU8, ArrayBufferView};
+#[cfg(feature = "boa")]
+use script_bindings::js::{JS_DefineProperty, PropertyFlags};
 use script_bindings::js::{JS_GetPropertyById, JS_NewObject};
 use storage_traits::indexeddb::{BackendError, IndexedDBKeyRange, IndexedDBKeyType};
 
@@ -29,11 +34,37 @@ use crate::dom::bindings::codegen::UnionTypes::StringOrStringSequence as StrOrSt
 use crate::dom::bindings::conversions::{get_property_jsval, root_from_handlevalue};
 use crate::dom::bindings::error::Error;
 use crate::dom::bindings::str::DOMString;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::utils::define_dictionary_property;
 use crate::dom::blob::Blob;
 use crate::dom::file::File;
 use crate::dom::idbkeyrange::IDBKeyRange;
 use crate::dom::idbobjectstore::KeyPath;
+
+/// SpiderMonkey's is `script_bindings::utils::define_dictionary_property`, which `script_bindings` leaves out on Boa
+/// because it names this file as its only caller. It defines an own enumerable, writable and configurable data
+/// property, as `CreateDataProperty` of the standard does.
+#[cfg(feature = "boa")]
+fn define_dictionary_property(
+    cx: &mut JSContext,
+    object: HandleObject,
+    property: &CStr,
+    value: HandleValue,
+) -> Result<(), ()> {
+    if object.get().is_null() {
+        return Err(());
+    }
+    if !JS_DefineProperty(
+        cx,
+        object,
+        property,
+        value,
+        PropertyFlags::ENUMERABLE | PropertyFlags::WRITABLE | PropertyFlags::CONFIGURABLE,
+    ) {
+        return Err(());
+    }
+    Ok(())
+}
 
 // https://www.w3.org/TR/IndexedDB-3/#convert-key-to-value
 #[expect(unsafe_code)]
@@ -90,7 +121,7 @@ pub fn key_type_to_jsval(
         IndexedDBKeyType::Array(a) => unsafe {
             // Step 3.1. Let array be the result of executing the ECMAScript Array
             // constructor with no arguments.
-            rooted!(&in(cx) let array = NewArrayObject1(cx.raw_cx(), 0));
+            rooted!(&in(cx) let array = NewArrayObject1(cx, 0));
 
             // Step 3.2. Assert: array is not an abrupt completion.
             assert!(
@@ -289,10 +320,10 @@ pub fn convert_value_to_key(
                     // Shared ArrayBuffers are not supported here, so this stays false.
                     let mut is_shared = false;
                     rooted!(
-                        in (cx.raw_cx()) let view_buffer =
+                        &in(cx) let view_buffer =
                             JS_GetArrayBufferViewBuffer(
-                                cx.raw_cx(),
-                                object.handle().into(),
+                                cx,
+                                object.handle(),
                                 &mut is_shared
                             )
                     );
@@ -490,7 +521,7 @@ pub(crate) fn evaluate_key_path_on_value(
         // Step 1. If keyPath is a list of strings, then:
         KeyPath::StringSequence(key_path) => {
             // Step 1.1. Let result be a new Array object created as if by the expression [].
-            rooted!(&in(cx) let result = unsafe { NewArrayObject1(cx.raw_cx(), 0) });
+            rooted!(&in(cx) let result = unsafe { NewArrayObject1(cx, 0) });
             if result.get().is_null() {
                 return Err(Error::JSFailed);
             }

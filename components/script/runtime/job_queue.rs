@@ -6,38 +6,58 @@
 //! microtask queues. It is up to implementations of event loops to store a queue and
 //! perform checkpoints at appropriate times, as well as enqueue microtasks as required.
 
+#[cfg(feature = "spidermonkey")]
 use std::ffi::c_void;
+#[cfg(feature = "spidermonkey")]
 use std::ptr::NonNull;
 
 use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
 use js::glue::{CreateJobQueue, DeleteJobQueue, JobQueueTraps, RustJobQueue};
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     GetExecutionGlobalFromJSMicroTask, GetPromiseUserInputEventHandlingState, IsJSMicroTask,
     JSContext as RawJSContext, JSTracer, MaybeGetPromiseFromJSMicroTask, MutableHandleObject,
     PromiseUserInputEventHandlingState, ToMaybeWrappedJSMicroTask,
 };
+#[cfg(feature = "spidermonkey")]
 use js::jsval::{JSVal, PrivateValue};
+#[cfg(feature = "spidermonkey")]
 use js::panic::wrap_panic;
+#[cfg(feature = "spidermonkey")]
 use js::realm::AutoRealm;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     EnqueueMicroTask, GetJobQueue, HasAnyMicroTasks, JS_DequeueNextMicroTask, JobQueueIsEmpty,
     JobQueueMayNotBeEmpty, MaybeGetHostDefinedDataFromJSMicroTask, RunJSMicroTask, SetJobQueue,
 };
 use malloc_size_of::MallocSizeOf;
 use script_bindings::callback::TracedCallback;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::reflector::DomObject as _;
 use script_bindings::root::Dom;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::settings_stack::{run_a_callback, run_a_script};
 
+#[cfg(feature = "spidermonkey")]
+use crate::DomTypeHolder;
+use crate::JSTraceable;
+// The job queue on Boa, which is the executor of `js::jobs`, is in `boa/runtime/job_queue.rs` (milestone 4, issue 4).
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) use crate::boa::runtime::job_queue::{
+    JobQueue, enqueue, job_queue_clear, job_queue_microtask_checkpoint,
+};
 use crate::dom::bindings::callback::ExceptionHandling;
 use crate::dom::bindings::codegen::Bindings::VoidFunctionBinding::VoidFunction;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::globalscope::GlobalScope;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::realms::enter_auto_realm;
+#[cfg(feature = "spidermonkey")]
 use crate::runtime::script_runtime::notify_about_rejected_promises;
-use crate::{DomTypeHolder, JSTraceable};
 
+#[cfg(feature = "spidermonkey")]
 pub(crate) static JOB_QUEUE_TRAPS: JobQueueTraps = JobQueueTraps {
     getHostDefinedData: Some(get_host_defined_data),
     getHostDefinedGlobal: Some(get_host_defined_global),
@@ -45,6 +65,7 @@ pub(crate) static JOB_QUEUE_TRAPS: JobQueueTraps = JobQueueTraps {
     traceNonGCThingMicroTask: Some(trace_non_gc_things_micro_task),
 };
 
+#[cfg(feature = "spidermonkey")]
 pub(crate) struct JobQueue(*mut RustJobQueue);
 
 #[expect(unsafe_code)]
@@ -53,6 +74,7 @@ unsafe impl JSTraceable for JobQueue {
         // RustJobQueue does not contain any GC things.
     });
 }
+js::impl_finalize!(JobQueue);
 
 impl MallocSizeOf for JobQueue {
     fn size_of(&self, _ops: &mut malloc_size_of::MallocSizeOfOps) -> usize {
@@ -61,6 +83,7 @@ impl MallocSizeOf for JobQueue {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl JobQueue {
     #[expect(unsafe_code)]
     pub(crate) fn new() -> Self {
@@ -73,6 +96,7 @@ impl JobQueue {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 impl Drop for JobQueue {
     #[expect(unsafe_code)]
     fn drop(&mut self) {
@@ -82,6 +106,7 @@ impl Drop for JobQueue {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://searchfox.org/firefox-main/rev/446c6e609dbd7c355c2fb27209dfe4833211991f/xpcom/base/CycleCollectedJSContext.cpp#229>
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_host_defined_data(
@@ -104,6 +129,7 @@ unsafe extern "C" fn get_host_defined_data(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[allow(unsafe_code)]
 /// <https://searchfox.org/firefox-main/rev/446c6e609dbd7c355c2fb27209dfe4833211991f/xpcom/base/CycleCollectedJSContext.cpp#199>
 unsafe extern "C" fn get_host_defined_global(
@@ -121,6 +147,7 @@ unsafe extern "C" fn get_host_defined_global(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn run_jobs(cx: *mut RawJSContext) {
     let mut cx = unsafe {
@@ -187,10 +214,12 @@ impl MicrotaskRunnable for UserMicrotask {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 fn microtask_from_jsval(val: JSVal) -> *mut Box<dyn MicrotaskRunnable> {
     val.to_private() as *const Box<dyn MicrotaskRunnable> as *mut Box<dyn MicrotaskRunnable>
 }
 
+#[cfg(feature = "spidermonkey")]
 /// Add a new microtask to this queue. It will be invoked as part of the next
 /// microtask checkpoint.
 #[expect(unsafe_code)]
@@ -201,6 +230,7 @@ pub(crate) fn enqueue(cx: &JSContext, task: Box<dyn MicrotaskRunnable>) {
     assert!(unsafe { EnqueueMicroTask(cx, &PrivateValue(raw as *const c_void)) });
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage/#perform-a-microtask-checkpoint>
 /// Perform a microtask checkpoint, executing all queued microtasks until the queue is empty.
 #[expect(unsafe_code)]
@@ -322,6 +352,7 @@ pub(crate) fn job_queue_microtask_checkpoint(
     // TODO: Step 8. Record timing info for microtask checkpoint.
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 pub(crate) fn job_queue_clear(cx: &JSContext) {
     rooted!(&in(cx) let mut generic_task: js::jsapi::GenericMicroTask);
@@ -334,6 +365,7 @@ pub(crate) fn job_queue_clear(cx: &JSContext) {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn trace_non_gc_things_micro_task(trc: *mut JSTracer, val: *mut JSVal) {
     wrap_panic(&mut || {

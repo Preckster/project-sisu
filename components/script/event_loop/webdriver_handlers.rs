@@ -6,13 +6,11 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::ptr::NonNull;
 
-use cookie::Cookie;
 use embedder_traits::{
     CustomHandlersAutomationMode, JSValue, JavaScriptEvaluationError,
     JavaScriptEvaluationResultSerializationError, WebDriverFrameId, WebDriverJSResult,
 };
 use euclid::default::{Point2D, Rect, Size2D};
-use hyper_serde::Serde;
 use js::context::JSContext;
 use js::conversions::{FromJSValConvertible, jsstr_to_string};
 use js::gc::RootedVec;
@@ -23,8 +21,6 @@ use js::rust::wrappers2::{
     IsArgumentsObject, JS_CallFunctionName, JS_HasOwnProperty, JS_TypeOfValue,
 };
 use js::rust::{HandleObject, HandleValue, IdVector};
-use net_traits::CookieSource::{HTTP, NonHTTP};
-use net_traits::CoreResourceMsg::{DeleteCookie, DeleteCookies, GetCookiesForUrl, SetCookieForUrl};
 use script_bindings::codegen::GenericBindings::PermissionStatusBinding::{
     PermissionName, PermissionState,
 };
@@ -37,7 +33,7 @@ use script_bindings::js::{
 use script_bindings::num::Finite;
 use script_bindings::reflector::DomObject;
 use script_bindings::settings_stack::run_a_script;
-use servo_base::generic_channel::{self, GenericOneshotSender, GenericSend, GenericSender};
+use servo_base::generic_channel::{GenericOneshotSender, GenericSender};
 use servo_base::id::{BrowsingContextId, PipelineId};
 use servo_config::pref;
 use webdriver::command::SetPermissionState;
@@ -643,6 +639,16 @@ impl Callback for WebDriverExecuteScriptRejectionHandler {
     }
 }
 
+/// Running the script of a WebDriver command, on Boa: a stub for milestone 5, which runs script (decision D3 of
+/// `docs/design/boa-swap/milestone-4.md`). What reads the result, `jsval_to_webdriver`, is written.
+#[cfg(feature = "boa")]
+fn execute_script_on_boa(
+    _script: String,
+    _rval: js::rust::MutableHandleValue,
+) -> Result<(), JavaScriptEvaluationError> {
+    js::boa_stub!("executing a script for WebDriver", "5")
+}
+
 pub(crate) fn handle_execute_script(
     cx: &mut JSContext,
     window: Option<DomRoot<Window>>,
@@ -664,13 +670,17 @@ pub(crate) fn handle_execute_script(
     let cx = &mut realm;
 
     rooted!(&in(cx) let mut return_value = UndefinedValue());
-    if let Err(error) = global_scope.evaluate_js_on_global(
+    #[cfg(feature = "spidermonkey")]
+    let evaluated = global_scope.evaluate_js_on_global(
         cx,
         eval.into(),
         "",
         None, // No known `introductionType` for JS code from WebDriver
         Some(return_value.handle_mut()),
-    ) {
+    );
+    #[cfg(feature = "boa")]
+    let evaluated = execute_script_on_boa(eval, return_value.handle_mut());
+    if let Err(error) = evaluated {
         reply_sender.send(Err(error)).unwrap_or_else(|error| {
             error!("ExecuteAsyncScript Failed to send reply: {error}");
         });
@@ -1453,158 +1463,6 @@ pub(crate) fn handle_get_page_source(
         .unwrap();
 }
 
-pub(crate) fn handle_get_cookies(
-    documents: &DocumentCollection,
-    pipeline: PipelineId,
-    reply: GenericSender<Result<Vec<Serde<Cookie<'static>>>, ErrorStatus>>,
-) {
-    reply
-        .send(
-            // TODO: Return an error if the pipeline doesn't exist
-            match documents.find_document(pipeline) {
-                Some(document) => {
-                    let url = document.url();
-                    let (sender, receiver) = generic_channel::channel().unwrap();
-                    let _ = document
-                        .window()
-                        .as_global_scope()
-                        .resource_threads()
-                        .send(GetCookiesForUrl(url, sender, NonHTTP));
-                    Ok(receiver.recv().unwrap())
-                },
-                None => Ok(Vec::new()),
-            },
-        )
-        .unwrap();
-}
-
-/// <https://w3c.github.io/webdriver/webdriver-spec.html#get-cookie>
-pub(crate) fn handle_get_cookie(
-    documents: &DocumentCollection,
-    pipeline: PipelineId,
-    name: String,
-    reply: GenericSender<Result<Vec<Serde<Cookie<'static>>>, ErrorStatus>>,
-) {
-    reply
-        .send(
-            // TODO: Return an error if the pipeline doesn't exist
-            match documents.find_document(pipeline) {
-                Some(document) => {
-                    let url = document.url();
-                    let (sender, receiver) = generic_channel::channel().unwrap();
-                    let _ = document
-                        .window()
-                        .as_global_scope()
-                        .resource_threads()
-                        .send(GetCookiesForUrl(url, sender, NonHTTP));
-                    let cookies = receiver.recv().unwrap();
-                    Ok(cookies
-                        .into_iter()
-                        .filter(|cookie| cookie.name() == &*name)
-                        .collect())
-                },
-                None => Ok(Vec::new()),
-            },
-        )
-        .unwrap();
-}
-
-/// <https://w3c.github.io/webdriver/webdriver-spec.html#add-cookie>
-pub(crate) fn handle_add_cookie(
-    documents: &DocumentCollection,
-    pipeline: PipelineId,
-    cookie: Cookie<'static>,
-    reply: GenericSender<Result<(), ErrorStatus>>,
-) {
-    // TODO: Return a different error if the pipeline doesn't exist
-    let document = match documents.find_document(pipeline) {
-        Some(document) => document,
-        None => {
-            return reply.send(Err(ErrorStatus::NoSuchWindow)).unwrap();
-        },
-    };
-    let url = document.url();
-    let method = if cookie.http_only().unwrap_or(false) {
-        HTTP
-    } else {
-        NonHTTP
-    };
-
-    let domain = cookie.domain().map(ToOwned::to_owned);
-    // Step 6.
-    reply
-        .send(match (document.is_cookie_averse(), domain) {
-            // If session's current browsing context's document element is a
-            // cookie-averse Document object, return error with error code invalid cookie domain.
-            (true, _) => Err(ErrorStatus::InvalidCookieDomain),
-            (false, Some(ref domain)) if url.host_str().is_some_and(|host| host == domain) => {
-                let _ = document
-                    .window()
-                    .as_global_scope()
-                    .resource_threads()
-                    .send(SetCookieForUrl(url, Serde(cookie), method, None));
-                Ok(())
-            },
-            // If cookie domain is not equal to session's current browsing context's
-            // active document's domain, return error with error code invalid cookie domain.
-            (false, Some(_)) => Err(ErrorStatus::InvalidCookieDomain),
-            (false, None) => {
-                let _ = document
-                    .window()
-                    .as_global_scope()
-                    .resource_threads()
-                    .send(SetCookieForUrl(url, Serde(cookie), method, None));
-                Ok(())
-            },
-        })
-        .unwrap();
-}
-
-/// <https://w3c.github.io/webdriver/#delete-all-cookies>
-pub(crate) fn handle_delete_cookies(
-    documents: &DocumentCollection,
-    pipeline: PipelineId,
-    reply: GenericSender<Result<(), ErrorStatus>>,
-) {
-    let document = match documents.find_document(pipeline) {
-        Some(document) => document,
-        None => {
-            return reply.send(Err(ErrorStatus::UnknownError)).unwrap();
-        },
-    };
-    let url = document.url();
-    document
-        .window()
-        .as_global_scope()
-        .resource_threads()
-        .send(DeleteCookies(Some(url), None))
-        .unwrap();
-    reply.send(Ok(())).unwrap();
-}
-
-/// <https://w3c.github.io/webdriver/#delete-cookie>
-pub(crate) fn handle_delete_cookie(
-    documents: &DocumentCollection,
-    pipeline: PipelineId,
-    name: String,
-    reply: GenericSender<Result<(), ErrorStatus>>,
-) {
-    let document = match documents.find_document(pipeline) {
-        Some(document) => document,
-        None => {
-            return reply.send(Err(ErrorStatus::UnknownError)).unwrap();
-        },
-    };
-    let url = document.url();
-    document
-        .window()
-        .as_global_scope()
-        .resource_threads()
-        .send(DeleteCookie(url, name))
-        .unwrap();
-    reply.send(Ok(())).unwrap();
-}
-
 pub(crate) fn handle_get_title(
     documents: &DocumentCollection,
     pipeline: PipelineId,
@@ -1820,7 +1678,7 @@ pub(crate) fn handle_get_css(
                     window
                         .GetComputedStyle(cx, &element, None)
                         .upcast::<CSSStyleDeclaration>()
-                        .GetPropertyValue(cx.no_gc(), DOMString::from(name)),
+                        .GetPropertyValue(cx, DOMString::from(name)),
                 )
             }),
         )

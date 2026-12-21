@@ -1065,39 +1065,31 @@ impl Node {
     }
 
     /// <https://dom.spec.whatwg.org/#concept-tree-inclusive-ancestor>
-    pub(crate) fn is_inclusive_ancestor_of(&self, child: &Node) -> bool {
+    pub(crate) fn is_inclusive_ancestor_of(&self, no_gc: &NoGC, child: &Node) -> bool {
         // > An inclusive ancestor is an object or one of its ancestors.
-        self == child || self.is_ancestor_of(child)
+        self == child || self.is_ancestor_of(no_gc, child)
     }
 
     /// <https://dom.spec.whatwg.org/#concept-tree-ancestor>
-    pub(crate) fn is_ancestor_of(&self, possible_descendant: &Node) -> bool {
+    pub(crate) fn is_ancestor_of(&self, no_gc: &NoGC, possible_descendant: &Node) -> bool {
         // > An object A is called an ancestor of an object B if and only if B is a descendant of A.
-        let mut current = &possible_descendant.parent_node;
-        let mut done = false;
-
-        while let Some(node) = current.if_is_some(|node| {
-            done = node == self;
-            &node.parent_node
-        }) {
-            if done {
-                break;
-            }
-            current = node
-        }
-        done
+        possible_descendant
+            .ancestors_unrooted(no_gc)
+            .any(|ancestor| ancestor == *self)
     }
 
     /// <https://dom.spec.whatwg.org/#concept-tree-host-including-inclusive-ancestor>
-    fn is_host_including_inclusive_ancestor(&self, child: &Node) -> bool {
+    fn is_host_including_inclusive_ancestor(&self, no_gc: &NoGC, child: &Node) -> bool {
         // An object A is a host-including inclusive ancestor of an object B, if either A is an inclusive ancestor of B,
         // or if B’s root has a non-null host and A is a host-including inclusive ancestor of B’s root’s host.
-        self.is_inclusive_ancestor_of(child) ||
+        self.is_inclusive_ancestor_of(no_gc, child) ||
             child
                 .GetRootNode(&GetRootNodeOptions::empty())
                 .downcast::<DocumentFragment>()
                 .and_then(|fragment| fragment.host())
-                .is_some_and(|host| self.is_host_including_inclusive_ancestor(host.upcast()))
+                .is_some_and(|host| {
+                    self.is_host_including_inclusive_ancestor(no_gc, host.upcast())
+                })
     }
 
     /// <https://dom.spec.whatwg.org/#concept-shadow-including-inclusive-ancestor>
@@ -1436,7 +1428,7 @@ impl Node {
 
         // Step 2. If node is a host-including inclusive ancestor of newParent, then throw a
         // "HierarchyRequestError" DOMException.
-        if node.is_host_including_inclusive_ancestor(new_parent) {
+        if node.is_host_including_inclusive_ancestor(cx.no_gc(), new_parent) {
             return Err(Error::HierarchyRequest(Some(
                 "`node` node cannot be the inclusive ancestor of the `newParent` node".into(),
             )));
@@ -1961,7 +1953,7 @@ impl Node {
         let element = self.downcast::<Element>();
         let display = element
             .map(|elem| window.GetComputedStyle(cx, elem, None))
-            .map(|style| style.Display(cx.no_gc()).into());
+            .map(|style| style.Display(cx).into());
 
         // It is not entirely clear when this should be set to false.
         // Firefox considers nodes with "display: contents" to be displayed.
@@ -2047,7 +2039,7 @@ impl Node {
             }
         }
 
-        Ok(DomRoot::upcast::<HTMLElement>(tr))
+        Ok(DomRoot::from_ref(tr.upcast::<HTMLElement>()))
     }
 
     /// Used by `HTMLTableSectionElement::DeleteRow` and `HTMLTableRowElement::DeleteCell`
@@ -2729,7 +2721,7 @@ impl Node {
         }
 
         // Step 2. If node is a host-including inclusive ancestor of parent, then throw a "HierarchyRequestError" DOMException.
-        if node.is_host_including_inclusive_ancestor(parent) {
+        if node.is_host_including_inclusive_ancestor(no_gc, parent) {
             return Err(Error::HierarchyRequest(Some(
                 "Node is a host-including inclusive ancestor of parent".to_owned(),
             )));
@@ -2827,7 +2819,7 @@ impl Node {
                         .any(|c| !excluded(c.upcast()))
                     {
                         return Err(Error::HierarchyRequest(Some(
-                            "Parent has an element child".to_owned(),
+                            "Document may only have one child Element".to_owned(),
                         )));
                     }
                     if let Some(child) = child &&
@@ -2931,12 +2923,14 @@ impl Node {
 
         // Step 1. Let nodes be node’s children, if node is a DocumentFragment node; otherwise « node ».
         rooted_vec!(let mut new_nodes);
-        let new_nodes = if let NodeTypeId::DocumentFragment(_) = node.type_id() {
+        let new_nodes_refs;
+        let new_nodes: &[&Node] = if let NodeTypeId::DocumentFragment(_) = node.type_id() {
             new_nodes.extend(
                 node.children_unrooted(cx.no_gc())
                     .map(|node| Dom::from_ref(&**node)),
             );
-            new_nodes.as_ref_slice()
+            new_nodes_refs = new_nodes.as_ref_slice();
+            Deref::deref(&new_nodes_refs)
         } else {
             from_ref(&node)
         };
@@ -3195,10 +3189,12 @@ impl Node {
         // Step 3. If node is a DocumentFragment node, then set addedNodes to node’s children.
         // Step 4. Otherwise, if node is non-null, set addedNodes to « node ».
         rooted_vec!(let mut added_nodes);
-        let added_nodes = if let Some(node) = node.as_ref() {
+        let added_nodes_refs;
+        let added_nodes: &[&Node] = if let Some(node) = node.as_ref() {
             if let NodeTypeId::DocumentFragment(_) = node.type_id() {
                 added_nodes.extend(node.children().map(|child| Dom::from_ref(&*child)));
-                added_nodes.as_ref_slice()
+                added_nodes_refs = added_nodes.as_ref_slice();
+                Deref::deref(&added_nodes_refs)
             } else {
                 from_ref(node)
             }
@@ -3221,9 +3217,10 @@ impl Node {
         // Step 7. If either addedNodes or removedNodes is not empty, then queue a tree mutation record
         // for parent with addedNodes, removedNodes, null, and null.
         if !removed_nodes.is_empty() || !added_nodes.is_empty() {
+            let removed_nodes_refs = removed_nodes.as_ref_slice();
             let mutation = LazyCell::new(|| Mutation::ChildList {
                 added: Some(added_nodes),
-                removed: Some(removed_nodes.as_ref_slice()),
+                removed: Some(Deref::deref(&removed_nodes_refs)),
                 prev: None,
                 next: None,
             });
@@ -3433,6 +3430,7 @@ impl Node {
                     None,
                     // https://github.com/whatwg/dom/issues/378
                     document.origin().clone(),
+                    None,
                     is_html_doc,
                     None,
                     None,
@@ -4183,12 +4181,14 @@ impl NodeMethods<crate::DomTypeHolder> for Node {
 
         // Step 8. Let nodes be node’s children if node is a DocumentFragment node; otherwise « node ».
         rooted_vec!(let mut nodes);
-        let nodes = if node.type_id() ==
+        let nodes_refs;
+        let nodes: &[&Node] = if node.type_id() ==
             NodeTypeId::DocumentFragment(DocumentFragmentTypeId::DocumentFragment) ||
             node.type_id() == NodeTypeId::DocumentFragment(DocumentFragmentTypeId::ShadowRoot)
         {
             nodes.extend(node.children().map(|node| Dom::from_ref(&*node)));
-            nodes.as_ref_slice()
+            nodes_refs = nodes.as_ref_slice();
+            Deref::deref(&nodes_refs)
         } else {
             from_ref(&node)
         };
@@ -4595,10 +4595,10 @@ impl NodeMethods<crate::DomTypeHolder> for Node {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-node-contains>
-    fn Contains(&self, maybe_other: Option<&Node>) -> bool {
+    fn Contains(&self, no_gc: &NoGC, maybe_other: Option<&Node>) -> bool {
         match maybe_other {
             None => false,
-            Some(other) => self.is_inclusive_ancestor_of(other),
+            Some(other) => self.is_inclusive_ancestor_of(no_gc, other),
         }
     }
 

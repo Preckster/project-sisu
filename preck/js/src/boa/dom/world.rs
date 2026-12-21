@@ -15,11 +15,15 @@
 //! [`wrap`](super::wrap) reads the number to choose the wrapper of an object and the table to
 //! choose its prototype. The number is the key of the table in each object's
 //! [`Reflector`](super::Reflector): [`PAGE_WORLD`] has a slot of its own, every other number a
-//! row in a small table. Numbers are the embedder's to hand out; two realms with one number
-//! share wrappers, so a window's page realm and its content-script realms each get one of their
-//! own, and the page worlds of two windows must not share one number if a DOM object can be
-//! wrapped in both (an object that is moved from one window to another needs its wrappers
-//! made again; milestone 4 settles that).
+//! row in a small table. Two realms with one number share wrappers. Decision D6 of
+//! `docs/design/boa-swap/milestone-4.md`: **every page global and every worker's global is
+//! [`PAGE_WORLD`]** (`MaybeUnreflectedDom::reflect_as_global`), so the `Window`s of one page
+//! share one wrapper for each DOM object, as same-origin frames do in a browser, and an object
+//! that is adopted from one document into another keeps its wrapper; only an isolated world of
+//! a page (a content script's, milestone 9, `reflect_as_isolated_global`) gets a number of its
+//! own, 1, 2 and so on. A realm's prototypes are its own: a wrapper has the prototypes of the
+//! realm that was current when it was made, which is the realm of the global the object was
+//! reflected in.
 //!
 //! A world also has the interface objects of the realm (a table from a constructor id to the
 //! object that script finds by the interface's name) and the set of globals it is exposed as
@@ -30,13 +34,17 @@
 //! Anything of Boa's that a world's host data holds is traced by the realm, so a world's
 //! prototypes, interface objects and document live as long as its realm does.
 
+use std::any::Any;
 use std::ops::DerefMut;
+use std::rc::Rc;
 
 use boa_engine::Context;
 use boa_engine::object::JsObject;
+use boa_engine::object::builtins::JsWeakMap;
 use boa_gc::{Finalize, GcRefCell, Trace};
 
 use super::handle::{Dom, DomRoot};
+use super::proxy::Reflect;
 use super::reflector::{DomObject, ReflectorBase};
 use crate::boa::context::JSContext;
 use crate::boa::realm::{AutoRealm, CurrentRealm};
@@ -91,9 +99,46 @@ pub(super) struct WorldData {
     prototypes: GcRefCell<Vec<Prototype>>,
     /// The interface objects (and the objects of callback interfaces and namespaces), by constructor id.
     interfaces: GcRefCell<Vec<Prototype>>,
+    /// The holders of `[LegacyUnforgeable]` members, by prototype id: one object for each interface that has
+    /// such members, made once for the realm. Every wrapper of that interface in this world gets its own
+    /// properties from the one holder (issue 16 of `docs/design/boa-swap/milestone-3.md`).
+    holders: GcRefCell<Vec<Prototype>>,
+    /// The handlers of the proxies of interfaces that have indexed or named properties, by prototype id: one object
+    /// for each such interface, made once for the realm (issue 20), and the functions of `Reflect` that its traps
+    /// hand ordinary work to.
+    handlers: GcRefCell<Vec<Prototype>>,
+    /// The functions of `Reflect` that the traps of proxies and observable arrays hand ordinary work to, taken
+    /// when the world is made so that script cannot change them.
+    reflect: Reflect,
+    /// The observable arrays of the realm (issue 20): the traps that every array of the world shares, and for
+    /// each observable array attribute the cache from an object to its array.
+    pub(super) observables: GcRefCell<Observables>,
     #[unsafe_ignore_trace]
     exposure: std::cell::Cell<u32>,
     document: GcRefCell<Option<Dom<ReflectorBase>>>,
+    /// The principals of the realm (`script_bindings::principals::ServoJSPrincipals` on Boa): what SpiderMonkey keeps
+    /// in the realm itself (`SetRealmPrincipals`). The stand-in does not know the type, and the collector has nothing
+    /// to find in it: it is an origin.
+    #[unsafe_ignore_trace]
+    principals: std::cell::RefCell<Option<Rc<dyn Any>>>,
+}
+
+/// What the world keeps for its observable arrays (`observable_array.rs`), made when the first array is.
+#[derive(Trace, Finalize, Default)]
+pub(super) struct Observables {
+    /// The object that is the prototype of every array's handler, with the eight traps as its properties.
+    pub(super) traps: Option<JsObject>,
+    /// One cache for each observable array attribute: a `WeakMap` from the object that script sees to its array.
+    pub(super) caches: Vec<ObservableCache>,
+}
+
+/// The cache of one observable array attribute.
+#[derive(Trace, Finalize)]
+pub(super) struct ObservableCache {
+    /// The prototype id of the interface and the index of the attribute among its observable arrays.
+    #[unsafe_ignore_trace]
+    pub(super) key: (u16, u16),
+    pub(super) map: JsWeakMap,
 }
 
 impl WorldData {
@@ -105,6 +150,29 @@ impl WorldData {
             .find(|row| row.id == proto_id)
             .map(|row| row.object.clone())
     }
+
+    /// The holder of the unforgeable members of the interface `proto_id`, if it has any.
+    pub(super) fn unforgeable_holder(&self, proto_id: u16) -> Option<JsObject> {
+        self.holders
+            .borrow()
+            .iter()
+            .find(|row| row.id == proto_id)
+            .map(|row| row.object.clone())
+    }
+
+    /// The handler of the proxies of the interface `proto_id`, if it has indexed or named properties.
+    pub(super) fn proxy_handler(&self, proto_id: u16) -> Option<JsObject> {
+        self.handlers
+            .borrow()
+            .iter()
+            .find(|row| row.id == proto_id)
+            .map(|row| row.object.clone())
+    }
+
+    /// The functions of `Reflect` that the traps use.
+    pub(super) fn reflect(&self) -> Reflect {
+        self.reflect.clone()
+    }
 }
 
 /// Makes the current realm a world, with number `number`.
@@ -113,12 +181,18 @@ impl WorldData {
 /// If the current realm is a world already.
 pub fn install_world(cx: &mut impl ContextAccess, number: u32) {
     let ctx = cx.boa_context();
+    let reflect = Reflect::new(ctx);
     let replaced = ctx.realm().host_defined_mut().insert(WorldData {
         number,
         prototypes: GcRefCell::new(Vec::new()),
         interfaces: GcRefCell::new(Vec::new()),
+        holders: GcRefCell::new(Vec::new()),
+        handlers: GcRefCell::new(Vec::new()),
+        reflect,
+        observables: GcRefCell::new(Observables::default()),
         exposure: std::cell::Cell::new(0),
         document: GcRefCell::new(None),
+        principals: std::cell::RefCell::new(None),
     });
     assert!(replaced.is_none(), "the current realm is a world already");
 }
@@ -158,6 +232,71 @@ pub fn world_prototype(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsO
     let ctx = cx.boa_context();
     let host = ctx.realm().host_defined();
     host.get::<WorldData>()?.prototype(proto_id)
+}
+
+/// Sets the holder of the `[LegacyUnforgeable]` members of the interface `proto_id` in the current world, in place
+/// of an earlier one. A wrapper of that interface that is made in this world after the call has the holder's
+/// properties as its own (`wrap`); one that was made before it has not, so the holder is made with the interface's
+/// other objects, before any wrapper of the interface can exist.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16, holder: &JsObject) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    let mut rows = world.holders.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == proto_id) {
+        Some(row) => row.object = holder.clone(),
+        None => rows.push(Prototype {
+            id: proto_id,
+            object: holder.clone(),
+        }),
+    }
+}
+
+/// The holder of the `[LegacyUnforgeable]` members of the interface `proto_id` in the current world, if the
+/// interface has any and its objects have been made.
+pub fn world_unforgeable_holder(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()?.unforgeable_holder(proto_id)
+}
+
+/// Sets the handler of the proxies of the interface `proto_id` in the current world (what `create_proxy_handler`
+/// calls). A wrapper of that interface that is made in this world after the call is a proxy with this handler
+/// (`wrap`); one that was made before it is not.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub(super) fn set_world_proxy_handler(
+    cx: &mut impl ContextAccess,
+    proto_id: u16,
+    handler: &JsObject,
+) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    let mut rows = world.handlers.borrow_mut();
+    match rows.iter_mut().find(|row| row.id == proto_id) {
+        Some(row) => row.object = handler.clone(),
+        None => rows.push(Prototype {
+            id: proto_id,
+            object: handler.clone(),
+        }),
+    }
+}
+
+/// The handler of the proxies of the interface `proto_id` in the current world, if the interface has indexed or
+/// named properties and its objects have been made.
+pub fn world_proxy_handler(cx: &mut impl ContextAccess, proto_id: u16) -> Option<JsObject> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    host.get::<WorldData>()?.proxy_handler(proto_id)
 }
 
 /// Sets the interface object (or the object of a callback interface or a namespace) with the constructor id
@@ -253,6 +392,30 @@ pub fn world_document<T: DomObject>(cx: &mut impl ContextAccess) -> Option<DomRo
         document.clone()?
     };
     downcast_base(base)
+}
+
+/// Sets the principals of the current realm, in place of earlier ones: what SpiderMonkey's `SetRealmPrincipals`
+/// does. The value is `script_bindings::principals::ServoJSPrincipals` (an origin), which the stand-in has no type for:
+/// it keeps one `Rc` of anything, in the realm's host data, and [`world_principals`] gives it back as the type that
+/// the caller says. The realm drops it with the realm.
+///
+/// # Panics
+/// If the current realm is not a world.
+pub fn set_world_principals(cx: &mut impl ContextAccess, principals: Rc<dyn Any>) {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let world = host
+        .get::<WorldData>()
+        .expect("the current realm is not a world");
+    *world.principals.borrow_mut() = Some(principals);
+}
+
+/// The principals of the current realm as a `T`, if it has some and they are a `T`.
+pub fn world_principals<T: Any>(cx: &mut impl ContextAccess) -> Option<Rc<T>> {
+    let ctx = cx.boa_context();
+    let host = ctx.realm().host_defined();
+    let principals = host.get::<WorldData>()?.principals.borrow().clone()?;
+    principals.downcast::<T>().ok()
 }
 
 /// Reads a handle to a base as a handle to a `T`, if the object is one.

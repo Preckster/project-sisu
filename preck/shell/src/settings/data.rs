@@ -9,8 +9,19 @@
 //! (`docs/design/ux/settings.md`, sections 3.3, 4 to 7, 11.2).
 
 use super::tree::{Back, Cat, Control, Kind, Thing, Usual};
+use crate::strings::location as location_words;
 
-pub static THINGS: [Thing; 41] = [
+/// What leaves the computer with the setting `location.source` (rule LS2 of
+/// `docs/design/location.md`): the words differ by system, since what is sent differs. With the
+/// usual value nothing is sent (`location.place` says so); this is what the other value sends.
+/// Other systems do not show the setting.
+const LEAVES_WITH_THE_SYSTEMS_SERVICE: &str = if cfg!(windows) {
+    location_words::SET_LEAVES_WINDOWS
+} else {
+    location_words::SET_LEAVES_LINUX
+};
+
+pub static THINGS: [Thing; 44] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -396,17 +407,48 @@ pub static THINGS: [Thing; 41] = [
         check: true,
     },
     Thing {
+        id: "history.keep",
+        cat: Cat::Privacy,
+        group: "History",
+        kind: Kind::Setting,
+        control: Control::Switch,
+        name: "Keep a list of the pages I visit",
+        says: "Keeps the pages you visit in a list on this computer, for the history page and the address field; when it is off no page is added, and the list that is there stays until you delete it.",
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[("on", "On"), ("off", "Off")],
+        usual: Usual::Same("on"),
+        no_usual: false,
+        free: false,
+        leaves: "Nothing",
+        sent: false,
+        words: &[
+            "history",
+            "browsing history",
+            "visited",
+            "remember",
+            "record",
+            "forget",
+        ],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
         id: "clear data",
         cat: Cat::Privacy,
         group: "Clear what has been stored",
         kind: Kind::Action,
         control: Control::Button,
         name: "Clear data",
-        says: "Deletes, now, what you choose in the question that opens.",
+        says: "Opens the form on the history page, where you choose the time and what to delete, now.",
         extra: &[
-            "Cookies and site data of every site",
             "History",
+            "Cookies and site data",
+            "Cached files",
             "The list of downloads",
+            "Your answers to sites",
         ],
         always: &[],
         folded: &[],
@@ -414,7 +456,7 @@ pub static THINGS: [Thing; 41] = [
         usual: Usual::None,
         no_usual: false,
         free: false,
-        leaves: "Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded",
+        leaves: "Nothing is sent by the clearing. Pages that are open keep what they have until they are loaded again",
         sent: false,
         words: &[
             "delete",
@@ -453,6 +495,75 @@ pub static THINGS: [Thing; 41] = [
             "permission",
             "permissions",
             "allow",
+        ],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "location.place",
+        cat: Cat::Privacy,
+        group: "What sites may ask for",
+        kind: Kind::Setting,
+        control: Control::Place,
+        name: "Your place",
+        says: "What sites that you allow are told when they ask for your location. Nothing is sent to find it.",
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[],
+        usual: Usual::None,
+        no_usual: false,
+        free: true,
+        leaves: "Nothing is sent to find your location. A site you allow is told where the place is, and nothing else.",
+        sent: false,
+        words: &[
+            "location",
+            "gps",
+            "position",
+            "geolocation",
+            "where i am",
+            "coordinates",
+            "latitude",
+            "longitude",
+            "town",
+            "city",
+        ],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "location.source",
+        cat: Cat::Privacy,
+        group: "What sites may ask for",
+        kind: Kind::Setting,
+        control: Control::Choice,
+        name: location_words::SET_SOURCE_NAME,
+        says: location_words::SET_SOURCE_SAYS,
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[
+            ("place", location_words::SET_SOURCE_PLACE),
+            ("system", location_words::SET_SOURCE_SYSTEM),
+        ],
+        usual: Usual::Same("place"),
+        no_usual: false,
+        free: false,
+        leaves: LEAVES_WITH_THE_SYSTEMS_SERVICE,
+        sent: false,
+        words: &[
+            "location",
+            "gps",
+            "position",
+            "geolocation",
+            "where i am",
+            "place",
+            "system",
+            "windows",
+            "geoclue",
+            "source",
         ],
         back: Back::Usual,
         hidden: false,

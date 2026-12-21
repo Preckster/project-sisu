@@ -176,6 +176,12 @@ impl SiteState {
         }
     }
 
+    /// Whether anything is blocked at all: the blocker started, and blocking is on for all sites.
+    /// The welcome page says that the browser blocks only then (issue #472, W3).
+    pub fn blocks_anything(&self) -> bool {
+        self.settings.blocker == Blocker::On
+    }
+
     /// The list of sites where blocking is off was changed on the settings page: the engine's
     /// thread is told, and the list in the profile is written.
     pub fn set_off_sites(&mut self, sites: std::collections::BTreeSet<String>) {
@@ -404,7 +410,10 @@ impl SiteState {
             },
             // The rows of what the site may do belong to the window, which keeps the answers
             // (`permission/world.rs`); the panel only stays open.
-            Control::Remove(_) | Control::Ask(_) => Pressed::Nothing,
+            Control::Remove(_) |
+            Control::Ask(_) |
+            Control::ChoosePlace |
+            Control::OpenSystemSettings => Pressed::Nothing,
         }
     }
 }
@@ -513,6 +522,19 @@ mod tests {
         assert!(state.is_open());
         assert_eq!(state.escape(), None);
         assert!(!state.is_open());
+    }
+
+    #[test]
+    fn something_is_blocked_only_where_the_blocker_runs_and_is_on() {
+        let mut state = SiteState::new(Blocker::On, None);
+        assert!(state.blocks_anything());
+        state.set_blocking_on(false);
+        assert!(!state.blocks_anything());
+        state.set_blocking_on(true);
+        assert!(state.blocks_anything());
+        state.set_blocker(Blocker::Unavailable);
+        assert!(!state.blocks_anything());
+        assert!(!SiteState::new(Blocker::Off, None).blocks_anything());
     }
 
     #[test]

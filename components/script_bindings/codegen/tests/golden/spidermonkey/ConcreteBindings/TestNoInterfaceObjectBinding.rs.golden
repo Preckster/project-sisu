@@ -26,8 +26,8 @@ impl IDLInterface for TestNoInterfaceObject {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestNoInterfaceObject;
 
-    const PROTO_FIRST: u16 = 18;
-    const PROTO_LAST: u16 = 18;
+    const PROTO_FIRST: u16 = 24;
+    const PROTO_LAST: u16 = 24;
 }
 
 

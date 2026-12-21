@@ -30,15 +30,6 @@ pub(crate) use self::TestMaplike_Binding::TestMaplikeMethods as TestMaplikeMetho
 pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestMaplikeBinding::TestMaplikeMaplike_Binding as TestMaplikeMaplike_Binding;
 
 
-    impl crate::dom::bindings::iterable::IteratorDerives for TestMaplike {
-        #[inline]
-        fn derives(class: &'static DOMClass) -> bool {
-            unsafe { ptr::eq(class, &crate::dom::bindings::codegen::Bindings::TestMaplikeBinding::TestMaplikeMaplike_Binding::Class.get().dom_class) }
-        }
-    }
-
-
-
 impl DomObjectIteratorWrap<crate::DomTypeHolder> for TestMaplike {
     const ITER_WRAP: unsafe fn(
         &mut JSContext,

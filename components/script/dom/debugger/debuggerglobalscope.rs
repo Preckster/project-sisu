@@ -5,6 +5,9 @@
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
 use std::cell::RefCell;
+// Decision D7 of docs/design/boa-swap/milestone-4.md: the debugger is not built on Boa. What makes the debugger's
+// global and runs its script is SpiderMonkey's, and so is what only that uses.
+#[cfg(feature = "spidermonkey")]
 use std::collections::HashSet;
 
 use devtools_traits::{
@@ -13,24 +16,31 @@ use devtools_traits::{
 };
 use dom_struct::dom_struct;
 use embedder_traits::ScriptToEmbedderChan;
+#[cfg(feature = "spidermonkey")]
 use embedder_traits::resources::{self, Resource};
 use js::context::JSContext;
 use js::rust::HandleValue;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::JS_DefineDebuggerObject;
 use net_traits::ResourceThreads;
 use profile_traits::{mem, time};
 use script_bindings::callback::{RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::interfaces::HasOrigin;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::reflector::DomObject;
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{Index, PipelineId, PipelineNamespaceId, WorkerId};
 use servo_constellation_traits::ScriptToConstellationSender;
+#[cfg(feature = "spidermonkey")]
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
+#[cfg(feature = "boa")]
+use servo_url::{MutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
 
 use crate::dom::bindings::callback::ExceptionHandling;
 use crate::dom::bindings::codegen::Bindings::DebuggerGetEnvironmentEventBinding::EnvironmentInfo;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::DebuggerGlobalScopeBinding;
 use crate::dom::bindings::codegen::Bindings::DebuggerGlobalScopeBinding::GetFunctionParameterNames;
 use crate::dom::bindings::codegen::Bindings::DebuggerInterruptEventBinding::{
@@ -44,6 +54,7 @@ use crate::dom::bindings::codegen::GenericBindings::DebuggerGlobalScopeBinding::
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::utils::define_all_exposed_interfaces;
 use crate::dom::debugger::debuggerblackboxevent::DebuggerBlackboxEvent;
 use crate::dom::debugger::debuggerclearbreakpointevent::DebuggerClearBreakpointEvent;
@@ -96,6 +107,7 @@ impl DebuggerGlobalScope {
     ///   pipeline ids, and they may contain debuggees from more than one pipeline
     /// - in web worker threads, it should be set to the pipeline id of the page that created the thread, because
     ///   those threads can’t generate pipeline ids, and they only contain one debuggee from one pipeline
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code, clippy::too_many_arguments)]
     fn new(
         debugger_pipeline_id: PipelineId,
@@ -159,6 +171,7 @@ impl DebuggerGlobalScope {
     ///   pipeline ids, and they may contain debuggees from more than one pipeline
     /// - in web worker threads, it should be set to the pipeline id of the page that created the thread, because
     ///   those threads can’t generate pipeline ids, and they only contain one debuggee from one pipeline
+    #[cfg(feature = "spidermonkey")]
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn new_if_needed(
         cx: &mut JSContext,
@@ -195,6 +208,28 @@ impl DebuggerGlobalScope {
         }
     }
 
+    /// On Boa no debugger global is made (decision D7 of `docs/design/boa-swap/milestone-4.md`): the debugger of
+    /// the developer tools is built on SpiderMonkey's `Debugger` object, and Boa has no counterpart of it. So
+    /// every `Option` of a debugger global holds `None`, and a request of the developer tools' debugger finds
+    /// no global to fire its event at, as when the developer tools are off.
+    #[cfg(feature = "boa")]
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn new_if_needed(
+        _cx: &mut JSContext,
+        _debugger_pipeline_id: PipelineId,
+        _script_to_devtools_sender: &Option<GenericCallback<ScriptToDevtoolsControlMsg>>,
+        _devtools_to_script_sender: &Option<GenericSender<DevtoolScriptControlMsg>>,
+        _mem_profiler_chan: &mem::ProfilerChan,
+        _time_profiler_chan: &time::ProfilerChan,
+        _script_to_constellation_sender: &ScriptToConstellationSender,
+        _script_to_embedder_chan: &ScriptToEmbedderChan,
+        _resource_threads: &ResourceThreads,
+        _storage_threads: &StorageThreads,
+        #[cfg(feature = "webgpu")] _gpu_id_hub: &std::sync::Arc<IdentityHub>,
+    ) -> Option<DomRoot<Self>> {
+        None
+    }
+
     pub(crate) fn origin(&self) -> MutableOrigin {
         self.origin.clone()
     }
@@ -203,6 +238,7 @@ impl DebuggerGlobalScope {
         self.upcast::<GlobalScope>()
     }
 
+    #[cfg(feature = "spidermonkey")]
     pub(crate) fn execute(&self, cx: &mut JSContext) {
         let mut realm = enter_auto_realm(cx, self);
         let cx = &mut realm.current_realm();
@@ -634,7 +670,17 @@ impl DebuggerGlobalScopeMethods<crate::DomTypeHolder> for DebuggerGlobalScope {
         let _ = sender.send(reply);
     }
 
-    fn RegisterObjectActor(&self, serialized_value: DOMString) -> Option<DOMString> {
+    fn RegisterObjectActor(
+        &self,
+        pipeline_id: &PipelineIdInit,
+        worker_id: Option<DOMString>,
+        serialized_value: DOMString,
+    ) -> Option<DOMString> {
+        let pipeline_id = PipelineId {
+            namespace_id: PipelineNamespaceId(pipeline_id.namespaceId),
+            index: Index::new(pipeline_id.index).expect("`pipelineId.index` must not be zero"),
+        };
+        let worker_id = worker_id.and_then(|id| id.str().parse().ok());
         let chan = self.upcast::<GlobalScope>().devtools_chan()?;
         let (tx, rx) = channel::<String>().unwrap();
 
@@ -647,7 +693,7 @@ impl DebuggerGlobalScopeMethods<crate::DomTypeHolder> for DebuggerGlobalScope {
                 },
             };
 
-        let msg = ScriptToDevtoolsControlMsg::CreateObjectActor(tx, value);
+        let msg = ScriptToDevtoolsControlMsg::CreateObjectActor(tx, pipeline_id, worker_id, value);
         let _ = chan.send(msg);
 
         rx.recv().ok().map(DOMString::from)
@@ -736,10 +782,17 @@ impl DebuggerGlobalScopeMethods<crate::DomTypeHolder> for DebuggerGlobalScope {
 
     fn RegisterEnvironmentActor(
         &self,
+        pipeline_id: &PipelineIdInit,
+        worker_id: Option<DOMString>,
         environment: &EnvironmentInfo,
         parent: Option<DOMString>,
         actor: Option<DOMString>,
     ) -> Option<DOMString> {
+        let pipeline_id = PipelineId {
+            namespace_id: PipelineNamespaceId(pipeline_id.namespaceId),
+            index: Index::new(pipeline_id.index).expect("`pipelineId.index` must not be zero"),
+        };
+        let worker_id = worker_id.and_then(|id| id.str().parse().ok());
         let chan = self.upcast::<GlobalScope>().devtools_chan()?;
         let (tx, rx) = channel::<String>().unwrap();
 
@@ -774,6 +827,8 @@ impl DebuggerGlobalScopeMethods<crate::DomTypeHolder> for DebuggerGlobalScope {
 
         let msg = ScriptToDevtoolsControlMsg::CreateEnvironmentActor(
             tx,
+            pipeline_id,
+            worker_id,
             environment,
             parent.map(String::from),
             actor.map(String::from),

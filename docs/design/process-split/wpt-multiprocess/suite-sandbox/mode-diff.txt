@@ -1,0 +1,238 @@
+== 1. The four runs
+without --sandbox, run 1: 48659 tests finished, 29132 passed completely, 933 timed out, 46 crashed; 2140781 subtests, 2026809 passed
+without --sandbox, run 2: 48659 tests finished, 29135 passed completely, 934 timed out, 46 crashed; 2140898 subtests, 2026918 passed
+with --sandbox, run 1: 48659 tests finished, 28994 passed completely, 951 timed out, 228 crashed; 2139753 subtests, 2025760 passed
+with --sandbox, run 2: 48659 tests finished, 28999 passed completely, 946 timed out, 230 crashed; 2139928 subtests, 2025921 passed
+
+== 2. Directories whose count of passed tests is not the same in all four runs
+directory	tests	without --sandbox 1	without --sandbox 2	with --sandbox 1	with --sandbox 2	verdict	subtests passed (same order)
+_mozilla	1255	929	931	928	928	fewer in with --sandbox	7925 7927 7923 7923
+_webgl	2939	1094	1092	1095	1096	more in with --sandbox	86142 86225 85767 85933
+beacon	17	11	12	12	12	within the difference between runs	94 96 96 96
+content-security-policy	956	672	672	665	668	fewer in with --sandbox	3329 3329 3311 3314
+css	23364	13475	13475	13473	13472	fewer in with --sandbox	102618 102618 102621 102620
+custom-elements	233	141	141	139	139	fewer in with --sandbox	4295 4295 4257 4260
+dom	871	614	615	614	615	within the difference between runs	65016 65015 65014 65015
+fetch	969	646	645	645	645	within the difference between runs	11137 11135 11066 11066
+html	5587	3511	3513	3395	3395	fewer in with --sandbox	133822 133846 133436 133436
+infrastructure	168	96	96	95	95	fewer in with --sandbox	175 175 173 173
+intersection-observer	168	96	95	95	97	within the difference between runs	311 310 310 311
+mediasession	9	2	2	2	2	tests the same, subtests differ	77 77 76 76
+mimesniff	7	3	3	2	2	fewer in with --sandbox	1968 1968 1926 1926
+mixed-content	389	226	226	223	223	fewer in with --sandbox	1795 1795 1726 1725
+resource-timing	176	40	40	38	38	fewer in with --sandbox	268 268 260 260
+webaudio	360	170	170	169	169	fewer in with --sandbox	4578 4578 4575 4575
+webdriver	254	113	113	111	112	fewer in with --sandbox	3369 3370 3333 3326
+webxr	180	71	72	71	70	within the difference between runs	785 786 785 782
+xhr	447	401	401	401	400	within the difference between runs	2195 2195 2195 2194
+39 directories have the same counts in all four runs; in 12 the mode moved the count.
+
+== 3. Tests that differ in both pairs of runs: passed in both runs without --sandbox, in neither with --sandbox: 140
+by directory: _mozilla 3, content-security-policy 6, css 4, custom-elements 2, fetch 1, html 116, infrastructure 1, mimesniff 1, mixed-content 3, resource-timing 2, webaudio 1
+  /_mozilla/memory/media-does-not-leak-document.https.html  (with --sandbox: CRASH; CRASH)
+  /_mozilla/memory/playing_media_no_gc.html  (with --sandbox: CRASH; CRASH)
+  /_mozilla/mozilla/video-load-during-pending-seek.html  (with --sandbox: CRASH; CRASH)
+  /content-security-policy/media-src/media-src-7_1.html  (with --sandbox: CRASH; CRASH)
+  /content-security-policy/media-src/media-src-7_2.html  (with --sandbox: CRASH; CRASH)
+  /content-security-policy/media-src/media-src-7_2_2.sub.html  (with --sandbox: TIMEOUT, 2 of 3 subtests passed; TIMEOUT, 2 of 3 subtests passed)
+  /content-security-policy/media-src/media-src-7_3.sub.html  (with --sandbox: TIMEOUT, 0 of 2 subtests passed; TIMEOUT, 0 of 2 subtests passed)
+  /content-security-policy/media-src/media-src-blocked.sub.html  (with --sandbox: TIMEOUT, 1 of 4 subtests passed; TIMEOUT, 1 of 4 subtests passed)
+  /content-security-policy/media-src/media-src-redir-bug.sub.html  (with --sandbox: CRASH; CRASH)
+  /css/compositing/mix-blend-mode/mix-blend-mode-video.html  (with --sandbox: FAIL; FAIL)
+  /css/css-conditional/container-queries/container-for-cue.html  (with --sandbox: TIMEOUT; TIMEOUT)
+  /css/css-overflow/overflow-video-hidden.html  (with --sandbox: TIMEOUT; TIMEOUT)
+  /css/css-sizing/aspect-ratio/replaced-element-003.html  (with --sandbox: CRASH; CRASH)
+  /custom-elements/reactions/customized-builtins/HTMLMediaElement.html  (with --sandbox: CRASH; CRASH)
+  /custom-elements/reactions/customized-builtins/HTMLSourceElement.html  (with --sandbox: CRASH; CRASH)
+  /fetch/metadata/track.https.sub.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/audio_loop_base.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/audio_loop_seek_to_eos.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/autoplay-allowed-by-permissions-policy.https.sub.html  (with --sandbox: TIMEOUT, 0 of 3 subtests passed; TIMEOUT, 0 of 3 subtests passed)
+  /html/semantics/embedded-content/media-elements/autoplay-with-broken-track.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/error-codes/error.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_canplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_canplay_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_canplaythrough.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_canplaythrough_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_loadeddata.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_loadeddata_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_loadedmetadata.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_loadedmetadata_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_loadstart.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_loadstart_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_order_canplay_canplaythrough.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_order_canplay_playing.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_order_durationchange_resize_loadedmetadata.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_order_loadedmetadata_loadeddata.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_order_loadstart_progress.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_pause.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_pause_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_play.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_play_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_playing.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_playing_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_progress.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_progress_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_timeupdate.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/event_timeupdate_noautoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/interfaces/TextTrack/activeCues.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/autoplay-overrides-preload.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/load-events-networkState.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/load-removes-queued-error-event.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/media-blob-url-revoked.window.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-insert-before.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-candidate-remove-no-listener.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-encoding-parse.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-invoke-insert-source-networkState.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-control.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-br.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-source.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-insert-text.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-source-after.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-source.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-pointer-remove-text.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/loading-the-media-resource/resource-selection-source-media-env-change.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/location-of-the-media-resource/currentSrc.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/media-playback-while-not-visible-permission-policy/viewport.tentative.sub.html?origin=same-origin&media=audio  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /html/semantics/embedded-content/media-elements/media-playback-while-not-visible-permission-policy/viewport.tentative.sub.html?origin=same-origin&media=video  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /html/semantics/embedded-content/media-elements/media_fragment_seek.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/networkState_during_loadstart.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/networkState_during_progress.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/no-autoplay-audio-history-back-does-not-play.html  (with --sandbox: OK, 0 of 1 subtests passed; OK, 0 of 1 subtests passed)
+  /html/semantics/embedded-content/media-elements/offsets-into-the-media-resource/currentTime-move-within-document.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/offsets-into-the-media-resource/currentTime.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/paused_false_during_play.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/paused_true_during_pause.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-move-to-other-document.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-move-within-document.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-remove-from-document-different-load.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/playing-the-media-resource/pause-remove-from-document.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/ready-states/autoplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/readyState_during_canplay.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/readyState_during_canplaythrough.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/readyState_during_loadeddata.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/readyState_during_loadedmetadata.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/readyState_during_playing.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/seeking/seek-to-currentTime.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/seeking/seek-to-max-value.htm  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/seeking/seek-to-negative-time.htm  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/src_object_blob.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/no-cuechange-before-play.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-api-texttracks.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-mutable-fragment.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-negative-duration.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-negative-timestamp-events.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-after-controls-added.html  (with --sandbox: TIMEOUT; TIMEOUT)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-after-controls-removed.html  (with --sandbox: TIMEOUT; TIMEOUT)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-empty-cue.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-line-doesnt-fit.html  (with --sandbox: TIMEOUT; TIMEOUT)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-transformed-video.html  (with --sandbox: TIMEOUT; TIMEOUT)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-cuechange-dynamically-created-track-element.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-cuechange.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-enter-exit.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-enter-seeking.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-missed-no-immediate-events.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-pause-on-exit.html  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-seeking.html  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-sorted-before-dispatch.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-delete-during-setup.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-disabled-addcue.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-disabled.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-insert-after-load.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-mode-disabled.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-mode-not-changed-by-new-track.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-mode-triggers-loading.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-mode.html  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-remove-active-cue.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-remove-by-setting-innerHTML.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-remove-insert-ready-state.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-webvtt-non-snap-to-lines.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-webvtt-two-cue-layout-after-first-end.html  (with --sandbox: TIMEOUT; TIMEOUT)
+  /html/semantics/embedded-content/media-elements/xml-empty-element-loadedmetadata.xhtml  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-audio-element/audio-loading-eager.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-audio-element/audio-loading-lazy-in-scroller.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-audio-element/audio-with-replaced-after-pseudo-crash.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-iframe-element/sandbox_002.htm  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-video-element/intrinsic_sizes.htm  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-video-element/resize-during-playback.html  (with --sandbox: OK, 0 of 2 subtests passed; OK, 0 of 2 subtests passed)
+  /html/semantics/embedded-content/the-video-element/video-loading-eager.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-video-element/video-loading-lazy-in-scroller.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-video-element/video-poster-shown-preload-auto.html  (with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-video-element/video_size_preserved_after_ended.html  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /html/semantics/the-button-element/command-and-commandfor/on-audio-invalid-behavior.tentative.html  (with --sandbox: CRASH; CRASH)
+  /html/webappapis/dynamic-markup-insertion/document-write/contentType.window.html  (with --sandbox: CRASH; CRASH)
+  /infrastructure/assumptions/allowed-to-play.html  (with --sandbox: CRASH; CRASH)
+  /mimesniff/media/media-sniff.window.html  (with --sandbox: CRASH; CRASH)
+  /mixed-content/tentative/autoupgrades/audio-upgrade.https.sub.html  (with --sandbox: CRASH; CRASH)
+  /mixed-content/tentative/autoupgrades/mixed-content-cors.https.sub.html  (with --sandbox: CRASH; CRASH)
+  /mixed-content/tentative/autoupgrades/video-upgrade.https.sub.html  (with --sandbox: CRASH; CRASH)
+  /resource-timing/initiator-type/audio.html  (with --sandbox: OK, 1 of 4 subtests passed; OK, 1 of 4 subtests passed)
+  /resource-timing/initiator-type/video.html  (with --sandbox: CRASH; CRASH)
+  /webaudio/the-audio-api/the-audiobuffersourcenode-interface/audiobuffersource-multi-channels.html  (with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+
+   passed in both runs with --sandbox, in neither without --sandbox: 4
+  /_webgl/conformance/textures/misc/tex-video-using-tex-unit-non-zero.html  (without --sandbox: TIMEOUT, 2 of 4 subtests passed; TIMEOUT, 2 of 4 subtests passed)
+  /_webgl/conformance/textures/misc/texture-corner-case-videos.html  (without --sandbox: OK, 11 of 17 subtests passed; OK, 11 of 17 subtests passed)
+  /_webgl/conformance2/textures/misc/tex-image-with-bad-args-from-dom-elements.html  (without --sandbox: TIMEOUT, 12 of 14 subtests passed; TIMEOUT, 12 of 14 subtests passed)
+  /css/css-position/static-position/static-position-through-absolute-in-inline-containing-block.html  (without --sandbox: OK, 5 of 6 subtests passed; OK, 5 of 6 subtests passed)
+
+== 4. Tests with fewer subtests passed in both runs with --sandbox than in both runs without --sandbox: 36
+  /_webgl/conformance/textures/misc/texture-npot-video.html  (without --sandbox: OK, 18 of 20 subtests passed; OK, 18 of 20 subtests passed; with --sandbox: TIMEOUT, 0 of 1 subtests passed; TIMEOUT, 0 of 1 subtests passed)
+  /_webgl/conformance/textures/misc/texture-srgb-upload.html  (without --sandbox: ERROR, 1 of 2 subtests passed; ERROR, 1 of 2 subtests passed; with --sandbox: CRASH; CRASH)
+  /_webgl/conformance/textures/misc/texture-upload-size.html  (without --sandbox: TIMEOUT, 40 of 46 subtests passed; TIMEOUT, 40 of 46 subtests passed; with --sandbox: OK, 26 of 30 subtests passed; OK, 26 of 30 subtests passed)
+  /_webgl/conformance/textures/misc/texture-video-transparent.html  (without --sandbox: OK, 243 of 243 subtests passed; OK, 243 of 243 subtests passed; with --sandbox: OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed)
+  /_webgl/conformance/textures/misc/video-rotation.html  (without --sandbox: OK, 14 of 34 subtests passed; OK, 14 of 34 subtests passed; with --sandbox: OK, 2 of 3 subtests passed; OK, 2 of 3 subtests passed)
+  /_webgl/conformance2/textures/misc/npot-video-sizing.html  (without --sandbox: OK, 3 of 3 subtests passed; OK, 3 of 3 subtests passed; with --sandbox: OK, 2 of 2 subtests passed; OK, 2 of 2 subtests passed)
+  /fetch/orb/tentative/known-mime-type.sub.any.html  (without --sandbox: ERROR, 29 of 39 subtests passed; ERROR, 29 of 39 subtests passed; with --sandbox: CRASH; CRASH)
+  /fetch/orb/tentative/nosniff.sub.any.html  (without --sandbox: ERROR, 11 of 17 subtests passed; ERROR, 11 of 17 subtests passed; with --sandbox: CRASH; CRASH)
+  /fetch/orb/tentative/status.sub.any.html  (without --sandbox: ERROR, 7 of 10 subtests passed; ERROR, 7 of 10 subtests passed; with --sandbox: CRASH; CRASH)
+  /fetch/range/non-matching-range-response.html  (without --sandbox: OK, 2 of 3 subtests passed; OK, 2 of 3 subtests passed; with --sandbox: CRASH; CRASH)
+  /fetch/security/dangling-markup/media.html  (without --sandbox: OK, 2 of 4 subtests passed; OK, 2 of 4 subtests passed; with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/autoplay-default-permissions-policy.https.sub.html  (without --sandbox: OK, 2 of 3 subtests passed; OK, 2 of 3 subtests passed; with --sandbox: TIMEOUT, 0 of 3 subtests passed; TIMEOUT, 0 of 3 subtests passed)
+  /html/semantics/embedded-content/media-elements/autoplay-disabled-by-permissions-policy.https.sub.html  (without --sandbox: OK, 1 of 3 subtests passed; OK, 1 of 3 subtests passed; with --sandbox: TIMEOUT, 0 of 3 subtests passed; TIMEOUT, 0 of 3 subtests passed)
+  /html/semantics/embedded-content/media-elements/mime-types/canPlayType.html  (without --sandbox: OK, 66 of 68 subtests passed; OK, 66 of 68 subtests passed; with --sandbox: OK, 19 of 68 subtests passed; OK, 19 of 68 subtests passed)
+  /html/semantics/embedded-content/media-elements/preserves-pitch.html  (without --sandbox: TIMEOUT, 3 of 9 subtests passed; TIMEOUT, 5 of 9 subtests passed; with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/replay.html  (without --sandbox: TIMEOUT, 4 of 6 subtests passed; TIMEOUT, 4 of 6 subtests passed; with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/media-elements/track/track-element/track-cues-end-time.html  (without --sandbox: TIMEOUT, 1 of 2 subtests passed; TIMEOUT, 1 of 2 subtests passed; with --sandbox: CRASH; CRASH)
+  /html/semantics/embedded-content/the-canvas-element/security.pattern.fillStyle.sub.html  (without --sandbox: OK, 16 of 18 subtests passed; OK, 16 of 18 subtests passed; with --sandbox: TIMEOUT, 3 of 18 subtests passed; TIMEOUT, 3 of 18 subtests passed)
+  /html/semantics/interactive-elements/the-summary-element/interactive-content.html  (without --sandbox: OK, 26 of 34 subtests passed; OK, 26 of 34 subtests passed; with --sandbox: CRASH; CRASH)
+  /html/semantics/the-button-element/command-and-commandfor/on-audio-behavior.tentative.html  (without --sandbox: OK, 6 of 14 subtests passed; OK, 6 of 14 subtests passed; with --sandbox: CRASH; CRASH)
+  /html/semantics/the-button-element/command-and-commandfor/on-video-behavior.tentative.html  (without --sandbox: OK, 6 of 12 subtests passed; OK, 6 of 12 subtests passed; with --sandbox: CRASH; CRASH)
+  /mediasession/media-session-artwork-fetch.https.html  (without --sandbox: OK, 1 of 4 subtests passed; OK, 1 of 4 subtests passed; with --sandbox: CRASH; CRASH)
+  /mixed-content/gen/iframe-inherit.http-rp/opt-in/audio-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: OK, 0 of 8 subtests passed; OK, 0 of 8 subtests passed)
+  /mixed-content/gen/iframe-inherit.http-rp/opt-in/video-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: TIMEOUT, 5 of 8 subtests passed; TIMEOUT, 5 of 8 subtests passed)
+  /mixed-content/gen/iframe-inherit.meta/opt-in/audio-tag.https.html  (without --sandbox: OK, 3 of 5 subtests passed; OK, 3 of 5 subtests passed; with --sandbox: OK, 0 of 5 subtests passed; OK, 0 of 5 subtests passed)
+  /mixed-content/gen/iframe-inherit.meta/unset/audio-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: OK, 0 of 8 subtests passed; OK, 0 of 8 subtests passed)
+  /mixed-content/gen/srcdoc-inherit.http-rp/opt-in/audio-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: OK, 0 of 8 subtests passed; OK, 0 of 8 subtests passed)
+  /mixed-content/gen/srcdoc-inherit.meta/opt-in/audio-tag.https.html  (without --sandbox: OK, 3 of 5 subtests passed; OK, 3 of 5 subtests passed; with --sandbox: OK, 0 of 5 subtests passed; OK, 0 of 5 subtests passed)
+  /mixed-content/gen/srcdoc-inherit.meta/unset/audio-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: OK, 0 of 8 subtests passed; OK, 0 of 8 subtests passed)
+  /mixed-content/gen/top.http-rp/opt-in/audio-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: OK, 0 of 8 subtests passed; OK, 0 of 8 subtests passed)
+  /mixed-content/gen/top.http-rp/opt-in/video-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: CRASH; CRASH)
+  /mixed-content/gen/top.meta/opt-in/audio-tag.https.html  (without --sandbox: OK, 3 of 5 subtests passed; OK, 3 of 5 subtests passed; with --sandbox: OK, 0 of 5 subtests passed; OK, 0 of 5 subtests passed)
+  /mixed-content/gen/top.meta/opt-in/video-tag.https.html  (without --sandbox: OK, 3 of 5 subtests passed; OK, 3 of 5 subtests passed; with --sandbox: CRASH; CRASH)
+  /mixed-content/gen/top.meta/unset/audio-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: OK, 0 of 8 subtests passed; OK, 0 of 8 subtests passed)
+  /mixed-content/gen/top.meta/unset/video-tag.https.html  (without --sandbox: OK, 6 of 8 subtests passed; OK, 6 of 8 subtests passed; with --sandbox: CRASH; CRASH)
+  /webaudio/the-audio-api/the-audiocontext-interface/audiocontextoptions.html  (without --sandbox: OK, 37 of 41 subtests passed; OK, 37 of 41 subtests passed; with --sandbox: OK, 35 of 41 subtests passed; OK, 35 of 41 subtests passed)
+   and with more subtests passed with --sandbox: 0
+
+== 5. Noise: tests whose result is not the same in two runs of one mode
+without --sandbox: 19 tests passed completely in one run and not in the other
+with --sandbox: 27 tests passed completely in one run and not in the other
+36 tests passed completely in one mode and not in the other in run 1 or in run 2, not in both
+
+== 6. Panics in the process output, by place in the source
+without --sandbox, run 1: 12 panics
+      8  components/layout/flexbox/layout.rs (thread Script#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+      1  components/webdriver_server/actions.rs (thread webdriver dispatcher)
+without --sandbox, run 2: 12 panics
+      8  components/layout/flexbox/layout.rs (thread Script#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+      1  components/webdriver_server/actions.rs (thread webdriver dispatcher)
+with --sandbox, run 1: 11 panics
+      8  components/layout/flexbox/layout.rs (thread Script#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+with --sandbox, run 2: 12 panics
+      8  components/layout/flexbox/layout.rs (thread Script#N)
+      3  components/webgl/webgl_thread.rs (thread WebGL)
+      1  components/webdriver_server/actions.rs (thread webdriver dispatcher)

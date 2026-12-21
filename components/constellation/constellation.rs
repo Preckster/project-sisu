@@ -84,6 +84,10 @@
 //!
 //! See <https://github.com/servo/servo/issues/14704>
 
+#[cfg(feature = "multiprocess")]
+#[path = "process_pages.rs"]
+mod process_pages;
+
 use std::borrow::ToOwned;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
@@ -116,8 +120,8 @@ use embedder_traits::{
     JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
     MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
     NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme, ViewportDetails,
-    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverLoadStatus,
-    WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverCookieCommand,
+    WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -168,10 +172,11 @@ use servo_constellation_traits::{
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
     IFrameSizeMsg, LoadData, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
     PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
-    ScreenshotReadinessResponse, ScriptToConstellationMessage, ScrollStateUpdate,
-    ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
-    SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
-    SharedWorkerManagerMessage, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
+    ScreenshotReadinessResponse, ScriptToConstellationMessage, ScriptToConstellationSender,
+    ScrollStateUpdate, ServiceWorkerAlgorithm, ServiceWorkerManagerFactory,
+    ServiceWorkerManagerMsg, ServiceWorkerMsg, SessionHistoryTraversalRequest,
+    SharedWorkerClientMessage, SharedWorkerConnect, SharedWorkerManagerMessage,
+    SharedWorkerManagerSenders, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
     UserContentManagerAction, WindowSizeType, WorkerAnimationFrameTick,
 };
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
@@ -197,6 +202,7 @@ use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
 use crate::sharedworker::{SharedWorkerManagerHost, SharedWorkerUnprivilegedContent};
+use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
     load_data: LoadData,
@@ -297,6 +303,18 @@ struct WorkerAnimationFrameProvider {
 struct ServiceWorkerPendingUpdate {
     pipelines: HashMap<PipelineId, usize>,
     origin: ImmutableOrigin,
+}
+
+/// What the first process gave a shared worker manager's process, and what it knows of it
+/// (docs/design/process-broker.md, section 5.9 and check 37).
+#[cfg(feature = "multiprocess")]
+struct SharedWorkerChannels {
+    /// The manager's record and its channel to the network.
+    admitted: preck_broker::AdmittedWorker,
+    /// Its channels to storage.
+    storage: StorageThreads,
+    /// Its channel to the constellation, which each worker that connects to it is given.
+    script_to_constellation: ScriptToConstellationSender,
 }
 
 /// The `Constellation` itself. In the servo browser, there is one
@@ -438,6 +456,11 @@ pub struct Constellation<STF, SWF> {
         (ScriptEventLoopId, GenericSender<SharedWorkerManagerMessage>),
     >,
     shared_worker_manager_hosts: HashMap<ScriptEventLoopId, SharedWorkerManagerHost>,
+    /// The channels that the first process gave each shared worker manager's process, with what
+    /// it knows of the process (docs/design/process-broker.md, section 5.9). Empty unless the
+    /// engine runs in several processes.
+    #[cfg(feature = "multiprocess")]
+    shared_worker_channels: HashMap<(ImmutableOrigin, bool), SharedWorkerChannels>,
     shared_worker_exit_sender: Sender<ScriptEventLoopId>,
     shared_worker_exit_receiver: Receiver<ScriptEventLoopId>,
     shared_worker_owner_activity: HashMap<PipelineId, bool>,
@@ -717,6 +740,8 @@ where
                     sw_manager_receiver,
                     shared_worker_managers: Default::default(),
                     shared_worker_manager_hosts: HashMap::new(),
+                    #[cfg(feature = "multiprocess")]
+                    shared_worker_channels: HashMap::new(),
                     shared_worker_exit_sender,
                     shared_worker_exit_receiver,
                     shared_worker_owner_activity: Default::default(),
@@ -883,12 +908,15 @@ where
         true
     }
 
-    /// Generate a new pipeline id namespace.
-    pub(crate) fn next_pipeline_namespace_id(&self) -> PipelineNamespaceId {
+    /// Generate a new pipeline id namespace. `None` when the 32-bit counter is used up: a number
+    /// is never given twice, and none is given then (check 31 holds a process to a rate at which
+    /// this takes years; it is the second guard).
+    pub(crate) fn next_pipeline_namespace_id(&self) -> Option<PipelineNamespaceId> {
         let pipeline_namespace_id = self.next_pipeline_namespace_id.get();
+        let next = pipeline_namespace_id.0.checked_add(1)?;
         self.next_pipeline_namespace_id
-            .set(PipelineNamespaceId(pipeline_namespace_id.0 + 1));
-        pipeline_namespace_id
+            .set(PipelineNamespaceId(next));
+        Some(pipeline_namespace_id)
     }
 
     fn browsing_context_group_for_webview_id(
@@ -1064,6 +1092,18 @@ where
                 return;
             },
         };
+
+        // The process of this event loop now holds this page's site (and a file: page, if it is
+        // one). It is recorded before the pipeline is sent, so that what the page asks for first
+        // is already allowed (docs/design/process-broker.md).
+        event_loop.hold_url(&load_data.url);
+        // It is also named for this pipeline: the one navigation that the page makes for itself is
+        // the only one that the process is given an address for (check 8, a name is used up).
+        event_loop.name_page(new_pipeline_id, &load_data);
+        // If another process made this page's number (an iframe of another site), that process
+        // may no longer speak for it.
+        #[cfg(feature = "multiprocess")]
+        self.pipeline_is_of_one_process(new_pipeline_id, &event_loop);
 
         let user_content_manager_id = self
             .webviews
@@ -1294,6 +1334,7 @@ where
                 if let Some(host) = self.shared_worker_manager_hosts.remove(&manager_id) {
                     self.shared_worker_managers
                         .retain(|_, (id, _)| *id != manager_id);
+                    self.forget_shared_worker_channels();
                     match host {
                         SharedWorkerManagerHost::Thread(handle) => {
                             if handle.join().is_err() {
@@ -1302,7 +1343,7 @@ where
                         },
                         #[cfg(feature = "multiprocess")]
                         SharedWorkerManagerHost::Process(process) => {
-                            self.process_manager.reap(process)
+                            self.process_manager.reap(process, None)
                         },
                     }
                 }
@@ -1341,7 +1382,14 @@ where
     #[servo_tracing::instrument(skip_all)]
     fn handle_request_for_pipeline_namespace(&mut self, request: PipelineNamespaceRequest) {
         let PipelineNamespaceRequest(sender) = request;
-        let _ = sender.send(self.next_pipeline_namespace_id());
+        match self.next_pipeline_namespace_id() {
+            Some(namespace_id) => {
+                let _ = sender.send(namespace_id);
+            },
+            None => {
+                error!("All the pipeline namespace numbers are used; a request is not answered")
+            },
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -1526,6 +1574,9 @@ where
             },
             EmbedderToConstellationMessage::SendImageKeysForPipeline(pipeline_id, image_keys) => {
                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
+                    // The process may name these keys for a canvas from now on (checks 33, 34).
+                    #[cfg(feature = "multiprocess")]
+                    pipeline.event_loop.hold_image_keys(&image_keys);
                     if pipeline
                         .event_loop
                         .send(ScriptThreadMessage::SendImageKeysBatch(
@@ -1736,6 +1787,13 @@ where
         &mut self,
         message: (WebViewId, PipelineId, ScriptToConstellationMessage),
     ) {
+        // What the message names of other pages is checked against what the constellation knows
+        // (docs/design/process-broker.md, issue #396): the gate of the process has checked what
+        // its record can say.
+        #[cfg(feature = "multiprocess")]
+        let Some(message) = self.named_pages_are_the_senders(message) else {
+            return;
+        };
         let (webview_id, source_pipeline_id, content) = message;
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 
@@ -2287,24 +2345,24 @@ where
             return;
         }
         let origin = request.creation.init.origin.clone();
+        // The origin is the requesting process's to say; the manager's record will hold its
+        // site. A process may ask only for an origin whose site it holds itself.
+        if !pipeline.event_loop.may_start_worker_of(&origin) {
+            self.reject_shared_worker_connection(*request);
+            return;
+        }
         let is_private = pipeline.event_loop.is_private();
         let key = (origin.clone(), is_private);
-        let resource_threads = if is_private {
-            self.private_resource_threads.clone()
-        } else {
-            self.public_resource_threads.clone()
-        };
+        request.creation.browsing_context_id = pipeline.browsing_context_id;
+        let (resource_threads, storage_threads) =
+            self.shared_worker_threads(&key, &origin, is_private);
         request.creation.init.resource_threads = resource_threads.clone();
-        request.creation.init.storage_threads = if is_private {
-            self.private_storage_threads.clone()
-        } else {
-            self.public_storage_threads.clone()
-        };
-        request.creation.init.script_to_constellation_chan = self.script_sender.clone();
+        request.creation.init.storage_threads = storage_threads;
+        request.creation.init.script_to_constellation_chan =
+            self.shared_worker_script_sender(&key, pipeline_id, webview_id);
         request.creation.init.pipeline_id = pipeline_id;
         request.creation.init.online = self.online;
         request.creation.webview_id = webview_id;
-        request.creation.browsing_context_id = pipeline.browsing_context_id;
         if !self.shared_worker_managers.contains_key(&key) {
             let manager_id = ScriptEventLoopId::new();
             let (sender, host) = match SharedWorkerUnprivilegedContent::spawn(
@@ -2313,10 +2371,12 @@ where
                 resource_threads,
                 manager_id,
                 self.shared_worker_exit_sender.clone(),
+                |senders| self.admit_shared_worker_manager(&key, senders),
             ) {
                 Ok(manager) => manager,
                 Err(error) => {
                     warn!("Failed to start SharedWorker manager: {error}");
+                    self.forget_shared_worker_channels();
                     self.reject_shared_worker_connection(*request);
                     return;
                 },
@@ -2340,12 +2400,175 @@ where
             Err(error) => {
                 warn!("Failed to send SharedWorker connection: {error}");
                 self.shared_worker_managers.remove(&key);
+                self.forget_shared_worker_channels();
                 let _ = failure_reply.send(SharedWorkerClientMessage::Error);
                 if let Some(port) = self.message_ports.get(&port_id) {
                     self.handle_disentangle_messageports(port_id, port.entangled_with);
                 }
             },
         }
+    }
+
+    /// The channels to the network and to storage that the manager of the shared workers of `key`
+    /// is given. When the engine runs in several processes the manager is a process of its own,
+    /// and gets channels of its own, which the first process checks, for a record that holds the
+    /// site of the workers' origin and no other (docs/design/process-broker.md, section 5.9).
+    /// They are made once for the manager; each worker that connects to it gets the same ones.
+    fn shared_worker_threads(
+        &mut self,
+        key: &(ImmutableOrigin, bool),
+        origin: &ImmutableOrigin,
+        is_private: bool,
+    ) -> (ResourceThreads, StorageThreads) {
+        let (resource_threads, storage_threads) = if is_private {
+            (
+                &self.private_resource_threads,
+                &self.private_storage_threads,
+            )
+        } else {
+            (&self.public_resource_threads, &self.public_storage_threads)
+        };
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess {
+            let script_sender = &self.script_sender;
+            let channels = self
+                .shared_worker_channels
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let admitted = preck_broker::admit_worker(
+                        format!("SharedWorkerManager({})", origin.ascii_serialization()),
+                        origin,
+                        resource_threads,
+                    );
+                    let storage =
+                        preck_broker::admit_storage_threads(&admitted.record, storage_threads);
+                    let script_to_constellation =
+                        preck_broker::admit_worker_script_to_constellation(
+                            &admitted.record,
+                            script_sender.clone(),
+                        );
+                    SharedWorkerChannels {
+                        admitted,
+                        storage,
+                        script_to_constellation,
+                    }
+                });
+            return (
+                channels.admitted.resource_threads.clone(),
+                channels.storage.clone(),
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, origin);
+        (resource_threads.clone(), storage_threads.clone())
+    }
+
+    /// The channel to the constellation that a worker of the manager of `key` is given, for the page
+    /// `pipeline_id` that connects to it. When the engine runs in several processes it is the
+    /// manager's own, which the first process checks (check 37; it was the constellation's own
+    /// sender), and the manager's record holds the page that connects, so that what the worker says
+    /// for it passes. Otherwise it is the constellation's own, as before.
+    fn shared_worker_script_sender(
+        &self,
+        key: &(ImmutableOrigin, bool),
+        pipeline_id: PipelineId,
+        webview_id: WebViewId,
+    ) -> ScriptToConstellationSender {
+        #[cfg(feature = "multiprocess")]
+        if let Some(channels) = self.shared_worker_channels.get(key) {
+            if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
+                channels.admitted.record.hold_pipeline(
+                    pipeline_id,
+                    webview_id,
+                    &pipeline.load_data.url,
+                );
+            }
+            return channels.script_to_constellation.clone();
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, pipeline_id, webview_id);
+        self.script_sender.clone()
+    }
+
+    /// Make the paint, font and namespace channels of the manager of `key` its own, when it is a
+    /// process (check 37): they were the first process's own senders, which every manager held a
+    /// copy of.
+    fn admit_shared_worker_manager(
+        &self,
+        key: &(ImmutableOrigin, bool),
+        senders: &mut SharedWorkerManagerSenders,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess &&
+            let Some(channels) = self.shared_worker_channels.get(key)
+        {
+            let record = &channels.admitted.record;
+            senders.paint_api = preck_broker::admit_paint(
+                record,
+                self.paint_proxy.sender.clone(),
+                self.paint_proxy.event_loop_waker.clone(),
+            );
+            senders.system_font_service_sender =
+                preck_broker::admit_font_service(record, &senders.system_font_service_sender);
+            senders.namespace_request_sender = preck_broker::admit_namespace_requests(
+                record,
+                senders.namespace_request_sender.clone(),
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, senders);
+    }
+
+    /// The page `pipeline_id` is closed: the shared worker managers that it connected to no longer
+    /// speak for it. Their records held it from the connection on (`shared_worker_script_sender`),
+    /// and the page's own process's record lets it go on `Drop for Pipeline`, which the managers'
+    /// records have no part in; without this a manager kept every tab that ever connected to it,
+    /// and so passed paint messages for the tab after it had gone to a page of another site
+    /// (check 37, the second review of round 1). The record keeps naming it for `RELEASED_GRACE`,
+    /// as a page's process does.
+    fn release_pipeline_from_shared_worker_managers(&self, pipeline_id: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        for channels in self.shared_worker_channels.values() {
+            channels.admitted.record.release_pipeline(pipeline_id);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline_id;
+    }
+
+    /// Let go of the channels of the shared worker managers that are gone, so that their gates end.
+    fn forget_shared_worker_channels(&mut self) {
+        #[cfg(feature = "multiprocess")]
+        {
+            let managers = &self.shared_worker_managers;
+            self.shared_worker_channels.retain(|key, channels| {
+                let kept = managers.contains_key(key);
+                if !kept {
+                    channels.admitted.record.close();
+                }
+                kept
+            });
+        }
+    }
+
+    /// The channel to the network that the manager of the service workers of `origin` is given:
+    /// in several processes, one of its own that the first process checks, for a record that holds
+    /// the site of `origin` and no other (docs/design/process-broker.md, section 5.9).
+    fn service_worker_resource_threads(
+        public_resource_threads: &ResourceThreads,
+        origin: &ImmutableOrigin,
+    ) -> ResourceThreads {
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess {
+            return preck_broker::admit_worker(
+                format!("ServiceWorkerManager({})", origin.ascii_serialization()),
+                origin,
+                public_resource_threads,
+            )
+            .resource_threads;
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = origin;
+        public_resource_threads.clone()
     }
 
     fn shared_worker_owner_state(&self) -> SharedWorkerManagerMessage {
@@ -2892,7 +3115,10 @@ where
 
                 let sw_senders = SWManagerSenders {
                     constellation_sender: self.sw_manager_sender.clone(),
-                    resource_threads: self.public_resource_threads.clone(),
+                    resource_threads: Self::service_worker_resource_threads(
+                        &self.public_resource_threads,
+                        &origin,
+                    ),
                     own_sender: own_sender.clone(),
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
@@ -2913,18 +3139,19 @@ where
                             crossbeam_receiver,
                             process,
                             crate::process_manager::ProcessOwner::ServiceWorkerManager,
+                            None,
                         );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
                     }
                 } else {
                     let content = ServiceWorkerUnprivilegedContent::new(sw_senders, origin, None);
-                    content.start::<SWF>();
+                    content.start::<SWF>(self.image_cache_factory.clone());
                 }
                 #[cfg(not(feature = "multiprocess"))]
                 {
                     let content = ServiceWorkerUnprivilegedContent::new(sw_senders, origin, None);
-                    content.start::<SWF>();
+                    content.start::<SWF>(self.image_cache_factory.clone());
                 }
 
                 entry.insert(own_sender)
@@ -3332,6 +3559,7 @@ where
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
         debug!("{}: Exited", pipeline_id);
+        self.release_pipeline_from_shared_worker_managers(pipeline_id);
         for (_, manager) in self.shared_worker_managers.values() {
             if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
                 warn!("Failed to remove SharedWorker owner: {error}");
@@ -4101,6 +4329,8 @@ where
             self.paint_proxy.clone(),
             webview_hidden,
             load_info.load_data,
+            // An iframe that a page of the process made.
+            true,
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -4186,6 +4416,13 @@ where
                 },
             };
         let new_pipeline_id = PipelineId::new();
+        // The page that opened the window may copy its tab's session storage into it, once
+        // (docs/design/process-broker.md, check 22); the copy is what the page asks for next.
+        script_sender.allow_session_storage_copy(
+            opener_webview_id,
+            new_webview_id,
+            new_pipeline_id,
+        );
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
@@ -4198,6 +4435,8 @@ where
             // followup message will arrive to the Constellation to hide it.
             false, /* hidden */
             load_data,
+            // A window that a page opened is the top of its own web view.
+            false,
         );
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
@@ -5802,6 +6041,32 @@ where
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }
 
+    /// Run a WebDriver cookie command for the current pipeline of the browsing context, in the
+    /// constellation itself. The constellation holds the real channels to the network, not the
+    /// ones of a content process, which the first process checks and which refuse WebDriver's
+    /// way of reading and setting `HttpOnly` cookies and of deleting a cookie by name (checks 1
+    /// and 6 of `docs/design/process-broker.md`). The address is the one that the constellation
+    /// holds for the pipeline.
+    fn run_webdriver_cookie_command(
+        &self,
+        browsing_context_id: BrowsingContextId,
+        cmd: WebDriverCookieCommand,
+    ) {
+        let pipeline = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| self.pipelines.get(&browsing_context.pipeline_id));
+        let resource_threads = match pipeline {
+            Some(pipeline) if pipeline.event_loop.is_private() => &self.private_resource_threads,
+            _ => &self.public_resource_threads,
+        };
+        webdriver_cookies::run(
+            resource_threads,
+            pipeline.map(|pipeline| pipeline.url.clone()),
+            cmd,
+        );
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn handle_webdriver_msg(&mut self, msg: WebDriverCommandMsg) {
         // Find the script channel for the given parent pipeline,
@@ -5831,6 +6096,9 @@ where
             // TODO: This should use the ScriptThreadMessage::EvaluateJavaScript command
             WebDriverCommandMsg::ScriptCommand(browsing_context_id, cmd) => {
                 self.dispatch_webdriver_script_command(browsing_context_id, cmd);
+            },
+            WebDriverCommandMsg::CookieCommand(browsing_context_id, cmd) => {
+                self.run_webdriver_cookie_command(browsing_context_id, cmd);
             },
             WebDriverCommandMsg::CloseWebView(..) |
             WebDriverCommandMsg::NewWindow(..) |
@@ -6019,6 +6287,16 @@ where
             };
 
         if let Some(old_pipeline_id) = old_pipeline_id {
+            // A window shows another page than its first one: nothing may be copied into its
+            // session storage on the strength of the first (docs/design/process-broker.md,
+            // check 22).
+            if change.browsing_context_id == BrowsingContextId::from(change.webview_id) &&
+                let Some(old_pipeline) = self.pipelines.get(&old_pipeline_id)
+            {
+                old_pipeline
+                    .event_loop
+                    .end_session_storage_copy_into(change.webview_id);
+            }
             self.unload_document(old_pipeline_id);
         }
 
@@ -6763,6 +7041,18 @@ where
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
 
+        // The first process hears of the change before the script thread does: the page that
+        // is the web view's now may set its title, icon and load status and send the updates of
+        // its accessibility tree (with this epoch); the one that was may not
+        // (docs/design/process-broker.md, check 26).
+        if let Some(old_pipeline) = old_pipeline_id.and_then(|id| self.pipelines.get(&id)) {
+            old_pipeline.event_loop.top_level_left(old_pipeline.id);
+        }
+        if let Some(new_pipeline) = self.pipelines.get(&new_pipeline_id) {
+            new_pipeline
+                .event_loop
+                .top_level_activated(new_pipeline_id, new_epoch);
+        }
         // Deactivate accessibility in the now-inactive top-level document in the WebView.
         // This ensures that the document stops sending tree updates, since they will be
         // discarded in libservo anyway, and also ensures that when accessibility is
@@ -6851,6 +7141,12 @@ where
             warn!("Not sending embedder control response for unknown pipeline {pipeline_id:?}");
             return;
         };
+
+        // A choice that the user made in a menu of the window may write to the clipboard (copy
+        // the address of a link): the first process counts it as an act of the user.
+        if matches!(response, EmbedderControlResponse::ContextMenu(Some(_))) {
+            pipeline.event_loop.note_user_command(pipeline_id);
+        }
 
         if let Err(error) = pipeline
             .event_loop

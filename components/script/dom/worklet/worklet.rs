@@ -25,7 +25,9 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::jsapi::{GCReason, JSGCParamKey};
 use js::realm::CurrentRealm;
-use js::rust::wrappers2::{JS_GC, JS_GetGCParameter};
+use js::rust::wrappers2::JS_GC;
+#[cfg(feature = "spidermonkey")]
+use js::rust::wrappers2::JS_GetGCParameter;
 use malloc_size_of::malloc_size_of_is_0;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{Destination, Origin, PreloadedResources, RequestClient};
@@ -76,6 +78,14 @@ struct DroppableField {
     /// NOTE: Do not access the `thread_pool` field directly, instead use the
     /// `Worklet::worklet_thread_pool` method to access the Thread Pool.
     #[ignore_malloc_size_of = "Difficult to measure memory usage of Rc<...> types"]
+    // SpiderMonkey's `trace_field!` calls `trace` through `Deref`, which reaches the pool inside the `LazyCell`.
+    // Boa's `mark` is a function that asks for `Trace` of the field itself, which a `LazyCell` has not, and
+    // tracing it would run the initializer. The one `WorkletThreadPool` is `StatelessWorkletThreadPool`, whose
+    // fields are all channels, so there is nothing to report.
+    #[cfg_attr(
+        not(feature = "spidermonkey"),
+        no_trace = "the only thread pool holds channels and no JS values"
+    )]
     thread_pool: LazyCellWithBoxedInitializer<Rc<dyn WorkletThreadPool>>,
 
     /// NOTE: The `is_thread_pool_initialized` field is a temporary workaround because
@@ -336,18 +346,18 @@ pub trait WorkletThreadPool: JSTraceable {
 #[derive(Clone, JSTraceable)]
 pub(crate) struct StatelessWorkletThreadPool {
     // Channels to send data messages to the three roles.
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     primary_sender: Sender<WorkletData>,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     hot_backup_sender: Sender<WorkletData>,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     cold_backup_sender: Sender<WorkletData>,
     // Channels to send control messages to the three threads.
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     control_sender_0: Sender<WorkletControl>,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     control_sender_1: Sender<WorkletControl>,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     control_sender_2: Sender<WorkletControl>,
 }
 
@@ -559,6 +569,7 @@ unsafe impl JSTraceable for WorkletThread {
         mark(&this.global_scopes);
     });
 }
+js::impl_finalize!(WorkletThread);
 
 impl WorkletThread {
     #[allow(unsafe_code)]
@@ -682,9 +693,19 @@ impl WorkletThread {
     }
 
     /// The current memory usage of the thread
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     fn current_memory_usage(&self) -> u32 {
         unsafe { JS_GetGCParameter(self.runtime.cx_no_gc(), JSGCParamKey::JSGC_BYTES) }
+    }
+
+    /// The current memory usage of the thread, on Boa: the bytes that its collector counts as allocated, which
+    /// is the one parameter of the collector that Boa has a counterpart of (`js::rust::heap::parameter`).
+    #[cfg(not(feature = "spidermonkey"))]
+    fn current_memory_usage(&self) -> u32 {
+        let bytes = js::rust::heap::parameter(self.runtime.cx_no_gc(), JSGCParamKey::JSGC_BYTES)
+            .expect("Boa has a counterpart of JSGC_BYTES");
+        u32::try_from(bytes).unwrap_or(u32::MAX)
     }
 
     /// Perform a GC.
@@ -779,6 +800,7 @@ impl WorkletThread {
             upgrade_insecure_navigations_set: global.upgrade_insecure_navigations_set().clone(),
             has_trustworthy_ancestor_origin: global.has_trustworthy_ancestor_origin(),
             network_partition_key: None,
+            top_level_url: None,
         };
 
         // Step 2. If moduleResponsesMap[requestURL] is "fetching", wait in parallel until that entry's value changes, then queue a task on the networking task source to proceed with running the following steps.
@@ -992,13 +1014,13 @@ pub(crate) fn reject_promise(
 #[derive(Clone, JSTraceable, MallocSizeOf)]
 pub(crate) struct WorkletExecutor {
     worklet_id: WorkletId,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     primary_sender: Sender<WorkletData>,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     hot_backup_sender: Sender<WorkletData>,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     cold_backup_sender: Sender<WorkletData>,
-    #[no_trace]
+    #[no_trace = "a channel holds no JS values"]
     control_sender: Sender<WorkletControl>,
 }
 

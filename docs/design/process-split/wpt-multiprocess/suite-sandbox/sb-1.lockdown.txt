@@ -1,0 +1,16 @@
+refused calls: 5691, in 52 tests; 0 with no test running
+  78381  note: content process: open, socket and exec are refused with EPERM and logged (a few files that describe the machine may be read); new machine code is not banned (this engine makes machine code)
+    595  note: worker process: open, socket and exec are refused with EPERM and logged (a few files that describe the machine may be read); new machine code is not banned (this engine makes machine code)
+      8  other preck-lockdown line: internal error: entered unreachable code: Unexpected FlexContext query during row flex intrinsic size calculation. (thre
+      2  other preck-lockdown line: [2026-12-18T07:23:35Z ERROR servoshell::panic_hook] internal error: entered unreachable code: Unexpected FlexContext que
+      2  other preck-lockdown line: internal error: entered unreachable code: Unsupported formats RGBA UnsignedInt2101010Rev (thread WebGL, at components/we
+      1  other preck-lockdown line: [2026-12-18T07:23:19Z ERROR servoshell::panic_hook] internal error: entered unreachable code: Unexpected FlexContext que
+      1  other preck-lockdown line: [2026-12-18T08:27:15Z ERROR servoshell::panic_hook] internal error: entered unreachable code: Unexpected FlexContext que
+
+count	tests	call	first tests
+5130	33	content process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM)	/_webgl/conformance2/programs/sampler-uniforms.html /_webgl/conformance2/textures/image/tex-2d-r11f_g11f_b10f-rgb-unsigned_int_10f_11f_11f_rev.html /_webgl/conformance2/textures/image/tex-2d-rgb10_a2-rgba-unsigned_int_2_10_10_10_rev.html
+376	19	worker process: openat("/build/ws/out/t_353b31e6/bin/servoshell") was refused (EPERM)	/IndexedDB/close-in-upgradeneeded.any.serviceworker.html /IndexedDB/idbcursor-continue.any.serviceworker.html /IndexedDB/idbcursor-continuePrimaryKey-exception-order.any.serviceworker.html
+108	23	content process: openat("/lib/x86_64-linux-gnu/libc.so.6") was refused (EPERM)	/css/css-flexbox/align-items-baseline-row-horz.html /css/css-flexbox/dynamic-orthogonal-flex-item.html /css/css-flexbox/flexbox-align-self-horiz-002.xhtml
+33	33	content process: openat("/proc/self/maps") was refused (EPERM)	/_webgl/conformance2/programs/sampler-uniforms.html /_webgl/conformance2/textures/image/tex-2d-r11f_g11f_b10f-rgb-unsigned_int_10f_11f_11f_rev.html /_webgl/conformance2/textures/image/tex-2d-rgb10_a2-rgba-unsigned_int_2_10_10_10_rev.html
+32	16	worker process: openat("/lib/x86_64-linux-gnu/libc.so.6") was refused (EPERM)	/IndexedDB/close-in-upgradeneeded.any.serviceworker.html /IndexedDB/idbcursor-continue.any.serviceworker.html /IndexedDB/idbcursor-continuePrimaryKey-exception-order.any.serviceworker.html
+12	12	worker process: openat("/proc/self/maps") was refused (EPERM)	/IndexedDB/close-in-upgradeneeded.any.serviceworker.html /IndexedDB/idbcursor-continue.any.serviceworker.html /IndexedDB/idbfactory-deleteDatabase-request-success.any.serviceworker.html
