@@ -2,10 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#[cfg(feature = "spidermonkey")]
 use std::ptr;
+#[cfg(feature = "spidermonkey")]
 use std::sync::LazyLock;
 
+#[cfg(feature = "spidermonkey")]
 use js::glue::{AppendToIdVector, CreateProxyHandler, ProxyTraps};
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     Handle, HandleId, HandleObject, JSCLASS_DELAY_METADATA_BUILDER, JSCLASS_IS_PROXY,
     JSCLASS_RESERVED_SLOTS_MASK, JSCLASS_RESERVED_SLOTS_SHIFT, JSClass, JSClass_NON_NATIVE,
@@ -13,29 +17,45 @@ use js::jsapi::{
     MutableHandleObject, ObjectOpResult, PropertyDescriptor, ProxyClassExtension, ProxyClassOps,
     ProxyObjectOps, SymbolCode, UndefinedHandleValue,
 };
+#[cfg(feature = "spidermonkey")]
 use js::jsid::SymbolId;
+#[cfg(feature = "spidermonkey")]
 use js::jsval::UndefinedValue;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{GetWellKnownSymbol, JS_SetImmutablePrototype, NewProxyObject};
+#[cfg(feature = "spidermonkey")]
 use js::rust::{
     Handle as RustHandle, HandleObject as RustHandleObject, MutableHandle as RustMutableHandle,
     MutableHandleObject as RustMutableHandleObject,
 };
+#[cfg(feature = "spidermonkey")]
 use script_bindings::proxyhandler::set_property_descriptor;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::str::DOMString;
 
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::root::Root;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::utils::has_property_on_prototype;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::globalscope::GlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
+#[cfg(feature = "spidermonkey")]
 use crate::js::conversions::ToJSValConvertible;
 
+#[cfg(feature = "spidermonkey")]
 struct SyncWrapper(*const libc::c_void);
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe impl Sync for SyncWrapper {}
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe impl Send for SyncWrapper {}
 
+#[cfg(feature = "spidermonkey")]
 static HANDLER: LazyLock<SyncWrapper> = LazyLock::new(|| {
     let traps = ProxyTraps {
         enter: None,
@@ -76,6 +96,7 @@ static HANDLER: LazyLock<SyncWrapper> = LazyLock::new(|| {
     }
 });
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_own_property_descriptor(
     cx: *mut JSContext,
@@ -152,6 +173,7 @@ unsafe extern "C" fn get_own_property_descriptor(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn own_property_keys(
     cx: *mut JSContext,
@@ -168,6 +190,7 @@ unsafe extern "C" fn own_property_keys(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn define_property(
     _cx: *mut JSContext,
@@ -182,6 +205,7 @@ unsafe extern "C" fn define_property(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn delete(
     _cx: *mut JSContext,
@@ -195,6 +219,7 @@ unsafe extern "C" fn delete(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_prototype_if_ordinary(
     _cx: *mut JSContext,
@@ -209,6 +234,7 @@ unsafe extern "C" fn get_prototype_if_ordinary(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn prevent_extensions(
     _cx: *mut JSContext,
@@ -221,6 +247,7 @@ unsafe extern "C" fn prevent_extensions(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn is_extensible(
     _cx: *mut JSContext,
@@ -233,11 +260,13 @@ unsafe extern "C" fn is_extensible(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn class_name(_cx: *mut JSContext, _proxy: HandleObject) -> *const libc::c_char {
     c"WindowProperties".as_ptr()
 }
 
+#[cfg(feature = "spidermonkey")]
 // Maybe this should be a DOMJSClass. See https://bugzilla.mozilla.org/show_bug.cgi?id=787070
 #[expect(unsafe_code)]
 static CLASS: JSClass = JSClass {
@@ -252,6 +281,7 @@ static CLASS: JSClass = JSClass {
     oOps: unsafe { &ProxyObjectOps },
 };
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 pub(crate) fn create(
     cx: &mut js::context::JSContext,
@@ -278,4 +308,18 @@ pub(crate) fn create(
         ));
     }
     assert!(succeeded);
+}
+
+/// The named properties object of `Window` (`WindowProperties`, between the global's prototype object and
+/// `EventTarget`'s): the names of the window's frames and of the named elements of its document, read from a
+/// proxy. A proxy's traps are what the engine's `host-objects` give, which is milestone 6e's, and no Boa
+/// back end of the generator asks for the object before then (it notes "named properties object", `6e`), so this
+/// is not reached by a page, with frames or without.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) fn create(
+    _cx: &mut js::context::JSContext,
+    _proto: js::rust::HandleObject,
+    _properties_obj: js::rust::MutableHandleObject,
+) {
+    js::boa_stub!("the named properties object of Window", "6e")
 }
