@@ -541,8 +541,8 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 
 **Acceptance criteria.**
 
-- [ ] `dom_nodes` with the real `Node`, `Element` and `Text` of `script` on Boa, at 100,000 and 1,000,000 nodes: the bytes per node and wrapped node, and the pause, beside milestone 2's 216 and 749 bytes and its pauses.
-- [ ] `tests/unit/script/size_of.rs` asserts the Boa sizes (`Dom<T>` and `Option<Dom<T>>` 8, the `Reflector`, and the structs it already lists), under `boa`.
+- [x] `dom_nodes` with the real `Node`, `Element` and `Text` of `script` on Boa, at 100,000 and 1,000,000 nodes: the bytes per node and wrapped node, and the pause, beside milestone 2's 216 and 749 bytes and its pauses.
+- [x] `tests/unit/script/size_of.rs` asserts the Boa sizes (`Dom<T>` and `Option<Dom<T>>` 8, the `Reflector`, and the structs it already lists), under `boa`.
 
 **Depends on.** 14. **Boa.** None. **Size.** S.
 
