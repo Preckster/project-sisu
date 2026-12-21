@@ -214,6 +214,19 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let player_context = WindowGLContext::get();
 
+        // The WebXR registry is one more (check 38, F41): a content process had a copy of the
+        // first process's own registry, and now has one of its own that the first process
+        // checks, and that wakes the main thread only when it has passed a request on.
+        #[cfg(feature = "multiprocess")]
+        let webxr_registry = match (&process_record, &constellation.webxr_registry) {
+            (Some(record), Some(registry)) => {
+                Some(preck_broker::admit_webxr_registry(record, registry))
+            },
+            (_, registry) => registry.clone(),
+        };
+        #[cfg(not(feature = "multiprocess"))]
+        let webxr_registry = constellation.webxr_registry.clone();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             script_to_constellation_sender,
@@ -234,7 +247,7 @@ impl EventLoop {
             cross_process_paint_api,
             #[cfg(feature = "webgl")]
             webgl_chan,
-            webxr_registry: constellation.webxr_registry.clone(),
+            webxr_registry,
             player_context,
             privileged_urls: constellation.privileged_urls.clone(),
             user_contents_for_manager_id: constellation.user_contents_for_manager_id.clone(),

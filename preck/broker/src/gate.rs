@@ -66,6 +66,7 @@ where
                     // What the message was for has gone: the first process is shutting down.
                     break;
                 }
+                record.note_passed(channel);
             }
         })
         .expect("a thread for the content process's own gate");
@@ -117,6 +118,28 @@ where
     R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
 {
+    gate_direct_notify(record, channel, target, rule, finish, || {})
+}
+
+/// [`gate_direct_then`], and `passed` runs on the gate's thread after each message that was sent
+/// on to `target`. For a target that sleeps until it is woken (the WebXR registry of the main
+/// thread, check 38): the wake must come after the message is in the target's channel, so that
+/// the target finds it; a wake that the process made before the gate had passed the message on
+/// would come too early.
+pub fn gate_direct_notify<T, R, F, N>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+    passed: N,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+    N: Fn() + Send + 'static,
+{
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own gate");
     #[cfg(windows)]
@@ -154,6 +177,8 @@ where
                     // What the message was for has gone: the first process is shutting down.
                     break;
                 }
+                record.note_passed(channel);
+                passed();
             }
             finish(&record, &target);
         })

@@ -66,12 +66,12 @@ Names such as `example.com`, `example.org`, `evil.test` and `tripwire.invalid` a
 
 ```text
  resting    (S) news.example.co.uk/world/europe/2026/12/a-long-headline-ab…  * |
- focused    (S) https://news.example.co.uk/world/europe/2026/12/a-long-headl   |
+ focused    (S) https://news.example.co.uk/world/europe/2026/12/a-long-headl * |
  no encryption  (S) Not secure  example.com/login                             * |
- new tab    (S) Search or enter an address_                                    |
+ new tab    (S) Search or enter an address_                                  * |
 ```
 
-`(S)` is the site button of #75 and `*` the bookmark star. In the first line `example.co.uk` is in the strongest colour and the rest is dimmer.
+`(S)` is the site button of #75 and `*` the bookmark star. **The star is in every line**, also while the field has the keyboard and on a page that cannot be kept (the last line), where it is greyed ([rule BK1 and BK4 of the bookmarks](bookmarks.md)). In the first line `example.co.uk` is in the strongest colour and the rest is dimmer.
 
 - **Resting:** short, and built to answer one question at a glance: whose page is this?
 - **Focused:** the whole address, so that it can be read, copied and edited. Focusing the field selects all of it ([section 8, item 9 of the UX direction](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)).
@@ -121,7 +121,13 @@ What the site button shows for each of these is for #75.
 4. Only if the site name alone does not fit is its first label cut, in the middle, keeping its beginning, its end and the public suffix: `not-really-ex…ation-centre.com`. Cutting at either end would show a different name with nothing to say so.
 5. A `file:` address is cut in the middle, keeping `file:///` and the name of the file.
 
-The toolbar keeps the field at least 24 characters wide at the smallest window size; other buttons give way first. That figure is a proposal, to be checked when #82 settles the sizes.
+**The field's width (the second part of D12).** The field is kept at least 24 characters wide, which is about 200 pixels, down to the least width of the window, which is 600 pixels; the window is not made narrower than that. When the room is short, things give way in this order, and nothing else does:
+
+1. **The downloads button loses its words** ([DL5](downloads.md)): it keeps its line, its share ("45%") and its name for a screen reader.
+2. **What stands beside the site button gives way as PI8 says** ([permission questions](permission-prompts.md)): the question's label first, then the long words of the other labels become short ones. The number and "Not secure" never go.
+3. **The address is cut** as D12.1 to D12.5 say.
+
+Back, Forward, Reload, the site button, the star, the zoom button, the downloads button and the menu button are never left out, never moved to a second row and never cut off at the window's edge, at 600 pixels and above: a button that is not there cannot be found by someone who does not know where it went. The three buttons that issue [#472](https://github.com/Preckster/project-sisu/issues/472) puts in the menu's place until it is built ("Bookmarks", "History", "Settings") are the one exception, and they go with it ([MN14 of the menu](menu.md)): below 1000 pixels they leave the toolbar together and stand in a row of their own under it, at the right, so that the field keeps the whole width of the toolbar; the row costs the page one line of height in a narrow window. The 200 pixels at 680 and the buttons whole at 600 are the figures that the mending of W1 of #472 is held to (pull request [#481](https://github.com/Preckster/project-sisu/pull/481) keeps about 345 pixels at 680 and was tried down to 600 with nothing cut off); they stay judgements until [#82](https://github.com/Preckster/project-sisu/issues/82) settles the sizes of the whole palette.
 
 **D13. The focused form is the whole address, exactly as it will be loaded.** It has the scheme, the host (shown by D5 and D6), the port by D8, and the path, query and fragment in their coded form, with nothing decoded, so that copying and pasting gives the same address back. It has no user name or password (D3). The "Not secure" label stays where it is. Chrome's field shows at most 32 kB of an address;[2] ours holds at most 32,768 characters, and says so in the line under the field if an address is longer: "This address is too long to show in full."
 
@@ -739,7 +745,7 @@ None has been filed.
 ## 13. Assumptions and limits
 
 - **Nothing here has been built, and nobody has used it.** The tables of sections 3.4 and 5.2 come from a model in another language than the browser's, with another parser that follows the same standard. Section 9.5 exists to catch the differences.
-- **Judgements, not findings:** seven rows (G5); the limits of two, two and three, and the fixed order (G6); 90 days (G7); 150 milliseconds (W2); three suggestions of 100 characters (W10); half a second (A5); 24 characters as the least width (D12); 32,768 characters (D13).
+- **Judgements, not findings:** seven rows (G5); the limits of two, two and three, and the fixed order (G6); 90 days (G7); 150 milliseconds (W2); three suggestions of 100 characters (W10); half a second (A5); 24 characters as the least width, and 600 pixels as the least width of the window (D12); 32,768 characters (D13).
 - **The look-alike check is a subset** of what Chrome and Firefox do, and section 3.5 says what it misses.
 - **No reader of a right-to-left script, and no user of a screen reader or an input method, has been asked.**
 - **T1's method was tried on small programs only,** on one Linux machine. Whether it can run on the build service, and what the window does at start-up, are not known.

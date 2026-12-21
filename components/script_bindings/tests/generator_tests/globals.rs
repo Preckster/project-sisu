@@ -298,7 +298,7 @@ mod window {
 
 // --- The glue of `TestWorkerGlobalScope` --------------------------------------------------------------
 
-mod worker {
+pub(crate) mod worker {
     use super::*;
 
     fn get_label(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -532,7 +532,8 @@ fn origin() -> servo_url::MutableOrigin {
 }
 
 /// Runs `test` with a page whose script runs in the global of `root`, which is the wrapper that the object has in
-/// the world `world` (the first global that a thread makes is world 0, the next 1, and so on).
+/// the world `world` (every global of a page, a worker's included, is world 0, `PAGE_WORLD`: decision D6 of
+/// milestone 4).
 fn run_in<T: DomObject, R>(
     cx: &mut JSContext,
     root: &T,
@@ -559,8 +560,10 @@ fn a_global_is_a_realm_that_is_a_world_and_its_global_object_is_the_wrapper() {
         let root = new_window(cx);
         run_in(cx, &*root, 0, |page| {
             assert_eq!(page.world_number(), Some(0));
-            // `globalThis` is the global, the top level's `this` is it, and the DOM object is what it wraps.
-            page.check("return globalThis === this;");
+            // `globalThis` is the global, and the DOM object is what it wraps. The top level's `this` of a window is
+            // its proxy since issue 6 of milestone 4 (a plain object that points at the global: `window_proxy.rs`),
+            // and not the global; the global of a worker is its own `this` (`window_proxy.rs` tests it).
+            page.check("return globalThis !== this && typeof this === 'object';");
             page.check("return Object.getPrototypeOf(globalThis) === Window.prototype;");
             page.check("return globalThis instanceof Window;");
             page.check("return Object.prototype.toString.call(globalThis) === '[object Window]';");
@@ -699,26 +702,26 @@ fn a_worker_global_exposes_what_its_exposed_says_and_nothing_else() {
 }
 
 #[test]
-fn a_second_world_shares_no_object_with_the_first() {
+fn two_windows_are_two_realms_of_the_page_world_that_share_no_object_but_a_wrapper() {
     with_page(|page| {
         let cx = page.cx();
         let first = new_window(cx);
         let second = new_window(cx);
-        // Each is the global of a realm of its own, in the next world.
+        // Each is the global of a realm of its own, and both are the page world (decision D6 of milestone 4).
         run_in(cx, &*first, 0, |page| {
             assert_eq!(page.world_number(), Some(0));
             page.check("globalThis.mark = 'first'; return true;");
             page.check("return typeof second === 'undefined';");
         });
-        run_in(cx, &*second, 1, |page| {
-            assert_eq!(page.world_number(), Some(1));
+        run_in(cx, &*second, 0, |page| {
+            assert_eq!(page.world_number(), Some(0));
             page.check("return typeof mark === 'undefined';");
             page.check("return typeof Window === 'function';");
         });
-        // The same DOM object in the two realms is two objects, each in its own world, with the prototype object of
-        // its own realm: the second world makes a wrapper for the first window, which is not the first's global.
+        // The same DOM object asked for from the two realms is one object, as it is for two same-origin frames: the
+        // wrapper that it has in the page world, which here is the first window's global.
         let a = existing_wrapper(&*first, 0).expect("first");
-        let b = existing_wrapper(&*second, 1).expect("second");
+        let b = existing_wrapper(&*second, 0).expect("second");
         assert_ne!(a, b);
         let in_first = {
             let mut realm = AutoRealm::new(cx, a);
@@ -728,13 +731,17 @@ fn a_second_world_shares_no_object_with_the_first() {
             let mut realm = AutoRealm::new(cx, b);
             wrap_object(&*first, &mut realm)
         };
-        assert_ne!(in_first, in_second);
+        assert_eq!(in_first, in_second);
         assert_eq!(wrapper_world(&in_first), Some(0));
-        assert_eq!(wrapper_world(&in_second), Some(1));
-        assert_ne!(in_first.prototype(), in_second.prototype());
         assert!(
             unwrap_dom::<Window>(&in_second).is_some_and(|found| std::ptr::eq(&*found, &*first))
         );
+        // Each global has the prototype object of its own realm.
+        let second_global = {
+            let mut realm = AutoRealm::new(cx, b);
+            wrap_object(&*second, &mut realm)
+        };
+        assert_ne!(in_first.prototype(), second_global.prototype());
     });
 }
 
@@ -780,7 +787,7 @@ fn a_namespace_in_each_world_is_its_own_object() {
             page.check("globalThis.keep = console; return true;");
             page.eval_object("console")
         });
-        let in_second = run_in(cx, &*second, 1, |page| {
+        let in_second = run_in(cx, &*second, 0, |page| {
             page.check("return typeof keep === 'undefined';");
             page.check(
                 "return Object.getOwnPropertyDescriptor(globalThis, 'console').value === console;",

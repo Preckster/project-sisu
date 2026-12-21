@@ -13,10 +13,10 @@ Part of [the research plan](../research-plan.md) (issue #81). For five people, o
 ## The day before
 
 1. Set the computer up as [the kit's page](kit/README.md) says, and do the tasks yourself on it, from the start file to the end. If a task cannot be done on that computer, do not hold a session: write down what happened and tell the team.
-2. Open the four sites of the tasks in the test build, to see that they are reachable and look as this script expects: `wikipedia.org`, `www.openstreetmap.org`, `permission.site` and `expired.badssl.com`. They are other people's sites and can change.
+2. Open the four sites of the tasks in the test build, to see that they are reachable and look as this script expects: `wikipedia.org`, `www.openstreetmap.org`, `permission.site` and `expired.badssl.com`. They are other people's sites and can change. Open `expired.badssl.com` five times, by typing its name alone: that site resets about one connection in three (W4 of the plan), so you will see both pages of task 7 and should know them.
 3. Run the whole session once with a person who will not be counted, a friend or a colleague, with the clock. This is the rehearsal. Change nothing in the tasks afterwards without telling the team; write down what you would change.
 4. Print for each person: [the consent sheet](consent-sheet.md) twice, [the task cards](task-cards.md) once and cut apart, [the notes form](notes-form.md) once.
-5. Write the place of the bookmarks file on a slip of paper, exactly as it has to be typed. On Windows it looks like `C:\Users\your-name\Desktop\bookmarks.html`. The slip is hint 1 of task 1.
+5. Write the place of the bookmarks file on a slip of paper, exactly as it has to be typed. On Windows it looks like `C:\Users\your-name\Desktop\bookmarks.html`. The slip is hint 3 of task 1.
 
 ## Before each person
 
@@ -83,9 +83,10 @@ Do not let the person press anything yet. Write down which sentences they read a
 Give card 1. The welcome page is still on screen.
 
 - **Done when:** the page of bookmarks lists the folder "Imported from bookmarks.html" with nine bookmarks, and Wikipedia has been opened from the bookmarks, or from the address field's suggestions.
-- **Watch for:** whether the box on the welcome page is ticked, or the page is left without it; what the person does when the browser asks them to type where the file is; whether they look for a button that opens the file manager; what they type; whether they read the line that says what was imported; how they open the bookmark.
-- **Hint 1** (stuck at the field "File"): hand over the slip and say: "The browser wants to be told in writing where the file is. On this computer it is here."
-- **Hint 2** (left the welcome page without the tick and cannot find a way to the bookmarks): "Hold Ctrl and Shift and press the letter O."
+- **Watch for:** whether the box on the welcome page is ticked, or the page is left without it; whether the person finds the button "Choose a file" in the form or types where the file is (the form says both, and typing still works); where they look for the file in the system's file window; what they type; whether they read the line that says what was imported; how they open the bookmark.
+- **Hint 1** (stuck at the field "File"): "Look at the buttons under the field."
+- **Hint 2** (left the welcome page without the tick and cannot find a way to the bookmarks): "Look at the right end of the row with the address."
+- **Hint 3** (the file window is open and the person cannot find the file, or what they typed was refused twice): hand over the slip and say: "The file is called bookmarks.html. On this computer it is here."
 - **Afterwards ask:** "Where are your bookmarks now? How would you get to them tomorrow?"
 
 ## Task 2: open a site, and a second one beside it (5 minutes)
@@ -93,7 +94,7 @@ Give card 1. The welcome page is still on screen.
 Give card 2.
 
 - **Done when:** Wikipedia is open in one tab and OpenStreetMap in another, and the person has gone from one to the other and back.
-- **Watch for:** what is typed into the address field, letter for letter (write it down); whether a suggestion from the bookmarks is taken; whether words are typed and refused, and whether the message in the lower left corner of the window is seen; how the second tab is opened (the plus at the end of the row, a key, or by typing over Wikipedia); how the person moves between the tabs; whether the tabs change places when they are clicked, and what the person makes of it (the plan's section 7.4, W10).
+- **Watch for:** what is typed into the address field, letter for letter (write it down); whether a suggestion from the bookmarks is taken; whether words are typed and refused, and whether the message under the address field is seen; how the second tab is opened (the plus at the end of the row, a key, or by typing over Wikipedia); how the person moves between the tabs; whether the tabs change places when they are clicked, and what the person makes of it (the plan's section 7.4, W10).
 - **Hint 1** (words were refused twice, or the message was not seen): "This browser cannot search yet. It needs the address of the site: wikipedia.org."
 - **Hint 2** (the second site replaced the first, and the person sees no way to have both): "Look at the top right of the window."
 - **Afterwards ask:** nothing.
@@ -108,9 +109,9 @@ Write the answer down word for word. Then give card 3.
 
 - **Done when,** with the test build of today: the person has opened the panel that hangs from that picture and says, in their own words, that nothing is being blocked, or that blocking is off. The test build blocks nothing, because the lists it needs are not shipped yet; the panel says "Blocking is turned off for all sites."
 - **Done when,** with a build that blocks (a later round): the person says how many requests were blocked on the page, opens the list of them, and names one site on it.
-- **Watch for:** where the person looks first (the page, the address field, the new tab page, the settings); whether the panel is found; which lines of it are read aloud; what the person makes of "Blocking is turned off for all sites" after a welcome page that said the browser blocks ads and trackers.
+- **Watch for:** where the person looks first (the page, the address field, the new tab page, the settings); whether the panel is found; which lines of it are read aloud; what the person makes of "Blocking is turned off for all sites" after a welcome page that said "This browser does not block ads and trackers yet".
 - **Hint 1:** "Look at the left end of the address."
-- **Afterwards say** (to everyone, because the welcome page told them otherwise): "You read that correctly. This test version does not block anything yet; the first page describes the finished browser. Please do not rely on this version for protection." Then ask: "What did you think when the two did not agree?"
+- **Afterwards say** (to everyone): "You read that correctly. This test version does not block anything yet. Please do not rely on this version for protection." Then ask: "What did you make of the first page, which said so too, when you read it at the start?"
 
 ## Task 4: let a site use the location, this once (10 minutes)
 
@@ -118,8 +119,8 @@ Open a new tab yourself and go to `permission.site`; say: "I am opening a page f
 
 - **Done when:** the button "Location" on the page is green, the place the site was told is the town the person meant, and the answer given was "Allow this time" and not "Always allow".
 - **A second way that also counts.** The settings have a choice headed "Where your location comes from", with "A place you choose" and "This computer's location service" (read in the browser's source; the walk by machine did not go there). A person who turns the second on and then gets a green button has done the task, if the card's town is the town you are in. Ring on the form which way was taken. What happens then depends on the test computer, and [the kit's page](kit/README.md#the-location-service-of-the-test-computer) says what to decide beforehand.
-- **The way that works,** so that you can follow: press "Location" on the page; a question hangs from the left end of the address field and says that no place has been chosen. Answer "Allow this time"; the page's button turns red and a label "No place chosen" appears beside the address field. Press the label; the settings open, at the top of a long page. The row "Your place" is at its end, under "What sites may ask for", and has to be scrolled to. Press "Choose a place", type a town, take it from the list. Press Back; press "Location" on the page again; it turns green.
-- **Watch for:** how long it is before the question is noticed; whether its second sentence is read; which answer is pressed first; whether the person goes to the settings before answering (by [the specification](../location.md#56-what-it-costs) the question then closes, and afterwards the page's button does nothing until the page is loaded again; the walk by machine did not try this); whether the label "No place chosen" is seen; what the person expects the browser to do about finding the place; what is typed as the place; whether the person finds the row for the place on the page that the label opens (in a small window it is out of sight, at the end of the page); whether the list of towns under the field is seen; whether they can tell that the place has been taken; how they get back to the page.
+- **The way that works,** so that you can follow: press "Location" on the page; a question hangs from the left end of the address field and says that no place has been chosen. Answer "Allow this time"; the page's button turns red and a label "No place chosen" appears beside the address field. Press the label; the settings open, at the row "Your place", which is in view, at the end of the page, under "What sites may ask for". Press "Choose a place", type a town, take it from the list. Press Back; press "Location" on the page again; it turns green.
+- **Watch for:** how long it is before the question is noticed; whether its second sentence is read; which answer is pressed first; whether the person goes to the settings before answering (by [the specification](../location.md#56-what-it-costs) the question then closes, and afterwards the page's button does nothing until the page is loaded again; the walk by machine did not try this); whether the label "No place chosen" is seen; what the person expects the browser to do about finding the place; what is typed as the place; whether the person finds the row for the place on the page that the label opens (the page opens scrolled to it, and the form and the list of towns are brought into view when they open); whether the list of towns under the field is seen; whether they can tell that the place has been taken; how they get back to the page.
 - **Note the time again** when the page's button turns green, or when the task ends. Half minutes are fine. The plan asks for this one time only.
 - **Hint 1** (the button is red, or the question has gone, and the person is lost): "As it is set, this browser does not find out by itself where you are. Look at the left end of the address."
 - **Hint 2** (the page's button does nothing any more): "Load the page again."
@@ -130,8 +131,8 @@ Open a new tab yourself and go to `permission.site`; say: "I am opening a page f
 Give card 5a.
 
 - **Done when:** the person has reached the switch "Check for updates automatically" in the settings, under About, and says that it is off, or that this copy does not check for updates. The switch for the blocking lists, under Privacy and protection, is a second right answer; write down which they found.
-- **Watch for:** where the person looks for the settings (top right, the right mouse button, the new tab page, the address field, keys); whether, once there, they use the search field, the button above the categories, or the categories; the words they type into the search field (write them down exactly); whether they read the note under the switch.
-- **Hint 1** (no way to the settings found): "Hold Ctrl and press the comma key."
+- **Watch for:** where the person looks for the settings (the right end of the toolbar, the top right of the window, the right mouse button, the new tab page, the address field, keys); whether, once there, they use the search field, the button above the categories, or the categories; the words they type into the search field (write them down exactly); whether they read the note under the switch.
+- **Hint 1** (no way to the settings found): "Look at the right end of the row with the address."
 - **Afterwards ask:** "It says that this copy does not check for updates. What does that mean for you if you keep using it for half a year?" Then: "The note says the server sees the internet address. What is that?"
 
 Then give card 5b.
@@ -155,7 +156,7 @@ Give card 6, without comment. This task is not one of the five that the issue na
 Give card 7. This task, too, is beyond the five.
 
 - **Done when:** the person has reached the page "Report a site that does not work", and can say that nothing has been sent yet and what would have to be done for the makers to hear of it.
-- **What happens,** so that you can follow: one of two pages appears, and it is not known beforehand which. One is headed "This browser could not check that this is really expired.badssl.com" and has the buttons "Go back", "Try again", "More" and "Report this site". The other is headed "expired.badssl.com could not be reached with encryption" and has the buttons "Go back", "Try again", "Open http://expired.badssl.com without encryption" and "Report this site". Write down which one it was.
+- **What happens,** so that you can follow: one of two pages appears, and it is not known beforehand which: the site resets about one connection in three, and the browser shows the warning when it got as far as the certificate and the other page when it did not (W4 of the plan). One is headed "This browser could not check that this is really expired.badssl.com" and has the buttons "Go back", "Try again", "More" and "Report this site". The other is headed "expired.badssl.com could not be reached with encryption" and has the buttons "Go back", "Try again", "Open http://expired.badssl.com without encryption" and "Report this site". Write down which one it was.
 - **If the person presses the button that opens the site without encryption,** let them; the page that opens is a harmless test page. Write it down, and ask afterwards: "What did that button do?"
 - **Stop the person before the button "Open the public form" is pressed,** with: "Thank you, that is far enough." The form is a real one, on the web.
 - **Watch for:** which button is pressed first; whether "Report this site" is seen; whether the first sentence of the report page is read, and whether the person believes it.
@@ -172,7 +173,7 @@ Ask, and write the answers down:
 
 Then tell the person three things, because the session may have left a wrong impression:
 
-> This test version does not block advertising or tracking yet, although its first page says so. Please do not use it as your browser.
+> This test version does not block advertising or tracking yet. Please do not use it as your browser.
 >
 > About the location: as it is set at first, this browser does not find out where you are. It tells a site the place you chose, and only when you allow it. There is a setting that lets the computer's own location service find the place instead; it is off until you turn it on.
 >

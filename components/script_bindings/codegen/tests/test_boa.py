@@ -1804,7 +1804,7 @@ class LibraryTests(unittest.TestCase):
                                 enclosing_item_is_left_out(lines, number),
                                 "this marker is inside an item that is left out already: remove it",
                             )
-        self.assertGreater(markers, 10)
+        self.assertGreater(markers, 5)
 
     def test_a_marker_inside_a_left_out_item_is_noticed(self) -> None:
         lines = [

@@ -43,6 +43,7 @@ pub mod profilers;
 pub mod resource;
 pub mod storage;
 pub mod webgl;
+pub mod webxr;
 
 /// What a record holds image keys of.
 pub use webrender_api::ImageKey;
@@ -50,10 +51,10 @@ pub use webrender_api::ImageKey;
 pub use crate::admit::{
     Admitted, AdmittedWorker, admit, admit_font_service, admit_hang_monitor, admit_memory_profiler,
     admit_namespace_requests, admit_paint, admit_resource_threads, admit_script_to_constellation,
-    admit_storage_threads, admit_time_profiler, admit_with, admit_worker, may_start_worker,
-    worker_origin,
+    admit_storage_threads, admit_time_profiler, admit_with, admit_worker,
+    admit_worker_script_to_constellation, may_start_worker, worker_origin,
 };
-pub use crate::gate::{gate, gate_direct, gate_direct_then};
+pub use crate::gate::{gate, gate_direct, gate_direct_notify, gate_direct_then};
 pub use crate::glplayer::admit as admit_gl_players;
 pub use crate::gpu::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
@@ -61,13 +62,16 @@ pub use crate::gpu::{
     MOST_WEBGL_PIXELS,
 };
 pub use crate::record::{
-    Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS, MOST_FONT_INSTANCES,
-    MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_OPEN_QUESTIONS,
-    MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS, MOST_REQUESTS,
-    NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
-    Refusal, UserInput, WRITE_WINDOW,
+    ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
+    MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS,
+    MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS,
+    MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW,
+    RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
 };
 pub use crate::webgl::admit as admit_webgl;
+pub use crate::webxr::{
+    admit as admit_webxr_registry, admit_with_test_api as admit_webxr_registry_with,
+};
 
 /// A message that a rule did not allow: its name and why, in a sentence that names what was asked
 /// for and what the process holds.

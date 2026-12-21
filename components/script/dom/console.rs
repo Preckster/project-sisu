@@ -17,24 +17,36 @@ use embedder_traits::{ConsoleLogLevel, EmbedderMsg};
 use js::context::JSContext;
 use js::conversions::jsstr_to_string;
 use js::gc::RootedVec;
+// The saved frames of a captured stack (`SavedFrameSelfHosted`, the four `GetSavedFrame` functions and
+// `CapturedJSStack` below) are SpiderMonkey's: on Boa `get_js_stack`, which reads them, is a stub for
+// milestone 5. So each of the three imports that names one is written twice, once for each engine.
+#[cfg(all(feature = "devtools", feature = "boa"))]
+use js::jsapi::JS_GetFunctionArity;
 use js::jsapi::{self, ESClass, Heap, PropertyDescriptor};
-#[cfg(feature = "devtools")]
+#[cfg(all(feature = "devtools", feature = "spidermonkey"))]
 use js::jsapi::{JS_GetFunctionArity, SavedFrameSelfHosted};
 use js::jsval::{Int32Value, JSVal, ObjectValue, UndefinedValue};
 #[cfg(feature = "devtools")]
 use js::realm::CurrentRealm;
-#[cfg(feature = "devtools")]
+#[cfg(all(feature = "devtools", feature = "spidermonkey"))]
 use js::rust::wrappers2::{
     GetArrayLength, GetSavedFrameColumn, GetSavedFrameFunctionDisplayName, GetSavedFrameLine,
     GetSavedFrameSource, JS_GetElement, JS_GetFunctionDisplayId, JS_GetFunctionId,
     JS_ValueToFunction, MapEntries, MapSize,
 };
+#[cfg(all(feature = "devtools", feature = "boa"))]
+use js::rust::wrappers2::{
+    GetArrayLength, JS_GetElement, JS_GetFunctionDisplayId, JS_GetFunctionId, JS_ValueToFunction,
+    MapEntries, MapSize,
+};
 use js::rust::wrappers2::{
     GetBuiltinClass, JS_ClearPendingException, JS_Stringify, JS_ValueToSource,
 };
-#[cfg(feature = "devtools")]
+#[cfg(all(feature = "devtools", feature = "spidermonkey"))]
 use js::rust::{CapturedJSStack, describe_scripted_caller, for_of};
 use js::rust::{HandleObject, HandleValue, IdVector, ToNumber, ToString};
+#[cfg(all(feature = "devtools", feature = "boa"))]
+use js::rust::{describe_scripted_caller, for_of};
 #[cfg(feature = "devtools")]
 use script_bindings::codegen::PrototypeList::proto_id_to_name;
 use script_bindings::conversions::get_dom_class;
@@ -112,7 +124,7 @@ impl Console {
             };
 
             let stacktrace =
-                (include_stacktrace == IncludeStackTrace::Yes).then_some(get_js_stack(cx));
+                (include_stacktrace == IncludeStackTrace::Yes).then(|| get_js_stack(cx));
             Console::send_to_devtools(
                 global,
                 Self::build_message(cx, level, devtools_arguments, stacktrace),
@@ -501,7 +513,11 @@ mod devtools {
         }
 
         let dom_class_name = dom_class.map_or("Object", |dom_class| {
+            #[cfg(feature = "spidermonkey")]
             let interface_id = dom_class.interface_chain[dom_class.depth as usize];
+            // Boa's class of a wrapper names its interface itself, and has no depth to index the chain by.
+            #[cfg(feature = "boa")]
+            let interface_id = dom_class.interface;
             proto_id_to_name(interface_id as u16)
         });
 
@@ -1407,7 +1423,18 @@ impl consoleMethods<crate::DomTypeHolder> for Console {
     }
 }
 
-#[cfg(feature = "devtools")]
+/// The stack of calls for a message of the console, on Boa: a stub for milestone 5, which runs script.
+/// SpiderMonkey's `CapturedJSStack` and its saved frames have no counterpart yet. Only `console.trace()` with the
+/// developer tools attached asks for a stack, so nothing else reaches the stub.
+#[cfg(all(feature = "devtools", feature = "boa"))]
+fn get_js_stack(_cx: &mut JSContext) -> Vec<StackFrame> {
+    js::boa_stub!(
+        "the stack of calls for a message of the console (CapturedJSStack and the saved frames)",
+        "5"
+    )
+}
+
+#[cfg(all(feature = "devtools", feature = "spidermonkey"))]
 #[expect(unsafe_code)]
 fn get_js_stack(cx: &mut JSContext) -> Vec<StackFrame> {
     const MAX_FRAME_COUNT: u32 = 128;

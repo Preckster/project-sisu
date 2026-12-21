@@ -1,0 +1,252 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `Intl`, on both engines (issue #516, decision record 0003 section 10).
+//!
+//! The six scripts of the target sites that stopped on `ReferenceError: Intl is not defined` on Boa
+//! (`docs/measurements/boa-vs-spidermonkey/gaps-495.md`) call `Intl.DateTimeFormat` (positions 49 and 150),
+//! `Intl.NumberFormat` (120), `Intl.PluralRules` (169), `Intl.ListFormat` and `Intl.getCanonicalLocales` (36),
+//! and one (102) only names `Intl`. Each line below is a call of that kind, with the answer that
+//! SpiderMonkey gives, so the same source passes on both engines.
+//!
+//! Every locale and time zone is named in the script: what `Intl` does where the script names none is the
+//! host's choice (`preck/js/tests/intl_defaults.rs`, Boa only).
+//!
+//! What Boa 0.22 did not do, and issue #523 added (the fork's topics `intl-numeric-date`, `intl-number-style`,
+//! `intl-date-time-parts`, `intl-relative-time-format` and `array-locale-separator`): `style: 'currency'` (it
+//! was a `TypeError: unimplemented`), `style: 'percent'` (the number was formatted as a plain one),
+//! `formatToParts` (not defined), the numeric date forms (the short pattern: `1/15/20` for SpiderMonkey's
+//! `1/15/2020`), `Intl.RelativeTimeFormat`, and the separator of `Array.prototype.toLocaleString`. The lines
+//! after "Issue #523" below are those. What is still not done is in section 10 of the decision record.
+
+use std::ffi::CString;
+
+use js::context::JSContext;
+use js::jsval::UndefinedValue;
+use js::realm::CurrentRealm;
+use js::rooted;
+use js::rust::{CompileOptionsWrapper, HandleObject, evaluate_script};
+
+/// What each line is about, and an expression that is `true` when the engine answers as SpiderMonkey does.
+const CHECKS: &[(&str, &str)] = &[
+    // The six scripts: what they name.
+    ("typeof Intl", "typeof Intl === 'object'"),
+    (
+        "tag",
+        "Object.prototype.toString.call(Intl) === '[object Intl]'",
+    ),
+    (
+        "the constructors",
+        "['DateTimeFormat', 'NumberFormat', 'PluralRules', 'ListFormat', 'Collator', 'Locale']\
+         .every(name => typeof Intl[name] === 'function')",
+    ),
+    (
+        "getCanonicalLocales",
+        "typeof Intl.getCanonicalLocales === 'function'",
+    ),
+    // Position 36: getCanonicalLocales and ListFormat.
+    (
+        "getCanonicalLocales of a list",
+        "JSON.stringify(Intl.getCanonicalLocales(['EN-us', 'sv-se', 'en-US'])) === '[\"en-US\",\"sv-SE\"]'",
+    ),
+    (
+        "getCanonicalLocales of a string",
+        "JSON.stringify(Intl.getCanonicalLocales('de-de')) === '[\"de-DE\"]'",
+    ),
+    (
+        "getCanonicalLocales of nothing",
+        "Intl.getCanonicalLocales().length === 0",
+    ),
+    (
+        "getCanonicalLocales of a bad tag",
+        "(() => { try { Intl.getCanonicalLocales('en_US'); return false; } catch (e) { return e instanceof RangeError; } })()",
+    ),
+    (
+        "ListFormat conjunction",
+        "new Intl.ListFormat('en-US', { style: 'long', type: 'conjunction' }).format(['a', 'b', 'c']) === 'a, b, and c'",
+    ),
+    (
+        "ListFormat disjunction",
+        "new Intl.ListFormat('en-US', { type: 'disjunction' }).format(['a', 'b']) === 'a or b'",
+    ),
+    (
+        "ListFormat in German",
+        "new Intl.ListFormat('de', { type: 'conjunction' }).format(['a', 'b', 'c']) === 'a, b und c'",
+    ),
+    // Positions 49 and 150: DateTimeFormat.
+    (
+        "DateTimeFormat, a long date",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' }).format(new Date(Date.UTC(2020, 0, 15, 12))) === 'January 15, 2020'",
+    ),
+    (
+        "DateTimeFormat, a time in a named zone",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }).format(new Date(Date.UTC(2020, 0, 15, 12))) === '7:00 AM'",
+    ),
+    (
+        "DateTimeFormat, the zone of a script that reads it",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Stockholm' }).resolvedOptions().timeZone === 'Europe/Stockholm'",
+    ),
+    (
+        "DateTimeFormat, resolvedOptions",
+        "(() => { const o = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).resolvedOptions(); return o.locale === 'en-US' && o.timeZone === 'UTC' && o.calendar === 'gregory' && o.numberingSystem === 'latn'; })()",
+    ),
+    (
+        "DateTimeFormat, an unknown zone",
+        "(() => { try { new Intl.DateTimeFormat('en-US', { timeZone: 'Mars/Olympus' }); return false; } catch (e) { return e instanceof RangeError; } })()",
+    ),
+    (
+        "DateTimeFormat, a locale that is asked for and not there",
+        "new Intl.DateTimeFormat('xx-YY', { timeZone: 'UTC' }).resolvedOptions().locale.length > 0",
+    ),
+    // Position 120: NumberFormat.
+    (
+        "NumberFormat, grouping",
+        "new Intl.NumberFormat('en-US').format(1234567.891) === '1,234,567.891'",
+    ),
+    (
+        "NumberFormat, grouping in German",
+        "new Intl.NumberFormat('de-DE').format(1234567.891) === '1.234.567,891'",
+    ),
+    (
+        "NumberFormat, compact",
+        "new Intl.NumberFormat('en-US', { notation: 'compact' }).format(1234) === '1.2K'",
+    ),
+    (
+        "NumberFormat, compact, long",
+        "new Intl.NumberFormat('en-US', { notation: 'compact', compactDisplay: 'long' }).format(1234567) === '1.2 million'",
+    ),
+    (
+        "NumberFormat, fraction digits",
+        "new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(3) === '3.00'",
+    ),
+    (
+        "toLocaleString of a number",
+        "(1234.5).toLocaleString('en-US') === '1,234.5'",
+    ),
+    // Position 169: PluralRules.
+    (
+        "PluralRules, cardinal",
+        "new Intl.PluralRules('en-US').select(1) === 'one' && new Intl.PluralRules('en-US').select(2) === 'other'",
+    ),
+    (
+        "PluralRules, ordinal",
+        "(() => { const r = new Intl.PluralRules('en-US', { type: 'ordinal' }); return [1, 2, 3, 4, 11, 21].map(n => r.select(n)).join() === 'one,two,few,other,other,one'; })()",
+    ),
+    (
+        "PluralRules, Russian",
+        "new Intl.PluralRules('ru').select(3) === 'few'",
+    ),
+    (
+        "PluralRules, resolvedOptions",
+        "new Intl.PluralRules('en-US').resolvedOptions().pluralCategories.slice().sort().join() === 'one,other'",
+    ),
+    // Issue #523: what Boa 0.22 lacked.
+    (
+        "NumberFormat, currency",
+        "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(1234.5) === '$1,234.50'",
+    ),
+    (
+        "NumberFormat, currency in German",
+        "new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234.5) === '1.234,50\\u00a0\\u20ac'",
+    ),
+    (
+        "NumberFormat, percent",
+        "new Intl.NumberFormat('en-US', { style: 'percent' }).format(0.256) === '26%'",
+    ),
+    (
+        "NumberFormat, unit",
+        "new Intl.NumberFormat('en-US', { style: 'unit', unit: 'kilometer-per-hour' }).format(50) === '50 km/h'",
+    ),
+    (
+        "NumberFormat, formatToParts",
+        "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).formatToParts(1234.5).map(p => p.type + ':' + p.value).join('|') === 'currency:$|integer:1|group:,|integer:234|decimal:.|fraction:50'",
+    ),
+    (
+        "DateTimeFormat, a numeric date",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 0, 15, 12))) === '1/15/2020'",
+    ),
+    (
+        "DateTimeFormat, a numeric date in German",
+        "new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 0, 15, 12))) === '15.1.2020'",
+    ),
+    (
+        "toLocaleDateString",
+        "new Date(Date.UTC(2020, 0, 15, 12)).toLocaleDateString('en-US', { timeZone: 'UTC' }) === '1/15/2020'",
+    ),
+    (
+        "DateTimeFormat, formatToParts",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).formatToParts(new Date(Date.UTC(2020, 0, 15, 12))).map(p => p.type + ':' + p.value).join('|') === 'month:1|literal:/|day:15|literal:/|year:2020'",
+    ),
+    (
+        "RelativeTimeFormat, numeric auto",
+        "new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-1, 'day') === 'yesterday'",
+    ),
+    (
+        "RelativeTimeFormat, plural",
+        "new Intl.RelativeTimeFormat('en').format(3, 'hour') === 'in 3 hours'",
+    ),
+    (
+        "RelativeTimeFormat, German",
+        "new Intl.RelativeTimeFormat('de').format(-2, 'day') === 'vor 2 Tagen'",
+    ),
+    (
+        "toLocaleString of an array",
+        "['a', 'b'].toLocaleString() === 'a,b' && [1234.5, 2].toLocaleString('en-US') === '1,234.5,2'",
+    ),
+    // Other parts of the locale data.
+    (
+        "Collator",
+        "new Intl.Collator('sv').compare('\\u00e4', 'z') > 0 && new Intl.Collator('de').compare('\\u00e4', 'z') < 0",
+    ),
+    (
+        "case mapping of a locale",
+        "'I'.toLocaleLowerCase('tr') === '\\u0131' && 'i'.toLocaleUpperCase('tr') === '\\u0130'",
+    ),
+    (
+        "normalize",
+        "'\\u1E9B\\u0323'.normalize('NFC').length === 2 && '\\u1E9B\\u0323'.normalize('NFKD').length === 3",
+    ),
+    (
+        "supportedLocalesOf",
+        "Intl.NumberFormat.supportedLocalesOf(['en-US', 'xx-YY']).join() === 'en-US'",
+    ),
+];
+
+/// Runs `code` in `global`; `Ok` with what it gave if it is a boolean, `Err` if it threw or gave another value.
+fn truth_of(cx: &mut JSContext, global: HandleObject, code: &str) -> Result<bool, &'static str> {
+    rooted!(&in(cx) let mut value = UndefinedValue());
+    let options = CompileOptionsWrapper::new(cx, CString::new("intl").expect("no nul"), 1);
+    if evaluate_script(cx, global, code, value.handle_mut(), options).is_err() {
+        // SAFETY: a live context; the error is not wanted.
+        unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
+        return Err("threw");
+    }
+    let value = value.get();
+    if value.is_boolean() {
+        Ok(value.to_boolean())
+    } else {
+        Err("gave something that is not a boolean")
+    }
+}
+
+fn intl(cx: &mut JSContext) {
+    let current = CurrentRealm::assert(cx).global().get();
+    rooted!(&in(cx) let global = current);
+    let mut failed = Vec::new();
+    for (name, code) in CHECKS {
+        match truth_of(cx, global.handle(), code) {
+            Ok(true) => {},
+            Ok(false) => failed.push(format!("{name}: false")),
+            Err(why) => failed.push(format!("{name}: {why}")),
+        }
+    }
+    assert!(failed.is_empty(), "lines that failed: {failed:#?}");
+}
+
+#[test]
+fn the_calls_that_the_target_sites_make_of_intl() {
+    preck_js_check::run(intl);
+}

@@ -22,6 +22,7 @@ pub mod error;
 pub mod gc;
 pub mod glue;
 pub mod interop;
+pub mod intl;
 pub mod jobs;
 pub mod jsapi;
 pub mod jsval;
@@ -38,3 +39,7 @@ mod object;
 mod roots;
 mod script;
 mod value;
+
+// The names that `mozjs` has at the root of `js` (`js::JSCLASS_IS_GLOBAL`), from the modules of the issues of
+// milestone 4 (decision D4 of `docs/design/boa-swap/milestone-4.md`).
+pub use self::script::globals::root::*;

@@ -59,6 +59,7 @@ impl App {
             frames: 0,
             redraws: 0,
             scale: 1.0,
+            window_width: options.size.0 as f32,
             page_size: None,
             access: Access::default(),
             site,
@@ -367,7 +368,7 @@ impl App {
                 }
                 let tab = self.tabs.active_mut();
                 tab.address = typed;
-                tab.notice = Some(error.to_string());
+                tab.refuse_address(&error);
                 blank
             },
         }

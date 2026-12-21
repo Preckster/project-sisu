@@ -639,6 +639,106 @@ fn about_a_page_of_another_process(record: &ProcessRecord, message: &mut Message
     }
 }
 
+/// Whether a worker's manager process may send `message` to the constellation (check 37, F11 (b)
+/// and F21). A manager runs the script of workers, which is as much of a page's as the web
+/// platform gives it: message ports, broadcast channels, the animation frames of a dedicated
+/// worker, the canvas of an `OffscreenCanvas` (`Exposed=(Window,Worker)`), and the log. It makes no
+/// page, loads no address, names no other page and speaks for no window. The shared worker manager
+/// used to send through the constellation's own sender, so
+/// that a manager that had been taken over said any of the page messages for any page.
+///
+/// No wildcard arm: a new kind of message does not compile here until someone has said whether a
+/// worker sends it.
+pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
+    use ScriptToConstellationMessage as M;
+    match message {
+        M::CompleteMessagePortTransfer(..) |
+        M::MessagePortTransferResult(..) |
+        M::NewMessagePort(..) |
+        M::NewMessagePortRouter(..) |
+        M::RemoveMessagePortRouter(_) |
+        M::RerouteMessagePort(..) |
+        M::MessagePortShipped(_) |
+        M::EntanglePorts(..) |
+        M::DisentanglePorts(..) |
+        M::NewBroadcastChannelRouter(..) |
+        M::RemoveBroadcastChannelRouter(..) |
+        M::NewBroadcastChannelNameInRouter(..) |
+        M::RemoveBroadcastChannelNameInRouter(..) |
+        M::ScheduleBroadcast(..) |
+        M::RegisterWorkerAnimationFrameProvider(..) |
+        M::UnregisterWorkerAnimationFrameProvider(_) |
+        M::ChangeWorkerAnimationFrameProviderState(..) |
+        M::CreateCanvasPaintThread(..) |
+        M::LogEntry(..) => true,
+        M::ConnectSharedWorker(_) |
+        M::ServiceWorkerStateUpdateDone(..) |
+        M::ServiceWorkerAlgorithm(_) |
+        M::RegisterInterest(_) |
+        M::UnregisterInterest(_) |
+        M::BroadcastStorageEvent(..) |
+        M::ChangeRunningAnimationsState(_) |
+        M::LoadFinished { .. } |
+        M::LoadUrl(..) |
+        M::AbortLoadUrl |
+        M::NavigatedToFragment(..) |
+        M::TraverseHistory(_) |
+        M::PushHistoryState(..) |
+        M::ReplaceHistoryState(..) |
+        M::JointSessionHistoryLength(_) |
+        M::ScriptNewIFrame(_) |
+        M::ScriptLoadedURLInIFrame(_) |
+        M::CreateAuxiliaryWebView(_) |
+        M::ActivateDocument |
+        M::SetFinalUrl(_) |
+        M::DiscardDocument |
+        M::PipelineExited |
+        M::ForwardDOMMessage(..) |
+        M::MediaSessionEvent(..) |
+        M::TitleChanged(..) |
+        M::ReportMemory(_) |
+        M::FinishJavaScriptEvaluation(..) |
+        M::RespondToScreenshotReadinessRequest(_) |
+        M::TriggerGarbageCollection |
+        M::AcquireWakeLock(_) |
+        M::ReleaseWakeLock(_) |
+        M::AddTupleToUpgradeInsecureNavigationsSet(_) |
+        M::FocusAncestorBrowsingContextsForFocusingSteps(..) |
+        M::FocusRemoteBrowsingContext(..) |
+        M::GetTopForBrowsingContext(..) |
+        M::GetBrowsingContextInfo(..) |
+        M::GetChildBrowsingContextCount(..) |
+        M::GetChildBrowsingContextId(..) |
+        M::GetDocumentOrigin(..) |
+        M::IsCurrentlyFullyActive(..) |
+        M::GetDocumentOriginDetails(..) |
+        M::RemoveIFrame(..) |
+        M::IFrameSizes(_) |
+        M::ForwardKeyboardScroll(..) |
+        M::DiscardTopLevelBrowsingContext |
+        M::PostMessage { .. } => false,
+        #[cfg(feature = "webgpu")]
+        M::RequestAdapter(..) | M::GetWebGPUChan(_) => false,
+    }
+}
+
+/// The rule of a worker manager's channel to the constellation (check 37): a message that a
+/// worker does not send ([`worker_may_send`]) is refused and answered; every other goes through
+/// the rules of a page's process ([`rule`]), against what the record of the manager holds: the
+/// site of the workers' origin and the pages that connected to it.
+pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<Message> {
+    if worker_may_send(&message.2) {
+        return rule(record, message);
+    }
+    record.refuse(
+        CHANNEL,
+        variant_name(&message.2),
+        "a worker's manager does not send this message: it is a page's".to_owned(),
+    );
+    answer_refusal(message.2);
+    None
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
     use ScriptToConstellationMessage as M;

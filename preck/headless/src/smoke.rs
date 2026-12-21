@@ -36,7 +36,7 @@ use crate::server::Server;
 use crate::shell::take_refusals;
 use crate::shell::{
     end_content_processes, find_servoshell, give_back_broker_refusals, running_content_processes,
-    take_broker_refusals,
+    take_broker_passes, take_broker_refusals,
 };
 use crate::webdriver::Client;
 
@@ -99,6 +99,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
+        report(check_shared_worker_forgets_a_closed_page(
+            &server,
+            &options.load,
+        ));
+        report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
         report(check_pages_say_what_they_hold(&server, &options.load));
@@ -436,6 +441,9 @@ fn check_shared_worker_is_refused(server: &Server, options: &LoadOptions) -> Che
         problems: Vec::new(),
     };
     let url = server.url("/shared-worker.html");
+    // What passed on the manager's channels is looked for in the log of the run, like what was
+    // refused; the lines of the earlier runs are not this one's.
+    let _ = take_broker_passes();
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(options).and_then(|mut run| {
             let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
@@ -471,6 +479,154 @@ fn check_shared_worker_is_refused(server: &Server, options: &LoadOptions) -> Che
             "expected one logged refusal of the worker's file: request, and there were {} refusal(s), {} of them that: {refusals:?}",
             refusals.len(),
             wanted.len()
+        ));
+    }
+    // **Check 37.** Each of the manager's channels is its own gate, and not a copy of the first
+    // process's sender: a message of the manager passed on it, and the first process said so under
+    // the manager's name. Without the gate there is no such line, and no refusal either, as
+    // nothing that the page does asks for what a copy would pass and the gate would not. The
+    // constellation's channel is the worker's own (what the worker sent when the page connected);
+    // the namespace channel is the manager's request for its pipeline namespace.
+    let passes = take_broker_passes();
+    for channel in MANAGER_CHANNELS_THAT_PASS {
+        let wanted = format!(": first message passed on {channel}");
+        if !passes.iter().any(|line| {
+            line.starts_with("preck-broker: content process SharedWorkerManager(http://127.0.0.1:") &&
+                line.ends_with(&wanted)
+        }) {
+            result.problems.push(format!(
+                "no message passed on the {channel} channel of the shared worker's manager: it is not its own gate (the manager's channel lines were {passes:?})"
+            ));
+        }
+    }
+    result
+}
+
+/// A page that connected to a shared worker and was closed is let go of by the worker's manager
+/// (check 37, the second review of round 1). The manager's record holds the page from the
+/// connection on; the constellation lets it go when the page exits
+/// (`Constellation::handle_pipeline_exited`, `release_pipeline_from_shared_worker_managers`), and
+/// the first process says so under the manager's name (`released page ...`). A frame of the page's
+/// own site connects to a shared worker and is removed. Without the call there is no such line,
+/// and nothing else that the page does shows it: the manager would name the closed page until the
+/// manager ended, and go on passing paint and port messages for its tab.
+fn check_shared_worker_forgets_a_closed_page(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a shared worker's manager lets go of a page that connected and was closed"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/shared-worker-frame.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("frame: gone")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("frame: gone") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page did not remove its frame after the worker answered: it says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    // The lines are in the log of the run, which the shell wrote when it was dropped. One page
+    // connected (the frame's), so one page is let go of.
+    let passes = take_broker_passes();
+    let released =
+        passes
+            .iter()
+            .filter(|line| {
+                line.starts_with(
+                    "preck-broker: content process SharedWorkerManager(http://127.0.0.1:",
+                ) && line.contains("): released page ")
+            })
+            .count();
+    if released != 1 {
+        result.problems.push(format!(
+            "expected the shared worker's manager to let go of the one page that connected (the frame) when it was closed, and the log says it {released} time(s): the constellation does not release a closed page from the managers' records (the manager's lines were {passes:?})"
+        ));
+    }
+    result
+}
+
+/// The channels of a shared worker's manager on which the smoke test's worker causes a message
+/// to pass under the manager's name (check 37): the constellation's, and the one for a pipeline
+/// namespace.
+const MANAGER_CHANNELS_THAT_PASS: [&str; 2] = ["script-to-constellation", "namespace"];
+
+/// The channel from a page's process to the first process's WebXR registry is the process's own
+/// gate (issue #400, check 38, F41 of `docs/design/process-broker.md`). A page asks whether a
+/// session is supported and asks for one, and a frame of its site makes its own `navigator.xr`
+/// (a callback for the frame's page) and is removed (the callback is removed). The answers come
+/// back through the gate, which wakes the first process's main thread when it has passed a request
+/// on, and nothing is refused. Without the gate nothing is refused either, so the line that the
+/// first process writes when the first request passes is what this check looks for.
+fn check_webxr_registry_is_a_gate(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a page's WebXR requests pass the first process's gate and are answered"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/webxr.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("finished") || page.text.contains("not exposed")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            for wanted in [
+                "supports answered",
+                "request answered",
+                "the frame had xr",
+                "the frame is removed",
+                "finished",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page did not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    let passes = take_broker_passes();
+    if !passes
+        .iter()
+        .any(|line| line.ends_with(": first message passed on webxr"))
+    {
+        result.problems.push(format!(
+            "no message of the page's process passed on the webxr channel: its registry is not its own gate (the lines were {passes:?})"
         ));
     }
     result

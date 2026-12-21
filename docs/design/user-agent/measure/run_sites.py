@@ -13,7 +13,7 @@ Usage: run_sites.py OUT_DIR SITES_CSV FIRST LAST [--jobs N] [--modes a,b,c]
 It is run_sites.py of the shaping comparison (issue #67,
 `docs/design/shaping-harfrust/measure/`) with the one thing that varies changed:
 the user agent, not the shaping back end. Reads the sites of
-`compatibility-target-sites.csv` whose `position` is from FIRST to LAST. For every
+`docs/measurements/compatibility-target-sites.csv` whose `position` is from FIRST to LAST. For every
 site and every mode it starts a new `preck-headless load` (so a new engine and an
 empty profile), with servoshell started through a small wrapper that adds
 `--user-agent <the mode's string>`.

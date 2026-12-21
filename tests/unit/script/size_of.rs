@@ -4,15 +4,26 @@
 
 use script::test::size_of;
 
+// Each size is given twice: `$sm_size` for SpiderMonkey (the default build) and `$boa_size` for Boa
+// (`--no-default-features --features boa`). A DOM struct begins with the `Reflector`, which is 16 bytes on
+// SpiderMonkey and 80 on Boa (the page world's slot, the table for the other worlds, the prototype id and the
+// count of associated memory), so every DOM struct is 64 bytes larger on Boa. `Dom<T>` and `Option<Dom<T>>` are
+// one word on both. `docs/design/boa-swap/measure/dom_nodes_real.rs` prints these sizes and measures what a tree
+// of the structs costs in Boa's collector.
+//
 // Macro so that we can stringify type names
 // I'd really prefer the tests themselves to be run at plugin time,
 // however rustc::middle doesn't have access to the full type data
 macro_rules! sizeof_checker (
-    ($testname: ident, $t: ident, $known_size: expr) => (
+    ($testname: ident, $t: ident, $sm_size: expr, $boa_size: expr) => (
         #[test]
         fn $testname() {
             let new = size_of::$t();
-            let old = $known_size;
+            let old = if cfg!(all(feature = "boa", not(feature = "spidermonkey"))) {
+                $boa_size
+            } else {
+                $sm_size
+            };
             if new < old {
                 panic!("Your changes have decreased the stack size of commonly used DOM struct {} from {} to {}. \
                         Good work! Please update the size in tests/unit/script/size_of.rs.",
@@ -28,16 +39,22 @@ macro_rules! sizeof_checker (
     });
 );
 
-// Update the sizes here
-sizeof_checker!(size_event_target, EventTarget, 32);
-sizeof_checker!(size_node, Node, 136);
-sizeof_checker!(size_element, Element, 288);
-sizeof_checker!(size_htmlelement, HTMLElement, 304);
-sizeof_checker!(size_div, HTMLDivElement, 304);
-sizeof_checker!(size_span, HTMLSpanElement, 304);
-sizeof_checker!(size_htmlscript, HTMLScriptElement, 456);
-sizeof_checker!(size_htmlimage, HTMLImageElement, 552);
-sizeof_checker!(size_htmlvideo, HTMLVideoElement, 1168);
-sizeof_checker!(size_text, Text, 168);
-sizeof_checker!(size_characterdata, CharacterData, 168);
-sizeof_checker!(size_contentattributedata, ContentAttributeData, 72);
+// Update the sizes here (SpiderMonkey, then Boa)
+sizeof_checker!(size_dom, Dom, 8, 8);
+sizeof_checker!(size_option_dom, OptionDom, 8, 8);
+sizeof_checker!(size_reflector, Reflector, 16, 80);
+sizeof_checker!(size_event_target, EventTarget, 32, 96);
+sizeof_checker!(size_node, Node, 136, 200);
+sizeof_checker!(size_element, Element, 288, 352);
+sizeof_checker!(size_htmlelement, HTMLElement, 304, 368);
+sizeof_checker!(size_div, HTMLDivElement, 304, 368);
+sizeof_checker!(size_span, HTMLSpanElement, 304, 368);
+sizeof_checker!(size_htmlscript, HTMLScriptElement, 456, 520);
+sizeof_checker!(size_htmlimage, HTMLImageElement, 552, 616);
+// HTMLVideoElement has a 16-byte `planar_texture` under the `webgpu` feature. `./mach test-unit` builds with
+// it (1168 on SpiderMonkey); the Boa figure was measured with `--no-default-features --features boa`, without it
+// (with `webgpu` on Boa it would be 1232).
+sizeof_checker!(size_htmlvideo, HTMLVideoElement, 1168, 1216);
+sizeof_checker!(size_text, Text, 168, 232);
+sizeof_checker!(size_characterdata, CharacterData, 168, 232);
+sizeof_checker!(size_contentattributedata, ContentAttributeData, 72, 72);

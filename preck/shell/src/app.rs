@@ -111,6 +111,7 @@ mod page_input;
 mod permissions;
 mod pump;
 mod report;
+mod reveal;
 mod settings_page;
 mod site_panel;
 mod startup;
@@ -172,7 +173,7 @@ fn surveyed_parts(
             parts.push((site_view::control_id(control), Part::PanelControl(control)));
         }
     }
-    for command in access::BUTTONS {
+    for command in access::BUTTONS.into_iter().chain(access::PAGE_BUTTONS) {
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
     parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
@@ -458,12 +459,17 @@ enum Message {
     Page(PageEvent),
     /// Physical pixels to a logical one.
     Scale(f32),
+    /// The window was given this width, in logical pixels.
+    Width(f32),
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
     /// The adapter was attached to the window (`true`), there is none on this system (`false`),
     /// or attaching it failed.
     AccessAttached(Result<bool, String>),
+    /// The system's file window, opened by the form of import, was closed: with the place of the
+    /// file that was chosen, or with none.
+    FileChosen(Option<String>),
     /// Where the parts of the window are, and the address field's caret.
     Surveyed(Surveyed),
     /// The system's accessibility interface asked for something.
@@ -564,6 +570,9 @@ struct App {
     /// How many times the window has been drawn, while the script runs.
     redraws: u64,
     scale: f32,
+    /// The width of the window in logical pixels: what it was opened with, then what Iced
+    /// reports when it changes.
+    window_width: f32,
     /// The size of the page area in logical pixels, once the window has reported it.
     page_size: Option<Size>,
     /// What the window tells screen readers.
@@ -1037,6 +1046,12 @@ impl App {
                 }
                 Task::none()
             },
+            Message::Width(width) => {
+                // Only the toolbar depends on it (the three buttons to the window's own pages
+                // move to a row of their own in a narrow window), and Iced draws it again.
+                self.window_width = width;
+                Task::none()
+            },
             Message::Screenshot(screenshot) => {
                 if let Some(bench) = self.bench.take() {
                     return self.bench_round(bench, Some(&screenshot));
@@ -1058,6 +1073,7 @@ impl App {
                 self.access.window = Some(id);
                 window::run(id, |window| bridge::install(window)).map(Message::AccessAttached)
             },
+            Message::FileChosen(place) => self.file_chosen(place),
             Message::AccessAttached(result) => {
                 let attached = match result {
                     Ok(attached) => attached,

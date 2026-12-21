@@ -100,7 +100,7 @@ jobs:
       - name: Clippy of the stand-in on Boa (cargo clippy)
         run: >
           cargo clippy --locked --all-targets
-          -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa
+          -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial -p preck-js-measure --no-default-features --features boa
           -- --deny warnings
 
       # The bindings crate on Boa (issue #299, milestone 3 of the Boa plan): `./mach clippy` builds it with
@@ -114,36 +114,25 @@ jobs:
           cargo check --locked -p servo-script-bindings --no-default-features
           --features boa,subtlecrypto,webgpu,webgl,webxr,gamepad,devtools
 
-      # The scripting crates on Boa (milestone 4 of the Boa plan, decisions D1 to D4 of
-      # docs/design/boa-swap/milestone-4.md). `script`, `script_webcrypto` and `script_webgpu` have the features
-      # `spidermonkey` and `boa`, as `script_bindings` does. `cargo check` ends with status 101 while files do not
-      # build: the result is the ratchet, which compares the files with an error with the lists of
-      # docs/design/boa-swap/measure/boa-not-yet/ and fails for a file that has an error and is on no list, and for a
-      # listed file that has none. Cargo does not compile a crate whose dependency failed, even with `--keep-going`,
-      # so the first check stops at `script_webcrypto` and `script_webgpu`; the second takes `script_webcrypto` out of
-      # `script` (`manifests`, in this checkout, which is thrown away) so that `script` itself is compiled. The first
-      # check has every web feature of a real build (issue 2 of milestone 4 added `subtlecrypto` and `webxr`); the
-      # second has them less `subtlecrypto` and `webgpu`, whose crates it takes out. The
-      # `--self-test`s run the ratchet and the stub count on made-up input; the stub count is printed for the log.
-      - name: Check of servo-script on Boa, and the ratchet (cargo check)
+      # servoshell on Boa (milestone 4 of the Boa plan, decisions D1 to D4 of
+      # docs/design/boa-swap/milestone-4.md). `script`, `script_webcrypto`, `script_webgpu`, `servo` and
+      # `servoshell` have the features `spidermonkey` and `boa`, as `script_bindings` does, and `layout`, `servo` and
+      # the others hand the choice down. This is the Boa build of `./mach build --features boa` (python/servo/
+      # command_base.py: `--no-default-features`, the default features without `js_jit` and `spidermonkey`, which are
+      # `default_engine` and the media stack), checked and not built: every crate from `preck-js` up to `servoshell`
+      # is type-checked and borrow-checked, with every web feature of a real build and the developer tools. Until
+      # issue 14 of the milestone this was a ratchet: files that did not build were listed, and the check failed when
+      # a file had an error and was on no list, or was listed and had none. The lists are gone, since the whole build
+      # passes; a file that stops building on Boa fails this step. (`./mach build --features boa` itself is a step of
+      # build-linux.yml.) The stub count is printed for the log, and its self-test runs.
+      - name: Check of servoshell on Boa (cargo check)
         run: |
           set -euo pipefail
           measure=docs/design/boa-swap/measure
-          python3 "$measure/script_on_boa.py" --self-test
           python3 "$measure/stub_count.py" --self-test
           python3 "$measure/stub_count.py" --scripting
-          status=0
-          cargo check --locked -p servo-script --no-default-features \
-            --features boa,subtlecrypto,webgpu,webgl,webxr,gamepad,devtools \
-            --keep-going --message-format=json > "$RUNNER_TEMP/boa.json" || status=$?
-          echo "the first cargo check ended with status ${status}"
-          python3 "$measure/script_on_boa.py" manifests . --without-webcrypto
-          status=0
-          cargo check -p servo-script --no-default-features \
-            --features boa,webgl,webxr,gamepad,devtools \
-            --keep-going --message-format=json > "$RUNNER_TEMP/boa-script.json" || status=$?
-          echo "the second cargo check ended with status ${status}"
-          python3 "$measure/script_on_boa.py" ratchet . "$RUNNER_TEMP/boa.json" "$RUNNER_TEMP/boa-script.json"
+          cargo check --locked -p servoshell --no-default-features \
+            --features boa,default_engine,media-gstreamer
 
       - name: Report disk and memory use
         if: ${{ always() }}

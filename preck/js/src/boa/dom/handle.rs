@@ -10,6 +10,7 @@
 //! `Gc<T>` and not a pointer to the value is in the documentation of the module.
 
 use std::hash::{Hash, Hasher};
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::{fmt, ptr};
 
@@ -62,6 +63,9 @@ impl<T: DomStruct> Dom<T> {
     /// `value` may be the parent at the start of a derived object: the handle is then to the
     /// whole object, typed as its parent, as [`Dom::upcast`] gives it.
     pub fn from_ref(value: &T) -> Dom<T> {
+        // The count of a handle is not atomic: a handle is made only on the thread of its heap.
+        #[cfg(debug_assertions)]
+        super::live::assert_on_heap_thread(ptr::from_ref(value).cast(), "made from a reference");
         // SAFETY: a `&T` of a `DomStruct` is the value of an allocation of the collector, or
         // the parent at offset 0 of one (the third promise of `DomStruct`), and what was
         // allocated has an alignment of 16 at most (`Dom::new`). The allocation is alive while
@@ -86,7 +90,7 @@ impl<T: DomStruct> Dom<T> {
         P: DomStruct,
         T: Inherits<P>,
     {
-        let Dom { handle } = this;
+        let handle = this.into_gc();
         // SAFETY: a `T` starts with a `P` (`Inherits`), and both are aligned to 16 at most, so
         // the value is at the same place in the allocation under either type. The allocation
         // goes on being traced and freed as what it was made as.
@@ -111,7 +115,7 @@ impl<T: DomStruct> Dom<T> {
         if !C::is_instance(&this) {
             return None;
         }
-        let Dom { handle } = this;
+        let handle = this.into_gc();
         // SAFETY: the object is a `C` (the second promise of `Inherits`), and a `C` starts with
         // the `T` that the handle pointed at.
         Some(Dom {
@@ -131,7 +135,7 @@ impl<T: Trace + 'static> Dom<T> {
     /// to 16 at most, so that the value is at the same place in the allocation under either
     /// type.
     pub(super) unsafe fn cast_unchecked<P: Trace + 'static>(this: Dom<T>) -> Dom<P> {
-        let Dom { handle } = this;
+        let handle = this.into_gc();
         // SAFETY: as for the caller.
         Dom {
             handle: unsafe { Gc::cast_unchecked::<P>(handle) },
@@ -141,6 +145,15 @@ impl<T: Trace + 'static> Dom<T> {
     /// The collector's own handle, for `js::dom`'s own code (weak references).
     pub(super) fn gc(&self) -> &Gc<T> {
         &self.handle
+    }
+
+    /// The collector's own handle, which this one is given up for. It is not dropped, so the
+    /// check of `drop` does not run: the count goes on in the handle that is returned.
+    fn into_gc(self) -> Gc<T> {
+        let this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never used or dropped again, so the handle is moved out and not
+        // copied.
+        unsafe { ptr::read(&raw const this.handle) }
     }
 
     /// A handle made from the collector's own, which is moved in.
@@ -164,8 +177,25 @@ impl<T: Trace + 'static> Deref for Dom<T> {
 
 impl<T: Trace + 'static> Clone for Dom<T> {
     fn clone(&self) -> Dom<T> {
+        // The check of the plan's 4.1 and risk R10, here and in `drop`: the count of a handle is
+        // not atomic, so it may change only on the thread of its heap. Debug builds only.
+        #[cfg(debug_assertions)]
+        super::live::assert_on_heap_thread(self.as_ptr().cast(), "cloned");
         Dom {
             handle: Gc::clone(&self.handle),
+        }
+    }
+}
+
+/// The other half of the check of `clone` (debug builds only: a release build has no `Drop` here,
+/// and the handle's own is the collector's).
+#[cfg(debug_assertions)]
+impl<T: Trace + 'static> Drop for Dom<T> {
+    fn drop(&mut self) {
+        // While the collector drops values, a handle is given back by its sweep (`Gc::drop` does
+        // nothing then), and reading the object through the handle is not allowed.
+        if boa_gc::finalizer_safe() {
+            super::live::assert_on_heap_thread(self.as_ptr().cast(), "dropped");
         }
     }
 }

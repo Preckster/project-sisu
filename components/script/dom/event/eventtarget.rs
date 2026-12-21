@@ -5,6 +5,7 @@
 use std::cell::{RefCell, RefMut};
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::default::Default;
+#[cfg(feature = "spidermonkey")]
 use std::ffi::CString;
 use std::mem;
 use std::ops::{Deref, DerefMut};
@@ -14,16 +15,24 @@ use std::sync::LazyLock;
 use deny_public_fields::DenyPublicFields;
 use dom_struct::dom_struct;
 use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{JS_GetFunctionObject, SupportUnscopables};
 use js::jsval::JSVal;
+use js::rust::HandleObject;
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::CompileFunction;
-use js::rust::{CompileOptionsWrapper, HandleObject, transform_u16_to_source_text};
+#[cfg(feature = "spidermonkey")]
+use js::rust::{CompileOptionsWrapper, transform_u16_to_source_text};
+#[cfg(feature = "spidermonkey")]
 use libc::c_char;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use script_bindings::callback::{HasCallbackHolder, OwnerWindow, RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::cformat;
-use script_bindings::reflector::{DomObject, Reflector, reflect_dom_object_with_proto};
+#[cfg(feature = "spidermonkey")]
+use script_bindings::reflector::DomObject;
+use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 use script_bindings::trace::RootedTraceableBox;
 use servo_constellation_traits::ConstellationInterest;
 use servo_url::ServoUrl;
@@ -47,12 +56,15 @@ use crate::dom::bindings::codegen::Bindings::EventTargetBinding::{
 use crate::dom::bindings::codegen::Bindings::NodeBinding::GetRootNodeOptions;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRoot_Binding::ShadowRootMethods;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::GenericBindings::DocumentBinding::Document_Binding::DocumentMethods;
 use crate::dom::bindings::codegen::UnionTypes::{
     AddEventListenerOptionsOrBoolean, EventListenerOptionsOrBoolean, EventOrString,
 };
-use crate::dom::bindings::error::{Error, Fallible, report_pending_exception};
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::error::report_pending_exception;
+use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
@@ -64,6 +76,7 @@ use crate::dom::element::Element;
 use crate::dom::errorevent::ErrorEvent;
 use crate::dom::event::{Event, EventBubbles, EventCancelable, EventComposed};
 use crate::dom::globalscope::GlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::html::htmlformelement::FormControlElementHelpers;
 use crate::dom::indexeddb::idbdatabase::IDBDatabase;
 use crate::dom::indexeddb::idbrequest::IDBRequest;
@@ -74,7 +87,9 @@ use crate::dom::pointerevent::PointerEvent;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::window::Window;
 use crate::dom::workerglobalscope::WorkerGlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
+#[cfg(feature = "spidermonkey")]
 use crate::runtime::script_runtime::IntroductionType;
 
 /// <https://html.spec.whatwg.org/multipage/#event-handler-content-attributes>
@@ -679,6 +694,22 @@ impl EventTarget {
 
     // https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler
     // step 3
+    //
+    // On Boa compiling an event handler attribute is a stub: it is milestone 5's, and a page whose elements have no
+    // event handler attribute never gets here.
+    #[cfg(not(feature = "spidermonkey"))]
+    fn get_compiled_event_handler(
+        &self,
+        _cx: &mut JSContext,
+        _handler: &InternalRawUncompiledHandler,
+        _ty: &Atom,
+    ) -> Option<CommonEventHandler> {
+        js::boa_stub!("compiling an event handler attribute", "5")
+    }
+
+    // https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler
+    // step 3
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     fn get_compiled_event_handler(
         &self,

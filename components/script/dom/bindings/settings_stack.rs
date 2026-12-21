@@ -4,12 +4,15 @@
 
 use std::cell::RefCell;
 
-use js::jsapi::{GetScriptedCallerGlobal, JSTracer};
+use js::jsapi::GetScriptedCallerGlobal;
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::JSTracer;
 use js::rust::Runtime;
 use script_bindings::settings_stack::*;
 
 // use script_bindings::interfaces::{DomHelpers, GlobalScopeHelpers};
 use crate::dom::bindings::root::DomRoot;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::trace::JSTraceable;
 use crate::dom::globalscope::GlobalScope;
 
@@ -18,6 +21,9 @@ thread_local!(pub(super) static STACK: RefCell<Vec<StackEntry<crate::DomTypeHold
 });
 
 /// Traces the script settings stack.
+// SpiderMonkey's: its tracer visits the roots of the thread. On Boa the stack holds `Dom`s, which are counted
+// handles, and a handle outside the heap is a root (`boa/runtime/script_runtime.rs`).
+#[cfg(feature = "spidermonkey")]
 pub(crate) unsafe fn trace(tracer: *mut JSTracer) {
     STACK.with(|stack| {
         unsafe { stack.borrow().trace(tracer) };

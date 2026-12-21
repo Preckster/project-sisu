@@ -114,10 +114,18 @@ pub struct Rejection {
 #[derive(Default)]
 pub struct Hooks {
     log: RefCell<Vec<Rejection>>,
+    /// The promises that the hook was told about, with what it was told, if the host asked for them
+    /// ([`track_promises`]); `None` keeps nothing. Held by the collector's handles outside its heap, which roots
+    /// them until the host takes them.
+    tracked: RefCell<Option<Vec<(Operation, JsObject)>>>,
     /// The DOM object that the next realm's global object is the wrapper of, set for the one call of
     /// `Context::create_realm` that `reflect_as_global` makes. Boa's hook has no argument for it.
     #[cfg(target_pointer_width = "64")]
     pub(crate) pending_global: RefCell<Option<super::dom::PendingGlobal>>,
+    /// Whether the realm that is being made for a `Window`'s global is to have a plain object for its `this`, and
+    /// the object once the hook has made it (`MaybeUnreflectedDom::reflect_as_window_global`).
+    #[cfg(target_pointer_width = "64")]
+    pub(crate) window_this: RefCell<super::dom::ThisRequest>,
 }
 
 impl Hooks {
@@ -168,6 +176,13 @@ impl HostHooks for Hooks {
         }
     }
 
+    /// The `this` of the realm of a window's global is a plain object that points at the global object (the object
+    /// that a `WindowProxy` is made from, issue 6 of milestone 4); any other realm's is its global object.
+    #[cfg(target_pointer_width = "64")]
+    fn create_global_this(&self, intrinsics: &Intrinsics) -> Option<JsObject> {
+        super::dom::make_window_this(&mut self.window_this.borrow_mut(), intrinsics)
+    }
+
     fn promise_rejection_tracker(
         &self,
         promise: &JsObject<Promise>,
@@ -183,13 +198,54 @@ impl HostHooks for Hooks {
             .and_then(|reason| reason.to_string(context).ok())
             .map(|reason| reason.to_std_string_escaped())
             .unwrap_or_default();
-        self.log.borrow_mut().push(Rejection {
-            operation: match operation {
-                OperationType::Reject => Operation::Reject,
-                OperationType::Handle => Operation::Handle,
-            },
-            reason,
-        });
+        let operation = match operation {
+            OperationType::Reject => Operation::Reject,
+            OperationType::Handle => Operation::Handle,
+        };
+        self.log.borrow_mut().push(Rejection { operation, reason });
+        let promise: JsObject = promise.clone().upcast();
+        if operation == Operation::Handle {
+            // A promise that a handler was added to after it was rejected is handled (`GetPromiseIsHandled`).
+            super::script::promises::note_handled(context, &promise);
+        }
+        if let Some(tracked) = self.tracked.borrow_mut().as_mut() {
+            tracked.push((operation, promise));
+        }
+    }
+}
+
+/// Starts keeping the promises that the rejection hook is told about, for [`take_tracked_promises`]
+/// (`js::rust::rejections::track`).
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub(crate) fn track_promises(cx: &mut JSContext) {
+    let mut tracked = runtime_jobs(cx).hooks.tracked.borrow_mut();
+    tracked.get_or_insert_with(Vec::new);
+}
+
+/// What the rejection hook was told about promises since the last call, in order, if [`track_promises`] was
+/// called.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub(crate) fn take_tracked_promises(cx: &mut JSContext) -> Vec<(Operation, JsObject)> {
+    runtime_jobs(cx)
+        .hooks
+        .tracked
+        .borrow_mut()
+        .as_mut()
+        .map(std::mem::take)
+        .unwrap_or_default()
+}
+
+/// Tells the hook's record that a promise that was rejected got a handler by another way than the engine's
+/// (`SetAnyPromiseIsHandled`), if the host asked for the promises: SpiderMonkey tells its tracker as well.
+pub(crate) fn record_handled(ctx: &mut Context, promise: &JsObject) {
+    if let Some(hooks) = ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone()) &&
+        let Some(tracked) = hooks.tracked.borrow_mut().as_mut()
+    {
+        tracked.push((Operation::Handle, promise.clone()));
     }
 }
 
@@ -204,7 +260,10 @@ impl RuntimeJobs {
     pub(crate) fn context() -> Context {
         let jobs = Rc::new(Jobs::default());
         let hooks = Rc::new(Hooks::default());
+        let (locale, time_zone) = super::intl::intl_defaults();
         let mut context = Context::builder()
+            .default_locale(locale)
+            .default_time_zone(time_zone)
             .host_hooks(hooks.clone())
             .job_executor(jobs.clone())
             .build()

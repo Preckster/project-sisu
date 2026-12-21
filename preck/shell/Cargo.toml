@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/Preckster/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -36,6 +36,7 @@ window = [
     "dep:euclid",
     "dep:iced",
     "dep:image",
+    "dep:rfd",
     "dep:rustls",
     "dep:servo",
     "preck-blocker/engine",
@@ -79,6 +80,10 @@ preck-blocker = { workspace = true }
 # `docs/design/ux/site-button.md`, section 2). The blocker's matching library holds the same
 # crate, so the lock file gains no new package.
 psl = { workspace = true }
+# The system's file window, for the button that chooses the file of bookmarks to import (issue
+# #472, W2; `src/app/bookmarks_page.rs`). The same version, and the same features, as servoshell
+# uses for the engine's file questions, so the lock file gains no new package.
+rfd = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true, features = ["aws-lc-rs"] }
 # The settings file in the profile, and the file beside the program that fixes two switches
 # (`src/settings/store.rs`, `src/settings/fixed.rs`).

@@ -100,7 +100,12 @@ pub const EXPORT_FILE: &str = "Export file";
 pub const IMPORT_GROUP: &str = "Import bookmarks from a file";
 pub const EXPORT_GROUP: &str = "Export bookmarks to a file";
 pub const FILE_FIELD: &str = "File";
-pub const IMPORT_HINT: &str = "Type where the file is. Firefox, Chrome and other browsers save their bookmarks as an HTML file when asked to export them.";
+/// The button of the form of import that opens the system's file window, and that window's title
+/// and the name of its one kind of file.
+pub const CHOOSE_FILE: &str = "Choose a file";
+pub const CHOOSE_FILE_TITLE: &str = "Choose the file of bookmarks";
+pub const HTML_FILES: &str = "HTML files";
+pub const IMPORT_HINT: &str = "Choose the file, or type where it is. Firefox, Chrome and other browsers save their bookmarks as an HTML file when asked to export them.";
 pub const EXPORT_HINT: &str = "Type where to save the file, with its name. Other browsers can read it. A file that is there already is not replaced.";
 pub const NO_FILE_TO_IMPORT: &str = "Type where the file is.";
 pub const NO_PLACE_TO_SAVE: &str = "Type where to save the file.";

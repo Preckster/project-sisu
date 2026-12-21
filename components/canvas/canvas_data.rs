@@ -428,11 +428,21 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-putimagedata>
     pub(crate) fn put_image_data(&mut self, snapshot: Snapshot, rect: Rect<u32>) {
-        assert_eq!(rect.size, snapshot.size());
-        let source_surface = self
-            .draw_target
-            .create_source_surface_from_data(snapshot)
-            .unwrap();
+        // The script keeps these equal; a process that has been taken over does not, and the
+        // canvas thread, which every page shares, must not end at it (check 36, F39 (d)).
+        if rect.size != snapshot.size() {
+            log::warn!(
+                "PutImageData: the rectangle {:?} is not the size of its image {:?}",
+                rect.size,
+                snapshot.size()
+            );
+            return;
+        }
+        let Some(source_surface) = self.draw_target.create_source_surface_from_data(snapshot)
+        else {
+            log::warn!("PutImageData: no surface can be made of the image");
+            return;
+        };
         self.draw_target.copy_surface(
             source_surface,
             Rect::from_size(rect.size.to_i32()),
@@ -573,13 +583,25 @@ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
     /// read_rect: The area of the canvas we want to read from
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn read_pixels(&mut self, read_rect: Option<Rect<u32>>) -> Snapshot {
-        let canvas_size = self.draw_target.get_size().cast();
+        let canvas_size: Size2D<u32> = self.draw_target.get_size().cast();
 
         if let Some(read_rect) = read_rect {
-            let canvas_rect = Rect::from_size(canvas_size);
-            if canvas_rect
-                .intersection(&read_rect)
-                .is_none_or(|rect| rect.is_empty())
+            // Only a rectangle that lies inside the canvas is read; the script clips it before
+            // it asks, and a process that has been taken over does not. A rectangle that sticks
+            // out (or one whose far corner does not fit in 32 bits) was an assertion in the
+            // pixels crate or an overflow in euclid, which ended the canvas thread (check 36).
+            let lies_inside = |origin: u32, length: u32, canvas: u32| {
+                origin
+                    .checked_add(length)
+                    .is_some_and(|far_edge| far_edge <= canvas)
+            };
+            if read_rect.is_empty() ||
+                !lies_inside(read_rect.origin.x, read_rect.size.width, canvas_size.width) ||
+                !lies_inside(
+                    read_rect.origin.y,
+                    read_rect.size.height,
+                    canvas_size.height,
+                )
             {
                 Snapshot::empty()
             } else {

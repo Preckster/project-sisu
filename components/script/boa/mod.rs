@@ -27,9 +27,9 @@
 //! The names that these files need from `js` and that Boa lacks are in `preck/js/src/boa/script/<area>.rs`
 //! (decision D4), not here.
 
-mod bindings;
+pub(crate) mod bindings;
 mod globals;
-mod promise;
-mod runtime;
+pub(crate) mod promise;
+pub(crate) mod runtime;
 mod scripting;
 mod window_proxy;

@@ -8,12 +8,19 @@ use std::cell::RefCell;
 use std::thread::LocalKey;
 
 use js::context::JSContext;
+#[cfg(not(feature = "spidermonkey"))]
+use js::dom::interface::JsValue;
+#[cfg(feature = "spidermonkey")]
 use js::glue::{IsWrapper, JSPrincipalsCallbacks, UnwrapObjectStatic};
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     CallArgs, DOMCallbacks, HandleObject as RawHandleObject, JSContext as RawJSContext, JSObject,
     JSString, MutableHandle as RawMutableHandle,
 };
 use js::realm::CurrentRealm;
+#[cfg(not(feature = "spidermonkey"))]
+use js::rust::{HandleObject, MutableHandleValue};
+#[cfg(feature = "spidermonkey")]
 use js::rust::{HandleObject, get_object_class, is_dom_class};
 use script_bindings::interfaces::{DomHelpers, Interface};
 use script_bindings::reflector::{DomObject, DomObjectWrap, reflect_dom_object};
@@ -24,16 +31,21 @@ use crate::dom::bindings::codegen::{InterfaceObjectMap, PrototypeList};
 use crate::dom::bindings::constructor::call_html_constructor;
 use crate::dom::bindings::conversions::DerivedFrom;
 use crate::dom::bindings::error::{Error, report_pending_exception, throw_dom_exception};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::principals::PRINCIPALS_CALLBACKS;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::settings_stack;
 use crate::dom::globalscope::GlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::windowproxy::WindowProxyHandler;
 use crate::event_loop::script_thread::ScriptThread;
 
 #[derive(JSTraceable, MallocSizeOf)]
 /// Static data associated with a global object.
 pub(crate) struct GlobalStaticData {
+    // SpiderMonkey's: the proxy handler of the `WindowProxy`, which is a proxy there. On Boa the `WindowProxy` is
+    // a plain object (issue 6 of milestone 4), and the handler's cross-origin traps are stubs for 6e.
+    #[cfg(feature = "spidermonkey")]
     #[ignore_malloc_size_of = "WindowProxyHandler does not properly implement it anyway"]
     /// The WindowProxy proxy handler for this global.
     pub(crate) windowproxy_handler: &'static WindowProxyHandler,
@@ -43,6 +55,7 @@ impl GlobalStaticData {
     /// Creates a new GlobalStaticData.
     pub(crate) fn new() -> GlobalStaticData {
         GlobalStaticData {
+            #[cfg(feature = "spidermonkey")]
             windowproxy_handler: WindowProxyHandler::proxy_handler(),
         }
     }
@@ -52,10 +65,13 @@ pub(crate) use script_bindings::utils::*;
 
 /// Returns wether `obj` is a platform object using static unwrap
 /// <https://heycam.github.io/webidl/#dfn-platform-object>
+// SpiderMonkey's: the memory reporter asks it (`is_dom_object` of `engine/init.rs`); Boa has no such callback.
+#[cfg(feature = "spidermonkey")]
 pub(crate) fn is_platform_object_static(obj: *mut JSObject) -> bool {
     is_platform_object(obj, &|o| unsafe { UnwrapObjectStatic(o) })
 }
 
+#[cfg(feature = "spidermonkey")]
 fn is_platform_object(
     obj: *mut JSObject,
     unwrap_obj: &dyn Fn(*mut JSObject) -> *mut JSObject,
@@ -79,6 +95,8 @@ fn is_platform_object(
     }
 }
 
+// SpiderMonkey's: the class callbacks of `SetDOMCallbacks`. Boa has no classes to ask (`boa/runtime/script_runtime.rs`).
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn instance_class_has_proto_at_depth(
     clasp: *const js::jsapi::JSClass,
     proto_id: u32,
@@ -90,6 +108,7 @@ unsafe extern "C" fn instance_class_has_proto_at_depth(
 }
 
 /// <https://searchfox.org/mozilla-central/rev/c18faaae88b30182e487fa3341bc7d923e22f23a/xpcom/base/CycleCollectedJSRuntime.cpp#792>
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn instance_class_is_error(clasp: *const js::jsapi::JSClass) -> bool {
     if !is_dom_class(unsafe { &*clasp }) {
         return false;
@@ -101,6 +120,7 @@ unsafe extern "C" fn instance_class_is_error(clasp: *const js::jsapi::JSClass) -
     root_interface == PrototypeList::ID::DOMException as u32
 }
 
+#[cfg(feature = "spidermonkey")]
 unsafe extern "C" fn extract_exception_info(
     _cx: *mut RawJSContext,
     _obj: RawHandleObject,
@@ -118,6 +138,7 @@ unsafe extern "C" fn extract_exception_info(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 pub(crate) const DOM_CALLBACKS: DOMCallbacks = DOMCallbacks {
     instanceClassMatchesProto: Some(instance_class_has_proto_at_depth),
     instanceClassIsError: Some(instance_class_is_error),
@@ -141,6 +162,7 @@ impl DomHelpers<crate::DomTypeHolder> for crate::DomTypeHolder {
         throw_dom_exception(cx, global, result)
     }
 
+    #[cfg(feature = "spidermonkey")]
     fn call_html_constructor<
         T: DerivedFrom<<crate::DomTypeHolder as DomTypes>::Element> + DomObject,
     >(
@@ -153,10 +175,29 @@ impl DomHelpers<crate::DomTypeHolder> for crate::DomTypeHolder {
         call_html_constructor::<T>(cx, args, global, proto_id, creator)
     }
 
+    /// The same on Boa, with the six arguments of `script_bindings`'s trait: `new.target`, the interface's
+    /// `CreateInterfaceObjects` and the result as values (`boa/bindings/constructor.rs`).
+    #[cfg(not(feature = "spidermonkey"))]
+    fn call_html_constructor<
+        T: DerivedFrom<<crate::DomTypeHolder as DomTypes>::Element> + DomObject,
+    >(
+        cx: &mut JSContext,
+        new_target: &JsValue,
+        global: &<crate::DomTypeHolder as DomTypes>::GlobalScope,
+        proto_id: PrototypeList::ID,
+        creator: fn(&mut JSContext, HandleObject),
+        rval: MutableHandleValue,
+    ) -> bool {
+        call_html_constructor::<T>(cx, new_target, global, proto_id, creator, rval)
+    }
+
     fn settings_stack() -> &'static LocalKey<RefCell<Vec<StackEntry<crate::DomTypeHolder>>>> {
         &settings_stack::STACK
     }
 
+    // Not on Boa: its principals are in the realm's host data (`script_bindings::principals`), and no callback
+    // table is handed to the engine.
+    #[cfg(feature = "spidermonkey")]
     fn principals_callbacks() -> &'static JSPrincipalsCallbacks {
         &PRINCIPALS_CALLBACKS
     }

@@ -164,6 +164,13 @@ pub const NAMESPACE_RATE: NamespaceRate = NamespaceRate {
 /// the limit is what a page needs, not what the first process could bear.
 pub const MOST_REPORTERS: usize = 64;
 
+/// The environment variable that makes every record say, once for each channel, that the first
+/// message passed (`preck-broker: content process <label>: first message passed on <channel>`),
+/// as a worker manager's record does always. The smoke test of the whole engine sets it for the
+/// engine that it starts, to see that a page's channel is a gate and not a copy of the first
+/// process's sender (a gate that was never put in place refuses nothing, and so says nothing).
+pub const ANNOUNCE_PASSES_VARIABLE: &str = "PRECK_BROKER_ANNOUNCE";
+
 /// How many requests a record remembers that the process made: the identifiers that `Cancel` and
 /// `SetResponseBackpressure` may name. A request is remembered when it is passed on; the oldest is
 /// forgotten first, so a request that was made before that many others cannot be cancelled any
@@ -453,6 +460,9 @@ struct Held {
     closed: bool,
     refusals: Vec<Refusal>,
     refused: usize,
+    /// The channels on which a message of this process has passed the first process's rule at
+    /// least once (at most one entry for each channel; [`ProcessRecord::note_passed`]).
+    passed: Vec<&'static str>,
     /// The pages that the constellation has put into this process and that the process has not
     /// fetched yet. A navigation of the process is for one of these, once, and for no other
     /// (check 8).
@@ -530,6 +540,9 @@ pub struct ProcessRecord {
     /// Whether refusals are written to standard error. Tests that refuse on purpose in a
     /// program that is also run by hand may turn it off.
     log: bool,
+    /// Whether the first message that passes on each channel is written to standard error
+    /// ([`announce_passes`](ProcessRecord::announce_passes)).
+    announce: std::sync::atomic::AtomicBool,
 }
 
 impl ProcessRecord {
@@ -542,6 +555,11 @@ impl ProcessRecord {
             gpu: Mutex::default(),
             process_id_known: Condvar::new(),
             log: true,
+            // A test of the whole engine (`preck-headless smoke`) sets this, so that the first
+            // process says which channel of each content process passed a message.
+            announce: std::sync::atomic::AtomicBool::new(
+                std::env::var_os(ANNOUNCE_PASSES_VARIABLE).is_some_and(|value| value != "0"),
+            ),
         })
     }
 
@@ -554,6 +572,7 @@ impl ProcessRecord {
             gpu: Mutex::default(),
             process_id_known: Condvar::new(),
             log: false,
+            announce: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -748,6 +767,16 @@ impl ProcessRecord {
         held.session_copies
             .retain(|(_, _, first)| *first != pipeline);
         if let Some(gone) = held.pipelines.remove(&pipeline) {
+            // Said for a worker's manager (`announce_passes`), whose record the page's own
+            // process's release does not reach: the line is how a test of the whole engine knows
+            // that the constellation let go of a page that connected to the manager.
+            if self.log && self.announce.load(std::sync::atomic::Ordering::Relaxed) {
+                let line = format!(
+                    "preck-broker: content process {}: released page {pipeline}\n",
+                    self.label
+                );
+                let _ = std::io::stderr().lock().write_all(line.as_bytes());
+            }
             // What was closed longer ago than the grace is forgotten here, and is not seen by the
             // readers either.
             let now = Instant::now();
@@ -1290,6 +1319,23 @@ impl ProcessRecord {
             })
     }
 
+    /// Whether the user activated a page of the window of `painter` that the process holds
+    /// within `window` before now (an activation only: a command of the window is not an act that
+    /// asks for a session). It is not used up by being read (check 38).
+    pub fn activated_in_painter(&self, painter: PainterId, window: Duration) -> bool {
+        let held = self.held();
+        let now = Instant::now();
+        held.pipelines
+            .iter()
+            .filter(|(_, info)| PainterId::from(info.webview_id) == painter)
+            .filter_map(|(id, _)| held.inputs.get(id))
+            .any(|inputs| {
+                inputs
+                    .activation
+                    .is_some_and(|stamp| stamp.is_within(window, now))
+            })
+    }
+
     /// A page's read of the clipboard: whether `pipeline`, a page of `webview` that the process
     /// holds, was activated within `window` before now by an act that no read has used yet, and
     /// then uses that act up (check 5). A pipeline that the process made for an iframe of its own
@@ -1773,6 +1819,42 @@ impl ProcessRecord {
             format!("{}\n", refusal.line())
         };
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+
+    /// Say that a message of this process passed the first process's rule on `channel` and was
+    /// passed on. Kept once for each channel, and written to the log once for each channel when
+    /// [`announce_passes`](ProcessRecord::announce_passes) is on: the line is how a test of the
+    /// whole engine knows that a channel of a process really goes through its own gate (a
+    /// refusal is the other thing that it can see; a gate that was never put in place refuses
+    /// nothing, and so says nothing).
+    pub fn note_passed(&self, channel: &'static str) {
+        {
+            let mut held = self.held();
+            if held.passed.contains(&channel) {
+                return;
+            }
+            held.passed.push(channel);
+        }
+        if self.log && self.announce.load(std::sync::atomic::Ordering::Relaxed) {
+            let line = format!(
+                "preck-broker: content process {}: first message passed on {channel}\n",
+                self.label
+            );
+            let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        }
+    }
+
+    /// Whether a message of this process has passed on `channel`
+    /// ([`note_passed`](ProcessRecord::note_passed)).
+    pub fn has_passed(&self, channel: &str) -> bool {
+        self.held().passed.contains(&channel)
+    }
+
+    /// Write the first message that passes on each channel to the log. Done for a worker's
+    /// manager, whose channels are made when the first page connects to it.
+    pub fn announce_passes(&self) {
+        self.announce
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// How many messages of this process were not passed on.

@@ -51,6 +51,7 @@ pub(crate) use script_bindings::trace::*;
 use crate::dom::bindings::refcounted::TrustedPromise;
 use crate::dom::html::htmlmediaelement::HTMLMediaElementFetchContext;
 use crate::dom::srcset::SourceSet;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::windowproxy::WindowProxyHandler;
 use crate::event_loop::script_thread::IncompleteParserContexts;
 use crate::runtime::script_runtime::StreamConsumer;
@@ -278,6 +279,7 @@ pub(crate) fn trace_string(tracer: *mut JSTracer, description: &str, s: &Heap<*m
 
 unsafe_no_jsmanaged_fields!(TrustedPromise);
 
+#[cfg(feature = "spidermonkey")]
 unsafe_no_jsmanaged_fields!(WindowProxyHandler);
 unsafe_no_jsmanaged_fields!(SourceSet);
 unsafe_no_jsmanaged_fields!(HTMLMediaElementFetchContext);

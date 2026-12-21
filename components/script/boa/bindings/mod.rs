@@ -8,3 +8,5 @@
 //! `dom/node/node.rs`: issue 9 of `docs/design/boa-swap/milestone-4.md`.
 //!
 //! Empty until that issue is done. Its files are the only ones that edit this directory.
+
+pub(crate) mod constructor;

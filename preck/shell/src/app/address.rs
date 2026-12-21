@@ -208,7 +208,7 @@ impl App {
                     engine.load(url);
                 }
             },
-            Err(error) => tab.notice = Some(error.to_string()),
+            Err(error) => tab.refuse_address(&error),
         }
         Task::none()
     }

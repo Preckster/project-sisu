@@ -754,9 +754,11 @@ impl ServoInner {
                         gamepad_index,
                         GamepadHapticEffectRequestType::Play(gamepad_haptic_effect_type),
                         Box::new(move |success| {
-                            callback
-                                .send(success)
-                                .expect("Could not send message via callback")
+                            // The callback is the page's, and may have no receiver (check 36):
+                            // that does not end the embedder.
+                            if let Err(error) = callback.send(success) {
+                                warn!("A haptic effect's answer was not received ({error})");
+                            }
                         }),
                     );
                     webview
@@ -771,9 +773,11 @@ impl ServoInner {
                         gamepad_index,
                         GamepadHapticEffectRequestType::Stop,
                         Box::new(move |success| {
-                            callback
-                                .send(success)
-                                .expect("Could not send message via callback")
+                            // The callback is the page's, and may have no receiver (check 36):
+                            // that does not end the embedder.
+                            if let Err(error) = callback.send(success) {
+                                warn!("A haptic effect's answer was not received ({error})");
+                            }
                         }),
                     );
                     webview

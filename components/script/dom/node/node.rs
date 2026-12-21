@@ -2039,7 +2039,7 @@ impl Node {
             }
         }
 
-        Ok(DomRoot::upcast::<HTMLElement>(tr))
+        Ok(DomRoot::from_ref(tr.upcast::<HTMLElement>()))
     }
 
     /// Used by `HTMLTableSectionElement::DeleteRow` and `HTMLTableRowElement::DeleteCell`
@@ -2583,6 +2583,33 @@ impl Node {
         )
     }
 
+    /// A node that has no document, for `docs/design/boa-swap/measure/dom_nodes_real.rs`: a real `Node`
+    /// is only made with a `Document`, which needs a `Window` and a script thread, and neither can be made
+    /// on Boa before the real glue runs (issue 18 of milestone 4). The document is one handle, 8 bytes
+    /// whether it is set or not, and the node has no other use of it here.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn new_without_document() -> Node {
+        Node::new_(NodeFlags::empty(), None)
+    }
+
+    /// Makes `child` the last child of `parent` as `Node::add_child` does (the parent, the first and last
+    /// child, the siblings and the count of children), and nothing of what it does after: no document, no
+    /// mutation observer, no `bind_to_tree`. For `docs/design/boa-swap/measure/dom_nodes_real.rs`, which
+    /// builds trees that have the links of a real one.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn link_last_child(parent: &Node, child: &Node) {
+        match parent.last_child.get() {
+            None => parent.first_child.set(Some(child)),
+            Some(last) => {
+                last.next_sibling.set(Some(child));
+                child.prev_sibling.set(Some(&last));
+            },
+        }
+        parent.last_child.set(Some(child));
+        child.parent_node.set(Some(parent));
+        parent.children_count.set(parent.children_count.get() + 1);
+    }
+
     fn new_(flags: NodeFlags, doc: Option<&Document>) -> Node {
         Node {
             eventtarget: EventTarget::new_inherited(),
@@ -2923,12 +2950,14 @@ impl Node {
 
         // Step 1. Let nodes be node’s children, if node is a DocumentFragment node; otherwise « node ».
         rooted_vec!(let mut new_nodes);
-        let new_nodes = if let NodeTypeId::DocumentFragment(_) = node.type_id() {
+        let new_nodes_refs;
+        let new_nodes: &[&Node] = if let NodeTypeId::DocumentFragment(_) = node.type_id() {
             new_nodes.extend(
                 node.children_unrooted(cx.no_gc())
                     .map(|node| Dom::from_ref(&**node)),
             );
-            new_nodes.as_ref_slice()
+            new_nodes_refs = new_nodes.as_ref_slice();
+            Deref::deref(&new_nodes_refs)
         } else {
             from_ref(&node)
         };
@@ -3187,10 +3216,12 @@ impl Node {
         // Step 3. If node is a DocumentFragment node, then set addedNodes to node’s children.
         // Step 4. Otherwise, if node is non-null, set addedNodes to « node ».
         rooted_vec!(let mut added_nodes);
-        let added_nodes = if let Some(node) = node.as_ref() {
+        let added_nodes_refs;
+        let added_nodes: &[&Node] = if let Some(node) = node.as_ref() {
             if let NodeTypeId::DocumentFragment(_) = node.type_id() {
                 added_nodes.extend(node.children().map(|child| Dom::from_ref(&*child)));
-                added_nodes.as_ref_slice()
+                added_nodes_refs = added_nodes.as_ref_slice();
+                Deref::deref(&added_nodes_refs)
             } else {
                 from_ref(node)
             }
@@ -3213,9 +3244,10 @@ impl Node {
         // Step 7. If either addedNodes or removedNodes is not empty, then queue a tree mutation record
         // for parent with addedNodes, removedNodes, null, and null.
         if !removed_nodes.is_empty() || !added_nodes.is_empty() {
+            let removed_nodes_refs = removed_nodes.as_ref_slice();
             let mutation = LazyCell::new(|| Mutation::ChildList {
                 added: Some(added_nodes),
-                removed: Some(removed_nodes.as_ref_slice()),
+                removed: Some(Deref::deref(&removed_nodes_refs)),
                 prev: None,
                 next: None,
             });
@@ -4176,12 +4208,14 @@ impl NodeMethods<crate::DomTypeHolder> for Node {
 
         // Step 8. Let nodes be node’s children if node is a DocumentFragment node; otherwise « node ».
         rooted_vec!(let mut nodes);
-        let nodes = if node.type_id() ==
+        let nodes_refs;
+        let nodes: &[&Node] = if node.type_id() ==
             NodeTypeId::DocumentFragment(DocumentFragmentTypeId::DocumentFragment) ||
             node.type_id() == NodeTypeId::DocumentFragment(DocumentFragmentTypeId::ShadowRoot)
         {
             nodes.extend(node.children().map(|node| Dom::from_ref(&*node)));
-            nodes.as_ref_slice()
+            nodes_refs = nodes.as_ref_slice();
+            Deref::deref(&nodes_refs)
         } else {
             from_ref(&node)
         };

@@ -100,6 +100,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 18. **Zoom (issue #365).** Both browsers list Ctrl and +, Ctrl and -, and Ctrl and 0.[1][2] On a keyboard where a plus needs Shift, Ctrl+Plus is pressed with Shift too, and its key may be the one that types an equals sign: the shell does not count Shift for the plus and the equals sign (`keys::shortcut`), and has Ctrl+= as the second key of "Zoom in", which both browsers also accept on such a keyboard. The table writes the keys as `Ctrl+Plus` and `Ctrl+Minus`, because it joins keys with a plus. The wheel with Ctrl held is zoom too, and is not a command (`find-and-zoom.md`, rule PZ1).
 19. **History (issue #358).** Both pages list Ctrl+H for the history: Firefox opens it in a sidebar and Chrome in a tab.[1][2] The shell takes Ctrl+H for both systems and opens a tab, `about:history` (`history.md`, rule HI4), which the address field opens too when `about:history` is typed. There is one history page in a window: the command brings forward the tab that shows it.
 20. **Clear browsing data (issue #358).** Both pages list Ctrl+Shift+Delete for it, on Windows and on Linux.[1][2] The command shows the history page, with the form that clears browsing data open and the keyboard on it (`history.md`, rule CL1); on that page the button "Clear browsing data" opens the same form, and so does the button "Clear data" of Settings, Privacy and protection. Shift+Delete on its own is not this command: on a highlighted row of the address field it takes the page out of the history (rule HI7).
+21. **Back, Forward and Reload are shapes, with the word as their name (issue #485).** The three buttons are drawn as plain lines, and carry no words: an arrow to the left, an arrow to the right and an arrow that goes round. They are drawn as the four shapes of the site button are ([the site button](site-button.md#31-four-appearances)): described, not artwork, so that nothing waits for the owner's decision on the look ([the direction](../ux-direction.md#7-decisions-for-the-owner)). Each has its word from the table ("Back", "Forward", "Reload") as its name for a screen reader and as its tooltip, which also names the first key ([section 8, item 7 of the direction](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)). A shape is never the only thing that says what the button is, and a button that cannot be pressed is greyed as before. The window of today still has words on them; changing that is the window's own issue.
 
 ## 4. F6 and the order of the keyboard
 
@@ -109,8 +110,18 @@ This is the description of issue #117 ([`shell.md`](../../shell.md#keyboard-focu
 
 1. each tab, left to right, and then the button that opens a new tab (the keyboard goes to a tab and not into the row as a whole: one stop for each tab, as in Chrome, whose page says "To switch focus to a specific tab, press Tab to move forward or Shift + Tab to move backward";[2] Space or Enter on a tab shows it);
 2. Back, Forward and Reload, but not a button that cannot be pressed now (Back and Forward when there is nowhere to go; Reload on a blank page), as a browser skips a disabled button;
-3. the address field;
-4. the page: on a page of the web, the page itself (the engine's own order inside it is not reachable: Tab is the window's key, so it does not reach the page); on the window's own pages (the new tab page and the welcome page), each of their stops in turn (each pinned site; each choice and "Continue").
+3. the site button, and after it, only while there is one, the label "Location blocked" that stands beside it ([rule PA6 of the permission questions](permission-prompts.md));
+4. the address field;
+5. the zoom button inside the field, only while the page's zoom is not the default ([rule PZ5 of find and zoom](find-and-zoom.md));
+6. the star inside the field, but not a greyed one, as with any button that cannot be pressed ([rule BK1 of the bookmarks](bookmarks.md); the star is drawn in every state, BK4);
+7. the downloads button, from the first download of the window ([rule DL5](downloads.md));
+8. the menu button, which ends the toolbar ([rule MN1 of the menu](menu.md)); the window has none until the menu is built;
+9. the buttons of the line under the toolbar, while one is shown ([rule NK6 of the pages for a broken site](broken-site.md));
+10. the find bar, while it is open: its field, then "Previous match", "Next match" and "Close find bar", those of them that can be pressed ([rule FP3 of find and zoom](find-and-zoom.md));
+11. the button that closes the card of a notification, while one is shown;
+12. the page: on a page of the web, the page itself (the engine's own order inside it is not reachable: Tab is the window's key, so it does not reach the page); on the window's own pages (the new tab page and the welcome page), each of their stops in turn (each pinned site; each choice and "Continue").
+
+While the site button's panel, the downloads panel or the menu is open, Tab goes round the controls of that panel and nothing else (rules SK2, DL6 and MN11); the question for a permission is not in the round at all, and F6 goes to it (rules PK2 and PK4 of the permission questions). This list is the order of `Focus::order` in `focus.rs`, and the one place that holds the order: the other specifications name their own stops and point here.
 
 After the last, Tab comes round to the first tab. **Shift+Tab** is the same order backwards, and from the first control it comes round to the page. A window opens with the keyboard on the page. If a button loses the keyboard because it has just been disabled, the keyboard moves to the address field.
 

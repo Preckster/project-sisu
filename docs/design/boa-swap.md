@@ -525,7 +525,7 @@ Five parts. They depend on milestone 5 and not on each other, so they can be wor
 
 - Web platform tests: in every directory the baseline covers, the Boa build passes at least 95% of the subtests the `js_disable_jit` baseline passes, or the shortfall is listed and accepted by name.
 - No test crashes that does not crash on the baseline.
-- The roadmap's phase 1 gate holds on the Boa build: real pages load, scroll and navigate. A first slice of the target sites in `compatibility-target-sites.csv` is loaded on both builds and the differences are recorded.
+- The roadmap's phase 1 gate holds on the Boa build: real pages load, scroll and navigate. A first slice of the target sites in `docs/measurements/compatibility-target-sites.csv` is loaded on both builds and the differences are recorded.
 - The kernels' total is no worse than 3 times the `js_disable_jit` figure (it is 6.2 times today).
 - The content process starts and loads pages under the no-new-machine-code ban.
 - No "not yet ported" mark remains.

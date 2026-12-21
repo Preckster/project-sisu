@@ -1,0 +1,29 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Words typed into the address field (issue #472, W5): there is no search yet, so they are
+# refused, and the message now stands under the address field, where the person is looking, and
+# not at the lower left corner of the window. No place is clicked but the field's own: the new tab
+# page has the keyboard in it. Escape takes the message away.
+start --size 1100x800 --profile $TMP/p
+wait 3
+shot words-before
+type best pizza near me
+key Return
+wait 1.5
+shot words-refused
+key Escape
+wait 1
+shot words-escaped
+# The same in a window of 680 pixels, where the toolbar has a second row and the message has less
+# room: it wraps at the right edge of the window, and the field is not covered.
+start --size 680x500 --profile $TMP/q
+wait 3
+type best pizza near me
+key Return
+wait 1.5
+shot words-narrow
+stop

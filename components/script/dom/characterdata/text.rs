@@ -34,6 +34,15 @@ impl Text {
         }
     }
 
+    /// A text node with no document, for `docs/design/boa-swap/measure/dom_nodes_real.rs` (see
+    /// `Node::new_without_document`).
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn new_without_document(text: DOMString) -> Text {
+        Text {
+            characterdata: CharacterData::new_without_document(text),
+        }
+    }
+
     pub(crate) fn new(
         cx: &mut js::context::JSContext,
         text: DOMString,

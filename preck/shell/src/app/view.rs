@@ -10,6 +10,11 @@ use iced::widget::column;
 
 use super::*;
 
+/// How far from the left edge of the page area the address field begins, as near as the window
+/// has it (the three buttons and the site button stand before it): the message about an address
+/// that was refused is put there, under the field (issue #472, W5).
+const ADDRESS_FIELD_LEFT: f32 = 312.0;
+
 impl App {
     /// Draws in the colours that `--colours` and the system now call for.
     pub(super) fn restyle(&mut self) {
@@ -189,6 +194,41 @@ impl App {
             )),
             None => toolbar,
         };
+        // The three buttons to the window's own pages, at the right end, on every page (issue
+        // #472, W1 of the research plan): without them the pages could be reached only by a key.
+        let pages = access::PAGE_BUTTONS
+            .into_iter()
+            .fold(row![].spacing(look::GAP), |pages, command| {
+                pages.push(watch(
+                    command_button(
+                        paint,
+                        command,
+                        state.enabled(command),
+                        focus == Focus::Button(command),
+                    ),
+                    outside.clone(),
+                ))
+            })
+            .align_y(iced::Center);
+        // In a window narrower than the toolbar needs, the three buttons would take the whole
+        // width of the address field (and, in a narrower one, go past the edge). They then stand
+        // in a row of their own under the toolbar, at the right, with their labels (review of
+        // W1): the field keeps its width, and no button is cut off. The toolbar is a column of
+        // two rows in either case (the second empty in a wide window), so that crossing the
+        // width does not make Iced forget the address field's state.
+        let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) =
+            if !crate::toolbar::is_one_row(self.window_width) {
+                (
+                    toolbar,
+                    container(pages)
+                        .width(Fill)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .into(),
+                )
+            } else {
+                (toolbar.push(pages), Space::new().into())
+            };
+        let toolbar: Element<'_, Message> = column![toolbar, second].into();
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
             .width(Fill)
@@ -232,9 +272,14 @@ impl App {
             Content::Start(StartPage::NewTab) => {
                 start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
             },
-            Content::Start(StartPage::Welcome) => {
-                start_view::welcome(paint, self.choices, stop, Message::Choose, Message::Proceed)
-            },
+            Content::Start(StartPage::Welcome) => start_view::welcome(
+                paint,
+                self.site.blocks_anything(),
+                self.choices,
+                stop,
+                Message::Choose,
+                Message::Proceed,
+            ),
             Content::Settings => match &self.settings {
                 Some(page) => {
                     settings_view::page(paint, page, &self.settings_items, Message::SettingsAct)
@@ -345,17 +390,28 @@ impl App {
         }
         let find_bar = self.find_row(&state);
         if let Some(status) = state.status {
-            page = page.push(
-                container(
-                    container(text(status).size(look::SMALL_TEXT))
-                        .padding(look::PANEL_PADDING)
-                        .style(paint.panel())
-                        .id(widget::Id::new(STATUS_ID)),
-                )
-                .padding(look::GAP)
-                .align_left(Fill)
-                .align_bottom(Fill),
-            );
+            // The refusal of an address that was typed stands under the address field, where
+            // the person is looking; every other message stands at the lower left corner (issue
+            // #472, W5).
+            let at_field = tab.notice_is_refusal() && tab.notice.as_ref() == Some(&status);
+            let panel = container(text(status).size(look::SMALL_TEXT))
+                .padding(look::PANEL_PADDING)
+                .style(paint.panel())
+                .id(widget::Id::new(STATUS_ID));
+            page = page.push(if at_field {
+                container(panel)
+                    .padding(iced::Padding {
+                        left: ADDRESS_FIELD_LEFT,
+                        ..iced::Padding::new(look::GAP)
+                    })
+                    .align_left(Fill)
+                    .align_top(Fill)
+            } else {
+                container(panel)
+                    .padding(look::GAP)
+                    .align_left(Fill)
+                    .align_bottom(Fill)
+            });
         }
         if let Some(shown) = &state.notification {
             // The card that shows a notification stands over the lower right corner of the page,

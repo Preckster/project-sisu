@@ -28,7 +28,7 @@ Part of [the research plan](../research-plan.md) (issue #81). Print it once for 
 
 ## Task 1: bring the bookmarks in
 
-Mark: **A  B  C  D**   Hint: none / H1 (the slip) / H2 (the keys)
+Mark: **A  B  C  D**   Hint: none / H1 (the button) / H2 (the way to the bookmarks) / H3 (the slip)
 
 | | |
 | --- | --- |
@@ -49,7 +49,7 @@ Mark: **A  B  C  D**   Hint: none / H1 (no search) / H2 (top right)
 | --- | --- |
 | Typed into the address field (exactly, every try) | |
 | Took a suggestion? which | |
-| Words refused? Saw the message in the lower left corner? yes / no / after … seconds | |
+| Words refused? Saw the message under the address field? yes / no / after … seconds | |
 | Second tab opened by: the plus / a key / not opened (typed over) | |
 | Moved between the tabs by: clicking / keys / could not | |
 | Did the tabs change places under a click? yes / no | |
@@ -66,7 +66,7 @@ Mark: **A  B  C  D**   Hint: none / H1 (left end of the address)
 | Opened the panel? after how long | |
 | Lines of the panel read aloud | |
 | Their answer to the card | |
-| "What did you think when the two did not agree?" | |
+| "What did you make of the first page, which said so too, when you read it at the start?" | |
 | Problems seen | |
 
 ## Task 4: the location, this once
@@ -82,7 +82,7 @@ Time the question appeared: ______   Time the page's button was green, or the ta
 | First answer pressed: Block / Allow this time / Always allow / none (went elsewhere first) | |
 | Went to the settings before answering, and lost the question? yes / no | |
 | Saw the label "No place chosen"? at once / later / no | |
-| In the settings: found the row for the place at once / after scrolling / not | |
+| In the settings: saw the row for the place at once / after … seconds / not | |
 | What they expected the browser to do about the place | |
 | Where the location came from in the end: a place they chose / the computer's location service | |
 | What they typed as the place; was the town in the list? (If it was a place of their own and not the card's town, write only what kind: a street, a postcode, another town.) | |

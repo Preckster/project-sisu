@@ -12,7 +12,9 @@ use std::thread::{self, ThreadId};
 
 use js::context::JSContext;
 use js::conversions::ToJSValConvertible;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::JSTracer;
+#[cfg(feature = "spidermonkey")]
 use js::rust::Trace;
 use rustc_hash::FxHashMap;
 use script_bindings::error::Error;
@@ -177,6 +179,11 @@ impl ThreadTrustedPromiseHelpers<crate::DomTypeHolder> for TrustedPromise {
     }
 }
 
+// SpiderMonkey's: it asks the embedder to trace the tables at each collection. Boa has no such call: a promise that a
+// `TrustedPromise` holds is a handle outside the heap, which is a root, and `LiveDOMReferences` of `script_bindings`
+// is `js::dom`'s table of `Trusted`, which holds handles too (milestone 4, issue 4; `script-bindings-memory.md`,
+// section 4).
+#[cfg(feature = "spidermonkey")]
 /// A JSTraceDataOp for tracing reflectors held in LIVE_REFERENCES
 pub(crate) unsafe fn trace_refcounted_objects(tracer: *mut JSTracer) {
     trace!("tracing live refcounted promise references");

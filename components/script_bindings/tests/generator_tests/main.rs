@@ -50,6 +50,8 @@ mod memory;
 // The generated identity (issue 8): the prototype ids, `IDLInterface`, `derives`, `Inherits`, on the generated
 // `ConcreteInheritTypes.rs` and the structs of `dom_boa.rs`.
 #[cfg(not(feature = "spidermonkey"))]
+mod conversions;
+#[cfg(not(feature = "spidermonkey"))]
 mod identity;
 // The first interface (issue 9): the native functions, the table of members and the prototype object made from it,
 // with an interface written by hand in the text that the generator writes.
@@ -110,6 +112,19 @@ mod unions;
 // `TestSetOfNames` and `DOMTokenList`, in a page whose global the generated `Wrap` of `Window` makes.
 #[cfg(not(feature = "spidermonkey"))]
 mod iterables;
+// JSON and the code units of a string (issue 10 of milestone 4): `serialize_jsval_to_json_utf8` and
+// `js_string_to_code_units` of `str.rs`, whose text is the same under both engines.
+#[cfg(not(feature = "spidermonkey"))]
+mod json_and_code_units;
+// The realm and the page world of a window (issue 5 of milestone 4, decision D6): two same-origin windows are both
+// `PAGE_WORLD`, a node has one wrapper for both, only an isolated world has a number of its own, and the principals
+// of a realm are in its host data.
+#[cfg(not(feature = "spidermonkey"))]
+mod page_world;
+// The `WindowProxy` of a window (issue 6 of milestone 4): the plain object that is the `this` of the window's realm,
+// the window it points at, a second window's own, and the realms that have none.
+#[cfg(not(feature = "spidermonkey"))]
+mod window_proxy;
 
 // What the generated text and `#[dom_struct]` take from the root of the crate that they are in, as `script`'s
 // `lib.rs` gives them.
