@@ -260,7 +260,10 @@ impl RuntimeJobs {
     pub(crate) fn context() -> Context {
         let jobs = Rc::new(Jobs::default());
         let hooks = Rc::new(Hooks::default());
+        let (locale, time_zone) = super::intl::intl_defaults();
         let mut context = Context::builder()
+            .default_locale(locale)
+            .default_time_zone(time_zone)
             .host_hooks(hooks.clone())
             .job_executor(jobs.clone())
             .build()

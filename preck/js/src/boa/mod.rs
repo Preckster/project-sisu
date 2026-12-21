@@ -22,6 +22,7 @@ pub mod error;
 pub mod gc;
 pub mod glue;
 pub mod interop;
+pub mod intl;
 pub mod jobs;
 pub mod jsapi;
 pub mod jsval;
