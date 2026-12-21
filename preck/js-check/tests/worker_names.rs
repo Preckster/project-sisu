@@ -9,21 +9,19 @@
 //!
 //! | name | `mozjs` path |
 //! | --- | --- |
-//! | `NewArrayObject` (`paintworkletglobalscope.rs`), `JS_GetGCParameter` (`worklet.rs`) | `mozjs::rust::wrappers2` |
+//! | `NewArrayObject` (`paintworkletglobalscope.rs`) | `mozjs::rust::wrappers2` |
 //!
 //! `NewArrayObject` is given the values as `paintworkletglobalscope.rs` gives them (a rooted vector of values made
-//! into a `HandleValueArray`), and the array that it makes is read from script. `JS_GetGCParameter` is asked for
-//! the bytes that the collector holds, as a worklet's thread asks to decide when to collect, and must say that some
-//! are held; the other parameters have no counterpart on Boa and are a stub marked `7` there.
+//! into a `HandleValueArray`), and the array that it makes is read from script.
 
 use std::ffi::CString;
 
 use js::context::JSContext;
-use js::jsapi::{HandleValueArray, JSGCParamKey};
+use js::jsapi::HandleValueArray;
 use js::jsval::{BooleanValue, DoubleValue, Int32Value, ObjectValue, UndefinedValue};
 use js::realm::CurrentRealm;
 use js::rooted;
-use js::rust::wrappers2::{GetArrayLength, JS_GetGCParameter, JS_SetProperty, NewArrayObject};
+use js::rust::wrappers2::{GetArrayLength, JS_SetProperty, NewArrayObject};
 use js::rust::{CompileOptionsWrapper, HandleObject, evaluate_script};
 
 /// Evaluates `code`, which must make `true`.
@@ -84,10 +82,6 @@ fn names(cx: &mut JSContext) {
         global.handle(),
         "Array.isArray(noArguments) && noArguments.length === 0",
     );
-
-    // The collector holds some bytes: the parameter that a worklet's thread asks for.
-    // SAFETY: a live context.
-    assert!(unsafe { JS_GetGCParameter(cx, JSGCParamKey::JSGC_BYTES) } > 0);
 }
 
 #[test]

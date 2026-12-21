@@ -25,7 +25,9 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::jsapi::{GCReason, JSGCParamKey};
 use js::realm::CurrentRealm;
-use js::rust::wrappers2::{JS_GC, JS_GetGCParameter};
+#[cfg(feature = "spidermonkey")]
+use js::rust::wrappers2::JS_GetGCParameter;
+use js::rust::wrappers2::JS_GC;
 use malloc_size_of::malloc_size_of_is_0;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{Destination, Origin, PreloadedResources, RequestClient};
@@ -691,9 +693,19 @@ impl WorkletThread {
     }
 
     /// The current memory usage of the thread
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     fn current_memory_usage(&self) -> u32 {
         unsafe { JS_GetGCParameter(self.runtime.cx_no_gc(), JSGCParamKey::JSGC_BYTES) }
+    }
+
+    /// The current memory usage of the thread, on Boa: the bytes that its collector counts as allocated, which
+    /// is the one parameter of the collector that Boa has a counterpart of (`js::rust::heap::parameter`).
+    #[cfg(not(feature = "spidermonkey"))]
+    fn current_memory_usage(&self) -> u32 {
+        let bytes = js::rust::heap::parameter(self.runtime.cx_no_gc(), JSGCParamKey::JSGC_BYTES)
+            .expect("Boa has a counterpart of JSGC_BYTES");
+        u32::try_from(bytes).unwrap_or(u32::MAX)
     }
 
     /// Perform a GC.

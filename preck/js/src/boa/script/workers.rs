@@ -10,12 +10,17 @@
 //!
 //! | `mozjs` path | Names |
 //! | --- | --- |
-//! | `js::rust::wrappers2` | `NewArrayObject` (`paintworkletglobalscope.rs`), `JS_GetGCParameter` (`worklet.rs`) |
+//! | `js::rust::wrappers2` | `NewArrayObject` (`paintworkletglobalscope.rs`) |
 //!
 //! **Not here: `JS_AddInterruptCallback`.** The document gives it to nobody (section 6.1): interrupting script is
 //! milestone 7's, and Boa's `interrupt` is a change that is not made before it (section 5). The two worker files
 //! that add the callback keep their SpiderMonkey text under `spidermonkey` and have a stub marked `7` on Boa, so they
 //! need no name for it.
+//!
+//! **Not here: `JS_GetGCParameter`.** The one parameter that `worklet.rs` reads, `JSGC_BYTES`, is the one that Boa
+//! has a counterpart of, and issue 4 gives it as [`heap::parameter`](super::runtime::heap::parameter) (`js::rust::heap`).
+//! `worklet.rs` has a Boa version of its `current_memory_usage` that calls it, so the stand-in needs no
+//! `JS_GetGCParameter` (and no stub for the parameters that Boa has no counterpart of).
 
 /// Re-exported by `js::jsapi`.
 pub mod jsapi {}
@@ -27,8 +32,6 @@ pub mod wrappers2 {
     use crate::boa::context::JSContext;
     use crate::boa::jsapi::{HandleValueArray, JSObject};
     use crate::boa::object::object_to_raw;
-    use crate::boa::script::runtime::heap;
-    use crate::boa::script::runtime::jsapi::JSGCParamKey;
     use crate::boa::value::from_jsval;
 
     /// A new `Array` that holds the values of `contents` (`NewArrayObject`), in the current realm. The result is not
@@ -55,24 +58,6 @@ pub mod wrappers2 {
         };
         let array = JsArray::from_iter(values, &mut cx.state().ctx);
         object_to_raw(&JsObject::from(array))
-    }
-
-    /// A parameter of the collector (`JS_GetGCParameter`). Only `JSGC_BYTES` has a counterpart on Boa (the bytes that
-    /// the thread's collector counts as allocated, [`heap::parameter`]); a count over `u32::MAX` is `u32::MAX`.
-    ///
-    /// **A stub marked `7`** for every other key, which Boa has no counterpart of: the one user, a worklet thread,
-    /// reads `JSGC_BYTES` only, and what a worklet's collector does is milestone 7's.
-    ///
-    /// # Safety
-    /// `cx` must be the context of a live runtime, as on SpiderMonkey (nothing here depends on it).
-    pub unsafe fn JS_GetGCParameter(cx: &JSContext, key: JSGCParamKey) -> u32 {
-        match heap::parameter(cx, key) {
-            Some(bytes) => u32::try_from(bytes).unwrap_or(u32::MAX),
-            None => crate::boa_stub!(
-                "a parameter of the collector that Boa has no counterpart of",
-                "7"
-            ),
-        }
     }
 }
 /// Re-exported by `js::glue`.
