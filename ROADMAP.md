@@ -251,4 +251,4 @@ Standards the project follows:
 ## Open questions
 
 - [ ] What is the browser called, and which domain do we register? Mettle is liked but shared with several existing apps. Stoat is ruled out because a privacy-focused chat app already uses the name.
-- [ ] Why is Boa about 12 times slower than SpiderMonkey's interpreter on page scripts, and how much of that is parsing, which is 45% of Boa's time? A baseline JIT alone may not close the gap: SpiderMonkey's own compilers speed these scripts up by only 1.4 times.
+- [ ] Why is Boa about 12 times slower than SpiderMonkey's interpreter on page scripts, and how much of that is parsing, which is 45% of Boa's time? A baseline JIT alone may not close the gap: SpiderMonkey's own compilers speed these scripts up by only 1.4 times. Part answered ([section 13 of the report](docs/measurements/boa-vs-spidermonkey.md), issue #496): Boa never calls 90.6% of the functions it compiles on these scripts; lazy compile would take 18% off its time and a pre-parse 26% to 46%, and parsing and compiling are 83% of Boa's time, which a baseline JIT does not touch. Open: how much of that holds for a real page, not the stand-in.

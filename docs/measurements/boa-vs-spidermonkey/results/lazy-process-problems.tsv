@@ -1,0 +1,13 @@
+position	program	problem
+084	boa	failed
+084	sm-jit	killed
+116	boa	failed
+116	sm-jit	killed
+145	boa	failed
+145	sm-jit	killed
+146	boa	failed
+146	sm-jit	killed
+084	probe	failed
+116	probe	failed
+145	probe	failed
+146	probe	failed
