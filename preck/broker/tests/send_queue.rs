@@ -21,8 +21,9 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use preck_broker::{AnswerBounds, ProcessRecord, ProcessSender};
-use servo_base::generic_channel::{SendError, TryReceiveError, channel, use_ipc};
+use preck_broker::{AnswerBounds, ProcessRecord, ProcessSender, gate};
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{GenericSender, SendError, TryReceiveError, channel, use_ipc};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -66,8 +67,8 @@ fn check_f31_a_process_that_never_reads_its_port_does_not_stop_the_constellation
     let honest = ProcessRecord::quiet("reads-its-port");
     let (hostile_port, _unread) = channel::<String>().expect("a channel");
     let (honest_port, honest_reads) = channel::<String>().expect("a channel");
-    let to_hostile = ProcessSender::new(&hostile, hostile_port);
-    let to_honest = ProcessSender::new(&honest, honest_port);
+    let to_hostile = ProcessSender::new(&hostile, "test-port", hostile_port);
+    let to_honest = ProcessSender::new(&honest, "test-port", honest_port);
 
     let start = Instant::now();
     let mut sent = 0;
@@ -89,10 +90,7 @@ fn check_f31_a_process_that_never_reads_its_port_does_not_stop_the_constellation
         failed > 0,
         "{sent} messages of 64 KiB fit in 32 MiB: not 1,000"
     );
-    assert!(
-        hostile.answers().dropped() > 0,
-        "what was dropped is counted"
-    );
+    assert!(to_hostile.dropped() > 0, "what was dropped is counted");
 
     // The other event loop, the same thread, still gets its message, at once.
     to_honest
@@ -111,7 +109,7 @@ fn check_f31_a_process_that_reads_its_port_gets_every_message_in_order() {
     let _one = ipc();
     let record = ProcessRecord::quiet("reads");
     let (port, reads) = channel::<String>().expect("a channel");
-    let sender = ProcessSender::new(&record, port);
+    let sender = ProcessSender::new(&record, "test-port", port);
     let reader = thread::spawn(move || {
         let mut numbers = Vec::new();
         while numbers.len() < 1_000 {
@@ -129,7 +127,7 @@ fn check_f31_a_process_that_reads_its_port_gets_every_message_in_order() {
     }
     let numbers = reader.join().expect("the reader");
     assert_eq!(numbers, (0..1_000).collect::<Vec<_>>());
-    assert_eq!(record.answers().dropped(), 0);
+    assert_eq!(sender.dropped(), 0);
 }
 
 /// Once a message has been dropped, none that comes after it is sent: the process that reads
@@ -145,7 +143,7 @@ fn check_f31_a_port_that_is_dropped_from_never_resumes() {
         },
     );
     let (port, reads) = channel::<String>().expect("a channel");
-    let sender = ProcessSender::new(&record, port);
+    let sender = ProcessSender::new(&record, "test-port", port);
     let mut first_failure = None;
     for number in 0..200 {
         if sender.send(message(number)).is_err() && first_failure.is_none() {
@@ -172,4 +170,58 @@ fn check_f31_a_port_that_is_dropped_from_never_resumes() {
         reads.try_recv_timeout(Duration::from_millis(300)),
         Err(TryReceiveError::Empty)
     ));
+}
+
+/// What a script waits for while its port is full. A busy page (a script that runs for seconds
+/// while an animation ticks) does not read its script port, and the constellation goes on sending
+/// `TickAllAnimations` into it. The same script then asks the first process a question that it
+/// waits for (reading `document.cookie` waits for the network's answer). If the messages for the
+/// port and the answers were in one queue with one writer, the writer would wait for the script to
+/// read the port, and the script for the answer that is queued behind: for ever. The ports have
+/// queues and writers of their own.
+#[test]
+fn check_f31_a_full_port_does_not_stand_in_front_of_the_answer_a_script_waits_for() {
+    #[derive(Deserialize, Serialize)]
+    struct Ask(GenericSender<u32>);
+
+    let _one = ipc();
+    let record = ProcessRecord::quiet("busy-page");
+    let (port, _unread) = channel::<String>().expect("a channel");
+    let to_port = ProcessSender::new(&record, "test-port", port);
+    // 2,000 small messages: about 280 fit in the socket, the rest wait in the queue of the port,
+    // and its writer is stopped by the first that does not fit.
+    for number in 0..2_000 {
+        let _ = to_port.send(format!("tick {number:042}"));
+    }
+    // The writer of the port has written what fits and is stopped by the first that does not.
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        to_port.unsent() > 1_000,
+        "the port is not full: {} messages wait",
+        to_port.unsent()
+    );
+
+    // The network, as the constellation: a gate that answers each question at once into the sender
+    // in it.
+    let (target, requests) = channel::<Ask>().expect("a channel");
+    thread::spawn(move || {
+        while let Ok(Ask(reply)) = requests.recv() {
+            let _ = reply.send(511);
+        }
+    });
+    let network = gate(&record, "test", target, |_, ask| Some(ask));
+    let (reply, answers) = channel::<u32>().expect("a channel");
+    network.send(Ask(reply)).expect("the gate takes it");
+    assert_eq!(
+        answers
+            .try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!(
+                "the answer did not arrive in 10 s: the port that is full stands in front of it"
+            )),
+        511
+    );
+    assert!(
+        to_port.unsent() > 1_000,
+        "the port is still full: the answer did not wait for it"
+    );
 }

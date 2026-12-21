@@ -142,4 +142,19 @@ mutant "a gate ignores that a message was turned away (the flood of a stopped th
     's/match (received, scope.turned_away()) {/match (received, { let _ = \&scope; None::<String> }) {/' \
     cargo test -p preck-broker --test gpu_descriptors
 
+mutant "the messages for a port and the answers are one queue and one writer" \
+    preck/broker/src/answers.rs \
+    's/outbox: Outbox::new(&answers.label, port, answers.log, answers.bounds.unsent_bytes),/outbox: { let _ = port; Arc::clone(\&answers.outbox) },/' \
+    "${send[@]}" check_f31_a_full_port_does_not_stand_in_front_of_the_answer
+
+mutant "the constellation sends into a script port with a plain send" \
+    components/constellation/event_loop.rs \
+    's/if let Some(queued) = &self.queued_script_sender {/if let Some(queued) = \&None::<preck_broker::ProcessSender<ScriptThreadMessage>> {/' \
+    cargo test -p servo-constellation --features multiprocess --lib an_event_loop_of_a_process
+
+mutant "the constellation sends into a hang monitor's port with a plain send" \
+    components/constellation/event_loop.rs \
+    's/if let Some(queued) = &self.queued_hang_monitor_sender {/if let Some(queued) = \&None::<preck_broker::ProcessSender<BackgroundHangMonitorControlMsg>> {/' \
+    cargo test -p servo-constellation --features multiprocess --lib an_event_loop_of_a_process
+
 exit "${missed}"
