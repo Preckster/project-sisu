@@ -2583,6 +2583,33 @@ impl Node {
         )
     }
 
+    /// A node that has no document, for `docs/design/boa-swap/measure/dom_nodes_real.rs`: a real `Node`
+    /// is only made with a `Document`, which needs a `Window` and a script thread, and neither can be made
+    /// on Boa before the real glue runs (issue 18 of milestone 4). The document is one handle, 8 bytes
+    /// whether it is set or not, and the node has no other use of it here.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn new_without_document() -> Node {
+        Node::new_(NodeFlags::empty(), None)
+    }
+
+    /// Makes `child` the last child of `parent` as `Node::add_child` does (the parent, the first and last
+    /// child, the siblings and the count of children), and nothing of what it does after: no document, no
+    /// mutation observer, no `bind_to_tree`. For `docs/design/boa-swap/measure/dom_nodes_real.rs`, which
+    /// builds trees that have the links of a real one.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn link_last_child(parent: &Node, child: &Node) {
+        match parent.last_child.get() {
+            None => parent.first_child.set(Some(child)),
+            Some(last) => {
+                last.next_sibling.set(Some(child));
+                child.prev_sibling.set(Some(&last));
+            },
+        }
+        parent.last_child.set(Some(child));
+        child.parent_node.set(Some(parent));
+        parent.children_count.set(parent.children_count.get() + 1);
+    }
+
     fn new_(flags: NodeFlags, doc: Option<&Document>) -> Node {
         Node {
             eventtarget: EventTarget::new_inherited(),

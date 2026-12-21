@@ -46,6 +46,16 @@ impl CharacterData {
         }
     }
 
+    /// Character data with no document, for `docs/design/boa-swap/measure/dom_nodes_real.rs` (see
+    /// `Node::new_without_document`).
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn new_without_document(data: DOMString) -> CharacterData {
+        CharacterData {
+            node: Node::new_without_document(),
+            data: AtomicRefCell::new(String::from(data)),
+        }
+    }
+
     pub(crate) fn clone_with_data(
         &self,
         cx: &mut js::context::JSContext,
