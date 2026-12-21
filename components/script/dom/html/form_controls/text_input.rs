@@ -158,7 +158,9 @@ pub struct TextInput<T: ClipboardProvider> {
     /// The maximum number of UTF-16 code units this text input is allowed to hold.
     ///
     /// <https://html.spec.whatwg.org/multipage/#attr-fe-maxlength>
+    #[cfg_attr(not(feature = "spidermonkey"), custom_trace)]
     max_length: Option<Utf16CodeUnits>,
+    #[cfg_attr(not(feature = "spidermonkey"), custom_trace)]
     min_length: Option<Utf16CodeUnits>,
 
     /// Was last change made by set_content?

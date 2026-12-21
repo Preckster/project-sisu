@@ -718,6 +718,23 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
 
+      # The Boa build (issue 14 of milestone 4, docs/design/boa-swap/milestone-4.md, docs/building.md): the same
+      # servoshell with the other engine, as `./mach build --features boa` makes it. Its features differ from the
+      # SpiderMonkey build's, so Cargo compiles the engine's crates again, and the disk has no room left for a
+      # second build beside the first (73 GB): the output of the first is deleted, which nothing after this step
+      # needs but the report. It is a build and no more: the program is not run (issues 15 and 16 of the milestone
+      # run pages on it). Its warnings are not turned into errors: the files of `script` that carry two engines
+      # have imports that only one of them uses, and the milestone's later issues are where they are cleaned.
+      - name: Build servoshell on Boa (./mach build --features boa)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          df -h / | tail -n 1
+          rm -rf target
+          ./mach build --features boa --locked
+          ls -l target/debug/servoshell
+          df -h / | tail -n 1
+
       - name: Report the build cache
         if: ${{ always() }}
         continue-on-error: true

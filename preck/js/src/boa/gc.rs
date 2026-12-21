@@ -20,6 +20,7 @@
 //! the collector nothing traces them, and the handle is a root there, as it should be.
 
 use std::cell::UnsafeCell;
+use std::fmt;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::ops::Deref;
@@ -389,13 +390,16 @@ impl<T: RootKind> Rooted<T> {
     }
 }
 
-impl Rooted<Vec<JSVal>> {
+impl<T> Rooted<Vec<T>>
+where
+    Vec<T>: RootKind,
+{
     /// Takes a counted handle for each item again, after an item was written through a pointer.
     pub(crate) fn keep_items(&mut self) {
-        let keep = <Vec<JSVal> as RootKind>::keep(&self.value);
+        let keep = <Vec<T> as RootKind>::keep(&self.value);
         self.keep = keep;
         roots::follow(&raw const self.value as usize, || {
-            <Vec<JSVal> as RootKind>::keep(&self.value)
+            <Vec<T> as RootKind>::keep(&self.value)
         });
     }
 }
@@ -476,37 +480,67 @@ impl<'a, T: 'a + RootKind> Drop for RootedGuard<'a, T> {
     }
 }
 
-/// A vector of values in a rooting slot, as `mozjs`'s `RootedGuard<Vec<JSVal>>` is: the arguments of a call
-/// (`rooted!(&in(cx) let mut argv = vec![])`).
-impl<'a> RootedGuard<'a, Vec<JSVal>> {
-    /// Adds `iterator`'s values at the end.
-    pub fn extend<I: Iterator<Item = JSVal>>(&mut self, iterator: I) {
+/// A vector of values in a rooting slot, as `mozjs`'s `RootedGuard<Vec<T>>` is for any `T` with `Vec<T>: RootKind`:
+/// the arguments of a call (`rooted!(&in(cx) let mut argv = vec![])`, a vector of values), or a vector of traceable
+/// items (`rooted!(&in(cx) let mut filled = Vec::new())`). One impl for both, as `mozjs` has: with two, a call on
+/// a slot whose item type is not known yet (`vec![]`, then `argv.extend(…)`) would find both and be refused.
+///
+/// What an item points at is kept alive in one of two ways. A traceable item (a `Heap`, a `Dom`, a struct of them)
+/// holds its own counted handles; `Vec<T>: RootKind` then asks for nothing, and `keep_items` has nothing to take.
+/// A `JSVal` is a bare value: the slot takes a counted handle for each (`RootKind for Vec<JSVal>`), and each
+/// method that changes an item has it taken again.
+impl<'a, T> RootedGuard<'a, Vec<T>>
+where
+    Vec<T>: RootKind,
+{
+    /// Adds `value` at the end.
+    pub fn push(&mut self, value: T) {
         // SAFETY: the slot is a rooting slot, and nothing else borrows it while this runs.
+        let slot = unsafe { &mut *self.root };
+        slot.value.push(value);
+        slot.keep_items();
+    }
+
+    /// Adds `iterator`'s values at the end.
+    pub fn extend(&mut self, iterator: impl Iterator<Item = T>) {
+        // SAFETY: as for `push`.
         let slot = unsafe { &mut *self.root };
         slot.value.extend(iterator);
         slot.keep_items();
     }
 
     /// Replaces the value at `index`.
-    pub fn set_index(&mut self, index: usize, value: JSVal) {
-        // SAFETY: as for `extend`.
+    pub fn set_index(&mut self, index: usize, value: T) {
+        // SAFETY: as for `push`.
         let slot = unsafe { &mut *self.root };
         slot.value[index] = value;
         slot.keep_items();
     }
 
     /// A handle to the value at `index`.
-    pub fn handle_at(&'_ self, index: usize) -> Handle<'_, JSVal> {
+    pub fn handle_at(&'_ self, index: usize) -> Handle<'_, T> {
         assert!(index < self.len());
         // SAFETY: the item is in the buffer of the vector in the slot, which is alive as long as `self`.
         unsafe { Handle::from_marked_location(self.deref().as_ptr().add(index)) }
     }
 
+    /// Empties the vector and gives its values.
+    pub fn take(&'_ mut self) -> Vec<T> {
+        // SAFETY: as for `push`.
+        let slot = unsafe { &mut *self.root };
+        let values = std::mem::take(&mut slot.value);
+        slot.keep_items();
+        values
+    }
+}
+
+impl<'a> RootedGuard<'a, Vec<JSVal>> {
     /// A mutable handle to the value at `index`: a value written through it is kept alive, as one written
     /// through the handle of a slot is.
     pub fn handle_mut_at(&'_ mut self, index: usize) -> MutableHandle<'_, JSVal> {
         assert!(index < self.len());
-        // SAFETY: as for `handle_at`; `self.root` is the slot that holds the vector.
+        // SAFETY: the item is in the buffer of the vector in the slot, which is alive as long as `self`;
+        // `self.root` is the slot that holds the vector.
         unsafe {
             let slot = &mut *self.root;
             MutableHandle {
@@ -515,15 +549,6 @@ impl<'a> RootedGuard<'a, Vec<JSVal>> {
                 anchor: PhantomData,
             }
         }
-    }
-
-    /// Empties the vector and gives its values.
-    pub fn take(&'_ mut self) -> Vec<JSVal> {
-        // SAFETY: as for `extend`.
-        let slot = unsafe { &mut *self.root };
-        let values = std::mem::take(&mut slot.value);
-        slot.keep_items();
-        values
     }
 }
 
@@ -767,6 +792,14 @@ impl<T: GCMethods + Copy> Default for Heap<T> {
 impl<T: GCMethods + Copy + PartialEq> PartialEq for Heap<T> {
     fn eq(&self, other: &Self) -> bool {
         self.get() == other.get()
+    }
+}
+
+/// Prints the value that the `Heap` holds, as the `Heap` of `mozjs` (a struct that derives `Debug`) prints its
+/// one field. `script` derives `Debug` for structs that hold a `Box<Heap<JSVal>>` (`ValueWithSize`).
+impl<T: GCMethods + Copy + fmt::Debug> fmt::Debug for Heap<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Heap").field(&self.get()).finish()
     }
 }
 

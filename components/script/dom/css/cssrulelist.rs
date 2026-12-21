@@ -243,7 +243,7 @@ impl CSSRuleList {
     pub(crate) fn deparent_all(&self) {
         for rule in self.dom_rules.borrow().iter() {
             if let Some(r) = rule.get() {
-                DomRoot::upcast(r).deparent()
+                r.deparent()
             }
         }
     }

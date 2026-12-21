@@ -615,6 +615,8 @@ Nineteen, in the order they can be done. "Depends on" names issues of this list.
 
 ## 10. What was run for this document
 
+**Since issue 14 (#443) the commands below that need `script_on_boa.sh` and `script_on_boa.py manifests` and `stand-ins` no longer exist.** The features are real now, and `./mach build --features boa` passes, so the measurement of section 4 cannot be repeated as it was made (every file that failed has been fixed). Check out `bf2cd090` (or the parent of the commit that removed them) to repeat it; `script_on_boa.py report` and `names` are still there, and read the output of `cargo check --message-format=json` of the Boa build of `servoshell`.
+
 The measurement was run in the team's build container, in a checkout of `bf2cd090` (`dev` at `b4c066e3` and the script), on 18 December 2026, as runs 1 (13:29 to 13:31) and 2 (16:04 to 16:17); and again on this pull request's head after the first slice, as run 4 (`script_on_boa.sh`, 16:29 to 16:31, the whole script in 2 min 34 s in a warm tree: `scriptA` 39 s and 1.7 GiB, `scriptsm` 31 s and 2.8 GiB). There is no run 3: the second run's job was submitted again to the other build slot before it started, and the figures are of the one that ran. Run 5, after `origin/dev` was merged into this pull request (`ffeb6504`), gave the same counts as run 4. Cargo and rustc are those of `rust-toolchain.toml` (1.99.1).
 
 ```sh
