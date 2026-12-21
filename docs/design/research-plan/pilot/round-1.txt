@@ -72,12 +72,12 @@ shot 04-allowed-no-place
 click 388 70
 wait 2
 shot 04-settings-at-place
-key Return
+click 429 662
 wait 1
 type Tampere
 wait 2
 shot 04-town-typed
-key Down Return
+click 456 693
 wait 1
 shot 04-town-taken
 click 40 72

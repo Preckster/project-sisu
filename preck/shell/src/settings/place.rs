@@ -650,6 +650,51 @@ mod tests {
         assert!(page.placing.is_none());
     }
 
+    /// Issue #472, W6: the window brings the row for the place into view when the label "No
+    /// place chosen" opens the page, and the form and the towns that open under the row with it.
+    /// `place_group` says which items those are: the row from its name to the last line under it,
+    /// and not the row that follows.
+    #[test]
+    fn the_group_of_the_place_is_its_name_its_button_its_form_and_its_towns() {
+        let mut page = fresh_page();
+        assert!(page.keyboard_is_on_place());
+        let items = describe(&page);
+        let (first, last) = crate::settings::describe::place_group(&items).expect("the row");
+        assert_eq!(items[first].name, "Your place  No place chosen");
+        assert_eq!(items[first + 1].name, words::NO_PLACE_BUTTON);
+        // The line under the button is the last: the next row is not in the group.
+        assert_eq!(items[last].name, words::SET_PLACE_SAYS);
+        assert_ne!(items[last + 1].depth, items[last].depth);
+        let closed = last - first;
+
+        press(&mut page, Key::Enter);
+        page.type_place("Tamp");
+        let items = describe(&page);
+        let (opened_first, opened_last) =
+            crate::settings::describe::place_group(&items).expect("the row");
+        assert_eq!(opened_first, first);
+        let names: Vec<&str> = items[opened_first..=opened_last]
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        assert!(names.contains(&words::PLACE_FIELD), "{names:?}");
+        assert!(names.contains(&"Tampere, Finland"), "{names:?}");
+        assert_eq!(names.last(), Some(&words::SET_PLACE_SAYS), "{names:?}");
+        assert!(opened_last - opened_first > closed);
+        assert!(!fresh_page_on_general().keyboard_is_on_place());
+    }
+
+    fn fresh_page_on_general() -> Page {
+        let context = Context::model();
+        Page::open(
+            context.clone(),
+            Keymap::model(),
+            Profile::new(&context),
+            Facts::default(),
+            OpenAt::Menu,
+        )
+    }
+
     #[test]
     fn with_no_place_the_row_says_so_and_has_a_button_that_opens_the_field() {
         let mut page = fresh_page();

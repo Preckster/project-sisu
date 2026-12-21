@@ -368,7 +368,7 @@ impl App {
                 }
                 let tab = self.tabs.active_mut();
                 tab.address = typed;
-                tab.notice = Some(error.to_string());
+                tab.refuse_address(&error);
                 blank
             },
         }

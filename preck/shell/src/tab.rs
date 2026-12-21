@@ -82,6 +82,11 @@ pub struct Tab {
     pub address_edited: bool,
     /// A message for the status panel: an address that was refused.
     pub notice: Option<String>,
+    /// The words of `notice` when it says why the address that was typed was refused. That
+    /// message stands under the address field, where the person is looking, and not at the
+    /// corner of the window (issue #472, W5). Only the text that is equal to `notice` counts,
+    /// so that a notice that was put after it, whoever put it, is shown in the corner.
+    pub refusal: Option<String>,
     /// The report, while the tab shows the report page. It lives and dies with the page (rule
     /// NR13): nothing keeps it.
     pub report: Option<ReportPage>,
@@ -114,6 +119,19 @@ pub enum Visited {
 pub const REPORT_ADDRESS: &str = "about:report";
 
 impl Tab {
+    /// Says why the address that was typed was refused, at the address field (issue #472, W5).
+    pub fn refuse_address(&mut self, error: &crate::address::AddressError) {
+        let said = error.to_string();
+        self.notice = Some(said.clone());
+        self.refusal = Some(said);
+    }
+
+    /// Whether the notice is the refusal of the address that was typed, which is shown at the
+    /// field.
+    pub fn notice_is_refusal(&self) -> bool {
+        self.notice.is_some() && self.notice == self.refusal
+    }
+
     /// The address that the tab is opened again at, if it is one that can be (rule TB8): a page
     /// of the web, or the page of settings. The new tab page and the welcome page have nothing
     /// to open again, and the report page lives and dies with the page it was made on (rule
@@ -488,6 +506,23 @@ mod tests {
         assert_eq!(tab.label("New tab"), "New tab");
         tab.page.title = Some("Page one".to_string());
         assert_eq!(tab.label("New tab"), "Page one");
+    }
+
+    #[test]
+    fn a_refused_address_is_said_at_the_field_until_another_notice_comes() {
+        use crate::address::AddressError;
+        let mut tab = Tab::default();
+        assert!(!tab.notice_is_refusal());
+        tab.refuse_address(&AddressError::NotAnAddress);
+        assert_eq!(tab.notice.as_deref(), Some(crate::strings::NOT_AN_ADDRESS));
+        assert!(tab.notice_is_refusal());
+        // A notice that something else put after it is not the refusal: it stays at the corner.
+        tab.notice = Some(crate::strings::LIST_COPIED.to_owned());
+        assert!(!tab.notice_is_refusal());
+        // Escape takes the message away with the text.
+        tab.refuse_address(&AddressError::NotAnAddress);
+        tab.restore_address();
+        assert!(!tab.notice_is_refusal());
     }
 
     #[test]

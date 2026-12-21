@@ -924,6 +924,24 @@ fn keys_items(
     }
 }
 
+/// The items of the row for the place, as places in the list: the line with its name, the button,
+/// the form and the towns that open under it, and the lines under them. They are the item with
+/// the name and all that follows it and stands deeper, so that the next row is not in it (issue
+/// #472, W6: the window brings the whole of them into view when the label "No place chosen"
+/// opens the page, and when the list of towns appears). `None` when the page shows no such row.
+pub fn place_group(items: &[Item]) -> Option<(usize, usize)> {
+    let button = items.iter().position(|item| {
+        item.kind == Kind::Button && item.stop == Some(Stop::Thing(super::place::ID))
+    })?;
+    let first = button.checked_sub(1)?;
+    let depth = items[first].depth;
+    let last = items[first + 1..]
+        .iter()
+        .position(|item| item.depth <= depth)
+        .map_or(items.len() - 1, |ahead| first + ahead);
+    Some((first, last))
+}
+
 /// Whether this item of the list is where the keyboard is now.
 pub fn has_keyboard(page: &Page, item: &Item) -> bool {
     let Some(stop) = item.stop else {

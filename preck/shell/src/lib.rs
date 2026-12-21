@@ -53,6 +53,7 @@
 //! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
 //!   scroll, and what dragging one does.
 //! * [`toolbar`] is the width of the window as the toolbar counts it, and when it has two rows.
+//! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
 //! * [`strings`] has every word the window shows.
 //! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
 //! * [`stats`] is the report of `--stats`.
@@ -105,6 +106,7 @@ pub mod page_tree;
 pub mod panel;
 pub mod permission;
 pub mod report_page;
+pub mod scroll;
 pub mod settings;
 pub mod shapes;
 pub mod site;
