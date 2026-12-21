@@ -25,14 +25,15 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ipc_channel::ipc::IpcReceiver;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder};
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_broker::{AnswerBounds, ProcessRecord, gate, gate_answering, resource};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    GenericCallback, GenericReceiver, GenericSender, ReceiveError, TryReceiveError, channel,
-    use_ipc,
+    GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, ReceiveError,
+    TryReceiveError, channel, use_ipc,
 };
 use servo_base::id::TEST_WEBVIEW_ID;
 use servo_config::opts::{self, Opts};
@@ -125,6 +126,15 @@ enum Ask {
     /// `first` numbered answers at once, and, when the test says so ([`LATER`]), `later` more,
     /// numbered on.
     Phased(GenericSender<Vec<u8>>, usize, usize),
+    /// An answer of the given number of bytes **in shared memory** (the message holds only its
+    /// index).
+    Shm(GenericSender<GenericSharedMemory>, usize),
+    /// The answer is a receiver of a channel that the service made, with `511` waiting in it
+    /// (the P2 probe of the Reviewer's round 2).
+    Receiver(GenericSender<GenericReceiver<u32>>),
+    /// The same with a plain `IpcReceiver`, which the measure of an answer would take the
+    /// descriptor out of: the sender is turned away.
+    PlainReceiver(GenericSender<IpcReceiver<u32>>),
 }
 
 /// The test says that the service may send the rest of a phased stream.
@@ -160,6 +170,16 @@ fn service(
                                 break;
                             }
                         }
+                    },
+                    Ask::Shm(sender, size) if answers_first => {
+                        let _ = sender.send(GenericSharedMemory::from_byte(7, size));
+                    },
+                    Ask::Receiver(sender) if answers_first => {
+                        let (to_page, from_service) = channel::<u32>().expect("a channel");
+                        let _ = sender.send(from_service);
+                        // Sent after the receiver was answered, and read after it arrives; the
+                        // sending end is dropped, and the message stays in the channel.
+                        let _ = to_page.send(511);
                     },
                     Ask::Phased(sender, first, later) => {
                         let send = |number: usize| {
@@ -771,5 +791,129 @@ fn check_f31_one_gate_cannot_take_all_the_senders_of_a_process() {
             .iter()
             .map(|refusal| refusal.line())
             .collect::<Vec<_>>()
+    );
+}
+
+/// Round 2 of the second review (A): an answer in shared memory costs its **length**, not the
+/// index that the message holds. The writer is stopped by an answer of 4 MiB into a sender that
+/// is never read, and 48 answers of 16 MiB of shared memory follow into senders that are never
+/// read either: the bound of 32 MiB lets one of them wait behind the first, and the others are
+/// dropped, **and what the first process holds does not grow with them** (it held 768 MiB while
+/// the queue said 4 MiB).
+#[test]
+fn check_f31_an_answer_in_shared_memory_is_counted_by_its_length() {
+    let _one = ipc();
+    let record = ProcessRecord::quiet("shared-memory");
+    let service = service(&record, "test", true);
+    let (stopper, _stopped) = channel::<Vec<u8>>().expect("a channel");
+    service
+        .gate
+        .send(Ask::Reply(stopper, 4 << 20, 1))
+        .expect("the gate takes it");
+    wait_until("the writer to be stopped", || {
+        record.answers().unsent() == 1
+    });
+    thread::sleep(Duration::from_millis(200));
+    let before = resident();
+
+    let asks = 48;
+    let size = 16 << 20;
+    let mut keep = Vec::new();
+    for _ in 0..asks {
+        let (reply, unread) = channel::<GenericSharedMemory>().expect("a channel");
+        service
+            .gate
+            .send(Ask::Shm(reply, size))
+            .expect("the gate takes it");
+        keep.push(unread);
+    }
+    wait_until("the service to have answered them all", || {
+        service.read.load(Ordering::SeqCst) == asks + 1
+    });
+    let answers = record.answers();
+    wait_until("the answers to be queued or dropped", || {
+        let (unsent, dropped) = (answers.unsent(), answers.dropped());
+        thread::sleep(Duration::from_millis(100));
+        unsent + dropped == asks + 1 && unsent == answers.unsent()
+    });
+    assert!(
+        answers.dropped() >= asks - 1,
+        "{} of {asks} answers of 16 MiB were dropped: they were counted at a few bytes each",
+        answers.dropped()
+    );
+    assert!(
+        answers.unsent_bytes() >= size,
+        "the queue says {} bytes wait, and an answer of {size} bytes does",
+        answers.unsent_bytes()
+    );
+    assert!(
+        answers.unsent_bytes() <= answers.bounds().unsent_bytes + size,
+        "{} bytes wait",
+        answers.unsent_bytes()
+    );
+    let grown = resident().saturating_sub(before);
+    assert!(
+        grown < 64 << 20,
+        "the first process holds {} MiB more for a process that reads nothing",
+        grown >> 20
+    );
+    // Each sender whose answer was dropped is closed: the process sees the end and no hole.
+    let closed = keep
+        .iter()
+        .filter(|unread| {
+            matches!(
+                unread.try_recv_timeout(Duration::from_millis(200)),
+                Err(TryReceiveError::ReceiveError(ReceiveError::Disconnected))
+            )
+        })
+        .count();
+    assert!(closed >= asks - 1, "{closed} senders were closed");
+}
+
+/// Round 2 of the review (P2 of the Reviewer): measuring an answer must not take what it carries
+/// out of it. An answer that is a `GenericReceiver` arrives, and what is waiting in its channel
+/// is read; an answer that is a plain `IpcReceiver` (which a measure would take the descriptor
+/// out of, so that it arrived dead and the process waited for ever) is turned away at the
+/// sender, whole, with the reason in the log, and nothing is passed on.
+#[test]
+fn check_f31_an_answered_receiver_arrives_and_a_plain_one_is_turned_away() {
+    let _one = ipc();
+    let record = ProcessRecord::quiet("receivers");
+    let service = service(&record, "test", true);
+    let (reply, answers) = channel::<GenericReceiver<u32>>().expect("a channel");
+    service
+        .gate
+        .send(Ask::Receiver(reply))
+        .expect("the gate takes it");
+    let receiver = answers
+        .try_recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("the receiver did not arrive"));
+    assert_eq!(
+        receiver
+            .try_recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("what was sent into the receiver did not arrive")),
+        511
+    );
+
+    let (reply, _unread) = channel::<IpcReceiver<u32>>().expect("a channel");
+    service
+        .gate
+        .send(Ask::PlainReceiver(reply))
+        .expect("the gate takes it");
+    wait_until("the gate to have refused it", || record.refused() == 1);
+    let refusals = record.refusals();
+    assert!(
+        refusals[0].reason.contains("IpcReceiver"),
+        "the log names the reason: {}",
+        refusals[0].line()
+    );
+    assert_eq!(
+        service
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        0,
+        "a message that was turned away is not passed on"
     );
 }

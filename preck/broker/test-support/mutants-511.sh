@@ -29,7 +29,7 @@ mutant() {
     if cmp -s "${file}" "${file}.orig"; then
         echo "MISSED ${name}: the change did not apply"
         missed=1
-    elif "$@" >"mutant.log" 2>&1; then
+    elif timeout 900 "$@" >"mutant.log" 2>&1; then
         echo "MISSED ${name}: the tests passed without the fix"
         missed=1
     elif grep -q 'could not compile' mutant.log; then
@@ -109,5 +109,25 @@ mutant "the first process does not raise its own limit on descriptors" \
     preck/process/src/descriptors.rs \
     's/if wanted > soft {/if false {/' \
     cargo test -p preck-process --test first_process_limit
+
+mutant "a region of shared memory is counted at the size of its index" \
+    components/shared/base/generic_channel/shared_memory.rs \
+    's/answers::note_region(memory.len());/answers::note_region(0);/' \
+    "${bounds[@]}" check_f31_an_answer_in_shared_memory_is_counted_by_its_length
+
+mutant "measuring an answer takes the descriptor out of a receiver" \
+    components/shared/base/generic_channel/mod.rs \
+    's/if answers::measuring() {/if false {/' \
+    "${bounds[@]}" check_f31_an_answered_receiver_arrives
+
+mutant "a plain IpcReceiver in an answer is not turned away" \
+    components/shared/base/generic_channel/answers.rs \
+    's/std::any::type_name::<T>().contains("ipc_channel::ipc::IpcReceiver<")/false/' \
+    "${bounds[@]}" check_f31_an_answered_receiver_arrives
+
+mutant "a gate ignores that a message was turned away (the flood of a stopped thread is not read)" \
+    preck/broker/src/gate.rs \
+    's/match (received, scope.turned_away()) {/match (received, { let _ = \&scope; None::<String> }) {/' \
+    cargo test -p preck-broker --test gpu_descriptors
 
 exit "${missed}"

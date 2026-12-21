@@ -110,6 +110,21 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Wait for the thread that sends a flood, but not for ever: a gate that does not read, or a
+/// refusal that is not made, would leave it waiting in a full channel, and the test would hang
+/// where it should fail.
+fn join_flood(flood: JoinHandle<()>) {
+    let start = Instant::now();
+    while !flood.is_finished() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the flood was not all sent after 20 seconds: the gate stopped reading it"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    flood.join().expect("the flood");
+}
+
 /// A thread that counts the descriptors all the while, for the peak.
 struct Peak {
     peak: Arc<AtomicUsize>,
@@ -243,7 +258,7 @@ fn a_receiver_that_is_read_with_a_bound() {
             .expect("a message that reads");
         read += 1;
     }
-    flood.join().expect("the flood");
+    join_flood(flood);
 }
 
 /// The canvas gate, with a canvas thread that has fallen behind: each message carries the sender
@@ -290,7 +305,7 @@ fn a_canvas_thread_that_does_not_read() {
     // The thread reads again: the flood is passed on, to the last message (a message that came
     // while the process had `MOST_ANSWER_CHANNELS` waiting is refused: F31).
     go.store(true, Ordering::Relaxed);
-    flood.join().expect("the flood");
+    join_flood(flood);
     wait_until("the canvas thread to read the flood", || {
         reached.load(Ordering::SeqCst) + record.refused() >= FLOOD
     });
@@ -395,7 +410,7 @@ fn a_webgl_thread_that_does_not_read() {
     // The thread reads again: the flood is passed on, to the last command (one that came while the
     // process had `MOST_ANSWER_CHANNELS` waiting is refused: F31).
     release.store(true, Ordering::SeqCst);
-    flood.join().expect("the flood");
+    join_flood(flood);
     wait_until("the WebGL thread to read the flood", || {
         reached.load(Ordering::SeqCst) + record.refused() > FLOOD
     });
@@ -437,7 +452,7 @@ fn webgl_refusals_that_are_never_read() {
     );
     // The gate is not stopped: it has read, and refused, all of the flood while the process still
     // holds the way back that it never reads, and passed on nothing.
-    flood.join().expect("the flood");
+    join_flood(flood);
     wait_until("the flood is refused", || record.refused() == FLOOD);
     assert_eq!(
         reached.load(Ordering::SeqCst),

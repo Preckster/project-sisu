@@ -38,7 +38,7 @@
 //! whole, and may be answered (through the writer, never by the reading thread).
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use ipc_channel::SerDeError;
@@ -90,7 +90,65 @@ thread_local! {
     /// A channel whose receiving end is gone, to take the descriptors that measuring an answer
     /// left behind out of this thread (see [`answer_size`]).
     static DRAIN: RefCell<Option<IpcSender<()>>> = const { RefCell::new(None) };
+    /// `Some` while this thread measures an answer ([`answer_size`]): the bytes that the types in
+    /// the answer have told [`note_region`] of, which postcard does not see.
+    static MEASURING: Cell<Option<usize>> = const { Cell::new(None) };
 }
+
+/// Whether this thread is measuring an answer ([`answer_size`]) and not sending it. A type that
+/// takes something out of itself when it is serialized (a receiver gives up its descriptor) must
+/// not, then: the answer is sent after it has been measured.
+pub(crate) fn measuring() -> bool {
+    MEASURING.with(|measuring| measuring.get().is_some())
+}
+
+/// A region of shared memory of `len` bytes is in the answer that this thread is measuring. Its
+/// message holds the region's index and not its bytes, but the first process holds the region
+/// until the answer has been written, so the answer costs its length. Does nothing when the
+/// thread is not measuring.
+pub(crate) fn note_region(len: usize) {
+    MEASURING.with(|measuring| {
+        if let Some(held) = measuring.get() {
+            measuring.set(Some(held.saturating_add(len)));
+        }
+    });
+}
+
+/// Ends the measure of [`answer_size`], also when a `Serialize` panics.
+struct Measure;
+
+impl Measure {
+    fn begin() -> Measure {
+        MEASURING.with(|measuring| measuring.set(Some(0)));
+        Measure
+    }
+
+    fn end(self) -> usize {
+        MEASURING.with(|measuring| measuring.take()).unwrap_or(0)
+    }
+}
+
+impl Drop for Measure {
+    fn drop(&mut self) {
+        MEASURING.with(|measuring| measuring.set(None));
+    }
+}
+
+/// Whether messages of type `T` carry a plain `ipc_channel::ipc::IpcReceiver` (as `T` itself, or in
+/// a type that it is made of: an `Option`, a `Vec`, a tuple, a `Result`). Serializing one takes the
+/// descriptor out of it, so the answer cannot be measured, and an answer that is queued and then
+/// written would arrive without it. The engine's own channels carry a
+/// [`GenericReceiver`](super::GenericReceiver), which is measured without being touched; a plain
+/// receiver is turned away, with the reason, as a sender over a bound is. (A receiver in a field
+/// of a type, which the name of the type does not show, is not found: do not put one in an
+/// answer.)
+fn carries_ipc_receiver<T>() -> bool {
+    std::any::type_name::<T>().contains("ipc_channel::ipc::IpcReceiver<")
+}
+
+/// Why a sender of a type that carries a plain `IpcReceiver` is not answered into.
+const RECEIVER_REASON: &str = "an answer that carries an IpcReceiver cannot be queued: \
+     serializing it to measure it takes its descriptor out (use a GenericReceiver)";
 
 /// Ends the scope that [`read_answers_through`] began.
 #[must_use = "the scope ends when this is dropped"]
@@ -142,6 +200,10 @@ where
     let Some(scope) = current() else {
         return Ok(sender);
     };
+    if carries_ipc_receiver::<T>() {
+        note_turned_away(RECEIVER_REASON.to_owned());
+        return Ok(sender);
+    }
     match scope.admit() {
         Ok(place) => replace(&scope, place, sender),
         Err(reason) => {
@@ -170,21 +232,30 @@ pub fn proxy_ipc_sender<T>(
 where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
+    if carries_ipc_receiver::<T>() {
+        return Err(RECEIVER_REASON.to_owned());
+    }
     let place = scope.admit()?;
     replace(scope, place, sender)
 }
 
 /// What an answer holds in memory while it waits: its serialized size, which is what the writer
-/// sends, and [`ANSWER_OVERHEAD`].
+/// sends, the length of every region of shared memory in it (the message holds only the region's
+/// index, and the first process holds the region until the answer is written: [`note_region`]),
+/// and [`ANSWER_OVERHEAD`].
 ///
 /// Measuring serializes the answer, and serializing a sender or a shared memory region puts a copy
 /// of its descriptor into a list of the thread that the next `send` takes. The measure takes that
 /// list out again with a `send` into a channel whose receiving end is gone (it fails, and the
 /// copies are closed), so that no descriptor is left in the list and none is sent with a later
-/// message of the thread.
+/// message of the thread. A [`GenericReceiver`](super::GenericReceiver) is **not** taken out of
+/// the answer by the measure ([`measuring`]); a plain `IpcReceiver` would be, and is turned away
+/// where the answer's sender is read ([`carries_ipc_receiver`]).
 fn answer_size<T: Serialize>(answer: &T) -> usize {
+    let measure = Measure::begin();
     let size = postcard::serialize_with_flavor(answer, postcard::ser_flavors::Size::default())
         .unwrap_or(0);
+    let regions = measure.end();
     DRAIN.with(|drain| {
         let mut drain = drain.borrow_mut();
         if drain.is_none() &&
@@ -197,7 +268,7 @@ fn answer_size<T: Serialize>(answer: &T) -> usize {
             let _ = sender.send(());
         }
     });
-    size.saturating_add(ANSWER_OVERHEAD)
+    size.saturating_add(regions).saturating_add(ANSWER_OVERHEAD)
 }
 
 /// The sender that the first process's threads answer into instead of `sender`.
