@@ -23,7 +23,9 @@ use headers::{HeaderMapExt, ReferrerPolicy as ReferrerPolicyHeader};
 use js::context::JSContext;
 #[cfg(feature = "devtools")]
 use js::conversions::ToJSValConvertible;
-use js::jsapi::{Heap, JSContext as RawJSContext, Value};
+#[cfg(feature = "spidermonkey")]
+use js::jsapi::JSContext as RawJSContext;
+use js::jsapi::{Heap, Value};
 use js::realm::CurrentRealm;
 use js::rust::{HandleValue, MutableHandleValue, ParentRuntime};
 use mime::Mime;
@@ -750,7 +752,6 @@ impl WorkerGlobalScope {
     }
 
     /// onComplete algorithm defined inside <https://html.spec.whatwg.org/multipage/#run-a-worker>
-    #[expect(unsafe_code)]
     pub(crate) fn on_complete(&self, cx: &mut JSContext, script: Option<Script>) {
         // Step 1. If script is null or if script's error to rethrow is non-null, then:
         let script = match script {
@@ -772,10 +773,8 @@ impl WorkerGlobalScope {
             },
         };
 
-        unsafe {
-            // Handle interrupt requests
-            js::rust::wrappers2::JS_AddInterruptCallback(cx, Some(interrupt_callback));
-        }
+        // Handle interrupt requests
+        add_interrupt_callback(cx);
 
         if !self.wait_until_resumed() {
             return;
@@ -1343,6 +1342,27 @@ impl WorkerGlobalScope {
     }
 }
 
+/// Asks the engine to call [`interrupt_callback`] when script of this worker is interrupted.
+#[cfg(feature = "spidermonkey")]
+#[expect(unsafe_code)]
+fn add_interrupt_callback(cx: &mut JSContext) {
+    // SAFETY: the callback is the one of this file, which `JSContext::from_ptr` and `CurrentRealm::assert` make
+    // safe to call from the engine's hook.
+    unsafe {
+        js::rust::wrappers2::JS_AddInterruptCallback(cx, Some(interrupt_callback));
+    }
+}
+
+/// Boa's counterpart (`interrupt`, a change to Boa that is not made before milestone 7, section 5 of
+/// `docs/design/boa-swap/milestone-4.md`).
+///
+/// **A stub marked `7`.** No script runs in a worker on Boa before then.
+#[cfg(not(feature = "spidermonkey"))]
+fn add_interrupt_callback(_cx: &mut JSContext) {
+    js::boa_stub!("interrupting the script of a worker", "7")
+}
+
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
     // SAFETY: it is safe to construct a JSContext from engine hook.

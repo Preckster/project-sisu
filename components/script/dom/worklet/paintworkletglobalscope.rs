@@ -316,21 +316,29 @@ impl PaintWorkletGlobalScope {
         // TODO: Step 10
         // Steps 11-12
         debug!("Invoking paint function {}.", name);
-        rooted_vec!(let mut arguments_values);
+        // The values are in a rooted vector of `JSVal` (as the generated callbacks keep their arguments), which
+        // both engines can make a `HandleValueArray` of; `rooted_vec!` of `JSVal` is SpiderMonkey's alone.
+        rooted!(&in(cx) let mut arguments_values = vec![]);
         for argument in arguments {
             let style_value = CSSStyleValue::new(cx, self.upcast(), argument.clone());
-            arguments_values.push(ObjectValue(style_value.reflector().get_jsobject().get()));
+            arguments_values.extend(std::iter::once(ObjectValue(
+                style_value.reflector().get_jsobject().get(),
+            )));
         }
         let arguments_value_array = HandleValueArray::from(&arguments_values);
         rooted!(&in(cx) let argument_object = unsafe { NewArrayObject(cx, &arguments_value_array) });
 
-        rooted_vec!(let mut callback_args);
-        callback_args.push(ObjectValue(
-            rendering_context.reflector().get_jsobject().get(),
-        ));
-        callback_args.push(ObjectValue(paint_size.reflector().get_jsobject().get()));
-        callback_args.push(ObjectValue(properties.reflector().get_jsobject().get()));
-        callback_args.push(ObjectValue(argument_object.get()));
+        rooted!(&in(cx) let mut callback_args = vec![]);
+        callback_args.extend(
+            [
+                rendering_context.reflector().get_jsobject().get(),
+                paint_size.reflector().get_jsobject().get(),
+                properties.reflector().get_jsobject().get(),
+                argument_object.get(),
+            ]
+            .into_iter()
+            .map(ObjectValue),
+        );
         let args = HandleValueArray::from(&callback_args);
 
         rooted!(&in(cx) let mut result = UndefinedValue());
