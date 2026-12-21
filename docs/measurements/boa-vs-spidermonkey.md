@@ -224,7 +224,7 @@ Nothing of this changes the answer. The figures of sections 1 to 7 are for `5174
 8. **Parse time is Boa's only.** SpiderMonkey does not report it, so the 45% is not set against anything. (Section 13 measures what Boa's parse would save if it skipped the functions that nobody calls.)
 9. **Sizes are of what was fetched once.** The scripts of a site change from day to day (and A/B tests, consent pages and bot checks change what a site serves to a headless browser from a data centre). Another day gives other sites' numbers; the totals should move less.
 10. **The sites' list is not a sample.** The first 50 positions are from traffic rankings; the other 150 are chosen by category (see the list).
-11. **Our Boa lacks `Intl`** by choice of build (decision record 0003); six scripts failed on it. Sites that rely on it will fail on Boa until it is built in.
+11. **Our Boa lacks `Intl`** by choice of build (decision record 0003); six scripts failed on it. Sites that rely on it will fail on Boa until it is built in. (It is, since issue #516: decision record 0003, section 10.)
 
 ## 10. The edit to the roadmap
 

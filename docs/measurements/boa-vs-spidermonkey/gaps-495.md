@@ -20,12 +20,12 @@ Then Boa was changed (four topics of the fork, pull request [Preckster/boa#20](h
 | --- | ---: | ---: | --- |
 | The limit on recursive calls ends the script with an error that script cannot catch (`RuntimeLimitError: reached the maximum number of recursive calls on this execution`) | 13 | 0 | The scripts catch the error: a promise polyfill whose microtask goes through the page's `queueMicrotask`, which goes through the polyfill again, recurses until the engine stops it and takes the error with its own `try`. SpiderMonkey throws a `RangeError` there, which `catch` takes; Boa ended the script. Fixed: topic `recursion-range-error`, both limits (calls and stack size) throw `RangeError: Maximum call stack size exceeded`. |
 | `TypeError: cannot convert 'null' or 'undefined' to object` | 3 | 0 | An arrow function nested in an arrow function read the wrong `this` (025/006: topic `arrow-this`, or `recursion-range-error`, which was in the same run; not told apart), and a virtual machine in an interpreter loop took another path from its first call because `a + (a = 5)` and `a + I[++a]` evaluated the left operand late (095/006 and 095/007: topic `binary-operand-order`). |
-| `TypeError: not a callable function` | 2 | 1 | 095/010 is the same operand order as above and runs now. 169/035 stays: it is in the page of 169/019, which stops at `Intl`, and has not been looked at on its own. |
+| `TypeError: not a callable function` | 2 | 1 | 095/010 is the same operand order as above and runs now. 169/035 stays: it is in the page of 169/019, which stopped at `Intl`; `Intl` runs now (#516) and this step has not been run again. |
 | `RangeError: bad length for array` | 1 | 0 | The inline cache of the instruction that sets a property by name cached `a.length = n` and then skipped the truncation of the elements, so `a[n] = x` at the same place later left the array too short (175/032). Fixed: topic `array-length-cache`. |
-| `ReferenceError: Intl is not defined` | 6 | 6 | Our Boa is built without `Intl` (decision record 0003). Not fixed here: issue [#516](https://github.com/Preckster/project-sisu/issues/516). |
-| A name that the page's own loader defines is not defined | 1 | 1 | 169/034: in the page of 169/019, which stops at `Intl`; its cause is thought to be that, and is not verified. Goes with #516. |
+| `ReferenceError: Intl is not defined` | 6 | 0 | Fixed by issue [#516](https://github.com/Preckster/project-sisu/issues/516) (pull request #521): Boa's `Intl` is on, on the ICU4X line that SpiderMonkey pins (decision record 0003, section 10). The six scripts were deleted after the recording, so these rows say "ok" because the calls that each of them makes (`getCanonicalLocales`, `ListFormat`, `DateTimeFormat`, `NumberFormat`, `PluralRules`, the name `Intl`) run to the end on Boa with SpiderMonkey's answers in `preck/js-check/tests/intl.rs`, not because the scripts were run again. |
+| A name that the page's own loader defines is not defined | 1 | 1 | 169/034: in the page of 169/019, which stopped at `Intl`; its cause is thought to be that, and was not verified; `Intl` runs now (#516) and this step has not been run again. |
 | `TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them` | 1 | 1 | A function that is not strict reads `arguments.callee.caller`; Boa's accessor on `Function.prototype` throws. Not fixed here: issue [#518](https://github.com/Preckster/project-sisu/issues/518). |
-| **Total** | **27** | **9** | Of the 18 that run now, 13 are the recursion limit and 5 are the other three topics. |
+| **Total** | **27** | **3** | Of the 24 that run now, 13 are the recursion limit, 5 are the other three topics and 6 are `Intl`. |
 
 ## Each step
 
@@ -36,18 +36,18 @@ Positions are those of `docs/measurements/compatibility-target-sites.csv`; the n
 | 25 / 006 | threw | ok | null or undefined to object |
 | 33 / 009, 135, 147 | aborted | ok | recursion limit |
 | 34 / `after` | aborted | ok | recursion limit |
-| 36 / 014 | threw | threw | `Intl` |
-| 49 / 026 | threw | threw | `Intl` |
+| 36 / 014 | threw | ok | `Intl` |
+| 49 / 026 | threw | ok | `Intl` |
 | 87 / 019, 021, 023, `after` | aborted | ok | recursion limit |
 | 95 / 006, 007 | threw | ok | null or undefined to object |
 | 95 / 010 | threw | ok | not a callable function |
 | 99 / 114 | threw | threw | `caller` |
 | 101 / 059, 060, 066, `after` | aborted | ok | recursion limit |
-| 102 / 018 | threw | threw | `Intl` |
-| 120 / 061 | threw | threw | `Intl` |
+| 102 / 018 | threw | ok | `Intl` |
+| 120 / 061 | threw | ok | `Intl` |
 | 136 / 016 | aborted | ok | recursion limit |
-| 150 / 021 | threw | threw | `Intl` |
-| 169 / 019 | threw | threw | `Intl` |
+| 150 / 021 | threw | ok | `Intl` |
+| 169 / 019 | threw | ok | `Intl` |
 | 169 / 034 | threw | threw | a name that the page's loader defines |
 | 169 / 035 | threw | threw | not a callable function |
 | 175 / 032 | threw | ok | bad length for array |
