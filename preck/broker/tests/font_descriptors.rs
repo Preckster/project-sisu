@@ -232,10 +232,6 @@ fn unread_refusals() {
                     return;
                 }
             }
-            let _ = gated.send(SystemFontServiceMessage::GetFontKey(
-                own_painter,
-                last_reply,
-            ));
         }
     });
     assert!(
@@ -245,11 +241,38 @@ fn unread_refusals() {
     );
 
     // The gate is not stopped: all of the flood is refused while the process still holds the way
-    // back that it never reads, and the request after the flood reaches the service. (Its answer,
-    // like the refusals', waits for a process that does not read, and is dropped: what the process
-    // is owed is bounded.)
-    wait_until("the flood is refused", || record.refused() == FLOOD);
+    // back that it never reads (a request that comes while the process has `MOST_ANSWER_CHANNELS`
+    // senders is refused as unreadable, with nothing owed: this counts it as refused too).
+    let waiting_since = Instant::now();
+    while record.refused() != FLOOD {
+        assert!(
+            waiting_since.elapsed() < Duration::from_secs(20),
+            "the flood is not refused after 20 seconds: {} refused, {} turned away at the bound, \
+             {} answers dropped, {} written, {} senders open, {} unsent",
+            record.refused(),
+            record.answers().turned_away(),
+            record.answers().dropped(),
+            record.answers().written(),
+            record.answers().open_channels(),
+            record.answers().unsent()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     flood.join().expect("the thread that sends");
+    // The router lets go of the senders of the refusals (they are answered, and dropped); a
+    // request that came before it had would be turned away at the bound, which is not what this
+    // part of the test asks.
+    wait_until("the senders of the refusals to be let go of", || {
+        record.answers().open_channels() == 0
+    });
+    // And the request after the flood reaches the service. (Its answer, like the refusals', waits
+    // for a process that does not read, and is dropped: what the process is owed is bounded.)
+    gated
+        .send(SystemFontServiceMessage::GetFontKey(
+            own_painter,
+            last_reply,
+        ))
+        .expect("the gate takes it");
     wait_until("the request after the flood reaches the service", || {
         *reached.lock().unwrap_or_else(PoisonError::into_inner) == 2
     });

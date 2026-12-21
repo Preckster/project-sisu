@@ -17,6 +17,7 @@
 //! until someone has said which of these it is.
 
 use paint_api::PaintMessage;
+use servo_base::generic_channel::AnswerScope;
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::ImageKey;
 
@@ -202,6 +203,24 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
+                    None
+                },
+            }
+        },
+        PaintMessage::GenerateFontKeys(first, second, reply, painter) => {
+            // The message was read by the router, not inside the scope: the answer is written
+            // by painting, a thread that serves every page, so it goes through the first
+            // process's own sender (F31).
+            let scope = std::sync::Arc::clone(record.answers()) as std::sync::Arc<dyn AnswerScope>;
+            match reply.proxied(&scope) {
+                Ok(reply) => {
+                    record.note_passed(CHANNEL);
+                    Some(PaintMessage::GenerateFontKeys(
+                        first, second, reply, painter,
+                    ))
+                },
+                Err(reason) => {
+                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
                     None
                 },
             }

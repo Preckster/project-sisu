@@ -69,6 +69,11 @@ mutant "the embedder's callback reads outside the process's scope" \
     's/let _scope = crate::generic_channel::read_answers_through(&scope);/let _scope = ();/' \
     "${answers[@]}" check_f31_a_process_that_does_not_read_does_not_stop_the_embedder
 
+mutant "the sender of GenerateFontKeys is passed on as the process wrote it" \
+    preck/broker/src/paint.rs \
+    's/match reply.proxied(&scope) {/match Ok::<_, String>(reply) {/' \
+    "${answers[@]}" check_f31_a_process_that_does_not_read_font_keys
+
 mutant "a child is not given a limit of descriptors" \
     preck/process/src/lifetime.rs \
     's/crate::descriptors::limit_for_children()/None::<u64>/' \

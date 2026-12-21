@@ -173,12 +173,7 @@ pub fn admit_paint(
     waker: Box<dyn EventLoopWaker>,
 ) -> CrossProcessPaintApi {
     let checked = Arc::clone(record);
-    CrossProcessPaintApi::new_checked(
-        sender,
-        waker,
-        Arc::clone(record.answers()) as Arc<dyn AnswerScope>,
-        move |message| paint::rule(&checked, message),
-    )
+    CrossProcessPaintApi::new_checked(sender, waker, move |message| paint::rule(&checked, message))
 }
 
 /// The process's own channel to the memory profiler (check 31): what it sends passes the rules of
