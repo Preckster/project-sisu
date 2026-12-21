@@ -495,6 +495,27 @@ The tests are in `preck/js-check/tests/intl.rs`, **one source for both engines**
 
 Where it differs from SpiderMonkey, as measured with `preck-js-measure` on both: `Intl.NumberFormat` with `style: 'currency'` throws `TypeError: unimplemented`; with `style: 'percent'` it formats `0.256` as `0` (the style is not applied); `formatToParts` is not defined on `NumberFormat` and `DateTimeFormat`; a date with only numeric fields is formatted with ICU4X's short pattern, so `new Intl.DateTimeFormat('en-US').format(d)` is `1/15/20` where SpiderMonkey gives `1/15/2020` (and `de-DE` `15.01.20` for `15.1.2020`); `Intl.RelativeTimeFormat`, `DisplayNames` and `DurationFormat` do not exist. None of these is on the six scripts' path; each will show where a site uses it, and the gate of milestone 10 counts it. A follow-up ticket lists them.
 
+**Since issue [#523](https://github.com/Preckster/project-sisu/issues/523) (21 December 2026) most of that list is done**, in five topics of the fork (Preckster/boa#22 to #26, merged into `preck-0.22`; this repository pins the merge commit `9ea8ad9e73af573d251cc3f30d1354106cabb596`). The order was set by use: the scripts of 155 of the 200 target sites (the front pages that could be read; counted by name, `docs/measurements/boa-vs-spidermonkey/intl_use.py`) name `Intl.DateTimeFormat` on 83, `toLocaleString(` on 58, `Intl.NumberFormat` on 52, `formatToParts(` on 44, `style: 'currency'` on 38, `toLocaleDateString(` on 34, `style: 'percent'` on 21, `Intl.ListFormat` on 19, `Intl.RelativeTimeFormat` on 17, `Intl.DisplayNames` on 15, `formatRange` on 9, `style: 'unit'` on 6 and `Intl.DurationFormat` on 1. Done:
+
+| Topic (fork) | What Boa now does as SpiderMonkey does |
+| --- | --- |
+| `intl-numeric-date` | A date with numeric fields only has the full year and the CLDR skeleton's pattern: `1/15/2020` (`en-US`), `15.1.2020` (`de-DE`); so `toLocaleDateString()` and the default of `toLocaleString()`. `staging/sm/String/internalUsage` passes |
+| `intl-number-style` | `NumberFormat` `style: 'currency'` (symbol, code, narrow symbol; the currency's own digits), `'percent'`, `'unit'`, and `formatToParts` |
+| `intl-date-time-parts` | `DateTimeFormat` `formatToParts`, `formatRange`, `formatRangeToParts` (a range is written out in full: no ICU shortening of the shared parts) |
+| `intl-relative-time-format` | `Intl.RelativeTimeFormat` (`format`, `formatToParts`, `numeric: 'auto'`, three styles, `resolvedOptions`, `supportedLocalesOf`): 4,320 texts of 18 locales equal Node 22's. `staging/sm/extensions/quote-string-for-nul-character` and `Proxy/revoked-get-function-realm-typeerror` pass |
+| `array-locale-separator` | `Array.prototype.toLocaleString` and the typed arrays' join with `,` as SpiderMonkey and V8 do (it was ICU's list separator, `a, b`) |
+
+The three topics add three data files to the fork's `core/icu_provider/data/`: `icu_experimental_dimension.postcard` (287,185 bytes) and `icu_experimental_units.postcard` (817,693) for `style: 'currency'` and `'unit'`, and `icu_experimental_relativetime.postcard` (231,800) for `Intl.RelativeTimeFormat`: 1,336,678 bytes, 1.34 MB, on top of the 14.08 MB above (sizes from `git ls-tree` of `preck-0.22`; the binary was not measured again).
+
+Test262 with `ours-intl` at `d86b2294`: **44,585** passed (it was 44,434), none lost (`test262.md`, section 8). **Not done**, each a line for a later ticket:
+
+- `Intl.DisplayNames` (15 of the 155 sites; the data is about 4 MB before it is cut down) and `Intl.DurationFormat` (1 site).
+- `NumberFormat`: `currencyDisplay: 'name'` and `currencySign: 'accounting'`.
+- **The place of the minus sign of a negative currency price.** Boa writes it in front of the symbol (`-€ 1.234,57`); `nl` has `€ -1.234,57`, `de-CH` `EUR-1'234.57` (a letter symbol), `es-CL` `EUR-1.234,57`, `he` and the `ar` locales put it after the mark. A first try with a table from CLDR was taken out again: it broke the positive `de-CH` price, the Arabic-digit locales and compact notation. Issue #526 holds it.
+- `formatRange` does not shorten the range as ICU does: Boa writes both ends in full (`1/10/2020 – 1/15/2020`, pinned by the fork's test `dtf_parts_and_range`), where Node drops what the two ends share (`Jan 15 – 20, 2020` for two days of one month).
+- Numbering systems that the bundled data lacks (`numberingSystem` and `-u-nu-` give Latin digits).
+- Found on the way, in the base and not in these topics: every format with a time in `zh-TW`, `zh-HK` and `zh-Hant` throws `RangeError` (the ICU4X 2.3 data file for `DatetimePatternsTimeV1` cannot be read by 2.1); `NumberFormat.format(NaN)` and `format(Infinity)` throw; `hour12: false` is ignored; `th-TH` and `fa-IR` use the Gregorian calendar; the era is dropped when the fields are numeric.
+
 ### What `Intl` tells a page: locale and time zone
 
 Both are fingerprinting surface, so they are the host's to choose and not the engine's.
@@ -515,7 +536,7 @@ Both are fingerprinting surface, so they are the host's to choose and not the en
 - **Issue #516** is closed by this pull request, which also sets the six rows of `Intl` in `gaps-495.md` to "ok" (the rows of 169/034 and 169/035 were to be looked at again after `Intl`; the scripts are deleted, so that is not part of this change).
 - **Each monthly merge of Servo** looks at `icu_capi` as section 1 says, and now also at `icu_experimental` (the compact decimal formatter) and `timezone_provider`.
 - **When `mozjs` leaves the tree** (milestone 10), the fork goes to a newer ICU4X line: the topic `intl` is applied again on `preck-0.23` with the 2.3 spellings (the table above, read backwards), `temporal_rs` comes back with `Temporal`, and the data file of the compact formatter is dropped (it is in `icu_decimal`'s data from 2.2).
-- **The gaps of `Intl`** above, as a ticket.
+- **The gaps of `Intl`** above were a ticket: [#523](https://github.com/Preckster/project-sisu/issues/523) did the first five topics; the lines under "Not done" are left for later tickets.
 
 ## Rejected options
 
