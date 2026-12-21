@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The scripts that fail on Boa alone, grouped by cause (issue #495)
 
 Issue #495 takes the scripts of the target sites that run to the end on SpiderMonkey, with and without compilers, and not on Boa ("Boa gaps", section 1 of [the report](../boa-vs-spidermonkey.md): 46 scripts on 32 sites), and fixes what can be fixed. This file groups them by cause, before and after. The messages are those of the engine (`errors.py` prints them); names of a page's own variables are left out.
@@ -47,6 +53,20 @@ Positions are those of `docs/measurements/compatibility-target-sites.csv`; the n
 | 175 / 032 | threw | ok | bad length for array |
 
 What the six `Intl` scripts call: `Intl.getCanonicalLocales` and `Intl.ListFormat` (36), `Intl.DateTimeFormat` (49 and 150), `Intl.NumberFormat` (120), `Intl.PluralRules` (169); 102 only names `Intl`.
+
+## The sites whose first aborts were not reproduced
+
+The report's rows (`results/scripts.tsv`) have 32 scripts on 22 sites that aborted on Boa and ran on both SpiderMonkey configurations. The second recording reproduces them on five of those sites (33, 34, 87, 101 and 136, in the tables above). On the other 17 it has no such step. The rows of the recording's first run on Boa as it was pinned (the matrix files of that run, not kept in the repository) say what happened there; the report's rows give only the outcome of the original aborts, not a message, and the pages served different scripts the second time (site 131 had 52 scripts in the report and 1 in the second recording, 047 had 33 and 2, 173 had 9 and 43), so a script of the report cannot be matched to one of the second recording by number. The original scripts are not kept, so what the second recording gave is all that can be told:
+
+| Sites | What the second recording gave on Boa, before the change |
+| --- | --- |
+| 047, 091, 131, 174, 184 | Every script `ok` on Boa and on both SpiderMonkey configurations. The script that aborted in the report was not served again, or did not abort. |
+| 125, 143, 147 | The same scripts `ok` and the same scripts `threw` on Boa and on both SpiderMonkey configurations (3, 9 and 3 that threw); no Boa-only step. |
+| 160, 170 | One script that threw on Boa and on SpiderMonkey without compilers and ran on SpiderMonkey with them (160/069, 170/013), so not a gap by the definition used here (`ok` on both). 170 also has two scripts that aborted on all three on the iteration limit. |
+| 161, 163, 168, 173, 182 | Scripts that aborted on Boa and on both SpiderMonkey configurations alike (the limit on iteration loops, 161/001, 163/007, 168/034, 173/008 and 182/010 and others; the limit on recursive calls, seven in 163). SpiderMonkey fails these too, so they are not gaps. |
+| 163, 167, 171 | One script each that ended on Boa with the limit on recursive calls and threw on both SpiderMonkey configurations (163/127, 167/056, 171/044). Not a gap by the definition (SpiderMonkey does not run it to the end), and with the change it throws a `RangeError` too. |
+
+None of the 17 sites had a script that ended on Boa's limit on recursive calls and ran to the end on SpiderMonkey in the second recording, so the change was not measured on them; nothing is left unexplained that this recording could have told.
 
 ## A page that recurses for ever still ends in an error
 
