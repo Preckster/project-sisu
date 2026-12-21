@@ -234,6 +234,9 @@ impl Shell {
         }
         command
             .arg("about:blank")
+            // The first process says which channel of each content process passed a message
+            // (`preck_broker::ANNOUNCE_PASSES_VARIABLE`); the smoke test looks for the lines.
+            .env("PRECK_BROKER_ANNOUNCE", "1")
             .env("HOME", dir_of("home"))
             .env("USERPROFILE", dir_of("home"))
             .env("XDG_CONFIG_HOME", dir_of("config"))

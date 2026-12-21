@@ -103,6 +103,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
             &server,
             &options.load,
         ));
+        report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
         report(check_pages_say_what_they_hold(&server, &options.load));
@@ -568,6 +569,68 @@ fn check_shared_worker_forgets_a_closed_page(
 /// to pass under the manager's name (check 37): the constellation's, and the one for a pipeline
 /// namespace.
 const MANAGER_CHANNELS_THAT_PASS: [&str; 2] = ["script-to-constellation", "namespace"];
+
+/// The channel from a page's process to the first process's WebXR registry is the process's own
+/// gate (issue #400, check 38, F41 of `docs/design/process-broker.md`). A page asks whether a
+/// session is supported and asks for one, and a frame of its site makes its own `navigator.xr`
+/// (a callback for the frame's page) and is removed (the callback is removed). The answers come
+/// back through the gate, which wakes the first process's main thread when it has passed a request
+/// on, and nothing is refused. Without the gate nothing is refused either, so the line that the
+/// first process writes when the first request passes is what this check looks for.
+fn check_webxr_registry_is_a_gate(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a page's WebXR requests pass the first process's gate and are answered"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/webxr.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                page.text.contains("finished") || page.text.contains("not exposed")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            for wanted in [
+                "supports answered",
+                "request answered",
+                "the frame had xr",
+                "the frame is removed",
+                "finished",
+            ] {
+                if !page.text.contains(wanted) {
+                    result.problems.push(format!(
+                        "the page did not say {wanted:?}: it says {:?}",
+                        page.text.trim()
+                    ));
+                }
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    let passes = take_broker_passes();
+    if !passes
+        .iter()
+        .any(|line| line.ends_with(": first message passed on webxr"))
+    {
+        result.problems.push(format!(
+            "no message of the page's process passed on the webxr channel: its registry is not its own gate (the lines were {passes:?})"
+        ));
+    }
+    result
+}
 
 /// A page whose address redirects to another site works there: it has its cookies, its local
 /// storage and its session storage. The first process learns the site from the answer that the

@@ -463,8 +463,19 @@ impl ProcessRecord {
 
 /// Counts a thread of the first process that waits for an answer, from the moment it is made
 /// until it ends, whichever way it ends.
-struct PendingReply {
+pub(crate) struct PendingReply {
     record: Arc<ProcessRecord>,
+}
+
+impl PendingReply {
+    /// Count one more thread that waits for an answer, if the process may have one, or say why
+    /// not.
+    pub(crate) fn begin(record: &Arc<ProcessRecord>) -> Result<PendingReply, String> {
+        record.begin_reply()?;
+        Ok(PendingReply {
+            record: Arc::clone(record),
+        })
+    }
 }
 
 impl Drop for PendingReply {

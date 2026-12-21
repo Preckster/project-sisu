@@ -39,6 +39,9 @@ const SHARED_WORKER_FRAME_PAGE: &str = include_str!("../tests/broker/shared-work
 const SHARED_WORKER_FRAME_INNER: &str =
     include_str!("../tests/broker/shared-worker-frame-inner.html");
 const SHARED_WORKER_QUIET_SCRIPT: &str = include_str!("../tests/broker/shared-worker-quiet.js");
+/// The page of the check that a page's WebXR registry is a gate of the first process (issue #400,
+/// check 38).
+const WEBXR_PAGE: &str = include_str!("../tests/broker/webxr.html");
 /// The page of the check of opaque response blocking (issue #395), and what it loads from another
 /// name of this server.
 const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
@@ -285,6 +288,13 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_FRAME_INNER.as_bytes(),
+        ),
+        "/webxr.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            WEBXR_PAGE.as_bytes(),
         ),
         "/shared-worker-quiet.js" => respond(
             &mut stream,

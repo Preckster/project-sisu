@@ -164,6 +164,13 @@ pub const NAMESPACE_RATE: NamespaceRate = NamespaceRate {
 /// the limit is what a page needs, not what the first process could bear.
 pub const MOST_REPORTERS: usize = 64;
 
+/// The environment variable that makes every record say, once for each channel, that the first
+/// message passed (`preck-broker: content process <label>: first message passed on <channel>`),
+/// as a worker manager's record does always. The smoke test of the whole engine sets it for the
+/// engine that it starts, to see that a page's channel is a gate and not a copy of the first
+/// process's sender (a gate that was never put in place refuses nothing, and so says nothing).
+pub const ANNOUNCE_PASSES_VARIABLE: &str = "PRECK_BROKER_ANNOUNCE";
+
 /// How many requests a record remembers that the process made: the identifiers that `Cancel` and
 /// `SetResponseBackpressure` may name. A request is remembered when it is passed on; the oldest is
 /// forgotten first, so a request that was made before that many others cannot be cancelled any
@@ -548,7 +555,11 @@ impl ProcessRecord {
             gpu: Mutex::default(),
             process_id_known: Condvar::new(),
             log: true,
-            announce: std::sync::atomic::AtomicBool::new(false),
+            // A test of the whole engine (`preck-headless smoke`) sets this, so that the first
+            // process says which channel of each content process passed a message.
+            announce: std::sync::atomic::AtomicBool::new(
+                std::env::var_os(ANNOUNCE_PASSES_VARIABLE).is_some_and(|value| value != "0"),
+            ),
         })
     }
 
@@ -1305,6 +1316,23 @@ impl ProcessRecord {
                     inputs
                         .command
                         .is_some_and(|at| now.saturating_duration_since(at) <= window)
+            })
+    }
+
+    /// Whether the user activated a page of the window of `painter` that the process holds
+    /// within `window` before now (an activation only: a command of the window is not an act that
+    /// asks for a session). It is not used up by being read (check 38).
+    pub fn activated_in_painter(&self, painter: PainterId, window: Duration) -> bool {
+        let held = self.held();
+        let now = Instant::now();
+        held.pipelines
+            .iter()
+            .filter(|(_, info)| PainterId::from(info.webview_id) == painter)
+            .filter_map(|(id, _)| held.inputs.get(id))
+            .any(|inputs| {
+                inputs
+                    .activation
+                    .is_some_and(|stamp| stamp.is_within(window, now))
             })
     }
 
