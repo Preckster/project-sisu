@@ -20,7 +20,7 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 | what makes the realm a world | `JS_SetReservedSlot` and the class's `global` bits | `install_world(cx, number)` and `set_world_exposure(cx, exposure)`; the number is `PAGE_WORLD` for every page global and worker global (decision D6 of milestone 4: same-origin windows share one wrapper for a DOM object), and the next on the thread for an isolated world (`reflect_as_isolated_global`; a number is never given twice) |
 | the interface objects | the lazy hooks `resolve_global`, `may_resolve_global` and `enumerate_global`, filled on first use | none: `define_all_exposed_interfaces::<D>` defines every interface the global exposes when `Wrap` runs (D7 in [`interface-objects.md`](interface-objects.md)) |
 | the prototype | `JS_SetPrototype`, then `JS_SetImmutablePrototype` | `set_global_prototype`; **not immutable**: an immutable prototype needs the `WindowProxy` that SpiderMonkey has, which is 6e's |
-| the separate `this` | `WindowProxy`: `this` of the global's code is the proxy, not the global object | none: the `Hooks` implement `create_global_object` only, so Boa's default `create_global_this` gives `this` = the global object. That holds until `WindowProxy` (6e), which will implement `create_global_this` as well and is what also makes the prototype immutable |
+| the separate `this` | `WindowProxy`: `this` of the global's code is the proxy, not the global object | **a window's global only** (issue 6 of milestone 4): `create_global_object` asks `MaybeUnreflectedDom::reflect_as_window_global` for the global of a `Window` (`Globals::WINDOW`), which has the host hook `create_global_this` (`jobs.rs`) make a plain object for the realm's `this`, pointed at the global object (`js::dom::window_proxy_object`, `window_proxy_target`, `set_window_proxy_target`; `preck/js/src/boa/dom/window_proxy.rs`). `script`'s `WindowProxy::new` makes that object the wrapper of the browsing context. Any other global (a worker's, a worklet's) is its own `this`, as Boa's default has it. The object has no traps: what a proxy does, and a `this` that is one proxy for every `Window` of a browsing context, is 6e's (`host-objects`) |
 | the global's members | defined on the global object, not on the prototype object (WebIDL: members of a global interface) | `define_global_properties(cx, global, MEMBERS, CONSTANTS, UNFORGEABLE_MEMBERS)`: the members, then the constants, then the `[LegacyUnforgeable]` members (not configurable), as properties of the global object. No holder is made for a global |
 | `trace_global` | traces the reserved slots | none: Boa's collector traces the object and its `WrapperData`; the tables are the world's (`world.rs`) |
 | `this` of a plain call | the global of the function's realm | `this_or_global` in `boa/utils.rs`: null or undefined is the global of the realm that is running, in the entry point of every member (`unwrap_this`, `unwrap_this_leniently`) |
@@ -36,7 +36,7 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 
 ### What stays a stub (D11, marked `6e`)
 
-`Window`'s named properties (`WindowProxy` is the object that has them), the `WindowProxy` type itself and the cross-origin `Location` and `DissimilarOriginWindow`. The marker of each says `6e`; `docs/design/boa-swap/milestone-3.md` section 6 counts them.
+`Window`'s named properties (`WindowProxy` is the object that has them; `window_named_properties::create` is a stub), the traps of the `WindowProxy` (the object is plain since issue 6 of milestone 4), a `WindowProxy` for a browsing context of another script thread (`WindowProxy::new_dissimilar_origin`) and the cross-origin `Location` and `DissimilarOriginWindow`. The marker of each says `6e`; `docs/design/boa-swap/milestone-3.md` section 6 counts them.
 
 ### Known limits for milestone 4: the page world (settled in issue 5)
 
@@ -48,6 +48,19 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 - **The principals of a realm are in its host data** (`script_bindings::principals`, `js::dom::set_world_principals`), as `SetRealmPrincipals` keeps them in a realm of SpiderMonkey's; `Window::new` and `Window::update_jsprincipals_from_document` write them.
 
 Checked by `tests/generator_tests/page_world.rs` (two windows, a node, an isolated world, the principals) and `globals.rs`. What is left: frames of different origins share `PAGE_WORLD` too, and meet only at `WindowProxy` and `Location`, which is milestone 6e's.
+
+### Known limits for milestone 6e: the `WindowProxy` as a plain object (issue 6 of milestone 4)
+
+A page without script needs a `WindowProxy` for each browsing context and nothing that a proxy does, so on Boa it is an ordinary object, and everything that makes it a proxy is stubbed for 6e (`host-objects`):
+
+- **It is made with the realm.** Boa takes a realm's `this` from the host when the realm is made and cannot change it, so the global of a `Window` is made with `MaybeUnreflectedDom::reflect_as_window_global`, which has the hook `create_global_this` make an object that points at the global object. `WindowProxy::new` takes that object (`window_proxy_object`: once for each realm) and makes it the page world's wrapper of the browsing context (`Reflector::init_reflector`, as SpiderMonkey's text does for its proxy).
+- **It has no traps.** `window.document` read through `this`, a name that a frame of another origin may read, the frames as indexed properties and the named properties object (`window_named_properties::create`, a stub) are not there. No script runs before milestone 5, so nothing asks.
+- **`globalThis` stays the global object.** Boa defines `globalThis` from the realm's `this`, so it would have been the plain object, with none of the global's properties; `install_window_this` defines it again as the global object, as it is for any other realm. What script sees differs from a browser's in one place: `this` of global code (and of a sloppy function called with no `this`) is the plain object and not `globalThis`, where a browser has one object, the proxy, that forwards to the `Window`. Milestone 5 meets it first (a script that reads `this.foo` at its top level); the forwarding object is 6e's.
+- **Navigation replaces the `Window` it points at** (`set_window_proxy_target`, from `WindowProxy::set_window`) and the proxy keeps its identity. The realm of the new `Window` has an object of its own for its `this`, which points at the new window too and is not the browsing context's proxy; one proxy as the `this` of every `Window` of a browsing context needs the engine to let the host change a realm's `this`.
+- **A `WindowProxy` is not read back from a value** (`windowproxy_from_handlevalue`, `unwrap_dom`): the object's data is its target, not the DOM object.
+- **A `WindowProxy` for a browsing context of another script thread** (`WindowProxy::new_dissimilar_origin`) is a stub marked `6e`.
+
+Checked by `tests/generator_tests/window_proxy.rs`: the object is the `this` of the window's realm and points at the window, a second window has its own, navigation replaces the target, and the global of a worker and the realm of the runtime have none.
 
 ## Exposure
 

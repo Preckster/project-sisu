@@ -323,8 +323,14 @@ pub fn create_global_object<T>(
 where
     T: DomObject + HasPrototype + PrototypeInitializer,
 {
-    let (root, global_object) =
-        MaybeUnreflectedDom::from_box(object).reflect_as_global(cx, u32::from(exposure.bits()));
+    // The global of a `Window` has a plain object for its `this`, which its `WindowProxy` is made from (issue 6 of
+    // milestone 4); every other global is its own `this`.
+    let object = MaybeUnreflectedDom::from_box(object);
+    let (root, global_object) = if exposure.contains(Globals::WINDOW) {
+        object.reflect_as_window_global(cx, u32::from(exposure.bits()))
+    } else {
+        object.reflect_as_global(cx, u32::from(exposure.bits()))
+    };
     global.set(object_to_pointer(cx, &global_object));
     root
 }

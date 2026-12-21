@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+#[cfg(feature = "spidermonkey")]
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
@@ -14,11 +15,16 @@ use indexmap::map::IndexMap;
 use itertools::Either;
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
+#[cfg(not(feature = "spidermonkey"))]
+use js::dom::{MaybeUnreflectedDom, set_window_proxy_target, window_proxy_object};
+#[cfg(feature = "spidermonkey")]
 use js::gc::{HandleId, HandleObject, HandleValue, MutableHandleObject};
+#[cfg(feature = "spidermonkey")]
 use js::glue::{
     CreateWrapperProxyHandler, DeleteWrapperProxyHandler, GetProxyPrivate, GetProxyReservedSlot,
     ProxyTraps, SetProxyReservedSlot,
 };
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     GCContext, Handle as RawHandle, HandleId as RawHandleId, HandleObject as RawHandleObject,
     HandleValue as RawHandleValue, JS_DefinePropertyById, JS_DeletePropertyById,
@@ -28,28 +34,40 @@ use js::jsapi::{
     MutableHandleObject as RawMutableHandleObject, MutableHandleValue as RawMutableHandleValue,
     ObjectOpResult, PropertyDescriptor, jsid,
 };
-use js::jsval::{NullValue, PrivateValue, UndefinedValue};
+use js::jsval::NullValue;
+#[cfg(feature = "spidermonkey")]
+use js::jsval::{PrivateValue, UndefinedValue};
 use js::realm::{AutoRealm, CurrentRealm};
+#[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
     AppendToIdVector, JS_ForwardGetPropertyTo, JS_HasOwnPropertyById, JS_HasPropertyById,
     JS_TransplantObject, NewWindowProxy, SetWindowProxy, int_to_jsid,
 };
-use js::rust::{Handle, MutableHandle, MutableHandleValue, get_object_class};
+#[cfg(feature = "spidermonkey")]
+use js::rust::{Handle, MutableHandle};
+use js::rust::{MutableHandleValue, get_object_class};
+#[cfg(feature = "spidermonkey")]
 use js::typedarray::JSObjectStorage;
+#[cfg(feature = "spidermonkey")]
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use net_traits::ReferrerPolicy;
 use net_traits::request::Referrer;
 use script_bindings::cell::DomRefCell;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::codegen::GenericBindings::DissimilarOriginWindowBinding::{
     self, DissimilarOriginWindowMethods,
 };
+#[cfg(feature = "spidermonkey")]
 use script_bindings::codegen::GenericBindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
-use script_bindings::codegen::GenericBindings::WindowBinding::{
-    self, GetProtoObject, WindowMethods,
-};
+use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
+#[cfg(feature = "spidermonkey")]
+use script_bindings::codegen::GenericBindings::WindowBinding::{self, GetProtoObject};
+#[cfg(feature = "spidermonkey")]
 use script_bindings::conversions::jsid_to_string;
 use script_bindings::domstring::TracedDOMString;
+#[cfg(feature = "spidermonkey")]
 use script_bindings::js::{GetPropertyKeys, JS_GetOwnPropertyDescriptorById};
+#[cfg(feature = "spidermonkey")]
 use script_bindings::proxyhandler::{
     self, CROSS_ORIGIN_PROPERTY_HOLDER_WEAK_MAP_SLOT, CrossOriginProperties,
     cross_origin_get_own_property_helper, cross_origin_own_property_keys,
@@ -58,7 +76,9 @@ use script_bindings::proxyhandler::{
     maybe_cross_origin_set_prototype_rawcx, prevent_extensions, report_cross_origin_denial,
     set_property_descriptor,
 };
-use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
+#[cfg(feature = "spidermonkey")]
+use script_bindings::reflector::MutDomObject;
+use script_bindings::reflector::{DomObject, Reflector};
 use script_traits::WebViewState;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel;
@@ -72,19 +92,24 @@ use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use style::attr::parse_integer;
 
+#[cfg(feature = "spidermonkey")]
 use crate::DomTypeHolder;
 use crate::browsing_context::{
     InitialBrowsingContextDetails, create_a_new_auxiliary_browsing_context_and_document,
     create_a_new_top_level_browsing_context_and_document,
 };
-use crate::dom::bindings::conversions::{ToJSValConvertible, root_from_handleobject};
+use crate::dom::bindings::conversions::ToJSValConvertible;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::bindings::conversions::root_from_handleobject;
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::settings_stack::maybe_entry_global;
 use crate::dom::bindings::str::{DOMString, USVString};
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::trace::JSTraceable;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::utils::get_array_index_from_id;
 use crate::dom::dissimilaroriginwindow::DissimilarOriginWindow;
 use crate::dom::document::Document;
@@ -177,6 +202,50 @@ pub(crate) struct WindowProxy {
     script_window_proxies: Rc<ScriptWindowProxies>,
 }
 
+// What the binding generator writes for an interface that is registered (`CGBoaIdentity`): `WindowProxy` is not
+// (`register: False` in `Bindings.conf`: its object is not a wrapper of the interface's kind, it is the plain object
+// of the window's realm), so the three traits of `js::dom` that `DomTypes::WindowProxy` asks for are written here.
+// No interface derives from `WindowProxy`, so `derives` is true for its own id only.
+#[cfg(not(feature = "spidermonkey"))]
+const _: () = assert!(
+    <WindowProxy as script_bindings::reflector::HasPrototype>::PROTOTYPE_ID as u16 ==
+        script_bindings::codegen::PrototypeList::ID::WindowProxy as u16
+);
+
+// SAFETY: `#[dom_struct]` makes `WindowProxy` `#[repr(C)]` with its reflector first, and `derives` is right: no
+// interface derives from it.
+#[cfg(not(feature = "spidermonkey"))]
+#[expect(unsafe_code)]
+unsafe impl js::dom::DomObject for WindowProxy {
+    type ReflectorType = <WindowProxy as DomObject>::ReflectorType;
+
+    #[inline]
+    fn reflector(&self) -> &js::dom::Reflector<Self::ReflectorType> {
+        <WindowProxy as DomObject>::reflector(self)
+    }
+
+    #[inline]
+    fn derives(proto_id: u16) -> bool {
+        proto_id == script_bindings::codegen::PrototypeList::ID::WindowProxy as u16
+    }
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+impl js::dom::HasPrototype for WindowProxy {
+    const PROTOTYPE_ID: u16 = script_bindings::codegen::PrototypeList::ID::WindowProxy as u16;
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+impl js::dom::PrototypeInitializer for WindowProxy {
+    #[inline]
+    fn set_proto_id(&mut self, id: u16) {
+        <WindowProxy as script_bindings::reflector::PrototypeInitializer>::set_proto_id(
+            self,
+            script_bindings::codegen::PrototypeList::proto_id_to_id(id),
+        );
+    }
+}
+
 impl WindowProxy {
     fn new_inherited(
         browsing_context_id: BrowsingContextId,
@@ -210,6 +279,7 @@ impl WindowProxy {
         }
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -276,6 +346,67 @@ impl WindowProxy {
         }
     }
 
+    /// The `WindowProxy` of a `Window` on Boa: the plain object that the window's realm was made with as its `this`
+    /// (`reflect_as_window_global`, issue 6 of `docs/design/boa-swap/milestone-4.md`), which points at the window's
+    /// global object. The browsing context is a DOM object in the collector, and the object is its wrapper in the page
+    /// world; `set_window` points the object at another `Window` when the browsing context navigates.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        cx: &mut JSContext,
+        window: &Window,
+        browsing_context_id: BrowsingContextId,
+        webview_id: WebViewId,
+        frame_element: Option<&Element>,
+        parent: Option<&WindowProxy>,
+        opener: Option<BrowsingContextId>,
+        creator: CreatorBrowsingContextInfo,
+        pipeline_id: PipelineId,
+    ) -> DomRoot<WindowProxy> {
+        let window_jsobject = window.reflector().get_jsobject();
+        assert!(!window_jsobject.get().is_null());
+        // SAFETY: the window's object is alive, and nothing else is using the thread's context.
+        assert_ne!(
+            unsafe { (*get_object_class(window_jsobject.get())).flags } & JSCLASS_IS_GLOBAL,
+            0
+        );
+
+        let mut realm = AutoRealm::new_from_handle(cx, window_jsobject);
+        let cx = &mut realm;
+
+        // The proxy is the realm's `this`, which the realm was made with.
+        let js_proxy = window_proxy_object(cx);
+        assert!(!js_proxy.is_null());
+
+        // Create a new browsing context. It is a DOM object in the collector, and the object that the window's realm
+        // made is its wrapper.
+        let window_proxy = MaybeUnreflectedDom::from_box(Box::new(WindowProxy::new_inherited(
+            browsing_context_id,
+            webview_id,
+            Some(pipeline_id),
+            frame_element,
+            parent,
+            opener,
+            creator,
+        )))
+        .into_root();
+
+        // Set the reflector.
+        debug!(
+            "Initializing reflector of {:p} to {:p}.",
+            &*window_proxy, js_proxy
+        );
+        // SAFETY: the object was made by the stand-in, and the browsing context has no wrapper yet.
+        unsafe {
+            window_proxy
+                .reflector
+                .init_reflector::<WindowProxy>(js_proxy);
+        }
+        window_proxy
+    }
+
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn new_dissimilar_origin(
         cx: &mut JSContext,
@@ -337,6 +468,27 @@ impl WindowProxy {
                 .init_reflector::<WindowProxy>(js_proxy.get());
             DomRoot::from_ref(&*Box::into_raw(window_proxy))
         }
+    }
+
+    /// A `WindowProxy` for a browsing context of another script thread: the window of the browsing context is a
+    /// `DissimilarOriginWindow`, which the proxy has traps for (what a page of another origin may read of it). Both are
+    /// milestone 6e's on Boa. A page with one window and no frame never asks for one: the constellation sends a
+    /// remote proxy's browsing context only for a frame of another process, an opener of another thread, and a
+    /// message from a window of another thread.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn new_dissimilar_origin(
+        _cx: &mut JSContext,
+        _global_to_clone_from: &GlobalScope,
+        _browsing_context_id: BrowsingContextId,
+        _webview_id: WebViewId,
+        _parent: Option<&WindowProxy>,
+        _opener: Option<BrowsingContextId>,
+        _creator: CreatorBrowsingContextInfo,
+    ) -> DomRoot<WindowProxy> {
+        js::boa_stub!(
+            "a WindowProxy for a browsing context of another script thread",
+            "6e"
+        )
     }
 
     /// <https://html.spec.whatwg.org/multipage/#creating-a-new-top-level-traversable>
@@ -1065,6 +1217,7 @@ impl WindowProxy {
         }
     }
 
+    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     /// Change the Window that this WindowProxy resolves to.
     // TODO: support setting the window proxy to a dummy value,
@@ -1127,6 +1280,31 @@ impl WindowProxy {
             );
             self.reflector.rootable().set(new_js_proxy.get());
         }
+    }
+
+    /// Change the Window that this WindowProxy resolves to: the proxy keeps its identity, which is the one object
+    /// that the first window's realm was made with, and points at the new window's global object (the new window's
+    /// realm has an object of its own for its `this`, which is not this one: `js::dom::window_proxy_object`).
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    fn set_window(&self, _cx: &mut JSContext, window: &GlobalScope) {
+        debug!("Setting window of {:p}.", self);
+
+        let window_jsobject = window.reflector().get_jsobject();
+        let js_proxy = self.reflector.get_jsobject();
+        assert!(!window_jsobject.get().is_null());
+        // SAFETY: the window's object is alive, and nothing else is using the thread's context.
+        assert_ne!(
+            unsafe { (*get_object_class(window_jsobject.get())).flags } & JSCLASS_IS_GLOBAL,
+            0
+        );
+
+        debug!(
+            "Pointing proxy {:p} at {:p}.",
+            js_proxy.get(),
+            window_jsobject.get()
+        );
+        set_window_proxy_target(js_proxy, window_jsobject);
     }
 
     pub(crate) fn set_pipeline_id(&self, pipeline_id: PipelineId) {
@@ -1316,6 +1494,7 @@ fn parse_open_feature_boolean(tokenized_features: &IndexMap<String, String>, nam
     false
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 fn window_proxy_target(proxy: HandleObject) -> *mut JSObject {
     let mut slot = UndefinedValue();
@@ -1323,6 +1502,7 @@ fn window_proxy_target(proxy: HandleObject) -> *mut JSObject {
     slot.to_object()
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage/#windowproxy-getownproperty>
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_own_property_descriptor(
@@ -1441,6 +1621,7 @@ unsafe extern "C" fn get_own_property_descriptor(
     )
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage/#windowproxy-defineownproperty>
 #[expect(unsafe_code)]
 unsafe extern "C" fn define_property(
@@ -1488,6 +1669,7 @@ unsafe extern "C" fn define_property(
     report_cross_origin_denial::<DomTypeHolder>(cx, id, "define")
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn has(
     cx: *mut RawJSContext,
@@ -1498,6 +1680,7 @@ unsafe extern "C" fn has(
     unsafe { has_or_has_own(cx, proxy, id, bp, IncludePrototypes::Yes) }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn has_own(
     cx: *mut RawJSContext,
@@ -1508,11 +1691,13 @@ unsafe extern "C" fn has_own(
     unsafe { has_or_has_own(cx, proxy, id, bp, IncludePrototypes::No) }
 }
 
+#[cfg(feature = "spidermonkey")]
 enum IncludePrototypes {
     Yes,
     No,
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe fn has_or_has_own(
     cx: *mut RawJSContext,
@@ -1572,6 +1757,7 @@ unsafe fn has_or_has_own(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage/#windowproxy-get>
 #[expect(unsafe_code)]
 unsafe extern "C" fn get(
@@ -1617,6 +1803,7 @@ unsafe extern "C" fn get(
     proxyhandler::cross_origin_get::<DomTypeHolder>(cx, proxy, receiver, id, return_value)
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage/#windowproxy-set>
 #[expect(unsafe_code)]
 unsafe extern "C" fn set(
@@ -1673,6 +1860,7 @@ unsafe extern "C" fn set(
     unsafe { cross_origin_set::<DomTypeHolder>(cx, proxy, id, v, receiver, res) }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_prototype_if_ordinary(
     _: *mut RawJSContext,
@@ -1696,6 +1884,7 @@ unsafe extern "C" fn get_prototype_if_ordinary(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage/#windowproxy-getprototypeof>
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_prototype(
@@ -1715,6 +1904,7 @@ unsafe extern "C" fn get_prototype(
     )
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage/#windowproxy-delete>
 #[expect(unsafe_code)]
 unsafe extern "C" fn delete(
@@ -1762,6 +1952,7 @@ unsafe extern "C" fn delete(
     report_cross_origin_denial::<DomTypeHolder>(cx, id, "delete")
 }
 
+#[cfg(feature = "spidermonkey")]
 /// <https://html.spec.whatwg.org/multipage#windowproxy-ownpropertykeys>
 #[expect(unsafe_code)]
 unsafe extern "C" fn own_property_keys(
@@ -1803,6 +1994,7 @@ unsafe extern "C" fn own_property_keys(
     cross_origin_own_property_keys(cx, proxy, window.cross_origin_properties(), property_keys)
 }
 
+#[cfg(feature = "spidermonkey")]
 /// A version of <https://html.spec.whatwg.org/multipage#windowproxy-ownpropertykeys>
 /// that hands back only the enumerable properties. This is necessary because the
 /// default implementation of this method returns all enumerable properties which
@@ -1843,6 +2035,7 @@ unsafe extern "C" fn get_own_enumerable_property_keys(
     true
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn enumerate(
     cx: *mut RawJSContext,
@@ -1859,6 +2052,7 @@ unsafe extern "C" fn enumerate(
     GetPropertyKeys(cx, proxy, 0, property_keys)
 }
 
+#[cfg(feature = "spidermonkey")]
 static PROXY_TRAPS: ProxyTraps = ProxyTraps {
     enter: None,
     getOwnPropertyDescriptor: Some(get_own_property_descriptor),
@@ -1892,10 +2086,12 @@ static PROXY_TRAPS: ProxyTraps = ProxyTraps {
     isConstructor: None,
 };
 
+#[cfg(feature = "spidermonkey")]
 /// Proxy handler for a WindowProxy.
 /// Has ownership of the inner pointer and deallocates it when it is no longer needed.
 pub(crate) struct WindowProxyHandler(*const libc::c_void);
 
+#[cfg(feature = "spidermonkey")]
 impl MallocSizeOf for WindowProxyHandler {
     fn size_of(&self, _ops: &mut MallocSizeOfOps) -> usize {
         // FIXME(#6907) this is a pointer to memory allocated by `new` in NewProxyHandler in rust-mozjs.
@@ -1903,13 +2099,16 @@ impl MallocSizeOf for WindowProxyHandler {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 // Safety: Send and Sync is guaranteed since the underlying pointer and all its associated methods in C++ are const.
 #[expect(unsafe_code)]
 unsafe impl Send for WindowProxyHandler {}
+#[cfg(feature = "spidermonkey")]
 // Safety: Send and Sync is guaranteed since the underlying pointer and all its associated methods in C++ are const.
 #[expect(unsafe_code)]
 unsafe impl Sync for WindowProxyHandler {}
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 impl WindowProxyHandler {
     fn new(traps: &ProxyTraps) -> Self {
@@ -1944,6 +2143,7 @@ impl WindowProxyHandler {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 impl Drop for WindowProxyHandler {
     fn drop(&mut self) {
@@ -1955,8 +2155,8 @@ impl Drop for WindowProxyHandler {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 // How WindowProxy objects are garbage collected.
-
 #[expect(unsafe_code)]
 unsafe extern "C" fn finalize(_fop: *mut GCContext, obj: *mut JSObject) {
     let mut slot = UndefinedValue();
@@ -1977,6 +2177,7 @@ unsafe extern "C" fn finalize(_fop: *mut GCContext, obj: *mut JSObject) {
     }
 }
 
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn trace(trc: *mut JSTracer, obj: *mut JSObject) {
     let mut slot = UndefinedValue();
@@ -1989,6 +2190,7 @@ unsafe extern "C" fn trace(trc: *mut JSTracer, obj: *mut JSObject) {
     unsafe { (*this).trace(trc) };
 }
 
+#[cfg(feature = "spidermonkey")]
 /// A wrapper class for either a [`Window`] or [`DissimilarOriginWindow`] that
 /// exposes a consistent interface for both of them.
 enum WindowOrDissimilarOriginWindow {
@@ -1996,6 +2198,7 @@ enum WindowOrDissimilarOriginWindow {
     DissimilarOriginWindow(DomRoot<DissimilarOriginWindow>),
 }
 
+#[cfg(feature = "spidermonkey")]
 impl WindowOrDissimilarOriginWindow {
     fn new(cx: &mut JSContext, handle_object: HandleObject) -> Self {
         if let Ok(window) = root_from_handleobject::<Window>(cx, handle_object) {

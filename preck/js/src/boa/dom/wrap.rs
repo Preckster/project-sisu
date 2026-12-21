@@ -57,6 +57,7 @@ use super::handle::{Dom, DomRoot};
 use super::live;
 use super::proxy::{make_proxy, proxy_target};
 use super::reflector::{DomObject, HasPrototype, PAGE_WORLD, PrototypeInitializer, ReflectorBase};
+use super::window_proxy::{ThisRequest, install_window_this};
 use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
@@ -469,7 +470,23 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
         cx: &mut impl ContextAccess,
         exposure: u32,
     ) -> (DomRoot<T>, JsObject) {
-        self.reflect_as_global_in_world(cx, exposure, PAGE_WORLD)
+        self.reflect_as_global_in_world(cx, exposure, PAGE_WORLD, false)
+    }
+
+    /// [`MaybeUnreflectedDom::reflect_as_global`] for the global of a `Window`: the realm's `this` is not the global
+    /// object but a plain object that points at it, which the `WindowProxy` of the window is made from
+    /// ([`window_proxy_object`](super::window_proxy::window_proxy_object); issue 6 of
+    /// `docs/design/boa-swap/milestone-4.md`). Boa takes a realm's `this` from the host's hook when the realm is
+    /// made, so the object is made with it.
+    ///
+    /// # Panics
+    /// As [`MaybeUnreflectedDom::reflect_as_global`].
+    pub fn reflect_as_window_global(
+        self,
+        cx: &mut impl ContextAccess,
+        exposure: u32,
+    ) -> (DomRoot<T>, JsObject) {
+        self.reflect_as_global_in_world(cx, exposure, PAGE_WORLD, true)
     }
 
     /// [`MaybeUnreflectedDom::reflect_as_global`] for the realm of an isolated world of the page (a content script's,
@@ -484,7 +501,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
         cx: &mut impl ContextAccess,
         exposure: u32,
     ) -> (DomRoot<T>, JsObject) {
-        self.reflect_as_global_in_world(cx, exposure, next_isolated_world())
+        self.reflect_as_global_in_world(cx, exposure, next_isolated_world(), false)
     }
 
     fn reflect_as_global_in_world(
@@ -492,6 +509,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
         cx: &mut impl ContextAccess,
         exposure: u32,
         world: u32,
+        window_proxy: bool,
     ) -> (DomRoot<T>, JsObject) {
         let ctx = cx.boa_context();
         let base = {
@@ -506,12 +524,20 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             base: base.clone(),
             world,
         });
+        if window_proxy {
+            *hooks.window_this.borrow_mut() = ThisRequest::Wanted;
+        }
         let created = ctx.create_realm();
         let unused = hooks.pending_global.borrow_mut().take();
         assert!(
             unused.is_none(),
             "the engine did not ask the host for the global object"
         );
+        let this = match std::mem::take(&mut *hooks.window_this.borrow_mut()) {
+            ThisRequest::Wanted => panic!("the engine did not ask the host for the realm's this"),
+            ThisRequest::Made(this) => Some(this),
+            ThisRequest::Unwanted => None,
+        };
         let realm = created.expect("the engine makes a realm");
         let before = ctx.enter_realm(realm.clone());
         let global = ctx.global_object();
@@ -525,6 +551,9 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             );
         }
         register_realm(ctx, &global, &realm);
+        if let Some(this) = this {
+            install_window_this(ctx, this, &global);
+        }
         super::world::install_world(ctx, world);
         super::world::set_world_exposure(ctx, exposure);
         ctx.enter_realm(before);
