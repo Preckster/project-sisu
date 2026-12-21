@@ -326,17 +326,26 @@ fn main(page: &Page, items: &mut Vec<Item>) {
         ));
     }
     // What follows from the person's own act is said without moving the keyboard (rule ED5).
+    // A line that stands under its own row (the two after a switch of the mode, rule EP3) is
+    // said there, as a status, and is not said a second time at the top of the page (issue #472,
+    // W9).
+    let shown = page.shown();
     for line in &page.said {
-        if !items
+        let under_its_row = page
+            .after_act
             .iter()
-            .any(|item| item.kind == Kind::Status && item.name == *line)
+            .any(|(id, other)| other == line && shown.iter().any(|entry| entry.id == *id));
+        if !under_its_row &&
+            !items
+                .iter()
+                .any(|item| item.kind == Kind::Status && item.name == *line)
         {
             items.push(Item::new(1, Region::Main, Kind::Status, line.clone()));
         }
     }
     let mut last_cat: Option<Cat> = None;
     let mut last_group: Option<&str> = None;
-    for entry in page.shown() {
+    for entry in shown {
         let listing = found.is_some() || page.leaves;
         if listing && last_cat != Some(entry.cat) {
             items.push(Item::new(
@@ -1156,6 +1165,27 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Issue #472, W9: after a switch of the mode the page said its two lines twice, once at the
+    /// top and once under the row of the mode. Each is said once, under the row.
+    #[test]
+    fn the_two_lines_after_a_switch_of_the_mode_are_said_once() {
+        use crate::settings::page::Key;
+        let mut p = page(
+            Profile::new(&Context::model()).in_mode(Mode::PrivacyFirst),
+            OpenAt::ChangeMode,
+        );
+        p.press(Key::Up);
+        p.press(Key::Space);
+        assert!(p.said.iter().any(|line| line == words::MODE_UF_ON));
+        let items = describe(&p);
+        for line in [words::MODE_UF_ON, words::MODE_PAGES] {
+            let places: Vec<&Item> = items.iter().filter(|item| item.name == line).collect();
+            assert_eq!(places.len(), 1, "{line:?} is said {} times", places.len());
+            assert_eq!(places[0].kind, Kind::Status);
+            assert!(places[0].depth > 1, "it stands under the row of the mode");
         }
     }
 }

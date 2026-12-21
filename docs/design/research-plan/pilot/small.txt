@@ -1,0 +1,39 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The small things of the walk (issue #472, W8 and W9). The version that About shows is the
+# release's (0.2.0). A switch of the mode says its two lines once. A long title is cut at its
+# own room and does not run under the button that closes the tab. The hint of the button for a
+# new tab stands to its left, over the row of tabs, and does not cover the buttons at the right
+# end of the toolbar. Pointer only, but for the answer to the question of the switch.
+start --size 1100x800 --profile $TMP/s about:settings
+wait 4
+click 172 595
+wait 1.5
+shot small-about
+click 172 365
+wait 1.5
+click 370 428
+wait 1.5
+shot small-mode-question
+click 454 470
+wait 1.5
+shot small-mode-switched
+stop
+start --size 1100x800 --profile $TMP/p "data:text/html,<title>A%20page%20whose%20title%20is%20very%20long%20and%20goes%20on%20and%20on%20and%20on</title><p>hello"
+wait 3
+shot small-long-title
+hover 1074 26 2
+shot small-new-tab-hint
+stop
+# Some of Wikipedia's icons (the eye and the bell of its toolbar, for instance) are a box with a
+# background colour and `mask-image: url(...)`, which is what shapes them. The engine does not
+# paint a mask image yet (`components/layout/style_ext.rs`: "TODO: Support `mask-image`"), so the
+# box shows whole. Here the same, with a circle: a red square is drawn where a circle should be.
+start --size 1100x800 --profile $TMP/m "data:text/html,<style>div{width:100px;height:100px;background:red;mask-image:url(data:image/svg+xml,%253Csvg%2520xmlns=%2527http://www.w3.org/2000/svg%2527%2520viewBox=%25270%25200%252010%252010%2527%253E%253Ccircle%2520cx=%25275%2527%2520cy=%25275%2527%2520r=%25274%2527/%253E%253C/svg%253E)}</style><title>Mask</title><div></div>"
+wait 3
+shot small-mask
+stop

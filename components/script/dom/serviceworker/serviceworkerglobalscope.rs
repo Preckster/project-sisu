@@ -14,7 +14,10 @@ use crossbeam_channel::{Receiver, Sender, after};
 use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
 use fonts::FontContext;
-use js::context::{JSContext, RawJSContext};
+use js::context::JSContext;
+#[cfg(feature = "spidermonkey")]
+use js::context::RawJSContext;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::JS_AddInterruptCallback;
 use js::jsval::UndefinedValue;
 use js::realm::CurrentRealm;
@@ -495,10 +498,8 @@ impl ServiceWorkerGlobalScope {
                     Ok((metadata, bytes, _)) => (metadata.final_url, bytes),
                 };
 
-                unsafe {
-                    // Handle interrupt requests
-                    JS_AddInterruptCallback(cx.raw_cx(), Some(interrupt_callback));
-                }
+                // Handle interrupt requests
+                add_interrupt_callback(cx);
 
                 {
                     // TODO: use AutoWorkerReset as in dedicated worker?
@@ -644,6 +645,27 @@ impl ServiceWorkerGlobalScope {
     }
 }
 
+/// Asks the engine to call [`interrupt_callback`] when script of this service worker is interrupted.
+#[cfg(feature = "spidermonkey")]
+#[expect(unsafe_code)]
+fn add_interrupt_callback(cx: &mut JSContext) {
+    // SAFETY: the callback is the one of this file, which `JSContext::from_ptr` and `CurrentRealm::assert` make
+    // safe to call from the engine's hook.
+    unsafe {
+        JS_AddInterruptCallback(cx.raw_cx(), Some(interrupt_callback));
+    }
+}
+
+/// Boa's counterpart (`interrupt`, a change to Boa that is not made before milestone 7, section 5 of
+/// `docs/design/boa-swap/milestone-4.md`).
+///
+/// **A stub marked `7`.** No script runs in a service worker on Boa before then.
+#[cfg(not(feature = "spidermonkey"))]
+fn add_interrupt_callback(_cx: &mut JSContext) {
+    js::boa_stub!("interrupting the script of a service worker", "7")
+}
+
+#[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
     // SAFETY: it is safe to construct a JSContext from engine hook.
