@@ -47,6 +47,15 @@ pub struct EventLoop {
     /// when the event loop is a thread of the first process.
     #[cfg(feature = "multiprocess")]
     process_record: Option<Arc<preck_broker::ProcessRecord>>,
+    /// How the constellation sends into the content process's script port, and its hang monitor's
+    /// control port: through the process's own queue, so that a process that does not read them
+    /// never makes the constellation's thread wait (docs/design/process-broker.md, F31). `None`
+    /// when the event loop is a thread of the first process, whose port is the first process's own.
+    #[cfg(feature = "multiprocess")]
+    queued_script_sender: Option<preck_broker::ProcessSender<ScriptThreadMessage>>,
+    #[cfg(feature = "multiprocess")]
+    queued_hang_monitor_sender:
+        Option<preck_broker::ProcessSender<BackgroundHangMonitorControlMsg>>,
     dont_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -54,7 +63,7 @@ impl Drop for EventLoop {
     fn drop(&mut self) {
         self.send_message_to_background_hang_monitor(&BackgroundHangMonitorControlMsg::Exit);
 
-        if let Err(error) = self.script_chan.send(ScriptThreadMessage::ExitScriptThread) {
+        if let Err(error) = self.send(ScriptThreadMessage::ExitScriptThread) {
             error!("Did not successfully request EventLoop exit: {error}");
         }
 
@@ -299,6 +308,10 @@ impl EventLoop {
             background_hang_monitor_sender: None,
             #[cfg(feature = "multiprocess")]
             process_record: None,
+            #[cfg(feature = "multiprocess")]
+            queued_script_sender: None,
+            #[cfg(feature = "multiprocess")]
+            queued_hang_monitor_sender: None,
             dont_send_or_sync: PhantomData,
         }
     }
@@ -350,12 +363,22 @@ impl EventLoop {
             process_record.clone(),
         );
 
+        // What the constellation sends to the process goes through the process's own queue: the
+        // process may stop reading its ports (F31, the second review of #511).
+        let queued_script_sender = process_record
+            .as_ref()
+            .map(|record| preck_broker::ProcessSender::new(record, script_chan.clone()));
+        let queued_hang_monitor_sender = process_record.as_ref().map(|record| {
+            preck_broker::ProcessSender::new(record, background_hand_monitor_sender.clone())
+        });
         Ok(Self {
             script_chan,
             id,
             is_private,
             background_hang_monitor_sender: Some(background_hand_monitor_sender),
             process_record,
+            queued_script_sender,
+            queued_hang_monitor_sender,
             dont_send_or_sync: PhantomData,
         })
     }
@@ -568,7 +591,17 @@ impl EventLoop {
     }
 
     /// Send a message to the event loop.
+    ///
+    /// For an event loop in a process of its own this **does not wait for the process**: the message
+    /// is put into the process's queue, and a thread of the first process that serves that process
+    /// only writes it. A process that has not read what waits for it (it is hung, or has been
+    /// taken over) makes this fail, as for a process that is gone, and every later send fails
+    /// too: the process never gets a message that came after one that was dropped.
     pub fn send(&self, msg: ScriptThreadMessage) -> Result<(), SendError> {
+        #[cfg(feature = "multiprocess")]
+        if let Some(queued) = &self.queued_script_sender {
+            return queued.send(msg);
+        }
         self.script_chan.send(msg)
     }
 
@@ -578,6 +611,14 @@ impl EventLoop {
         &self,
         message: &BackgroundHangMonitorControlMsg,
     ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(queued) = &self.queued_hang_monitor_sender {
+            // Through the process's queue, as `send` does.
+            if let Err(error) = queued.send(message.clone()) {
+                error!("Could not send message ({message:?}) to BHM: {error}");
+            }
+            return;
+        }
         if let Some(background_hang_monitor_sender) = &self.background_hang_monitor_sender &&
             let Err(error) = background_hang_monitor_sender.send(message.clone())
         {

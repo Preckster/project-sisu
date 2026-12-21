@@ -85,6 +85,18 @@ mutant "a fetch that is turned away is not answered" \
     's/Some(Box::new(move || answer_refusal(message, &reason)))/{ let _ = (\&message, \&reason); None }/' \
     "${bounds[@]}" check_f31_a_fetch_that_is_turned_away_is_answered
 
+send=(cargo test -p preck-broker --test send_queue)
+
+mutant "the constellation's sender keeps sending after a message was dropped" \
+    preck/broker/src/answers.rs \
+    's/self.stopped.store(true, Ordering::Relaxed);/let _ = ();/' \
+    "${send[@]}" check_f31_a_port_that_is_dropped_from_never_resumes
+
+mutant "the constellation's sender is not bounded in bytes" \
+    preck/broker/src/answers.rs \
+    's/held.saturating_add(bytes) > self.unsent_bytes_bound/false/' \
+    "${send[@]}" check_f31_a_process_that_never_reads_its_port
+
 mutant "the body stream of a request is used as written" \
     preck/broker/src/resource.rs \
     's/replace_body_stream(record, &message)/Ok::<(), String>(())/' \

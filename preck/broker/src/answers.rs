@@ -257,8 +257,9 @@ impl Outbox {
     fn note_dropped(&self) {
         if self.counters.dropped.fetch_add(1, Ordering::Relaxed) == 0 && self.log {
             eprintln!(
-                "preck-broker: content process {}: answers: it has not read the {} bytes of \
-                 answers before the last, and the senders that the answer was for are closed",
+                "preck-broker: content process {}: it has not read the {} bytes that wait for it \
+                 (answers, and what the first process sends it), and what comes after them is \
+                 dropped",
                 self.label, self.unsent_bytes_bound
             );
         }
@@ -472,5 +473,62 @@ impl AnswerScope for ChannelScope {
 
     fn router(&self) -> &RouterProxy {
         self.answers.router.get_or_init(RouterProxy::new)
+    }
+}
+
+/// A sender of the first process into a channel that a content process reads (its script port, its
+/// hang monitor's control port), whose sends **never wait for the process** (the second review of
+/// #511, item 5). A plain send into such a channel waits once the process's socket is full, and the
+/// thread that sends is the constellation's: a process that stopped reading its script port (taken
+/// over, or a script thread stuck in a loop) would stop it after a few hundred frames of
+/// `TickAllAnimations`, and with it every page.
+///
+/// The message is put into the process's own queue ([`Answers::submit`]), with the same bound in
+/// bytes as its answers, and the thread that writes the process's answers sends it, in the order
+/// in which it was queued. When the process has not read what waits for it, the message is not
+/// sent and **the sender stops**: this and every later send fails with
+/// [`SendError::Disconnected`](servo_base::generic_channel::SendError::Disconnected), as for a
+/// process that is gone, and a message that was sent after one that was dropped never reaches the
+/// process (a stream with a piece missing is worse than one that ends).
+pub struct ProcessSender<T: serde::Serialize> {
+    answers: Arc<Answers>,
+    sender: servo_base::generic_channel::GenericSender<T>,
+    stopped: AtomicBool,
+}
+
+impl<T: serde::Serialize + Send + 'static> ProcessSender<T> {
+    /// A sender into `sender`, which the process `record` stands for reads.
+    pub fn new(
+        record: &crate::record::ProcessRecord,
+        sender: servo_base::generic_channel::GenericSender<T>,
+    ) -> ProcessSender<T> {
+        ProcessSender {
+            answers: Arc::clone(record.answers()),
+            sender,
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// Send `message` without waiting for the process.
+    pub fn send(&self, message: T) -> Result<(), servo_base::generic_channel::SendError> {
+        use servo_base::generic_channel::SendError;
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(SendError::Disconnected);
+        }
+        let bytes = servo_base::generic_channel::answer_size(&message);
+        let sender = self.sender.clone();
+        let queued = self.answers.submit(
+            Box::new(move || {
+                // A process that is gone, or that closed its port: nobody to read it.
+                let _ = sender.send(message);
+            }),
+            bytes,
+        );
+        if queued {
+            Ok(())
+        } else {
+            self.stopped.store(true, Ordering::Relaxed);
+            Err(SendError::Disconnected)
+        }
     }
 }

@@ -174,15 +174,16 @@ where
     replace(scope, place, sender)
 }
 
-/// What an answer holds in memory while it waits: its serialized size, which is what the writer
-/// sends, and [`ANSWER_OVERHEAD`].
+/// What a message holds in memory while it waits in a content process's queue: its serialized size,
+/// which is what the writer sends, and [`ANSWER_OVERHEAD`]. For an answer and, since the second
+/// review of #511, for a message that the first process sends to a process (`EventLoop::send`).
 ///
 /// Measuring serializes the answer, and serializing a sender or a shared memory region puts a copy
 /// of its descriptor into a list of the thread that the next `send` takes. The measure takes that
 /// list out again with a `send` into a channel whose receiving end is gone (it fails, and the
 /// copies are closed), so that no descriptor is left in the list and none is sent with a later
 /// message of the thread.
-fn answer_size<T: Serialize>(answer: &T) -> usize {
+pub fn answer_size<T: Serialize>(answer: &T) -> usize {
     let size = postcard::serialize_with_flavor(answer, postcard::ser_flavors::Size::default())
         .unwrap_or(0);
     DRAIN.with(|drain| {
