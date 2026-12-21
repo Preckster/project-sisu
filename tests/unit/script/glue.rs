@@ -1,0 +1,590 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! The generated glue of the real interfaces, run (issue 18 of `docs/design/boa-swap/milestone-4.md`; milestone 3's
+//! check, section 8, item 3).
+//!
+//! Every test makes a real `Window` for `about:blank` in a script thread of its own (`script::test::real_window`: the
+//! `ScriptThread`, `Window`, `WindowProxy` and `Document` that the browser makes, with every interface object of
+//! `DomTypeHolder` defined in the realm), evaluates JavaScript in the window's realm, and calls the getters, setters
+//! and methods that the generator wrote for `Node`, `Element`, `Document`, `DOMTokenList`, `Event` and others. A
+//! test ends in the orderly shutdown of the thread (the script thread is told to exit, every handle is dropped) and
+//! fails if a DOM object is still alive: the thread's count is zero or the test fails.
+//!
+//! Run them with Boa, and with the collector collecting at every allocation (`gc-stress`, which the run's setup is
+//! not under: see `with_a_window`):
+//!
+//! ```sh
+//! cargo test -p script_tests --no-default-features --features boa -- glue::
+//! cargo test -p script_tests --no-default-features --features boa,gc-stress -- glue::
+//! ```
+
+use std::sync::Arc;
+
+use embedder_traits::resources::ResourceBytes;
+use layout::LayoutFactoryImpl;
+use net::image_cache::ImageCacheFactoryImpl;
+use script::test::real_window::{RealWindow, Target, with_a_script_thread, with_a_window};
+
+/// Runs `test` in a real `Window` for `about:blank` (see the module's documentation).
+fn in_a_window(test: impl FnOnce(&mut RealWindow) + Send + 'static) {
+    with_a_window(
+        Arc::new(LayoutFactoryImpl()),
+        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        test,
+    );
+}
+
+/// The window is the page of `about:blank`, and its realm has the interface objects of the generated glue, in
+/// their chain of prototypes.
+#[test]
+fn the_realm_of_a_window_has_the_interfaces() {
+    in_a_window(|page| {
+        assert_eq!(page.url(), "about:blank");
+        page.check(
+            "
+            return typeof Node === 'function' && typeof Document === 'function' &&
+                typeof Element === 'function' && typeof HTMLElement === 'function' &&
+                typeof EventTarget === 'function' && typeof DOMTokenList === 'function' &&
+                typeof Event === 'function' && typeof Window === 'function';
+            ",
+        );
+        page.check(
+            "
+            return Object.getPrototypeOf(Document.prototype) === Node.prototype &&
+                Object.getPrototypeOf(Node.prototype) === EventTarget.prototype &&
+                Object.getPrototypeOf(Element.prototype) === Node.prototype &&
+                Object.getPrototypeOf(HTMLElement.prototype) === Element.prototype &&
+                Object.getPrototypeOf(EventTarget.prototype) === Object.prototype &&
+                Node.prototype.constructor === Node && Node.name === 'Node';
+            ",
+        );
+        // The document of the window, a `Document` made by the real parser for the empty page.
+        page.check(
+            "
+            return document instanceof Document && document instanceof Node &&
+                document instanceof EventTarget && document.URL === 'about:blank' &&
+                document.nodeType === Node.DOCUMENT_NODE &&
+                document.documentElement.localName === 'html' &&
+                document.body.localName === 'body' && document.head.localName === 'head' &&
+                document.documentElement.firstElementChild === document.head;
+            ",
+        );
+        // An interface object is not a constructor of an object that script can make out of nothing.
+        assert!(page.throws("TypeError", "new Node();"));
+        assert!(page.throws("TypeError", "Node();"));
+    });
+}
+
+/// `Node.appendChild`: a method that takes a `Node` and returns it, on the real tree of a document.
+#[test]
+fn node_append_child() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const parent = document.createElement('div');
+            const a = document.createElement('span');
+            const b = document.createElement('p');
+            // It returns its argument, and the argument is the child that the tree has.
+            if (parent.appendChild(a) !== a) return false;
+            parent.appendChild(b);
+            if (parent.childNodes.length !== 2 || parent.firstChild !== a || parent.lastChild !== b) return false;
+            if (a.nextSibling !== b || b.previousSibling !== a || a.parentNode !== parent) return false;
+            if (a.previousSibling !== null || b.nextSibling !== null) return false;
+            // Not in the document yet; in it once the parent is put in the body.
+            if (parent.isConnected || a.isConnected) return false;
+            document.body.appendChild(parent);
+            if (!parent.isConnected || !a.isConnected || document.body.lastChild !== parent) return false;
+            if (!parent.contains(a) || parent.contains(document.body)) return false;
+            return parent.compareDocumentPosition(a) ===
+                (Node.DOCUMENT_POSITION_CONTAINED_BY | Node.DOCUMENT_POSITION_FOLLOWING);
+            ",
+        );
+        // Appending a node that is in the tree moves it, to the end.
+        page.check(
+            "
+            const parent = document.createElement('div');
+            const a = parent.appendChild(document.createElement('i'));
+            const b = parent.appendChild(document.createElement('b'));
+            parent.appendChild(a);
+            return parent.firstChild === b && parent.lastChild === a && parent.childNodes.length === 2 &&
+                parent.childNodes[0] === b && parent.childNodes[1] === a && parent.childNodes[2] === undefined;
+            ",
+        );
+        // Text, and what the node says of its content.
+        page.check(
+            "
+            const parent = document.createElement('div');
+            parent.appendChild(document.createTextNode('one '));
+            parent.appendChild(document.createElement('b')).appendChild(document.createTextNode('two'));
+            parent.appendChild(document.createComment('not text'));
+            return parent.textContent === 'one two' && parent.childNodes.length === 3 &&
+                parent.lastChild.nodeType === Node.COMMENT_NODE && parent.lastChild.data === 'not text';
+            ",
+        );
+        // The errors: the DOM's own (a node into its own descendant), and the glue's (an argument that is no node).
+        page.check(
+            "
+            const parent = document.createElement('div');
+            const child = parent.appendChild(document.createElement('div'));
+            try { child.appendChild(parent); return false; } catch (error) {
+                return error instanceof DOMException && error.name === 'HierarchyRequestError' && error.code === 3;
+            }
+            ",
+        );
+        assert!(page.throws(
+            "TypeError",
+            "document.createElement('div').appendChild(null);"
+        ));
+        assert!(page.throws(
+            "TypeError",
+            "document.createElement('div').appendChild({});"
+        ));
+        assert!(page.throws(
+            "TypeError",
+            "document.createElement('div').appendChild();"
+        ));
+        // A method of the interface on an object that is not a `Node`.
+        assert!(page.throws(
+            "TypeError",
+            "Node.prototype.appendChild.call({}, document.createElement('div'));"
+        ));
+        assert!(page.throws(
+            "TypeError",
+            "Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild').get.call({});"
+        ));
+    });
+}
+
+/// `Element.setAttribute` and the attributes that the glue reflects.
+#[test]
+fn element_set_attribute() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const el = document.createElement('div');
+            if (el.setAttribute('data-x', '1') !== undefined) return false;
+            if (el.getAttribute('data-x') !== '1' || !el.hasAttribute('data-x')) return false;
+            if (el.attributes.length !== 1 || el.attributes[0].name !== 'data-x' || el.attributes[0].value !== '1') {
+                return false;
+            }
+            if (el.getAttribute('absent') !== null || el.hasAttribute('absent')) return false;
+            // The name of an attribute of an HTML element is lowercased; a value is converted to a string; a second
+            // call with the name changes the one attribute.
+            el.setAttribute('DATA-Y', 42);
+            el.setAttribute('data-x', 'two');
+            if (el.getAttribute('data-y') !== '42' || el.getAttribute('data-x') !== 'two') return false;
+            if (el.attributes.length !== 2) return false;
+            const names = el.getAttributeNames();
+            if (!Array.isArray(names) || names.join() !== 'data-x,data-y') return false;
+            el.removeAttribute('data-x');
+            return el.attributes.length === 1 && !el.hasAttribute('data-x');
+            ",
+        );
+        // An attribute and the property that reflects it, in both directions.
+        page.check(
+            "
+            const el = document.createElement('div');
+            el.id = 'target';
+            el.className = 'a b';
+            el.title = 'A title';
+            if (el.getAttribute('id') !== 'target' || el.getAttribute('class') !== 'a b') return false;
+            if (el.getAttribute('title') !== 'A title') return false;
+            el.setAttribute('id', 'renamed');
+            if (el.id !== 'renamed') return false;
+            if (el.hidden !== false || el.toggleAttribute('hidden') !== true || el.hidden !== true) return false;
+            return el.toggleAttribute('hidden') === false && !el.hasAttribute('hidden');
+            ",
+        );
+        // The errors.
+        page.check(
+            "
+            const el = document.createElement('div');
+            try { el.setAttribute('a b', 'x'); return false; } catch (error) {
+                return error instanceof DOMException && error.name === 'InvalidCharacterError';
+            }
+            ",
+        );
+        assert!(page.throws("TypeError", "document.createElement('div').setAttribute('only-a-name');"));
+        assert!(page.throws(
+            "TypeError",
+            "Element.prototype.setAttribute.call(document, 'a', 'b');"
+        ));
+        // An element that is in the document, found by its attribute.
+        page.check(
+            "
+            const el = document.body.appendChild(document.createElement('section'));
+            el.setAttribute('id', 'found');
+            return document.getElementById('found') === el && document.getElementById('missing') === null;
+            ",
+        );
+    });
+}
+
+/// `Document.createElement`: the interface that the name gives, and the names it refuses.
+#[test]
+fn document_create_element() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const div = document.createElement('div');
+            return div.localName === 'div' && div.tagName === 'DIV' &&
+                div.namespaceURI === 'http://www.w3.org/1999/xhtml' && div.nodeType === Node.ELEMENT_NODE &&
+                div.nodeName === 'DIV' && div.ownerDocument === document && div.parentNode === null &&
+                div instanceof HTMLDivElement && div instanceof HTMLElement && div instanceof Element &&
+                div instanceof Node && div instanceof EventTarget &&
+                Object.getPrototypeOf(div) === HTMLDivElement.prototype &&
+                div !== document.createElement('div');
+            ",
+        );
+        // A name is lowercased for an HTML document; each interface is the one of the name.
+        page.check(
+            "
+            return document.createElement('DiV').localName === 'div' &&
+                document.createElement('a') instanceof HTMLAnchorElement &&
+                document.createElement('input') instanceof HTMLInputElement &&
+                document.createElement('img') instanceof HTMLImageElement &&
+                document.createElement('canvas') instanceof HTMLCanvasElement &&
+                document.createElement('script') instanceof HTMLScriptElement &&
+                document.createElement('template') instanceof HTMLTemplateElement &&
+                document.createElement('nosuchelement') instanceof HTMLUnknownElement &&
+                document.createElement('x-custom') instanceof HTMLElement &&
+                !(document.createElement('x-custom') instanceof HTMLUnknownElement);
+            ",
+        );
+        page.check(
+            "
+            const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            return rect.localName === 'rect' && rect.namespaceURI === 'http://www.w3.org/2000/svg' &&
+                rect instanceof SVGElement && !(rect instanceof HTMLElement) &&
+                document.createDocumentFragment() instanceof DocumentFragment &&
+                document.createTextNode('t') instanceof Text && document.createComment('c') instanceof Comment;
+            ",
+        );
+        // The names it refuses, and the call it refuses.
+        for name in ["''", "'1a'", "'a b'", "'<div>'"] {
+            assert!(
+                page.throws(
+                    "DOMException",
+                    &format!("document.createElement({name});")
+                ),
+                "createElement({name}) does not throw a DOMException"
+            );
+        }
+        assert!(page.throws("TypeError", "document.createElement();"));
+        assert!(page.throws(
+            "TypeError",
+            "Document.prototype.createElement.call({}, 'div');"
+        ));
+    });
+}
+
+/// A `DOMTokenList` is read by index, as an array is: it is a platform object with an indexed getter, and not an
+/// array.
+#[test]
+fn dom_token_list_read_by_index() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const el = document.createElement('div');
+            el.className = 'alpha beta  gamma alpha';
+            const list = el.classList;
+            // The set of tokens has no duplicate; the string is as it was written.
+            if (list.length !== 3 || list.value !== 'alpha beta  gamma alpha') return false;
+            if (list[0] !== 'alpha' || list[1] !== 'beta' || list[2] !== 'gamma') return false;
+            if (list[3] !== undefined || list[-1] !== undefined || list['1'] !== 'beta') return false;
+            if (list.item(1) !== 'beta' || list.item(3) !== null) return false;
+            if (!(0 in list) || (3 in list) || !(2 in list)) return false;
+            if (Object.keys(list).join() !== '0,1,2') return false;
+            if (!(list instanceof DOMTokenList) || Object.getPrototypeOf(list) !== DOMTokenList.prototype) return false;
+            if (el.classList !== list) return false;
+            const descriptor = Object.getOwnPropertyDescriptor(list, '1');
+            return descriptor.value === 'beta' && descriptor.enumerable === true && descriptor.writable === false &&
+                descriptor.configurable === true;
+            ",
+        );
+        // It is iterable, and a change of the element's attribute is seen by the list that was got before.
+        page.check(
+            "
+            const el = document.createElement('div');
+            el.setAttribute('class', 'a b');
+            const list = el.classList;
+            const seen = [];
+            for (const token of list) seen.push(token);
+            if (seen.join() !== 'a,b' || [...list].join() !== 'a,b') return false;
+            el.setAttribute('class', 'x y z');
+            if (list.length !== 3 || list[0] !== 'x' || list[2] !== 'z') return false;
+            const visited = [];
+            list.forEach((token, index) => visited.push(index + token));
+            return visited.join() === '0x,1y,2z' && typeof list.entries === 'function';
+            ",
+        );
+        // Its methods change the attribute, and the indexes move with them.
+        page.check(
+            "
+            const el = document.createElement('div');
+            const list = el.classList;
+            list.add('one', 'two', 'three');
+            if (el.getAttribute('class') !== 'one two three' || list[2] !== 'three') return false;
+            list.remove('two');
+            if (list.length !== 2 || list[1] !== 'three' || list[2] !== undefined) return false;
+            if (list.toggle('two') !== true || list[2] !== 'two' || list.toggle('two') !== false) return false;
+            if (!list.contains('one') || list.contains('two')) return false;
+            if (list.replace('one', 'uno') !== true || list[0] !== 'uno' || list.replace('nope', 'x') !== false) {
+                return false;
+            }
+            list.value = 'p q';
+            return list.length === 2 && list[0] === 'p' && el.className === 'p q';
+            ",
+        );
+        // A list that is read where it has no index, and written where it has none to write.
+        page.check(
+            "
+            const list = document.createElement('div').classList;
+            list.add('a');
+            list[0] = 'b';
+            list[5] = 'c';
+            return list[0] === 'a' && list[5] === undefined && list.length === 1;
+            ",
+        );
+        // The errors of its methods.
+        page.check(
+            "
+            const list = document.createElement('div').classList;
+            try { list.add('a b'); return false; } catch (error) {
+                if (!(error instanceof DOMException) || error.name !== 'InvalidCharacterError') return false;
+            }
+            try { list.add(''); return false; } catch (error) {
+                return error instanceof DOMException && error.name === 'SyntaxError';
+            }
+            ",
+        );
+        assert!(page.throws(
+            "TypeError",
+            "Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get.call({});"
+        ));
+    });
+}
+
+/// An event that script makes and dispatches is not trusted; one that the browser fires is, and `isTrusted` is a
+/// property of the event itself that script cannot change.
+#[test]
+fn event_dispatched_and_is_trusted() {
+    in_a_window(|page| {
+        // A dispatch by script: the path of the event, the phases, and `isTrusted` false in every listener.
+        page.check(
+            "
+            const target = document.body.appendChild(document.createElement('div'));
+            const seen = [];
+            document.addEventListener('ping', event => seen.push(
+                'document:' + event.eventPhase + ':' + (event.target === target) + ':' +
+                (event.currentTarget === document) + ':' + event.isTrusted));
+            target.addEventListener('ping', event => seen.push(
+                'target:' + event.eventPhase + ':' + (event.target === target) + ':' +
+                (event.currentTarget === target) + ':' + event.isTrusted));
+            const event = new Event('ping', { bubbles: true, cancelable: true });
+            if (event.isTrusted !== false || event.type !== 'ping' || !event.bubbles || event.eventPhase !== 0) {
+                return false;
+            }
+            if (target.dispatchEvent(event) !== true) return false;
+            return seen.join() === 'target:2:true:true:false,document:3:true:true:false' &&
+                event.eventPhase === 0 && event.target === target && event.currentTarget === null;
+            ",
+        );
+        // An event that the browser fires, from Rust (`Event::fire`): the same listeners see `isTrusted` true.
+        page.check(
+            "
+            const target = document.body.appendChild(document.createElement('div'));
+            target.id = 'fired-at';
+            globalThis.heard = [];
+            target.addEventListener('browser', event => heard.push(['target', event.isTrusted, event.type]));
+            document.addEventListener('browser', event => heard.push(['document', event.isTrusted, event.bubbles]));
+            // `window`, `self` and `location` of a Window are [CrossOriginReadable] and wait for 6e; `globalThis` is the window.
+            globalThis.addEventListener('browser', event => heard.push(['window', event.isTrusted]));
+            return true;
+            ",
+        );
+        assert!(page.fire_trusted_event(Target::Element("fired-at"), "browser", true));
+        page.check(
+            "
+            return heard.length === 3 && heard[0].join() === 'target,true,browser' &&
+                heard[1].join() === 'document,true,true' && heard[2].join() === 'window,true';
+            ",
+        );
+        // A trusted event at the document and at the window, which does not bubble out of them.
+        page.check("globalThis.heard = []; document.addEventListener('direct', e => heard.push(e.isTrusted)); return true;");
+        assert!(page.fire_trusted_event(Target::Document, "direct", false));
+        assert!(page.fire_trusted_event(Target::Window, "direct", false));
+        page.check("return heard.length === 1 && heard[0] === true;");
+        // `isTrusted` is `[LegacyUnforgeable]`: an own property of each event, an accessor that cannot be changed
+        // or redefined, and not a property of the prototype.
+        page.check(
+            "
+            const event = new Event('x');
+            const descriptor = Object.getOwnPropertyDescriptor(event, 'isTrusted');
+            if (!descriptor || typeof descriptor.get !== 'function' || descriptor.set !== undefined) return false;
+            if (descriptor.configurable || !descriptor.enumerable) return false;
+            if (Object.getOwnPropertyDescriptor(Event.prototype, 'isTrusted') !== undefined) return false;
+            event.isTrusted = true;
+            if (event.isTrusted !== false) return false;
+            try { Object.defineProperty(event, 'isTrusted', { value: true }); return false; } catch (error) {
+                return error instanceof TypeError && event.isTrusted === false;
+            }
+            ",
+        );
+        // The rest of an event's surface: cancelling, stopping, a subclass with its own dictionary, `detail`.
+        page.check(
+            "
+            const target = document.createElement('div');
+            const order = [];
+            target.addEventListener('stop', e => { order.push(1); e.stopImmediatePropagation(); e.preventDefault(); });
+            target.addEventListener('stop', () => order.push(2));
+            const stop = new Event('stop', { cancelable: true });
+            const result = target.dispatchEvent(stop);
+            if (result !== false || !stop.defaultPrevented || order.join() !== '1') return false;
+            const custom = new CustomEvent('custom', { detail: { count: 7, list: [1, 2] } });
+            if (!(custom instanceof Event) || custom.detail.count !== 7 || custom.detail.list[1] !== 2) return false;
+            let received = null;
+            target.addEventListener('custom', e => { received = e; });
+            target.dispatchEvent(custom);
+            return received === custom && received.detail.count === 7;
+            ",
+        );
+        // Removing a listener, and a listener that runs once.
+        page.check(
+            "
+            const target = document.createElement('div');
+            let calls = 0;
+            const listener = () => { calls++; };
+            target.addEventListener('t', listener);
+            target.dispatchEvent(new Event('t'));
+            target.removeEventListener('t', listener);
+            target.dispatchEvent(new Event('t'));
+            target.addEventListener('t', () => { calls += 10; }, { once: true });
+            target.dispatchEvent(new Event('t'));
+            target.dispatchEvent(new Event('t'));
+            return calls === 11;
+            ",
+        );
+        assert!(page.throws("TypeError", "new Event();"));
+        assert!(page.throws(
+            "TypeError",
+            "document.dispatchEvent({});"
+        ));
+    });
+}
+
+/// More of the generated surface that the five calls above lead to, one test for each so that a failure names one
+/// of them: a dictionary argument, a union, a sequence, `[SameObject]`, a legacy platform object that is a
+/// collection, an HTML fragment.
+#[test]
+fn more_of_the_generated_surface() {
+    in_a_window(|page| {
+        // A dictionary (`ShadowRootInit`) in, an interface out.
+        page.check(
+            "
+            const host = document.createElement('div');
+            const shadow = host.attachShadow({ mode: 'open' });
+            return shadow instanceof ShadowRoot && shadow.host === host && shadow.mode === 'open' &&
+                host.shadowRoot === shadow;
+            ",
+        );
+        // A variadic union (`(Node or DOMString)...`).
+        page.check(
+            "
+            const el = document.createElement('div');
+            const child = document.createElement('b');
+            el.append('text', child, 'more');
+            return el.childNodes.length === 3 && el.childNodes[1] === child && el.textContent === 'textmore';
+            ",
+        );
+        // A collection of nodes, read by index, and a selector.
+        page.check(
+            "
+            const el = document.body.appendChild(document.createElement('div'));
+            el.innerHTML = '<p id=first class=x>one</p><p class=x>two</p><span>three</span>';
+            const found = el.querySelectorAll('p.x');
+            return el.children.length === 3 && found.length === 2 && found[0] === el.firstElementChild &&
+                found[1].textContent === 'two' && el.querySelector('#first').textContent === 'one' &&
+                el.children.item(2).localName === 'span' && el.children[3] === undefined &&
+                el.getElementsByTagName('p').length === 2 && el.querySelector('em') === null;
+            ",
+        );
+        assert!(page.throws(
+            "DOMException",
+            "document.querySelector('p[');"
+        ));
+        // `[SameObject]` and the document's own collections.
+        page.check(
+            "
+            return document.body === document.body && document.children === document.children &&
+                document.getElementsByTagName('body')[0] === document.body &&
+                document.getElementsByTagName('body').length === 1 && document.title === '';
+            ",
+        );
+        // A clone is not the node, and an adopted node keeps the one wrapper that it has.
+        page.check(
+            "
+            const el = document.createElement('div');
+            el.setAttribute('a', 'b');
+            el.appendChild(document.createTextNode('t'));
+            const copy = el.cloneNode(true);
+            const other = document.implementation.createHTMLDocument('other');
+            const adopted = other.adoptNode(el);
+            return copy !== el && copy.getAttribute('a') === 'b' && copy.textContent === 't' &&
+                copy.ownerDocument === document && adopted === el && el.ownerDocument === other &&
+                el.isEqualNode(copy);
+            ",
+        );
+    });
+}
+
+/// The shutdown is orderly when the page keeps objects that nothing else holds: nodes in the document, listeners,
+/// a shadow tree, wrappers with expando properties. The thread's count of live DOM objects, taken after the script
+/// thread has exited and every handle is dropped, is what fails the test.
+#[test]
+fn a_page_that_holds_a_lot_ends_with_no_live_object() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const root = document.body.appendChild(document.createElement('main'));
+            for (let i = 0; i < 20; i++) {
+                const item = root.appendChild(document.createElement('div'));
+                item.expando = { index: i, node: item, list: item.classList };
+                item.addEventListener('x', () => item.expando);
+                item.attachShadow({ mode: 'open' }).appendChild(document.createElement('slot'));
+            }
+            globalThis.keep = root.children;
+            return root.children.length === 20 && keep[19].expando.index === 19;
+            ",
+        );
+    });
+}
+
+/// The same with two pages in one script thread (two webviews, two realms), each with objects of its own: the
+/// shutdown ends both in order, and nothing is alive after it.
+#[test]
+fn two_pages_in_one_thread_end_with_no_live_object() {
+    with_a_script_thread(
+        Arc::new(LayoutFactoryImpl()),
+        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        |thread| {
+            let first = thread.load_about_blank();
+            let second = thread.load_about_blank();
+            for page in [first, second] {
+                thread.with_window(page, |window| {
+                    window.check(
+                        "
+                        const item = document.body.appendChild(document.createElement('div'));
+                        item.setAttribute('class', 'a b');
+                        item.expando = item.classList;
+                        globalThis.kept = item;
+                        return item.classList[1] === 'b' && kept.parentNode === document.body;
+                        ",
+                    );
+                });
+            }
+        },
+    );
+}

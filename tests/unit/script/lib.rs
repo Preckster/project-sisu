@@ -12,6 +12,13 @@ mod htmlareaelement;
 mod origin;
 #[cfg(all(test, target_pointer_width = "64"))]
 mod size_of;
+#[cfg(all(
+    test,
+    feature = "boa",
+    not(feature = "spidermonkey"),
+    target_pointer_width = "64"
+))]
+mod glue;
 #[cfg(test)]
 mod srcset;
 #[cfg(test)]

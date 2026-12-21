@@ -16,13 +16,26 @@ path = "lib.rs"
 # the test crate asks of `script` in a build of its own.
 default = ["spidermonkey"]
 spidermonkey = ["script/spidermonkey"]
-boa = ["script/boa"]
+boa = ["script/boa", "dep:layout", "layout/boa", "dep:net", "dep:boa_gc", "dep:preck-js"]
+# Boa's collector collects at every allocation in the thread of each test of `glue.rs` (issue 18 of
+# docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/gc-stress.md). Does nothing on SpiderMonkey.
+gc-stress = ["script/gc-stress"]
+# Counts the live DOM objects in a release build too (a debug build always does), which the thread of
+# `script::test::real_window` needs to end in order: `define_interfaces_real` is run in release with it.
+dom-live-count = ["preck-js?/dom-live-count"]
 
 [dependencies]
+# For the example `define_interfaces_real`, which reads the collector's own counts and makes the globals that it
+# defines the interfaces on (Boa only).
+boa_gc = { workspace = true, optional = true }
 embedder_traits = { workspace = true }
 encoding_rs = { workspace = true }
 euclid = { workspace = true }
 keyboard-types = { workspace = true }
+# The real layout and the real image cache that the browser gives a script thread, for `glue.rs` (Boa only).
+layout = { workspace = true, optional = true }
+net = { workspace = true, optional = true }
+preck-js = { workspace = true, optional = true }
 script = { workspace = true, features = ["webgl"] }
 servo-base = { workspace = true }
 servo-url = { workspace = true }
@@ -31,3 +44,14 @@ tempfile = { workspace = true }
 [dev-dependencies]
 fonts = { workspace = true }
 stylo = { workspace = true }
+
+# For `define_interfaces_real`, which reads what `malloc` has handed out.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
+
+# Issue 18 of docs/design/boa-swap/milestone-4.md: the time and the bytes of defining every interface of a realm with
+# the real glue, beside milestone 3's 5.8 ms and 5.0 MB. Run it with `--release`; its documentation has the command.
+[[example]]
+name = "define_interfaces_real"
+path = "../../../docs/design/boa-swap/measure/define_interfaces_real.rs"
+required-features = ["boa"]

@@ -800,3 +800,28 @@ jobs:
           bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa-banned.png"
           echo "The two page loads on Boa and the comparisons took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+
+      # The generated glue of the real interfaces runs (issue 18 of milestone 4,
+      # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
+      # tests/unit/script/glue.rs make a real Window for about:blank in a script thread of their own,
+      # evaluate JavaScript in its realm, and call Node.appendChild, Element.setAttribute,
+      # Document.createElement, a DOMTokenList read by index and an event with its isTrusted, with the
+      # collector collecting at every allocation (the feature gc-stress; the set-up of each test, which has
+      # hundreds of thousands of allocations, is not under it). Each test ends with the orderly shutdown of
+      # its thread and fails if a DOM object is still alive. It comes after the Boa build and uses its
+      # output: the engine's crates are built, and the test build adds `script` again with the features of
+      # the tests (and its dependents `layout` and `net`'s image cache), since `gc-stress` changes the
+      # features of `preck-js`. Only the tests of glue.rs are run: the other tests of the crate are
+      # SpiderMonkey's and are run by `./mach test-unit`. Its warnings are not turned into errors, as the
+      # Boa build's are not. The step prints the seconds that the build and the tests take.
+      - name: The generated glue of the real interfaces runs on Boa (cargo test, collecting at every allocation)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          started=$SECONDS
+          cargo test --locked -p script_tests --no-default-features --features boa,gc-stress --no-run
+          echo "The build of the tests took $((SECONDS - started)) s"
+          started=$SECONDS
+          cargo test --locked -p script_tests --no-default-features --features boa,gc-stress -- glue::
+          echo "The tests of the glue took $((SECONDS - started)) s"
+          echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
