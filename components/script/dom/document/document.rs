@@ -458,7 +458,7 @@ pub(crate) struct Document {
     #[no_trace]
     content_type: Mime,
     last_modified: Option<String>,
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     encoding: Cell<&'static Encoding>,
     has_browsing_context: bool,
     is_html_document: bool,
@@ -514,6 +514,7 @@ pub(crate) struct Document {
     pending_parsing_blocking_script: DomRefCell<Option<PendingScript>>,
     /// <https://html.spec.whatwg.org/multipage/#script-blocking-style-sheet-set>
     /// > A Document has a script-blocking style sheet set, which is an ordered set, initially empty.
+    #[cfg_attr(not(feature = "spidermonkey"), custom_trace)]
     script_blocking_stylesheet_set: DomRefCell<IndexSet<StylesheetContextId>>,
     /// Number of elements that block the rendering of the page.
     /// <https://html.spec.whatwg.org/multipage/#implicitly-potentially-render-blocking>

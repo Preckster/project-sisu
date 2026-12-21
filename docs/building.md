@@ -259,6 +259,30 @@ target/debug/preck-headless load docs/media-probe/media-probe.html --text -
 
 Without GStreamer every `canPlayType` line ends in `""`, and the output is the file `docs/media-probe/media-probe.expected.txt`; the checks compare it with that file. With it, most types answer `"probably"` or `"maybe"`: in the team's build container (Debian 13, GStreamer 1.26 from the system, 11 December 2026) eleven answered `"probably"`, four (`audio/mpeg`, `audio/wav`, `audio/flac` and the HLS list) `"maybe"`, and H.265 `""`. `MediaSource`, `MediaKeySystemAccess`, `VideoDecoder` and `RTCPeerConnection` are not defined either way.
 
+## Building with Boa, the experimental engine
+
+**What it is.** The plan in [design/boa-swap.md](design/boa-swap.md) moves the browser's JavaScript engine from SpiderMonkey to Boa, a JavaScript engine written in Rust. SpiderMonkey stays the default until milestone 10 of that plan. Since issue 14 of milestone 4 ([design/boa-swap/milestone-4.md](design/boa-swap/milestone-4.md)) the whole of `servoshell` builds on Boa.
+
+**How to make it.** Do steps 1 to 6 above, then:
+
+```sh
+./mach build --features boa
+```
+
+The program is `target/debug/servoshell`, as in step 7. `./mach build --release --features boa` makes an optimised one in `target/release`. Nothing else is needed: the build downloads no SpiderMonkey, and compiles Boa and Wasmtime (the engine's WebAssembly, run by an interpreter) from source. A Boa build and a SpiderMonkey build share the same `target` folder, and Cargo keeps what each compiled: switching between them rebuilds the crates that differ (the engine's, `script`, `layout`, `servo` and `servoshell`), not the rest. Check it without building with `cargo check -p servoshell --no-default-features --features boa,default_engine,media-gstreamer`, which is what the automated checks run.
+
+**What `mach` does with `--features boa`.** The Boa build is the default build with the engine swapped, so `mach` passes `--no-default-features` and the default features without `js_jit` and `spidermonkey` (which `servoshell`'s `default_base` holds), as it does for `--media-stack dummy`. `--features js_jit`, `--features spidermonkey` and `--use-crown` are refused with a message: `js_jit` lifts the ban on new machine code that content processes keep on Boa, with both engines on the build is SpiderMonkey's only, and `crown` lints SpiderMonkey's garbage collection and is not run on Boa. A debug build also asserts that a handle to a DOM object is cloned and dropped only on the thread that owns its heap (risk R10 of the plan: the count of a handle is not atomic, and layout reads the DOM through `LayoutDom`, which holds no count); a release build checks nothing and pays nothing for it.
+
+**What it does not do yet.** It builds, and that is all that issue 14 promises.
+
+- **It does not show a page.** The program starts, but loading a page, `about:blank` included, stops with a panic: `Window::origin` asks the window for its document before it has one (`components/script/dom/window/window.rs`, `Document accessed before initialization`). Issues 15 and 16 of milestone 4 are the ones that make pages without script render, and compare the pictures with SpiderMonkey's.
+- **No script runs.** Every path that compiles or runs script is a stub that panics with its file and line (`js::boa_stub!`), marked with the milestone of the plan that ports it. `python3 docs/design/boa-swap/measure/stub_count.py --scripting` counts them: 24 when this was written, 10 for classic scripts and event handlers (milestone 5), 6 for modules and import maps (6c), 3 for interrupting script and for workers and worklets (7), 2 for structured cloning (6d), 2 for what a window of another origin may reach (6e), and 1 for an array buffer over memory that the engine does not own, which WebGPU uses (6a). So a page with a `<script>` element, or an event handler attribute, panics.
+- **No debugger.** The developer tools lose the debugger panel, evaluating in the console, the parameter names of a function in a console preview and the stack of `console.trace()`; they keep the inspector, the style sheets, the console's messages and the timeline (decision D7 of the milestone's document).
+- **No memory figure for the engine.** `about:memory` reports the Rust side of the DOM and not Boa's heap.
+- **No packages.** The release zip and the download are built with SpiderMonkey, and so are the Windows builds.
+
+**What it costs.** Compared with the SpiderMonkey build, in the team's build container with 4 compiler jobs: see the pull request of issue #443 (time, peak memory and the size of the two programs, debug and release).
+
 ## Sources
 
 - [1] https://book.servo.org/building/building.html — The Servo Book: Building

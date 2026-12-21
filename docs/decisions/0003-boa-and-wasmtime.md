@@ -512,7 +512,7 @@ Both are fingerprinting surface, so they are the host's to choose and not the en
 
 ### What follows
 
-- **Issue #516** is closed by the pull request that moves the pin, except for the line of `gaps-495.md`, which is in the open pull request #519: when it is merged, the six rows of `Intl` there are "ok" (the rows of 169/034 and 169/035 were to be looked at again after `Intl`; they are not part of this change).
+- **Issue #516** is closed by this pull request, which also sets the six rows of `Intl` in `gaps-495.md` to "ok" (the rows of 169/034 and 169/035 were to be looked at again after `Intl`; the scripts are deleted, so that is not part of this change).
 - **Each monthly merge of Servo** looks at `icu_capi` as section 1 says, and now also at `icu_experimental` (the compact decimal formatter) and `timezone_provider`.
 - **When `mozjs` leaves the tree** (milestone 10), the fork goes to a newer ICU4X line: the topic `intl` is applied again on `preck-0.23` with the 2.3 spellings (the table above, read backwards), `temporal_rs` comes back with `Temporal`, and the data file of the compact formatter is dropped (it is in `icu_decimal`'s data from 2.2).
 - **The gaps of `Intl`** above, as a ticket.

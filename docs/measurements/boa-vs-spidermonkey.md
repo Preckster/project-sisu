@@ -75,6 +75,8 @@ The 9,440 timed steps (a site's scripts, and the `after` step of each site) ende
 
 The 1,166 steps that threw on all three are mostly scripts that need a real page (a measured size, a found element, a reply from the network): the stub gives them "nothing there", and they stop at the same place on every engine. They are left out of the ratios and they are a limit (section 9).
 
+**The Boa gaps, after issue #495.** The 46 scripts of the table's two Boa-only rows ("aborted / ok / ok", 32, and "threw / ok / ok", 14; the other rows are as recorded) were looked at again in [`gaps-495.md`](boa-vs-spidermonkey/gaps-495.md): the 32 sites were recorded and run again on 21 December 2026, which gave 27 steps on 15 sites that run on both SpiderMonkey configurations and not on Boa (pages change between two loads). With Boa's pull request [#20](https://github.com/Preckster/boa/pull/20) (the call-depth and stack limits throw a `RangeError` that script can catch; an arrow function in an arrow function reads the right `this`; the left operand of a binary operator is read before the right one assigns; assigning `length` of an array is not cached), **18 of the 27 run to the end on Boa and 9 are left**: six that need `Intl` (#516), one that reads `arguments.callee.caller` (#518), and two in the page of one of the `Intl` scripts. The 13 steps that ended at the limit on recursive calls all run. Test262: 43,760 passed, one more than before, none lost. The table above is the matrix as it was measured and is not rewritten.
+
 ## 4. Time on the comparable scripts
 
 | Configuration | Sum of medians (ms) | Median script (ms) | Slowest script (ms) |
@@ -222,7 +224,7 @@ Nothing of this changes the answer. The figures of sections 1 to 7 are for `5174
 8. **Parse time is Boa's only.** SpiderMonkey does not report it, so the 45% is not set against anything. (Section 13 measures what Boa's parse would save if it skipped the functions that nobody calls.)
 9. **Sizes are of what was fetched once.** The scripts of a site change from day to day (and A/B tests, consent pages and bot checks change what a site serves to a headless browser from a data centre). Another day gives other sites' numbers; the totals should move less.
 10. **The sites' list is not a sample.** The first 50 positions are from traffic rankings; the other 150 are chosen by category (see the list).
-11. **Our Boa lacks `Intl`** by choice of build (decision record 0003); six scripts failed on it. Sites that rely on it will fail on Boa until it is built in.
+11. **Our Boa lacks `Intl`** by choice of build (decision record 0003); six scripts failed on it. Sites that rely on it will fail on Boa until it is built in. (It is, since issue #516: decision record 0003, section 10.)
 
 ## 10. The edit to the roadmap
 
@@ -262,7 +264,7 @@ python3 docs/measurements/boa-vs-spidermonkey/figures.py docs/measurements/boa-v
 
 Not done in this issue; each is for the owner or the orchestrator to turn into a ticket if wanted.
 
-- **Boa gaps.** The recursion limit (30 of the 46 scripts), `Intl` and the type errors in the list of Boa gaps; the numbers are in section 1 and the commonest messages come from `errors.py`.
+- **Boa gaps.** Issue #495 did the recursion limit (30 of the 46 scripts; on the second recording, 13 of 27 steps) and the type errors that came from three faults of Boa itself: see section 3 and [`gaps-495.md`](boa-vs-spidermonkey/gaps-495.md). What is left: `Intl` (#516: six scripts on six sites), `arguments.callee.caller` in a function that is not strict (#518: one), and a stack overflow on deeply nested script and data, which the 46 do not hit (#517).
 - **Does Boa parse more than it needs?** Answered in section 13 (issue #496): yes. Boa never calls 90.6% of the functions it compiles on these scripts, and lazy compile and a pre-parse would take 18% and 26% to 46% off its time. The recommendation there: build it after the page engine is in, lazy compile first.
 - **Lazy parsing in the page.** Section 13's saving is for the stand-in page and is too high by an amount not known. When Boa is the page engine, count the functions that run on the real load, and decide step B of section 13.6 from that.
 - **Measure again on the engine in the page.** When Boa is wired in as the page engine (milestone 4), the load time of the sites on Boa and on SpiderMonkey, with the DOM, is what the roadmap's question really asks. `preck-js-measure` and the scripts keep the standalone numbers to compare it with.

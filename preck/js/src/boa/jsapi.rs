@@ -194,8 +194,11 @@ pub use boa_engine::realm::Realm;
 /// Why a collection is run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GCReason {
-    /// A call of the API: the only reason this slice has.
+    /// A call of the API.
     API,
+    /// `TestUtils.gc()` (`GCReason::DOM_TESTUTILS` of SpiderMonkey).
+    #[allow(non_camel_case_types)]
+    DOM_TESTUTILS,
 }
 
 /// Whether the new-global hook of the embedding runs. Not used by this slice.
