@@ -23,6 +23,7 @@ STEPS is a text file with one step to a line:
     drag X Y X2 Y2        press the left button there, move the pointer in steps to the second
                           place, and let go
     scroll X Y N          move the pointer there and turn the wheel N notches down (up if N < 0)
+    hover X Y SECONDS     move the pointer there and leave it for that long, as for a tooltip to show
     wait SECONDS          do nothing for that long
     stop                  close the window (also done at the end)
 
@@ -143,6 +144,12 @@ class Walk:
             time.sleep(0.2)
             button = "5" if int(n) > 0 else "4"
             run("xdotool", "click", "--repeat", str(abs(int(n))), "--delay", "60", button)
+        elif word == "hover":
+            x, y, seconds = rest.split()
+            run("xdotool", "mousemove", x, y)
+            time.sleep(0.2)
+            run("xdotool", "mousemove_relative", "--", "1", "0")
+            time.sleep(float(seconds))
         elif word == "wait":
             time.sleep(float(rest))
         elif word == "stop":
