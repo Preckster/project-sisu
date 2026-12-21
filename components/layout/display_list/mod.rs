@@ -79,12 +79,14 @@ mod clip;
 mod conversions;
 mod gradient;
 mod hit_test;
+mod mask;
 mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
 mod stacking_context;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
+pub(crate) use mask::MaskImages;
 pub(crate) use paint_timing_handler::{
     ContainerTimingRootChain, ContainerTimingRoots, PaintTimingHandler,
 };
@@ -184,6 +186,9 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// An [`ImageResolver`] to use during display list construction.
     image_resolver: Arc<ImageResolver>,
 
+    /// The images that are used to paint `mask-image`.
+    mask_images: &'a mut MaskImages,
+
     /// The device pixel ratio used for this `Document`'s display list.
     device_pixel_ratio: Scale<f32, StyloCSSPixel, StyloDevicePixel>,
 
@@ -255,6 +260,7 @@ impl DisplayListBuilder<'_> {
         stacking_context_tree: &mut StackingContextTree,
         fragment_tree: &FragmentTree,
         image_resolver: Arc<ImageResolver>,
+        mask_images: &mut MaskImages,
         device_pixel_ratio: Scale<f32, StyloCSSPixel, StyloDevicePixel>,
         highlighted_dom_node: Option<OpaqueNode>,
         debug: &DiagnosticsLogging,
@@ -300,6 +306,7 @@ impl DisplayListBuilder<'_> {
             paint_body_background: true,
             clip_map: Default::default(),
             image_resolver,
+            mask_images,
             device_pixel_ratio,
             paint_timing_handler,
             reflow_statistics,
@@ -577,7 +584,8 @@ impl DisplayListBuilder<'_> {
                     effects.backdrop_filter.0.is_empty() &&
                     effects.opacity == 1.0 &&
                     effects.mix_blend_mode == ComputedMixBlendMode::Normal &&
-                    style.get_svg().clip_path == ComputedClipPath::None
+                    style.get_svg().clip_path == ComputedClipPath::None &&
+                    !style.has_mask_image()
                 {
                     return false;
                 }
@@ -613,10 +621,12 @@ impl DisplayListBuilder<'_> {
         // should be used for primitives, but `None` is used for stacking contexts and
         // clip chains. We convert to the `Option<ClipChainId>` representation here. Just
         // passing Some(ClipChainId::INVALID) causes a panic.
-        let clip_chain_id = match stacking_context.clip_id {
-            ClipId::INVALID => None,
-            clip_id => Some(self.clip_chain_id(clip_id)),
-        };
+        let clip_chain_id =
+            self.create_mask_clip(stacking_context)
+                .or_else(|| match stacking_context.clip_id {
+                    ClipId::INVALID => None,
+                    clip_id => Some(self.clip_chain_id(clip_id)),
+                });
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
 
         self.wr().push_stacking_context(
@@ -1905,7 +1915,9 @@ impl<'a> BuilderForBoxFragment<'a> {
 
                     match resolved_image {
                         ResolvedImage::Gradient(gradient) => {
-                            match gradient::build(style, gradient, layer.tile_size, builder) {
+                            match gradient::resolve(style, gradient, layer.tile_size)
+                                .into_webrender(builder)
+                            {
                                 WebRenderGradient::Linear(linear_gradient) => {
                                     builder.wr().push_gradient(
                                         &layer.common,
@@ -2244,7 +2256,8 @@ impl<'a> BuilderForBoxFragment<'a> {
                 NinePatchBorderSource::Image(key, image_rendering)
             },
             Ok(ResolvedImage::Gradient(gradient)) => {
-                match gradient::build(style, gradient, border_image_size, builder) {
+                match gradient::resolve(style, gradient, border_image_size).into_webrender(builder)
+                {
                     WebRenderGradient::Linear(gradient) => {
                         NinePatchBorderSource::Gradient(gradient)
                     },

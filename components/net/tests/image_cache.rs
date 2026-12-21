@@ -12,7 +12,7 @@ use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::image_cache::{
     FontResolver, ImageCache, ImageCacheFactory, ImageCacheResponseMessage, ImageCacheResult,
     ImageLoadListener, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
-    PendingImageResponse, RasterizationResult,
+    PendingImageResponse, RasterizationResult, VectorImage,
 };
 use net_traits::request::RequestId;
 use net_traits::{
@@ -541,8 +541,8 @@ fn test_cached_image_reuse() {
     }
 }
 
-#[test]
-fn test_svg_rasterization() {
+/// Load the given SVG document and wait until it is in the cache.
+fn load_svg_image(svg_bytes: Vec<u8>) -> (Arc<dyn ImageCache>, VectorImage) {
     let (cache, key_receiver) = create_test_image_cache();
     let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
     let origin = mock_origin();
@@ -560,7 +560,6 @@ fn test_svg_rasterization() {
         ),
     );
 
-    let svg_bytes = svg_image_bytes();
     cache.notify_pending_response(
         id,
         FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_bytes.into()),
@@ -586,9 +585,43 @@ fn test_svg_rasterization() {
         };
         break vec_img;
     };
+    (cache, vec_img)
+}
 
+#[test]
+fn test_svg_rasterization() {
+    let (cache, vec_img) = load_svg_image(svg_image_bytes());
     let size = webrender_api::units::DeviceIntSize::new(100, 100);
     cache.rasterize_vector_image(vec_img.id, size, None);
+}
+
+#[test]
+fn test_natural_size_of_svg() {
+    let natural_size = |attributes: &str| {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" {attributes}></svg>"#);
+        let (_, image) = load_svg_image(svg.into_bytes());
+        let size = image.natural_size;
+        (size.width, size.height, size.ratio)
+    };
+
+    assert_eq!(
+        natural_size(r#"width="30" height="20px" viewBox="0 0 10 10""#),
+        (Some(30.), Some(20.), Some(1.5))
+    );
+    assert_eq!(
+        natural_size(r#"viewBox="0 0 10 20""#),
+        (None, None, Some(0.5))
+    );
+    assert_eq!(
+        natural_size(r#"width="100%" height="100%" viewBox="1,2,40,20""#),
+        (None, None, Some(2.))
+    );
+    assert_eq!(
+        natural_size(r#"width="30" viewBox="0 0 10 20""#),
+        (Some(30.), None, Some(0.5))
+    );
+    assert_eq!(natural_size(r#"height="30""#), (None, Some(30.), None));
+    assert_eq!(natural_size(""), (None, None, None));
 }
 
 #[test]
