@@ -53,13 +53,13 @@ From `size_of.rs`, which asserts them (a larger or smaller struct fails the test
 | `HTMLElement`, `HTMLDivElement`, `HTMLSpanElement` | 304 | 368 |
 | `HTMLScriptElement` | 456 | 520 |
 | `HTMLImageElement` | 552 | 616 |
-| `HTMLVideoElement` | 1,152 | 1,216 |
+| `HTMLVideoElement` | 1,168 | 1,216 |
 | `Text`, `CharacterData` | 168 | 232 |
 | `ContentAttributeData` | 72 | 72 |
 
 The `Reflector` is 80 bytes on Boa: the page world's slot, the table for the other worlds, the prototype id and the count of associated memory. Milestone 2's model had 72, so the real one is 8 bytes more, and the real `Node` of 200 is 16 bytes above the model's 184.
 
-`size_htmlvideo` failed on SpiderMonkey on `dev` before this change: the struct is 1,152 bytes there and the test said 1,168. The test now says 1,152 (and 1,216 on Boa). No struct changed in size here.
+`HTMLVideoElement` holds a 16-byte `planar_texture` under the `webgpu` feature. `./mach test-unit` builds with it, so SpiderMonkey is 1,168 (unchanged from `dev`); without it the struct is 1,152. The Boa figure, 1,216, was measured with `--no-default-features --features boa`, which has no `webgpu`; with it Boa would be 1,232. No struct changed in size here.
 
 ## 3. The figures
 
