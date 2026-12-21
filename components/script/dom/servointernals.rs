@@ -222,7 +222,8 @@ impl ServoInternalsHelpers for ServoInternals {
     fn is_servo_internal(cx: &mut JSContext, _global: HandleObject) -> bool {
         let mut realm = CurrentRealm::assert(cx);
         let global_scope = GlobalScope::from_current_realm(&mut realm);
-        let url = global_scope.get_url();
+        // Not `get_url()`: on Boa this is asked when the window is made, before its document.
+        let (url, _) = global_scope.url_and_origin_for_exposure();
         (url.scheme() == "about" && url.path() == "memory") ||
             ScriptThread::is_servo_privileged(url) ||
             prefs::get().expose_servointernals_globally

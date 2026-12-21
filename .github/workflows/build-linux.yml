@@ -169,6 +169,17 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: xvfb-run ./mach smoketest
 
+      # The build-check page of docs/building.md without its script element, rendered to a PNG by this build, for the
+      # step "Build servoshell on Boa" at the end of the job to compare the Boa build's with (issue 15 of milestone 4,
+      # docs/design/boa-swap/milestone-4.md). The Boa build's step deletes `target`, so the picture is made here.
+      - name: The build-check page without script, rendered on SpiderMonkey (check-page.sh)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/build-check"
+          time bash docs/design/boa-swap/pictures/check-page.sh plain target/debug/servoshell \
+            "$RUNNER_TEMP/build-check/spidermonkey.png"
+
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
@@ -759,11 +770,18 @@ jobs:
       # the folder of sccache, which is at its size limit, and the oldest entries (SpiderMonkey's, which every
       # later run needs) would leave to make room for them. The folder is saved before they are written, so the
       # cache of dev holds what the SpiderMonkey build made, as it did before this step. The step still reads
-      # the cache that was restored (the Boa build of an earlier run is not in it, so it mostly compiles). It is a
-      # build and no more: the program is not run (issues 15 and 16 of the milestone run pages on it). Its
+      # the cache that was restored (the Boa build of an earlier run is not in it, so it mostly compiles). Its
       # warnings are not turned into errors: the files of `script` that carry two engines have imports that only
       # one of them uses, and the milestone's later issues are where they are cleaned.
-      - name: Build servoshell on Boa (./mach build --features boa)
+      #
+      # Since issue 15 of the milestone the program is run, on the build-check page without script
+      # (docs/design/boa-swap/pictures/; check-page.sh says what each run must show): once in one process, and once
+      # with `--multiprocess --sandbox`, in a content process under the test lockdown with new machine code banned
+      # (a Boa build has no `js_jit`, which would lift the ban). Each run fails on a panic, which is what a stub
+      # that is reached does (D3), and on no PNG; the second also fails if no content process logged the ban.
+      # Both PNGs must be the same bytes as the one that the SpiderMonkey build made in "The build-check page
+      # without script, rendered on SpiderMonkey". The step prints the seconds that these runs take.
+      - name: Build servoshell on Boa (./mach build --features boa), and the build-check page on it
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: |
           set -euo pipefail
@@ -773,4 +791,12 @@ jobs:
           ls -l target/debug/servoshell
           df -h / | tail -n 1
           sccache --show-stats || true
+          check=docs/design/boa-swap/pictures/check-page.sh
+          pictures="$RUNNER_TEMP/build-check"
+          started=$SECONDS
+          bash "$check" plain target/debug/servoshell "$pictures/boa.png"
+          bash "$check" ban target/debug/servoshell "$pictures/boa-banned.png"
+          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa.png"
+          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa-banned.png"
+          echo "The two page loads on Boa and the comparisons took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"

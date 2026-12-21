@@ -651,6 +651,12 @@ impl Window {
         self.Document().origin().clone()
     }
 
+    /// Whether the window has its document. A window is made first and its document after it
+    /// (`ScriptThread::load`), and until then `Document()`, and so `origin` and `get_url`, panic.
+    pub(crate) fn has_document(&self) -> bool {
+        self.document.get().is_some()
+    }
+
     pub(crate) fn main_thread_script_chan(&self) -> &Sender<MainThreadScriptMsg> {
         &self.script_chan
     }

@@ -41,7 +41,7 @@ use script_bindings::root::MaybeUnreflectedDom;
 use servo_url::{Host, ImmutableOrigin, MutableOrigin};
 
 use crate::DomTypeHolder;
-use crate::dom::types::{Document, Element, Node, Window};
+use crate::dom::types::{Document, Element, Node, TestNoInterfaceObject, Window};
 use crate::harness::{Page, new_window, new_window_in, with_window_page, with_window_page_in};
 
 /// The global object of a window, as a pointer: what the window's wrapper is in the page world.
@@ -397,5 +397,27 @@ fn the_principals_of_a_realm_are_in_its_host_data_and_share_the_origin() {
         assert!(found.origin().same_origin(&origin));
         assert!(!found.origin().same_origin(&replacement));
         drop(principals);
+    });
+}
+
+#[test]
+fn an_object_of_an_interface_that_the_window_does_not_define_is_wrapped_with_its_prototype() {
+    // `TestNoInterfaceObject` has no interface object, so a window defines nothing for it when it is made (on
+    // Boa, `define_all_exposed_interfaces` defines the interfaces that have one). The generated `Wrap` makes the
+    // prototype object when the first object of the interface is wrapped in the realm, as SpiderMonkey's does
+    // (`script`'s `ServoParser` and `FontFaceSetLoadEvent` with its preference off are such objects: loading any
+    // page on Boa made them, and stopped with "world 0 has no prototype for the interface").
+    with_window_page(|page, window| {
+        let hidden = reflect_dom_object::<DomTypeHolder, TestNoInterfaceObject, Window>(
+            page.cx(),
+            Box::new(TestNoInterfaceObject::for_a_test()),
+            window,
+        );
+        page.define_object("hidden", hidden.reflector().get_jsobject().get());
+        page.check(
+            "const proto = Object.getPrototypeOf(hidden);
+             return proto !== Object.prototype && Object.hasOwn(proto, 'name') &&
+                 typeof TestNoInterfaceObject === 'undefined';",
+        );
     });
 }

@@ -2317,6 +2317,25 @@ impl GlobalScope {
         }
     }
 
+    /// The origin and the URL that a check of whether an interface is exposed here reads (the
+    /// `Func` of an interface's `ConstructorEnabled`). Boa defines every interface object of a
+    /// window when the window is made (D7 of the Boa plan's milestone 3), before the window has its
+    /// document, and `origin` and `get_url` of a window without one panic. A window's creation URL
+    /// is its document's URL until the document is set, and its origin comes from that URL (the
+    /// origin of a document that inherits one, a `blob:` or `about:blank` page, is not what the URL
+    /// says, and no check of ours depends on that). SpiderMonkey defines an interface when script
+    /// asks for it, when the document is there, and gets what `origin` and `get_url` say.
+    pub(crate) fn url_and_origin_for_exposure(&self) -> (ServoUrl, ImmutableOrigin) {
+        if let Some(window) = self.downcast::<Window>() &&
+            !window.has_document()
+        {
+            let url = self.creation_url();
+            let origin = url.origin();
+            return (url, origin);
+        }
+        (self.get_url(), self.origin().immutable().clone())
+    }
+
     /// Get the creation_url for this global scope
     pub(crate) fn creation_url(&self) -> ServoUrl {
         self.creation_url.borrow().clone()
