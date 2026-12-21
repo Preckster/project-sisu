@@ -20,7 +20,7 @@ Issue 21 of [milestone 3](milestone-3.md) (step h). It is the last of the member
 | `[Symbol.iterator]` | A second row of the table (`Function::Alias`) that has the function object of `entries` (pair iterable and maplike) or `values` (setlike), not enumerable, as WebIDL's `[Alias=@@iterator]` says |
 | A value iterable and an indexed getter | Rows with `Function::ArrayMethod`: the very functions of `%Array.prototype%` (`values`, `keys`, `entries`, `forEach`, and `[Symbol.iterator]`), as WebIDL says; SpiderMonkey writes them with self-hosted names |
 | The iterator interface (`HeadersIterator`) | A prototype object whose prototype is the realm's `%IteratorPrototype%` (`PrototypeBase::Iterator`, from `Context::intrinsics().constructors().iterator().prototype()`, so a page cannot change it), with `next`, and the class string `Headers Iterator`. It has no interface object and no name on the global |
-| `Wrap` of an iterator interface | `wrap_iterator_object`, which asks the generated `GetProtoObject` first: no global defines the prototype object of an interface without an interface object, so the first iterator of a realm makes it |
+| `Wrap` of an iterator interface | `wrap_dom_object_with_prototype`, which asks the generated `GetProtoObject` first: no global defines the prototype object of an interface without an interface object, so the first iterator of a realm makes it (since issue 15 of milestone 4 every `Wrap` does this, and not only that of an iterator) |
 | `PrototypeList::iterator_id` | A `const fn` of the generated ids that says the id of `HeadersIterator` for `Headers`, and so on (the ids follow the hierarchy, not the names) |
 
 ## How an iterator is told

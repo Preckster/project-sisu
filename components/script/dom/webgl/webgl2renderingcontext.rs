@@ -204,7 +204,8 @@ impl WebGL2RenderingContext {
         }
 
         let global = unsafe { GlobalScope::from_object(global.get()) };
-        let origin = global.origin();
+        // Not `global.origin()`: on Boa this is asked when the window is made, before its document.
+        let (_, origin) = global.url_and_origin_for_exposure();
         let host = origin.host();
         WEBGL2_ORIGINS
             .iter()

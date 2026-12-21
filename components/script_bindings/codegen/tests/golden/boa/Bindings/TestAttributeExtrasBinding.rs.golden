@@ -243,7 +243,7 @@ pub unsafe fn Wrap<D: DomTypes>(
     given_proto: Option<HandleObject>,
     object: Box<D::TestAttributeExtras>,
 ) -> DomRoot<D::TestAttributeExtras> {
-    unsafe { crate::utils::wrap_dom_object(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object) }
+    unsafe { crate::utils::wrap_dom_object_with_prototype(cx, crate::reflector::DomObject::reflector(scope).get_jsobject(), given_proto, object, GetProtoObject::<D>) }
 }
 
 pub trait TestAttributeExtrasMethods<D: DomTypes> {
