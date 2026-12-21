@@ -31,6 +31,7 @@ mod gpu;
 mod ids;
 mod record;
 
+pub mod answers;
 pub mod canvas;
 pub mod constellation;
 pub mod embedder;
@@ -54,6 +55,7 @@ pub use crate::admit::{
     admit_storage_threads, admit_time_profiler, admit_with, admit_worker,
     admit_worker_script_to_constellation, may_start_worker, worker_origin,
 };
+pub use crate::answers::{AnswerBounds, Answers, MOST_ANSWER_CHANNELS, MOST_UNSENT_ANSWERS};
 pub use crate::gate::{gate, gate_direct, gate_direct_notify, gate_direct_then};
 pub use crate::glplayer::admit as admit_gl_players;
 pub use crate::gpu::{

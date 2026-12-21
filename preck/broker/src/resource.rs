@@ -20,7 +20,7 @@ use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType,
 };
-use servo_base::generic_channel::{GenericCallback, SendError};
+use servo_base::generic_channel::{AnswerScope, GenericCallback, SendError, proxy_ipc_sender};
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
@@ -918,11 +918,45 @@ fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> C
     }
 }
 
+/// The body of a request that the page streams: the network asks the process for each chunk of it
+/// through a sender that the process wrote into the request (`RequestBody`'s
+/// `IpcSender<BodyChunkRequest>`). That is a plain `IpcSender`, which the scope that the gate reads
+/// in does not replace (it replaces the generic senders), so it is replaced here: the fetch
+/// thread that asks never waits for a process that does not read (F31).
+fn replace_body_stream(
+    record: &Arc<ProcessRecord>,
+    message: &CoreResourceMsg,
+) -> Result<(), String> {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return Ok(());
+    };
+    let Some(body) = &builder.body else {
+        return Ok(());
+    };
+    let stream = body.clone_stream();
+    let mut stream = stream.lock();
+    let Some(sender) = stream.take() else {
+        return Ok(());
+    };
+    let scope = Arc::clone(record.answers()) as Arc<dyn AnswerScope>;
+    *stream = Some(proxy_ipc_sender(&scope, sender)?);
+    Ok(())
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
         Ok(()) => {
             note_passed(record, &message);
+            if let Err(reason) = replace_body_stream(record, &message) {
+                let reason =
+                    format!("the body of the request could not be answered into: {reason}");
+                record.refuse(CHANNEL, "Fetch", reason.clone());
+                answer_refusal(message, &reason);
+                return None;
+            }
             watch(record, interpose_replies(record, message))
         },
         Err(refused) => {

@@ -421,20 +421,27 @@ pub fn namespace_gate_at(
                     },
                 };
                 #[cfg(not(windows))]
-                let received = match look {
-                    None => match receiver.recv() {
-                        Ok(received) => Ok(received),
-                        Err(generic_channel::ReceiveError::Disconnected) => return,
-                        Err(error) => Err(error),
-                    },
-                    Some(look) => match receiver.try_recv_timeout(look) {
-                        Ok(received) => Ok(received),
-                        Err(generic_channel::TryReceiveError::Empty) => continue,
-                        Err(generic_channel::TryReceiveError::ReceiveError(
-                            generic_channel::ReceiveError::Disconnected,
-                        )) => return,
-                        Err(generic_channel::TryReceiveError::ReceiveError(error)) => Err(error),
-                    },
+                let received = {
+                    // The sender of the request is read inside the process's scope (F31): the
+                    // constellation answers into one that never waits for the process.
+                    let _scope = record.answers().reading();
+                    match look {
+                        None => match receiver.recv() {
+                            Ok(received) => Ok(received),
+                            Err(generic_channel::ReceiveError::Disconnected) => return,
+                            Err(error) => Err(error),
+                        },
+                        Some(look) => match receiver.try_recv_timeout(look) {
+                            Ok(received) => Ok(received),
+                            Err(generic_channel::TryReceiveError::Empty) => continue,
+                            Err(generic_channel::TryReceiveError::ReceiveError(
+                                generic_channel::ReceiveError::Disconnected,
+                            )) => return,
+                            Err(generic_channel::TryReceiveError::ReceiveError(error)) => {
+                                Err(error)
+                            },
+                        },
+                    }
                 };
                 match received {
                     Ok(request) if held.len() < most_held => held.push_back(request),

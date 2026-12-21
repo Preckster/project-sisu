@@ -16,7 +16,7 @@ use fonts_traits::SystemFontServiceProxySender;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
-use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
+use servo_base::generic_channel::{AnswerScope, GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::ScriptToConstellationSender;
 use servo_url::ImmutableOrigin;
@@ -77,10 +77,12 @@ pub fn admit_with(
     let storage_threads = admit_storage_threads(&record, storage_threads);
 
     let checked = Arc::clone(&record);
-    let script_to_embedder_sender =
-        ScriptToEmbedderChan::new_checked(embedder_chan, waker, move |message| {
-            embedder::rule(&checked, message)
-        });
+    let script_to_embedder_sender = ScriptToEmbedderChan::new_checked(
+        embedder_chan,
+        waker,
+        Arc::clone(record.answers()) as Arc<dyn AnswerScope>,
+        move |message| embedder::rule(&checked, message),
+    );
 
     Admitted {
         record,
@@ -171,7 +173,12 @@ pub fn admit_paint(
     waker: Box<dyn EventLoopWaker>,
 ) -> CrossProcessPaintApi {
     let checked = Arc::clone(record);
-    CrossProcessPaintApi::new_checked(sender, waker, move |message| paint::rule(&checked, message))
+    CrossProcessPaintApi::new_checked(
+        sender,
+        waker,
+        Arc::clone(record.answers()) as Arc<dyn AnswerScope>,
+        move |message| paint::rule(&checked, message),
+    )
 }
 
 /// The process's own channel to the memory profiler (check 31): what it sends passes the rules of

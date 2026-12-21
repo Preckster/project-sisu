@@ -17,9 +17,14 @@ use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, SerDeError};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
-use serde::de::VariantAccess;
+use serde::de::{DeserializeOwned, VariantAccess};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod answers;
+pub use answers::{
+    AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard, proxy_ipc_sender,
+    read_answers_through,
+};
 mod callback;
 pub use callback::GenericCallback;
 mod lazy_callback;
@@ -146,7 +151,9 @@ struct GenericSenderVisitor<T> {
     marker: PhantomData<T>,
 }
 
-impl<'de, T: Serialize + Deserialize<'de>> serde::de::Visitor<'de> for GenericSenderVisitor<T> {
+impl<'de, T: Serialize + DeserializeOwned + Send + 'static> serde::de::Visitor<'de>
+    for GenericSenderVisitor<T>
+{
     type Value = GenericSenderVariants<T>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
@@ -166,9 +173,14 @@ impl<'de, T: Serialize + Deserialize<'de>> serde::de::Visitor<'de> for GenericSe
         let (variant_name, variant_data): (GenericSenderVariantNames, _) = data.variant()?;
 
         match variant_name {
-            GenericSenderVariantNames::Ipc => variant_data
-                .newtype_variant::<ipc_channel::ipc::IpcSender<T>>()
-                .map(|sender| GenericSenderVariants::Ipc(sender)),
+            GenericSenderVariantNames::Ipc => {
+                let sender = variant_data.newtype_variant::<ipc_channel::ipc::IpcSender<T>>()?;
+                // A thread of the first process that reads a content process's messages answers
+                // into a sender of its own instead of the one the process wrote (F31).
+                answers::intercept(sender)
+                    .map(GenericSenderVariants::Ipc)
+                    .map_err(serde::de::Error::custom)
+            },
             GenericSenderVariantNames::Crossbeam => {
                 if use_ipc() {
                     return Err(serde::de::Error::custom(
@@ -187,7 +199,7 @@ impl<'de, T: Serialize + Deserialize<'de>> serde::de::Visitor<'de> for GenericSe
     }
 }
 
-impl<'a, T: Serialize + Deserialize<'a>> Deserialize<'a> for GenericSender<T> {
+impl<'a, T: Serialize + DeserializeOwned + Send + 'static> Deserialize<'a> for GenericSender<T> {
     fn deserialize<D>(d: D) -> Result<GenericSender<T>, D::Error>
     where
         D: Deserializer<'a>,

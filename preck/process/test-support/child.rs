@@ -7,6 +7,7 @@
 //! The program that the tests of `preck-process` name as a child. It is what servoshell is to the
 //! engine: a program that does one thing first, which is to enter as a child.
 
+mod descriptors;
 mod probe;
 
 use std::process::exit;
@@ -46,8 +47,18 @@ fn main() {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // The test about descriptors in flight (F37) asks the child to fill sockets with them, or to
+    // try to send one, and to say what it was given.
+    let descriptors = descriptors::report();
     probe
         .reply
-        .send(format!("kind={kind:?} program={name}"))
+        .send(format!(
+            "kind={kind:?} program={name}{}",
+            descriptors.as_deref().unwrap_or_default()
+        ))
         .expect("the test is still there");
+    if descriptors.is_some() {
+        // What was put in flight stays there until the process ends: the test ends it.
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
 }

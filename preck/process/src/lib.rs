@@ -46,6 +46,8 @@
 mod child;
 #[cfg(any(windows, test))]
 mod command_line;
+#[cfg(target_os = "linux")]
+mod descriptors;
 mod error;
 mod first_channel;
 mod kind;
@@ -69,6 +71,8 @@ mod windows_lockdown;
 use serde::{Deserialize, Serialize};
 
 pub use crate::child::{Bootstrap, enter, enter_with};
+#[cfg(target_os = "linux")]
+pub use crate::descriptors::{CHILD_DESCRIPTORS_VARIABLE, MOST_CHILD_DESCRIPTORS, child_limit};
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};

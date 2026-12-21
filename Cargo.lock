@@ -7909,6 +7909,7 @@ dependencies = [
  "http",
  "ipc-channel",
  "keyboard-types",
+ "libc",
  "mime",
  "preck-process",
  "serde",

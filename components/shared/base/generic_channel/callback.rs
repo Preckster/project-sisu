@@ -66,11 +66,11 @@ use std::sync::{Arc, Mutex};
 use ipc_channel::ipc::IpcSender;
 use ipc_channel::router::ROUTER;
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
-use serde::de::VariantAccess;
+use serde::de::{DeserializeOwned, VariantAccess};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::generic_channel::{
-    GenericReceiver, GenericReceiverVariants, SendError, SendResult, use_ipc,
+    GenericReceiver, GenericReceiverVariants, SendError, SendResult, answers, use_ipc,
 };
 
 /// The callback type of our messages.
@@ -147,6 +147,51 @@ where
             GenericCallback(GenericCallbackVariants::InProcess(callback))
         };
         Ok(generic_callback)
+    }
+
+    /// As [`new`](Self::new), for a callback that a content process sends its messages to (F31,
+    /// `docs/design/process-broker.md`). The callback is **not** run by the IPC router, which is
+    /// one thread for every process and reads before anybody can say whose message it is. A
+    /// thread of its own reads the channel, inside `scope`: every sender in a message that it
+    /// reads is replaced by one that the first process answers into without waiting for the
+    /// process (see [`read_answers_through`](crate::generic_channel::read_answers_through)).
+    ///
+    /// On Windows, and in single-process mode, this is [`new`](Self::new).
+    pub fn new_read_on_thread<F: FnMut(Result<T, SendError>) + Send + 'static>(
+        name: String,
+        scope: std::sync::Arc<dyn crate::generic_channel::AnswerScope>,
+        mut callback: F,
+    ) -> Result<Self, SendError> {
+        if !use_ipc() || cfg!(windows) {
+            let _ = (&name, &scope);
+            return Self::new(callback);
+        }
+        let (ipc_sender, ipc_receiver) =
+            ipc_channel::ipc::channel::<T>().map_err(SendError::from)?;
+        std::thread::Builder::new()
+            .name(name)
+            .spawn(move || {
+                loop {
+                    let received = {
+                        let _scope = crate::generic_channel::read_answers_through(&scope);
+                        ipc_receiver.recv()
+                    };
+                    match received {
+                        Ok(message) => callback(Ok(message)),
+                        Err(ipc_channel::IpcError::SerializationError(error)) => {
+                            callback(Err(SendError::SerializationError(error.to_string())))
+                        },
+                        // The sending ends are gone: the process has ended.
+                        Err(ipc_channel::IpcError::Disconnected | ipc_channel::IpcError::Io(_)) => {
+                            break;
+                        },
+                    }
+                }
+            })
+            .map_err(SendError::from)?;
+        Ok(GenericCallback(GenericCallbackVariants::CrossProcess(
+            ipc_sender,
+        )))
     }
 
     /// Produces a GenericCallback and a channel. You can block on this channel for the result.
@@ -233,7 +278,7 @@ struct GenericCallbackVisitor<T> {
 
 impl<'de, T> serde::de::Visitor<'de> for GenericCallbackVisitor<T>
 where
-    T: Serialize + Deserialize<'de> + Send + 'static,
+    T: Serialize + DeserializeOwned + Send + 'static,
 {
     type Value = GenericCallback<T>;
 
@@ -254,9 +299,13 @@ where
         let (variant_name, variant_data): (GenericCallbackVariantNames, _) = data.variant()?;
 
         match variant_name {
-            GenericCallbackVariantNames::CrossProcess => variant_data
-                .newtype_variant::<IpcSender<T>>()
-                .map(|sender| GenericCallback(GenericCallbackVariants::CrossProcess(sender))),
+            GenericCallbackVariantNames::CrossProcess => {
+                let sender = variant_data.newtype_variant::<IpcSender<T>>()?;
+                // See `GenericSender`: a gate of the first process reads this inside a scope.
+                answers::intercept(sender)
+                    .map(|sender| GenericCallback(GenericCallbackVariants::CrossProcess(sender)))
+                    .map_err(serde::de::Error::custom)
+            },
             GenericCallbackVariantNames::InProcess => {
                 if use_ipc() {
                     return Err(serde::de::Error::custom(
@@ -282,7 +331,7 @@ where
 
 impl<'a, T> Deserialize<'a> for GenericCallback<T>
 where
-    T: Serialize + Deserialize<'a> + Send + 'static,
+    T: Serialize + DeserializeOwned + Send + 'static,
 {
     fn deserialize<D>(d: D) -> Result<GenericCallback<T>, D::Error>
     where

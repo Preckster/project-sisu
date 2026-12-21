@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use euclid::default::Size2D;
 use preck_broker::constellation::rule;
-use preck_broker::{ProcessRecord, admit_webgl};
+use preck_broker::{MOST_ANSWER_CHANNELS, ProcessRecord, admit_webgl};
 use servo_base::generic_channel::{GenericSender, channel, use_ipc};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
@@ -53,6 +53,8 @@ use webrender_api::IdNamespace;
 
 mod support;
 
+#[path = "support/descriptor_limit.rs"]
+mod descriptor_limit;
 use support::{attributes, backtrace, limits};
 
 /// How many messages of a flood. The probes of the reviews used 3,000.
@@ -60,8 +62,11 @@ const FLOOD: usize = 3000;
 
 /// How many descriptors above the count before the flood the peak may be: the message that the
 /// gate has in hand and its way back, the one that the thread that sends is making, and the ones
-/// that counting uses. A flood kept by a router is `FLOOD` more.
-const MOST_ABOVE: usize = 24;
+/// that counting uses: 24. And, since the gate replaces the senders of a message with ones that the
+/// first process answers into (F31), **three for each such sender** that the first process still
+/// holds, for as many as [`MOST_ANSWER_CHANNELS`] (see `font_descriptors.rs`). A flood kept by a
+/// router is `FLOOD` more, which is what this test is for.
+const MOST_ABOVE: usize = 3 * MOST_ANSWER_CHANNELS + 24;
 
 fn descriptors() -> usize {
     std::fs::read_dir("/proc/self/fd")
@@ -184,6 +189,8 @@ fn stalled<T: for<'de> serde::Deserialize<'de> + serde::Serialize + Send + 'stat
 
 #[test]
 fn check_33_and_34_a_stopped_thread_keeps_at_most_a_few_descriptors_of_the_first_process() {
+    // The limit on descriptors that the engine runs under.
+    descriptor_limit::raise();
     // Channels between processes, as in the engine with several processes: a message in such a
     // channel is a descriptor of the process that holds it.
     opts::initialize_options(Opts {
@@ -272,12 +279,14 @@ fn a_canvas_thread_that_does_not_read() {
          that does not read ({before} before)",
         peak - before
     );
-    // The thread reads again: the flood is passed on, to the last message.
+    // The thread reads again: the flood is passed on, to the last message (a message that came
+    // while the process had `MOST_ANSWER_CHANNELS` waiting is refused: F31).
     go.store(true, Ordering::Relaxed);
     flood.join().expect("the flood");
     wait_until("the canvas thread to read the flood", || {
-        reached.load(Ordering::SeqCst) >= FLOOD
+        reached.load(Ordering::SeqCst) + record.refused() >= FLOOD
     });
+    assert!(reached.load(Ordering::SeqCst) > 0, "nothing was passed on");
     drop(gate);
 }
 
@@ -375,11 +384,12 @@ fn a_webgl_thread_that_does_not_read() {
          that does not read ({before} before)",
         peak - before
     );
-    // The thread reads again: the flood is passed on, to the last command.
+    // The thread reads again: the flood is passed on, to the last command (one that came while the
+    // process had `MOST_ANSWER_CHANNELS` waiting is refused: F31).
     release.store(true, Ordering::SeqCst);
     flood.join().expect("the flood");
     wait_until("the WebGL thread to read the flood", || {
-        reached.load(Ordering::SeqCst) > FLOOD
+        reached.load(Ordering::SeqCst) + record.refused() > FLOOD
     });
     drop(context);
     drop(gate);
@@ -417,21 +427,32 @@ fn webgl_refusals_that_are_never_read() {
          the process does not read ({before} before)",
         peak - before
     );
-    // The process reads its answers again: the gate is not left stopped, and the requests that
-    // follow are answered, in order, to the last.
-    for _ in 0..FLOOD {
-        let Ok(answer) = unread.try_recv_timeout(Duration::from_secs(20)) else {
-            panic!("no answer in 20 seconds");
-        };
-        assert!(
-            answer.is_err(),
-            "a context was made for a window that the process holds no page of"
-        );
-    }
+    // The gate is not stopped: it has read, and refused, all of the flood while the process still
+    // holds the way back that it never reads, and passed on nothing.
     flood.join().expect("the flood");
+    wait_until("the flood is refused", || record.refused() == FLOOD);
     assert_eq!(
         reached.load(Ordering::SeqCst),
         0,
         "a refused request was passed on"
+    );
+    // What is owed to the process is bounded: it reads what waited for it, in order, each one the
+    // refusal, and the rest was dropped, which it can tell from the senders it has (F31).
+    let mut read = 0;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while read + record.answers().dropped() < FLOOD && Instant::now() < deadline {
+        if let Ok(answer) = unread.try_recv_timeout(Duration::from_millis(50)) {
+            assert!(
+                answer.is_err(),
+                "a context was made for a window that the process holds no page of"
+            );
+            read += 1;
+        }
+    }
+    assert!(read > 0, "the process was given none of its answers");
+    assert_eq!(
+        read + record.answers().dropped(),
+        FLOOD,
+        "every answer was either given to the process or dropped"
     );
 }
