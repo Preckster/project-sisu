@@ -683,9 +683,22 @@ pub fn admit_with<F>(record: &Arc<ProcessRecord>, registry: &Registry, prefs: F)
 where
     F: Fn() -> Prefs + Send + 'static,
 {
+    admit_observed(record, registry, prefs).0
+}
+
+/// As [`admit_with`], and the gate's [`Shared`] state too, for a test that looks at what the gate
+/// counts (the sessions, the callbacks).
+pub fn admit_observed<F>(
+    record: &Arc<ProcessRecord>,
+    registry: &Registry,
+    prefs: F,
+) -> (Registry, Shared)
+where
+    F: Fn() -> Prefs + Send + 'static,
+{
     let shared = Shared::default();
     let for_rule = shared.clone();
-    let for_finish = shared;
+    let for_finish = shared.clone();
     let wake = registry.clone();
     let wake_at_the_end = registry.clone();
     let gate = gate_direct_notify(
@@ -711,5 +724,5 @@ where
         },
         move || wake.wake(),
     );
-    Registry::for_process(gate)
+    (Registry::for_process(gate), shared)
 }

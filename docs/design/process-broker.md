@@ -727,9 +727,22 @@ Changes of the rules and of the glue were taken out alone (`mutate17.py`, 18 cha
 | the thread that tells the callbacks does not end with the process | `check_38_a_callback_that_the_process_never_reads_does_not_stop_the_main_thread` (Linux: it counts the threads named `Gate:webxr-chan`) |
 | 1,024 callbacks | `check_38_a_process_has_only_so_many_callbacks` |
 
-What was **not** taken out and is equivalent or not shown: `Changes::remove` (the registry drops its own callback for the page when the removal passes, so the gate's copy is never sent into once the page has gone); the bound of 32 pending replies (the rate of 60 a minute bounds them too, and the bound is the shared one of check 30 and the other gates); an extra wake when a process that has no callback ends (it costs a frame).
+What was **not** taken out in round 1, and is taken out in round 2 (below): `Changes::remove` (R13), and the bound of 32 pending replies (R3), which the first version of this paragraph called equivalent or not shown; both are now shown. An extra wake when a process that has no callback ends (it costs a frame) is still not shown.
 
 What the engine run shows, as before: the smoke test passes in all three modes (25, 27 and 15 checks). Its page asks for an inline session, which the engine now grants (`InlineDiscovery`), so the first process holds a session thread that ends with the process. The replies and the sessions are shown by the test of the real registry only; the engine mutants of `mutate_engine8.py` (no gate, the refusals, no announcement) are as before.
+
+#### Round 2 of the second review (PR 499, head 01314336b77; tests only)
+
+The reviewer found that three bounds and counts of round 1 could be taken out with every test still passing. No code of the gate changed (one function, `admit_observed`, returns the gate's `Shared` state with the registry, so that a test can read what the gate counts; `admit_with` is `admit_observed` without it). The stand-in registry of `webxr.rs` can now **keep** the requests that have an answer (`Main::hold`) and answer the oldest one (`answer_held`) or let it go without an answer (`drop_held`), and it keeps the callbacks for `devicechange` that it was given even after the page has removed its own (a mark that was already on its way, or a registry that is late to drop it). Four tests, each shown to fail when its piece is taken out (the throwaway script `mutate18.py` edits the source, runs `cargo test -p preck-broker --test webxr` and puts the file back; it is not kept in the repository):
+
+| | Piece changed | Caught by |
+| --- | --- | --- |
+| R3 | `interpose_reply`: `drop(pending)` in place of `let _pending = pending;` (the reply threads are not counted) | `check_38_a_process_has_only_so_many_replies_that_are_not_answered` (32 held requests, the 33rd refused and answered as no device and not passed on; after the registry answers one, a further request passes and the next is refused again), and `check_38_a_request_for_a_session_that_is_refused_for_want_of_a_reply_is_not_counted` |
+| R4 | `Err(_) => drop(done)`: an answer that the registry drops never uncounts the pending session | `check_38_a_request_for_a_session_that_the_registry_drops_is_not_counted` (five rounds of: request, `sessions()` is 1, the registry drops it, `sessions()` is 0 and the process's callback sees the channel close; with the count kept, `sessions()` stays at 1 and the test waits in vain) |
+| R5 | `forward`, `RequestSession`: `shared.session_answered(None);` taken out of the error path | `check_38_a_request_for_a_session_that_is_refused_for_want_of_a_reply_is_not_counted` (32 held replies, then five requests for a session, each refused, with `sessions()` still 0 after each; then the replies are given, a request passes and is one session until the registry answers, and then none) |
+| R13 | `forward`, `RemoveDeviceChangeCallbacks`: `shared.changes.remove(pipeline);` taken out | `check_38_a_callback_that_was_removed_is_not_told_of_a_device_change` (a change is told while the page has its callback; after the removal two more changes are sent into the gate and the process's callback hears nothing for half a second) |
+
+With nothing changed, all 19 tests of `webxr.rs` and the 4 of `webxr_main_thread.rs` pass ten times over. Also found by the repeats: `check_38_a_process_has_only_so_many_callbacks` could fail on one run of ten (its marker request could be the first removal that the stand-in read, and the callback that followed was not yet read when the test counted); it now waits for its first removal before it goes on.
 
 ### 4.2 One arm at a time
 

@@ -13,8 +13,9 @@
 //! script does (`Registry::supports_session`, `request_session`, `set_device_change_callback`...).
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, channel};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,9 +24,9 @@ use embedder_traits::EventLoopWaker;
 use euclid::{Rect, RigidTransform3D, Transform3D};
 use preck_broker::webxr::{
     LONGEST_FEATURE, MOST_CALLBACKS, MOST_FEATURES, MOST_MOCK_DEVICES, MOST_REQUESTS,
-    MOST_SESSIONS, Prefs, REQUEST_WINDOW, State, admit_with, check,
+    MOST_SESSIONS, Prefs, REQUEST_WINDOW, Shared, State, admit_observed, check,
 };
-use preck_broker::{ProcessRecord, UserInput, WRITE_WINDOW};
+use preck_broker::{MOST_PENDING_REPLIES, ProcessRecord, UserInput, WRITE_WINDOW};
 use profile_traits::generic_callback::GenericCallback;
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
@@ -59,6 +60,15 @@ struct Main {
     woken: Arc<AtomicUsize>,
     /// How many times it was woken when no request was in its channel yet.
     early: Arc<AtomicUsize>,
+    /// While it is set, the stand-in keeps the requests that have an answer (the registry is
+    /// slow, or keeps them for later) instead of answering them.
+    hold: Arc<AtomicBool>,
+    /// The requests kept, oldest first.
+    held: Arc<Mutex<VecDeque<RegistryMsg>>>,
+    /// The callbacks for `devicechange` that the stand-in was given. A removal does not drop
+    /// them: a mark that was already on its way, or a registry that is late to drop one, still
+    /// reaches the gate.
+    changes: Arc<Mutex<HashMap<PipelineId, servo_base::generic_channel::GenericCallback<()>>>>,
 }
 
 /// The waker of the stand-in. The stand-in reads **only when it is woken**, as the main thread
@@ -99,6 +109,13 @@ impl Main {
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let for_thread = Arc::clone(&seen);
         let (read, handed) = mpsc::channel::<RegistryMsg>();
+        let hold = Arc::new(AtomicBool::new(false));
+        let held: Arc<Mutex<VecDeque<RegistryMsg>>> = Arc::default();
+        let changes: Arc<
+            Mutex<HashMap<PipelineId, servo_base::generic_channel::GenericCallback<()>>>,
+        > = Arc::default();
+        let (for_hold, for_held, for_changes) =
+            (Arc::clone(&hold), Arc::clone(&held), Arc::clone(&changes));
         thread::spawn(move || {
             // What was seen is written down before the answer is sent, so that a test that has
             // the answer has the note.
@@ -110,6 +127,25 @@ impl Main {
             };
             // The stand-in handles what the waker has taken out of the channel.
             while let Ok(message) = handed.recv() {
+                let keeps = for_hold.load(Ordering::SeqCst) &&
+                    matches!(
+                        message,
+                        RegistryMsg::SupportsSession(..) |
+                            RegistryMsg::RequestSession(..) |
+                            RegistryMsg::SimulateDeviceConnection(..)
+                    );
+                if keeps {
+                    note(match &message {
+                        RegistryMsg::SupportsSession(..) => Seen::Supports,
+                        RegistryMsg::RequestSession(..) => Seen::Request,
+                        _ => Seen::Simulate,
+                    });
+                    for_held
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push_back(message);
+                    continue;
+                }
                 match message {
                     RegistryMsg::SupportsSession(_, dest) => {
                         note(Seen::Supports);
@@ -123,7 +159,13 @@ impl Main {
                         note(Seen::Simulate);
                         let _ = dest.send(Err(Error::UnsupportedFeature("stand-in".to_owned())));
                     },
-                    RegistryMsg::SetDeviceChangeCallback(pipeline, _) => note(Seen::Set(pipeline)),
+                    RegistryMsg::SetDeviceChangeCallback(pipeline, callback) => {
+                        for_changes
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(pipeline, callback);
+                        note(Seen::Set(pipeline))
+                    },
                     RegistryMsg::RemoveDeviceChangeCallbacks(pipeline) => {
                         note(Seen::Remove(pipeline))
                     },
@@ -145,7 +187,69 @@ impl Main {
             seen,
             woken,
             early,
+            hold,
+            held,
+            changes,
         }
+    }
+
+    /// From now on, keep the requests that have an answer instead of answering them.
+    fn hold(&self) {
+        self.hold.store(true, Ordering::SeqCst);
+    }
+
+    fn held(&self) -> usize {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Answer the oldest request that is kept, as the stand-in answers the others.
+    fn answer_held(&self) {
+        let message = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .expect("a request that is kept");
+        match message {
+            RegistryMsg::SupportsSession(_, dest) => {
+                let _ = dest.send(Err(Error::UnsupportedFeature("stand-in".to_owned())));
+            },
+            RegistryMsg::RequestSession(_, _, dest) => {
+                let _ = dest.send(Err(Error::UnsupportedFeature("stand-in".to_owned())));
+            },
+            RegistryMsg::SimulateDeviceConnection(_, dest) => {
+                let _ = dest.send(Err(Error::UnsupportedFeature("stand-in".to_owned())));
+            },
+            _ => unreachable!("only requests with an answer are kept"),
+        }
+    }
+
+    /// Let go of the oldest request that is kept without answering it: the registry drops the
+    /// callback.
+    fn drop_held(&self) {
+        let message = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .expect("a request that is kept");
+        drop(message);
+    }
+
+    /// The device of `pipeline` changed: the stand-in sends into the callback that it was given,
+    /// whether or not the page has removed it since.
+    fn device_changed(&self, pipeline: PipelineId) {
+        let callback = self
+            .changes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&pipeline)
+            .cloned()
+            .expect("a callback for the page");
+        let _ = callback.send(());
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -165,6 +269,7 @@ struct Process {
     registry: Registry,
     painter: PainterId,
     page: PipelineId,
+    shared: Shared,
 }
 
 thread_local! {
@@ -202,12 +307,13 @@ fn process_with(main: &Main, namespace: u32, prefs: Prefs) -> Process {
     record.hold_url(&own());
     let page = page(namespace, 1);
     record.hold_pipeline(page, WebViewId::new(painter), &own());
-    let registry = admit_with(&record, &main.registry, move || prefs);
+    let (registry, shared) = admit_observed(&record, &main.registry, move || prefs);
     Process {
         record,
         registry,
         painter,
         page,
+        shared,
     }
 }
 
@@ -525,6 +631,8 @@ fn check_38_a_process_has_only_so_many_callbacks() {
     assert_eq!(mine.record.refused(), 3);
     // A callback that was removed leaves room.
     mine.registry.remove_device_change_callbacks(mine.page);
+    // Read before the next request, so that the marker below is a second removal.
+    wait_until("the removal", || main.count(&Seen::Remove(mine.page)) == 1);
     mine.set_callback(page(3, MOST_CALLBACKS as u32 + 3));
     flush(&mut mine, &main);
     assert_eq!(
@@ -799,4 +907,172 @@ fn check_38_a_process_has_only_so_many_sessions_at_once() {
     let refused = check(&mine.record, &mut state, Prefs::default(), now, &request())
         .expect_err("a session over the limit");
     assert_eq!(refused.message, "RequestSession");
+}
+
+/// Ask the registry (which keeps its answers: `main.hold()` was called) until the gate passes the
+/// request on, which is when the stand-in has one more request in hand than `held`. A request
+/// that the gate refuses is answered at once, and is asked again a moment later: the thread that
+/// waited for an answer that has just come ends a moment after it sends it.
+fn asked_until_it_passes(
+    main: &Main,
+    held: usize,
+    mut ask: impl FnMut() -> Receiver<Answer>,
+) -> Receiver<Answer> {
+    let start = Instant::now();
+    loop {
+        let receiver = ask();
+        match receiver.recv_timeout(Duration::from_millis(200)) {
+            // Passed on and kept by the stand-in: no answer yet.
+            Err(RecvTimeoutError::Timeout) => {
+                wait_until("the stand-in to have the request", || main.held() > held);
+                return receiver;
+            },
+            Ok(Answer::Refused) => {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "refused for 5 seconds"
+                );
+                thread::sleep(Duration::from_millis(20));
+            },
+            Ok(other) => panic!("another answer: {other:?}"),
+            Err(RecvTimeoutError::Disconnected) => panic!("the callback was dropped"),
+        }
+    }
+}
+
+#[test]
+fn check_38_a_process_has_only_so_many_replies_that_are_not_answered() {
+    // Each reply that the registry has not given is a thread of the first process that waits for
+    // it (the answer is forwarded from a thread of the gate, so that a process that does not read
+    // stops that thread and not the main thread): a process may have a bounded number.
+    const { assert!(MOST_PENDING_REPLIES < MOST_REQUESTS) };
+    let main = Main::new();
+    main.hold();
+    let mut mine = process(&main, 3, false);
+    let asked: Vec<Receiver<Answer>> = (0..MOST_PENDING_REPLIES).map(|_| mine.supports()).collect();
+    wait_until("the registry to hold them", || {
+        main.held() == MOST_PENDING_REPLIES
+    });
+    assert_eq!(mine.record.refused(), 0);
+
+    // One more is refused, and answered as a refusal: it never reaches the registry.
+    assert_eq!(next(&mine.supports()), Answer::Refused);
+    assert_eq!(mine.record.refused(), 1);
+    assert_eq!(main.held(), MOST_PENDING_REPLIES);
+
+    // The registry answers one: its thread ends, and a further request passes again.
+    main.answer_held();
+    assert_eq!(next(&asked[0]), Answer::Passed);
+    let again = asked_until_it_passes(&main, MOST_PENDING_REPLIES - 1, || mine.supports());
+    assert_eq!(main.held(), MOST_PENDING_REPLIES);
+
+    // And the one after that is refused once more.
+    assert_eq!(next(&mine.supports()), Answer::Refused);
+    while main.held() > 0 {
+        main.answer_held();
+    }
+    for receiver in asked.iter().skip(1).chain([&again]) {
+        assert_eq!(next(receiver), Answer::Passed);
+    }
+}
+
+#[test]
+fn check_38_a_request_for_a_session_that_is_refused_for_want_of_a_reply_is_not_counted() {
+    // `check` counts a request for a session before it is passed on. One that is refused after
+    // that, because the process has all its replies in use, must give the count back, or the
+    // process loses its sessions after a few of them.
+    let main = Main::new();
+    main.hold();
+    let mut mine = process(&main, 3, false);
+    let asked: Vec<Receiver<Answer>> = (0..MOST_PENDING_REPLIES).map(|_| mine.supports()).collect();
+    wait_until("the registry to hold them", || {
+        main.held() == MOST_PENDING_REPLIES
+    });
+    assert_eq!(mine.shared.sessions(), 0);
+    for _ in 0..=MOST_SESSIONS {
+        let init = session_init(mine.painter);
+        assert_eq!(next(&mine.request(init)), Answer::Refused);
+        assert_eq!(
+            mine.shared.sessions(),
+            0,
+            "a request that was refused is counted as a session"
+        );
+    }
+    assert_eq!(main.held(), MOST_PENDING_REPLIES);
+
+    // The replies are given, and a request for a session passes, and is a session until the
+    // registry answers.
+    while main.held() > 0 {
+        main.answer_held();
+    }
+    for receiver in &asked {
+        assert_eq!(next(receiver), Answer::Passed);
+    }
+    let init = session_init(mine.painter);
+    let session = asked_until_it_passes(&main, 0, || mine.request(init.clone()));
+    assert_eq!(mine.shared.sessions(), 1);
+    main.answer_held();
+    assert_eq!(next(&session), Answer::Passed);
+    wait_until("the session to be uncounted", || {
+        mine.shared.sessions() == 0
+    });
+}
+
+#[test]
+fn check_38_a_request_for_a_session_that_the_registry_drops_is_not_counted() {
+    // The registry may drop the callback of a request without answering it (the first process
+    // is closing, or the request was never made): the page's promise sees the channel close, and
+    // the request is no longer a session that is being made.
+    let main = Main::new();
+    main.hold();
+    let mut mine = process(&main, 3, false);
+    for round in 0..=MOST_SESSIONS {
+        let init = session_init(mine.painter);
+        let receiver = asked_until_it_passes(&main, 0, || mine.request(init.clone()));
+        assert_eq!(mine.shared.sessions(), 1, "round {round}");
+        main.drop_held();
+        wait_until("the dropped request to be uncounted", || {
+            mine.shared.sessions() == 0
+        });
+        assert!(
+            matches!(
+                receiver.recv_timeout(Duration::from_secs(5)),
+                Err(RecvTimeoutError::Disconnected)
+            ),
+            "the process's callback was answered, or is still held"
+        );
+    }
+    assert_eq!(mine.record.refused(), 0);
+}
+
+#[test]
+fn check_38_a_callback_that_was_removed_is_not_told_of_a_device_change() {
+    let main = Main::new();
+    let mut mine = process(&main, 3, false);
+    let (told, hear) = channel();
+    let callback = servo_base::generic_channel::GenericCallback::new(move |_: Result<(), _>| {
+        let _ = told.send(());
+    })
+    .expect("a callback");
+    mine.registry
+        .set_device_change_callback(mine.page, callback);
+    wait_until("the callback", || main.count(&Seen::Set(mine.page)) == 1);
+
+    // The page has its callback: a change is told.
+    main.device_changed(mine.page);
+    hear.recv_timeout(Duration::from_secs(5))
+        .expect("the callback is told of a change");
+
+    // The page removes it. A change that the registry still sends (a mark on its way, or a
+    // callback that it is late to drop) reaches the gate, and is not passed on to the process.
+    mine.registry.remove_device_change_callbacks(mine.page);
+    wait_until("the removal", || main.count(&Seen::Remove(mine.page)) == 1);
+    main.device_changed(mine.page);
+    main.device_changed(mine.page);
+    assert!(
+        hear.recv_timeout(Duration::from_millis(500)).is_err(),
+        "a callback that was removed was told of a device change"
+    );
+    assert_eq!(mine.record.refused(), 0);
+    let _ = &mut mine;
 }
