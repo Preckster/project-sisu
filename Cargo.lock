@@ -9180,6 +9180,8 @@ dependencies = [
  "servo-base",
  "servo-embedder-traits",
  "servo-fonts",
+ "servo-layout",
+ "servo-net",
  "servo-script",
  "servo-url",
  "stylo",

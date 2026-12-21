@@ -618,10 +618,13 @@ def unforgeable_issue(descriptor: Descriptor) -> int | None:
     (or, for a proxy, issue 20) does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's
     properties to, and an interface of proxies (`Document`), whose target is such an ordinary object and holds
     them, which is where script's own properties go as well. The other places that the members would go are not
-    those issues': the global object, which has its own `Wrap` (issue 22), and what other origins can reach
-    (`Window`, `Location`, `DissimilarOriginWindow`: milestone 6e), which has no holder at all, as
-    `CGPrototypeJSClass` says."""
-    if descriptor.interface.hasCrossOriginMembers:
+    those issues': what other origins can reach (`Location`, `DissimilarOriginWindow`: milestone 6e), which has no
+    holder at all, as `CGPrototypeJSClass` says. The global object of a `Window` is the exception (issue 18 of
+    milestone 4): its own `Wrap` defines the members on it with `define_global_properties` and copies nothing from
+    a holder, so the `[LegacyUnforgeable]` members of `Window` that other origins cannot reach (`document`) are
+    written; the ones that are `[CrossOriginReadable]` (`window`, `location`, `top`) wait for 6e by
+    `attribute_issue`."""
+    if descriptor.interface.hasCrossOriginMembers and not descriptor.isGlobal():
         return LATER_THAN_ALL
     return None
 
