@@ -157,4 +157,9 @@ mutant "the constellation sends into a hang monitor's port with a plain send" \
     's/if let Some(queued) = &self.queued_hang_monitor_sender {/if let Some(queued) = \&None::<preck_broker::ProcessSender<BackgroundHangMonitorControlMsg>> {/' \
     cargo test -p servo-constellation --features multiprocess --lib an_event_loop_of_a_process
 
+mutant "the body stream of a request is measured by serializing it (an Extract loses its receiver)" \
+    components/shared/base/generic_channel/answers.rs \
+    's/Some(bytes) => bytes.saturating_add(ANSWER_OVERHEAD),/Some(_) => answer_size(\&answer),/' \
+    "${answers[@]}" check_f31_a_redirected_request_gets_its_body_again
+
 exit "${missed}"

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A redirected POST</title>
+<h1>A POST whose body is sent again after a redirect</h1>
+<p id="out">Waiting for the posts</p>
+<script>
+  // A POST that the server answers with 307 or 308 is sent again to the address in Location, with
+  // the same method and the same body. The network asks the page for the body a second time, and
+  // in a page that runs in a process of its own that request goes through the first process.
+  // Each post is a string or a Blob, to each of the two codes; the server answers the second
+  // request with the body that it got, so that the page sees that the whole body arrived.
+  var text = "redirected body, with Grüße: " + "x".repeat(2000);
+  var cases = [
+    ["307 string", "/upload-307", function () { return text; }],
+    ["308 string", "/upload-308", function () { return text; }],
+    ["307 blob", "/upload-307", function () { return new Blob([text], { type: "text/plain" }); }],
+    ["308 blob", "/upload-308", function () { return new Blob([text], { type: "text/plain" }); }],
+  ];
+  var steps = [];
+
+  cases.reduce(function (previous, one) {
+    return previous.then(function () {
+      return fetch(one[1], { method: "POST", body: one[2]() })
+        .then(function (response) { return response.text().then(function (received) {
+          steps.push(one[0] + ": " + (response.status === 200 ? "200" : "status " + response.status) + ", body " + (received === text ? "whole" : "NOT whole (" + received.length + " bytes)"));
+        }); })
+        .catch(function (error) { steps.push(one[0] + ": FAILED " + error); });
+    });
+  }, Promise.resolve()).then(function () {
+    document.getElementById("out").textContent = "Redirected posts: " + steps.join("; ");
+    document.title = "done";
+  });
+</script>

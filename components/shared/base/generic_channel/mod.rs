@@ -23,7 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
-    answer_size, proxy_ipc_sender, read_answers_through,
+    answer_size, proxy_ipc_sender, proxy_ipc_sender_unmeasured, read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;

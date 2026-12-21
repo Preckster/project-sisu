@@ -75,8 +75,23 @@ const CACHED_SCRIPT_ETAG: &str = "\"preck-cached-1\"";
 /// reads the time zone files; so the smoke test under the lockdown sees whether it may.
 const FILE_LAST_MODIFIED: &str = "Sat, 12 Dec 2026 04:00:00 GMT";
 
-/// The only address that takes a `POST`: the server answers with the body that was sent.
+/// The address that takes a `POST` and answers with the body that was sent.
 const UPLOAD_PATH: &str = "/upload";
+/// Two more addresses that take a `POST`: the server reads the body and answers with a redirect to
+/// [`UPLOAD_PATH`] that keeps the method and the body (307 and 308), so that a page can show that
+/// the body of a redirected request arrives again.
+const REDIRECT_307_PATH: &str = "/upload-307";
+const REDIRECT_308_PATH: &str = "/upload-308";
+
+/// The status of the redirect that a `POST` to `path` is answered with, if it is one.
+fn redirect_status(path: &str) -> Option<u16> {
+    match path {
+        REDIRECT_307_PATH => Some(307),
+        REDIRECT_308_PATH => Some(308),
+        _ => None,
+    }
+}
+
 /// The most bytes of an upload that the server reads and sends back.
 const LARGEST_UPLOAD: usize = 1024 * 1024;
 
@@ -224,7 +239,7 @@ fn handle(
         });
     }
 
-    if method == "POST" && path == UPLOAD_PATH {
+    if method == "POST" && (path == UPLOAD_PATH || redirect_status(&path).is_some()) {
         // What came after the headers in the first read, and then the rest up to the length that
         // the request announced.
         let header_end = raw
@@ -241,6 +256,17 @@ fn handle(
             body.extend_from_slice(&buffer[..read]);
         }
         body.truncate(wanted);
+        if let Some(status) = redirect_status(&path) {
+            // The body was read first, as a server does that answers after it has it. The client
+            // asks for the body again (a 307 and a 308 keep the method and the body).
+            return respond(
+                &mut stream,
+                status,
+                "text/plain",
+                &[("Location", UPLOAD_PATH), ("Cache-Control", "no-store")],
+                b"moved",
+            );
+        }
         return respond(
             &mut stream,
             200,
@@ -527,6 +553,8 @@ fn respond(
         200 => "OK",
         302 => "Found",
         304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
         404 => "Not Found",
         _ => "Error",
     };
@@ -595,6 +623,24 @@ mod tests {
         )
         .expect("request");
         assert_eq!(refused.status, 405);
+    }
+
+    #[test]
+    fn a_post_to_a_redirecting_address_is_answered_with_307_or_308() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+        for (path, status) in [("/upload-307", 307), ("/upload-308", 308)] {
+            let answer = http::request(
+                &address,
+                "POST",
+                path,
+                Some(b"body"),
+                Duration::from_secs(5),
+            )
+            .expect("request");
+            assert_eq!((path, answer.status), (path, status));
+        }
     }
 
     #[test]
