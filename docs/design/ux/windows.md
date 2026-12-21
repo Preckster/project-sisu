@@ -1,0 +1,159 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# A second window, and a private window
+
+- **Status:** specification. The window has neither yet; this page says what to build
+- **Date:** 22 December 2026
+- **Issue:** [#554](https://github.com/Preckster/project-sisu/issues/554)
+- **Builds on:** [the UX direction](../ux-direction.md), section 5.8; [the tabs](tabs.md) (TB); [the menu](menu.md) (MN); [the commands](commands.md); [the permission questions](permission-prompts.md) (PA9); [the site button](site-button.md) (SW6, SD7); [the settings](settings.md) (EL8, EG1, EG2); [the address field](address-field.md), section 4.4 and W8; [the pages for a broken site](broken-site.md) (NM6, NC5, NH4, NR10); [crash reports](crash-reports.md) (CR8); [history](history.md), [downloads](downloads.md), [find and zoom](find-and-zoom.md), [bookmarks](bookmarks.md)
+- **Also:** the main window's design (issue #543, pull request #556), which draws the two menu entries but no second or private window. The mark of a private window is therefore decided here
+- **Not here:** more than one profile; Tor or any relay; pages that ask for a new window (`target="_blank"`, `window.open`), which the window still ignores; reopening a closed window; "always private"; starting the program twice on one profile
+
+## In brief
+
+| Question | Answer |
+| --- | --- |
+| What is a second window? | Another row of tabs over the same profile: same cookies, history, bookmarks, answers, downloads and settings. |
+| What is a private window? | A window whose pages use a second set of cookies, storage, cache and answers, held in memory only. All private windows share that one set. |
+| When is it forgotten? | When the last private window closes, not when the program ends. |
+| What stays? | Downloaded files, bookmarks, and changes to settings. |
+| Does it make a person anonymous? | No, and the window says so. |
+| How is it told apart? | The words "Private window" with an icon at the left of the tab row, and that row in reversed light and dark. |
+| Keys | Ctrl+N; Ctrl+Shift+N or Ctrl+Shift+P; Ctrl+Shift+W closes a window. |
+| Can the engine do it today? | Partly. It has a second set of network and storage threads that nothing turns on, and several things leak between the two ([section 6](#6-what-exists-today)). |
+
+## 1. What the browsers do
+
+| Matter | Firefox | Chrome | Brave |
+| --- | --- | --- | --- |
+| What a private window keeps apart | No history, search and form entries or download list; cookies in memory; cache and offline data not saved.[1] | No record of sites or site data after the session.[6] Permissions are inherited from the ordinary profile by kind, some and not others.[11] | History, form data, cookies and site data.[10] |
+| When it is forgotten | When the last private window closes.[1][2] | When all Incognito windows close.[6] | When the window closes; "some cookies and site data may be saved for the session".[10] |
+| What stays | Bookmarks and downloaded files.[2] | Bookmarks, reading list, downloaded files.[6] | Bookmarks, downloads.[10] |
+| What it says it does not hide | "Does not make you anonymous"; not your IP address; sites, providers, employers.[1][2] | Sites, the school, employer or provider.[6] | Sites, the network's owner, the provider.[10] |
+| Extra protection inside it | Stronger against trackers and fingerprinting; sends Global Privacy Control.[2] | Blocks third-party cookies.[6] | Offers a second kind that goes through Tor.[10] |
+| Suggestions | The address bar still suggests visited sites and bookmarks of ordinary windows.[2] | Not read. | Not read. |
+| How it looks | Dark purple with a mask ([direction 3.5](../ux-direction.md#35-privacy-indicators-permission-prompts-private-windows)).[1] | The whole window looks different, as every browser seen does ([direction 5.8](../ux-direction.md#58-private-windows)). | The same ([direction 5.8](../ux-direction.md#58-private-windows)). |
+| Keys: new window / private | Ctrl+N / Ctrl+Shift+P.[4] | Ctrl+N / Ctrl+Shift+N; close window Ctrl+Shift+W or Alt+F4.[7] | Ctrl+Shift+N (seen, direction 3.8). |
+| Moving a tab | Drag out of the row, or into another window's row.[5] | The same by drag; "Move tab to another window" in the tab's menu.[7][8] | Not read. |
+| Tabs from last time | Restores tabs and windows, never private ones; of windows closed one by one, only the last.[3] | "Continue where you left off" reopens the pages.[9] | Not read. |
+
+## 2. A second window
+
+- **WN1. "New window" opens an ordinary window with one tab on the new tab page,** the cursor in the address field, at the size of the window it was asked from. The system places it. *Test:* a page test sends the command and reads two windows, the second with one tab.
+- **WN2. Shared, because it is the same person on the same profile:** cookies, site storage, cache, history, bookmarks, answers to sites, the downloads list, every setting, the list of sites where blocking is off, and zoom by site (PZ2). A change is seen in every ordinary window at once. *Test:* a cookie set in one window is read in the other; a bookmark made in one fills the star of the same page in the other.
+- **WN3. Its own:** the tabs and their order, the shown tab, the closed tabs (TB8), the address field and its suggestions, the find bar (FP8), open panels and the menu, and the place of the keyboard. Zoom is **not** per window: it belongs to the site, as today, so that one site does not look different by chance. *Test:* unit tests of the two window states; find open in one window is not open in the other.
+- **WN4. A question, a line or a card belongs to the window of its tab.** A permission question is shown in that window only, and its half second starts again when the window gets the focus (as PQ10), so that a key meant for another window cannot answer it. A shown tab in a window without focus counts as behind for PG4: its request for location, camera or microphone is refused without a question. *Test:* unit tests of `permission/window.rs` with two windows.
+- **WN5. A tab can move to another window of the same kind,** by dragging it out of the row or onto another window's row, or by the tab's menu (Shift+F10, the Menu key or a right click on the tab): "Move to a new window" and "Move to window: *name of its shown tab*". The page moves as it is: it is not loaded again and nothing is sent. "Move to a new window" is not offered for a window's only tab. A window whose last tab leaves is closed. *Test:* a page test types into a field, moves the tab, reads the field, and the server counts one request.
+- **WN6. A tab never moves between an ordinary and a private window,** by drag or by menu: it would carry one side's cookies and history into the other. A drop there puts the tab back. *Test:* unit test of the move, all four pairs of kinds.
+- **WN7. Closing a window** (its button, Alt+F4, Ctrl+Shift+W, or Ctrl+W on its last tab, TB5) closes its tabs without asking. Its closed tabs are forgotten with it. The program ends when the last window of either kind is closed. *Test:* page test; the process lives after the first close and ends after the second.
+- **WN8. "The tabs of last time"** (EG1) keeps the tabs of every ordinary window that is open, each window's addresses together and an empty line between windows (an older build reads the same file as one window). Closing a window while another ordinary window is open drops its tabs from the file: the person put them away. Closing the last ordinary window keeps its tabs, also if private windows are open. So a crash, an update or the end of the session brings every window back, and closing windows one by one brings back the last, as Firefox does.[3] Nothing of a private window is ever in the file. *Test:* extend `--check-tabs` with two windows: kill and restart shows both; close one and restart shows one.
+- **WN9. Keys.** `window.new` is Ctrl+N and `window.close` is Ctrl+Shift+W.[4][7] `window.new_private` is **Ctrl+Shift+N and also Ctrl+Shift+P**: the browsers differ, and a person who presses the key of their old browser should not end up typing into an ordinary window. Each command does what its words say in either kind of window: "New window" from a private window opens an ordinary one. *Test:* the table of the commands and the code agree; neither key reaches the page.
+
+## 3. A private window
+
+**The rule of direction:** nothing goes from a private window into what is kept or into an ordinary window. A private window may read what the person made themselves (bookmarks, history, settings), but nothing a site could use to recognise them.
+
+- **PV1. All private windows are one private session,** which starts with the first and ends with the last. They share cookies and sign-ins with each other, as in all three browsers.[1][6][10]
+- **PV2. Apart, and in memory only:**
+
+  | Kind | In a private window |
+  | --- | --- |
+  | Cookies, `localStorage`, `sessionStorage`, Cache API, IndexedDB | A second, empty set. None of it is written to a file. |
+  | HTTP cache, connections, sign-ins to a server (HTTP authentication), the list of sites that asked for encryption | A second, empty set. The list built into the browser applies to both. |
+  | Service workers, shared workers, `BroadcastChannel`, `blob:` addresses | Reach only pages of the same kind of window. A kind of storage or worker that cannot yet be kept apart in memory is **off** in private windows. |
+  | History; visits; the closed tabs | Nothing is added to the history. Closed tabs stay with their window (TB8) and die with it. |
+  | Answers to sites | Start empty, not inherited, and die with the session (PA9). Chrome inherits some;[11] we do not, since a site could then recognise the person. |
+  | Certificate exceptions, "open without encryption", closed lines | Their own (NC5, NH4, NM6). |
+  | Blocking off for a site | The ordinary list applies; a change is in memory only (SW6). Clearing a site's data clears private data only (SD7). |
+  | Zoom | Pages open at the default of the settings, **not** at the zoom kept for the site, which a page can read and which would link the two visits. A change lasts for the session and is not written to `zoom.json`. |
+  | Count of blocked requests; crash records | Nothing is added (SN7, CR8). |
+  | The downloads list | Private rows are shown in private windows only, ordinary rows in ordinary windows only. Private rows are never written to `downloads.json`. |
+
+  *Test:* for each row, a page test with a server on the loopback address: set it in the private window, read it in an ordinary window of the same site (and the other way round), and find nothing.
+- **PV3. Suggestions** are those of section 4.4 of the address field: bookmarks, the history of ordinary windows, open tabs. An ordinary window never offers a private tab. Nothing typed in a private window is kept, and nothing is sent to a search engine as a person types (W8). *Test:* unit tests of `suggest.rs`.
+- **PV4. Forgotten when the last private window closes,** in this order: its pages and workers are stopped, every request still on its way is cancelled, then everything in the table is dropped. A new private window afterwards starts empty. This happens while ordinary windows stay open. A crash or a killed process forgets the same, since none of it was on disk. *Test:* set a cookie, storage, a cached file and an answer; close the last private window; open a new one; the server sees no cookie and asks again for the file, and the question is shown again.
+- **PV5. A download still running when the last private window is closed is asked about,** because finishing it would keep the session alive: "A file is still downloading. Closing this window cancels it." with "Keep the window open" (the default) and "Cancel download and close". Cancelling removes the `.part` file. Resume and "Try again" use the private set, never the ordinary cookies. *Test:* page test with a slow file; the server sees which cookies a resumed request carries.
+- **PV6. Kept on purpose,** because the person asked for it: a downloaded file, a bookmark, a change of a setting (EL8), and clearing browsing data, which clears ordinary and private data alike. A private download on Windows is still marked as from the internet, but the mark names **no address** (`ZoneId=3` alone; an ordinary one also has `HostUrl`). *Test:* unit test of `zone_text`; a bookmark made in private is there after restart.
+- **PV7. No file holds anything else of a private session:** no address, title, cookie or content of a page, in the profile, the cache, a temporary folder or the program's own output. The report page says what NR10 says and sends nothing by itself. *Test, the one that closes #554:* a private session visits a page whose address, title, cookie and storage hold a word made up for the run, then closes; no file under the profile, `HOME` or `TMPDIR`, and no line of output, holds the word. The same run watches file opens (`strace -f`) so that a file written and removed again is seen too.
+- **PV8. A page is not told that it is in a private window.** Same user agent, same size for the same window, same colours, same blocking and protection mode. No Global Privacy Control only here and no different cookie rule: the private window adds forgetting, not blocking (direction 5.8), and a difference would mark the visitor. A protection that is good enough for private windows is proposed for all of them. *Test:* a page reads its user agent, size and settings in both and gets the same.
+- **PV9. A private window is offered only when PV1 to PV8 hold.** Until then "New private window" is not in the menu (MN4) and its keys do nothing. A half private window is worse than none. *Test:* the menu test.
+
+## 4. What it does not hide
+
+The first page of a private window (its new tab page) shows this, with the cursor in the address field and the pinned sites under it. It is the only new tab page that does.
+
+> **Private window**
+>
+> **Forgotten when you close all private windows:** the pages you visit, cookies and site data, cached files, and your answers to sites.
+>
+> **Kept:** files you download, bookmarks you add, and changes to settings.
+>
+> **Not hidden:** A private window does not make you anonymous. The sites you visit still see your IP address, and know who you are if you sign in. Your internet provider, your employer or school, and whoever runs your network can still see which sites you connect to. Programs on this computer can watch what you do, and the system may keep traces of its own, such as names of sites it looked up or memory it saved to disk.
+
+- **PV10. The words promise nothing more.** "Anonymous" appears only in "does not make you anonymous"; no "incognito", "secure", "invisible" or "no trace". *Test:* the strings are in one place, and a unit test reads them against this list and this page.
+
+## 5. How a person sees that a window is private
+
+- **PM1. Words and a shape:** at the left end of the tab row, before the first tab, an icon (Lucide `eye-off`, as the menu entry) and the word **"Private"**, in a box with an edge. It is not a control, does not scroll with the tabs, and stays at 600 pixels and at every scale. It stands there whether the row is in the title bar or under the system's title bar. *Test:* the self-check finds it in a private window at 600 pixels and 200%, and not in an ordinary one.
+- **PM2. The whole row changes:** in each of the four palettes (Fjord, Birch, Aurora, Kaamos), and in today's light and dark, the tab row's ground is the role Text and the words on it are the role Background: dark where the ordinary window is light, light where it is dark. It is a difference of lightness, not of hue, and needs no new colour. The shown tab keeps its own ground, edge and bold name (TB3). The page area is not changed (PV8). The focus ring on that ground is drawn in the role Background too: today's ring colour is under 3 to 1 on it. *Test:* `check_palette.py` gets both pairs (Background on Text: words 4.5 to 1, ring 3 to 1) in every variant.
+- **PM3. In high contrast** the colours are not reversed (the system names its pairs, and this is not one). The box of PM1 is there, and a second line, two pixels, in the window's text colour, runs under the tab row. *Test:* the palette check, and the self-check with `--colours high-contrast`.
+- **PM4. In words for the system and a screen reader:** the window's title is **"Private window"**, without the page's name, because the system, its task list and activity logs keep titles. The cost: two private windows look alike in that list. The accessibility tree names the window "Private window", and its first item is the text "Private window", so it is heard when the window gets the focus. *Test:* the tree of a private window; `uia-expected` file on Windows.
+
+## 6. What exists today
+
+Read in the code on the development branch, 22 December 2026. Nothing was run for this section.
+
+**The engine has half of it.** `components/net/resource_thread.rs` (`create_http_states`) and `components/storage/storage_thread.rs` (`new_storage_threads`) make an ordinary and a private set, and `components/constellation/event_loop.rs` gives a page the set that its `is_private` says. But `handle_new_top_level_browsing_context` in `constellation.rs` sets `is_private = false`, and `WebViewBuilder` (`components/servo/webview.rs`) has no way to say otherwise. Frames and pages opened by a page inherit it. There is no way to drop the private set while the engine runs.
+
+| Kind of data | Apart today? | What is missing, and where |
+| --- | --- | --- |
+| Cookies, HTTP cache, authentication, HSTS, CORS cache, history state, certificate exceptions, connections | Yes, once a page is private (`resource_thread.rs`; private cache is memory) | The switch on `WebViewBuilder`; a way to empty the set (PV4). |
+| `localStorage`, `sessionStorage`, Cache API | Yes, in memory (`storage/webstorage/`, `cache_storage.rs`) | Emptying. |
+| IndexedDB, client storage | A separate set, **but on disk**, in a temporary folder that lives as long as the engine (`storage_thread.rs`, `servo.rs`) | In memory, or off. IndexedDB is off by default (`config/prefs.rs`). |
+| Shared workers | Yes: keyed by origin and `is_private` | Stopped at the end of the session. |
+| `BroadcastChannel` | **No:** keyed by origin only (`constellation/broadcastchannel.rs`) | The kind in the key. This leaks today between the two sets. |
+| Service workers | **No:** keyed by origin, and given the ordinary network threads (`service_worker_resource_threads`) | The same, or off. Off by default (`config/prefs.rs`). |
+| `blob:` addresses | One store for both (`net/filemanager_thread.rs`); only the origin is checked | The kind checked when an address is read. |
+| The page that replaces a crashed one | **No:** started as not private (`constellation.rs`; finding 3 of [crash reports](crash-reports.md)) | Keep the old page's kind. |
+| Downloads asked again, and resumed | **No:** `fetch_download` uses the ordinary threads (`servo/network_manager.rs`) | A kind on `DownloadFetch`. |
+| Clearing and listing site data and cache | Both sets at once (`servo/site_data_manager.rs`); `cookies_for_url` reads the ordinary one | A kind on the calls (SD7). |
+| Writing at exit | Only the ordinary set is written | Nothing. |
+
+**The shell has one window.** `preck/shell/src/app.rs` uses `iced::application` and one `App` that holds tabs, pages, permissions and every file of the profile together. `engine.rs` draws all pages into one `SoftwareRenderingContext`; two windows that show pages at once need one each. A page's id holds the painter it was made for (`WebViewId` in `components/shared/base/id.rs`), so **moving a tab without loading it again needs engine work** (WN5). `bridge.rs` holds one AccessKit adapter. `broken/memory.rs` already keeps ordinary and private apart (`WindowKind`), and nothing uses the private side. `permission/`, `switch.rs`, `zoom/`, `history/`, `download_manager.rs`, `download.rs` and the tabs of last time (`settings/store.rs`) know no kind of window. The shell gives the engine no storage folder, so the engine's own data is in a temporary folder and is gone at exit.
+
+## 7. The build issues, in order
+
+Each is one pull request. 1 to 5 are the second window; 6 to 10 the private one.
+
+1. **Shell: separate what belongs to the program from what belongs to a window** (`app.rs`, `app/`). No change that a person can see.
+2. **A second window:** `iced::daemon`, a rendering context and an AccessKit adapter for each window, `window.new`, `window.close`, the menu entry, closing (WN1 to WN4, WN7, the keys of WN9).
+3. **Tabs of last time with several windows** (WN8).
+4. **Engine: move a page to another window without loading it again.** Starts with a short trial of the two ways (move the view between painters, or a painter for each tab).
+5. **Shell: moving tabs,** the tab's menu and the drag (WN5, WN6). Needs 4.
+6. **Engine: private pages:** the switch on `WebViewBuilder`, and the crashed page keeps its kind. Needs 1.
+7. **Engine: close the leaks:** `BroadcastChannel`, `blob:`, service workers, IndexedDB and client storage without files.
+8. **Engine: the end of a private session,** and a kind on clearing, listing and `fetch_download` (PV4, PV5).
+9. **Shell: private state** for permissions, blocking switch, zoom, history, counts, downloads and the Windows mark (PV2, PV3, PV5, PV6). May be two pull requests: downloads apart.
+10. **The private window itself:** command, keys, menu entry, mark, title, first page and its words, and the test of PV7 (PM1 to PM4, PV7 to PV10). Needs 2 and 6 to 9.
+
+## Sources
+
+Read on 22 December 2026.
+
+- [1] Mozilla Support, "Private Browsing - Use Firefox without saving history": https://support.mozilla.org/en-US/kb/private-browsing-use-firefox-without-history
+- [2] Mozilla Support, "How Private Windows protect you": https://support.mozilla.org/en-US/kb/common-myths-about-private-browsing
+- [3] Mozilla Support, "Restore previous session": https://support.mozilla.org/en-US/kb/restore-previous-session
+- [4] Mozilla Support, "Keyboard shortcuts": https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly
+- [5] Mozilla Support, "Use tabs to organize lots of websites in a single window": https://support.mozilla.org/en-US/kb/tabs-organize-websites-single-window
+- [6] Google Chrome Help, "Browse in Incognito mode": https://support.google.com/chrome/answer/95464
+- [7] Google Chrome Help, "Chrome keyboard shortcuts": https://support.google.com/chrome/answer/157179
+- [8] Google Chrome Help, "Manage tabs in Chrome": https://support.google.com/chrome/answer/2391819
+- [9] Google Chrome Help, on start-up ("Continue where you left off"): https://support.google.com/chrome/answer/95314
+- [10] Brave Help Center, "What is a Private Window?": https://support.brave.app/hc/en-us/articles/360017840332-What-is-a-Private-Window
+- [11] Chromium source, `components/content_settings/core/browser/host_content_settings_map.cc` (`ProcessIncognitoInheritanceBehavior`): https://github.com/chromium/chromium/blob/main/components/content_settings/core/browser/host_content_settings_map.cc
+
+What was not checked: no browser was run for this page; how the others treat zoom, certificate exceptions and service workers in a private window; which tabs Brave brings back; that Firefox and Chrome refuse to move a tab between an ordinary and a private window (WN6 is our rule either way).
