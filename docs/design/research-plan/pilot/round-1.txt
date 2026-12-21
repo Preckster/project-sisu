@@ -123,7 +123,7 @@ shot 06-question-names-place
 key Escape
 
 # Task 7: a page that fails, and the report page. Which page of failure appears was not the same
-# in every walk (W4 of the plan), so the button "Report this site" is reached by keys: it is the
+# in every walk (W4 of the plan: the site resets about one connection in three), so the button "Report this site" is reached by keys: it is the
 # fourth stop on both pages that were seen for a name typed alone.
 click 1074 27
 wait 1
