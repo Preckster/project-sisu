@@ -28,7 +28,7 @@ boa = ["preck-js/boa", "script_bindings/boa", "malloc_size_of/boa"]
 stylo_atoms = { workspace = true }
 arrayvec = { workspace = true }
 euclid = { workspace = true }
-servo-constellation-traits = { workspace = true }
+servo-constellation-traits = { workspace = true, features = ["webgpu"] }
 deny_public_fields = { workspace = true }
 dom_struct = { workspace = true }
 indexmap = { workspace = true }

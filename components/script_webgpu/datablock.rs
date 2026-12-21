@@ -20,6 +20,7 @@ use servo_base::generic_channel::GenericSharedMemory;
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct DataBlock {
     #[conditional_malloc_size_of]
+    #[no_trace = "shared memory holds bytes, no JS values"]
     data: Arc<GenericSharedMemory>,
     /// Data views (mutable subslices of data)
     data_views: Vec<DataView>,
