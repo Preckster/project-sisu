@@ -51,6 +51,11 @@ use net_traits::image_cache::ImageCacheFactory;
 use net_traits::{CoreResourceMsg, ResourceThreads};
 use paint_api::CrossProcessPaintApi;
 use profile_traits::mem::ProfilerMsg;
+/// What `docs/design/boa-swap/measure/define_interfaces_real.rs` sets to time the definition of a realm's interfaces
+/// inside a page load.
+pub use script_bindings::interface::{
+    DefinitionPhase, observe_definition_of_all_interfaces as observe_definition,
+};
 use script_bindings::reflector::DomObject;
 use script_traits::{InitialScriptState, NewPipelineInfo, ScriptThreadMessage, WebViewState};
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
@@ -77,12 +82,6 @@ use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::window::Window;
 use crate::realms::enter_auto_realm;
-
-/// What `docs/design/boa-swap/measure/define_interfaces_real.rs` sets to time the definition of a realm's interfaces
-/// inside a page load.
-pub use script_bindings::interface::{
-    DefinitionPhase, observe_definition_of_all_interfaces as observe_definition,
-};
 
 /// Starts the engine the first time it is asked, in the process, as `script::init` does for the browser.
 fn start_the_engine() {

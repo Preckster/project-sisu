@@ -69,8 +69,7 @@ fn main() {
     target_pointer_width = "64"
 ))]
 mod measure {
-    use std::cell::Cell;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::process::Command;
     use std::sync::Arc;

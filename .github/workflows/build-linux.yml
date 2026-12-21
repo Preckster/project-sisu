@@ -76,6 +76,11 @@ jobs:
         run: |
           df -h / | tail -n 1
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          # Since the step of the glue tests on Boa (issue 18 of milestone 4) the job ran out of disk in
+          # the step after it: these are more programs of the image that the job does not use.
+          sudo rm -rf /usr/local/.ghcup /usr/share/swift /usr/lib/jvm /usr/local/share/powershell \
+            /usr/local/share/chromium /opt/hostedtoolcache/go /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/PyPy
           df -h / | tail -n 1
 
       - name: Install uv, cargo-nextest and cargo-binstall
