@@ -20,7 +20,7 @@ use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType,
 };
-use servo_base::generic_channel::{AnswerScope, GenericCallback, SendError, proxy_ipc_sender};
+use servo_base::generic_channel::{AnswerJob, GenericCallback, SendError, proxy_ipc_sender};
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
@@ -940,9 +940,17 @@ fn replace_body_stream(
     let Some(sender) = stream.take() else {
         return Ok(());
     };
-    let scope = Arc::clone(record.answers()) as Arc<dyn AnswerScope>;
+    let scope = record.answers().scope_of(CHANNEL);
     *stream = Some(proxy_ipc_sender(&scope, sender)?);
     Ok(())
+}
+
+/// The answer that a request is owed when a sender in it turned it away (the process has as many
+/// senders that the first process answers into as it may): the refusal of [`answer_refusal`], a
+/// network error for a fetch, written by the thread that serves the process's answers.
+pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
+    let reason = format!("the first process answers for as many requests as it may: {why}");
+    Some(Box::new(move || answer_refusal(message, &reason)))
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.

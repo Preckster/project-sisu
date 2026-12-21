@@ -32,11 +32,11 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{BodyChunkRequest, BodySource, Referrer, RequestBody, RequestBuilder};
 use net_traits::{CoreResourceMsg, FetchChannels};
 use paint_api::PaintMessage;
-use preck_broker::{AnswerBounds, MOST_UNSENT_ANSWERS, ProcessRecord, gate, resource};
+use preck_broker::{AnswerBounds, ProcessRecord, gate, resource};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    AnswerScope, GenericCallback, GenericOneshotSender, GenericSender, TryReceiveError, channel,
-    oneshot, use_ipc,
+    ANSWER_OVERHEAD, GenericCallback, GenericOneshotSender, GenericSender, TryReceiveError,
+    channel, oneshot, use_ipc,
 };
 use servo_base::id::{PainterId, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId};
 use servo_config::opts::{self, Opts};
@@ -147,10 +147,10 @@ fn check_f31_a_process_that_never_reads_does_not_stop_the_thread_that_answers() 
         },
     );
     assert!(
-        answers.unsent() <= UNSENT + 1,
-        "{} answers wait for a process that does not read, and the queue holds {}",
-        answers.unsent(),
-        UNSENT
+        answers.unsent_bytes() <= UNSENT_BYTES + ANSWER + ANSWER_OVERHEAD,
+        "{} bytes of answers wait for a process that does not read, and the queue holds {}",
+        answers.unsent_bytes(),
+        UNSENT_BYTES
     );
     assert!(
         answers.dropped() > 0,
@@ -282,15 +282,16 @@ fn check_f31_an_answer_into_a_oneshot_reaches_the_process_that_reads() {
 #[test]
 fn check_f31_a_process_may_have_only_so_many_senders_that_are_answered_into() {
     ipc();
-    // A bound of a few, so that the test does not fill what an engine's process may (256 senders
-    // cost the first process 768 descriptors, and the program of the test has the whole
+    // A bound of a few, so that the test does not fill what an engine's process may (1,024
+    // senders cost the first process 3,072 descriptors, and the program of the test has the whole
     // system's limit for all its tests together).
     let most = 32;
     let record = ProcessRecord::quiet_with_answer_bounds(
         "many-senders",
         AnswerBounds {
             channels: most,
-            unsent: MOST_UNSENT_ANSWERS,
+            per_channel: most,
+            ..AnswerBounds::default()
         },
     );
     // The stand-in keeps every sender it reads and answers none, as the constellation does
@@ -323,8 +324,8 @@ fn check_f31_a_process_may_have_only_so_many_senders_that_are_answered_into() {
     });
     assert_eq!(record.answers().open_channels(), most);
 
-    // A message that carries more than the process may have is not read, and the sender in it is
-    // dropped, so that the process sees what it waits for close.
+    // A message that carries more than the process may have is read whole and refused whole, and
+    // the sender in it is dropped, so that the process sees what it waits for close.
     let closed = unreads
         .iter()
         .filter(|unread| {
@@ -351,7 +352,7 @@ fn check_f31_a_process_may_have_only_so_many_senders_that_are_answered_into() {
 fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_for_chunks() {
     ipc();
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    let record = ProcessRecord::quiet("body-stream");
+    let record = ProcessRecord::quiet_with_answer_bounds("body-stream", few_unsent());
     record.hold_url(&own);
     // The process keeps the receiving end of the stream, and never reads it.
     let (stream, _unread) = ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
@@ -397,9 +398,9 @@ fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_fo
     );
     let answers = record.answers();
     assert!(
-        answers.unsent() <= MOST_UNSENT_ANSWERS + 1,
-        "{} asks wait for a process that does not read",
-        answers.unsent()
+        answers.unsent_bytes() <= UNSENT_BYTES + 2 * ANSWER_OVERHEAD,
+        "{} bytes of asks wait for a process that does not read",
+        answers.unsent_bytes()
     );
     assert!(answers.dropped() > 0, "{asks} asks do not fit in the queue");
 }
@@ -416,7 +417,7 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
     let chat = ScriptToEmbedderChan::new_checked(
         to_embedder,
         Box::new(NoWaker),
-        Arc::clone(record.answers()) as Arc<dyn AnswerScope>,
+        record.answers().scope_of("embedder"),
         Some,
     );
     // The embedder, a stand-in: it answers each message in the thread that takes it (the main
@@ -507,16 +508,17 @@ fn check_f31_a_process_that_does_not_read_font_keys_does_not_stop_painting() {
 
 /// The bounds of a process whose queue of answers is short, so that a test fills it with the few
 /// answers that the process's socket and the queue hold: the engine's bound on the senders, and
-/// `UNSENT` answers.
+/// `UNSENT_BYTES` of answers.
 fn few_unsent() -> AnswerBounds {
     AnswerBounds {
-        unsent: UNSENT,
+        unsent_bytes: UNSENT_BYTES,
         ..AnswerBounds::default()
     }
 }
 
-/// How many answers that the process has not read may wait, in the tests that fill the queue.
-const UNSENT: usize = 32;
+/// How many bytes of answers that the process has not read may wait, in the tests that fill the
+/// queue: thirty-two answers of [`ANSWER`].
+const UNSENT_BYTES: usize = 32 * (ANSWER + ANSWER_OVERHEAD);
 
 #[derive(Clone)]
 struct NoWaker;

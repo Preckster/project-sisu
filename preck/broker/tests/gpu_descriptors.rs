@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use euclid::default::Size2D;
 use preck_broker::constellation::rule;
-use preck_broker::{MOST_ANSWER_CHANNELS, ProcessRecord, admit_webgl};
+use preck_broker::{AnswerBounds, ProcessRecord, admit_webgl};
 use servo_base::generic_channel::{GenericSender, channel, use_ipc};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
@@ -55,6 +55,11 @@ mod support;
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
+
+/// How many senders that the first process answers into one of the process's gates may hold in
+/// these tests: a bound that is small enough for a flood to pass it without filling the
+/// descriptors of a test program (the engine's is [`preck_broker::MOST_ANSWER_CHANNELS`]).
+const MOST_ANSWER_CHANNELS: usize = 256;
 use support::{attributes, backtrace, limits};
 
 /// How many messages of a flood. The probes of the reviews used 3,000.
@@ -156,7 +161,10 @@ fn flood_peak(
 /// A content process that holds one page.
 fn process() -> (Arc<ProcessRecord>, PainterId, WebViewId, PipelineId) {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    let record = ProcessRecord::quiet("test");
+    let record = ProcessRecord::quiet_with_answer_bounds(
+        "test",
+        AnswerBounds::with_channels(MOST_ANSWER_CHANNELS),
+    );
     let painter = PainterId::from(IdNamespace(3));
     let webview = WebViewId::new(painter);
     let pipeline = PipelineId {

@@ -72,7 +72,10 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::child::{Bootstrap, enter, enter_with};
 #[cfg(target_os = "linux")]
-pub use crate::descriptors::{CHILD_DESCRIPTORS_VARIABLE, MOST_CHILD_DESCRIPTORS, child_limit};
+pub use crate::descriptors::{
+    CHILD_DESCRIPTORS_VARIABLE, FIRST_PROCESS_DESCRIPTORS, MOST_CHILD_DESCRIPTORS, child_limit,
+    raise_own_limit, soft_limit,
+};
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
@@ -87,6 +90,18 @@ pub use crate::process::ChildProcess;
 pub use crate::windows::WindowsTestToken;
 #[cfg(windows)]
 pub use crate::windows_lockdown::WindowsLockdown;
+
+/// Not Linux: no descriptor limit is raised here.
+#[cfg(not(target_os = "linux"))]
+pub fn raise_own_limit() -> Option<u64> {
+    None
+}
+
+/// Not Linux: no descriptor limit is read here.
+#[cfg(not(target_os = "linux"))]
+pub fn soft_limit() -> Option<u64> {
+    None
+}
 
 /// What a child is sent to run: everything it needs that the launcher knows (its channels, the
 /// options and preferences), as one value. It crosses the process boundary, so it is serialised

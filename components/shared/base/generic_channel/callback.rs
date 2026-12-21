@@ -172,10 +172,18 @@ where
             .name(name)
             .spawn(move || {
                 loop {
-                    let received = {
-                        let _scope = crate::generic_channel::read_answers_through(&scope);
-                        ipc_receiver.recv()
+                    let (received, turned_away) = {
+                        let guard = crate::generic_channel::read_answers_through(&scope);
+                        let received = ipc_receiver.recv();
+                        (received, guard.turned_away())
                     };
+                    if let (Ok(_), Some(why)) = (&received, turned_away) {
+                        // Read whole, and refused whole: a sender in it is over the process's
+                        // bound (F31). The message is dropped when this turn ends, and the
+                        // process sees what it sent close.
+                        callback(Err(SendError::SerializationError(why)));
+                        continue;
+                    }
                     match received {
                         Ok(message) => callback(Ok(message)),
                         Err(ipc_channel::IpcError::SerializationError(error)) => {

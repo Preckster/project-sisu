@@ -9446,6 +9446,7 @@ dependencies = [
  "mach2 0.7.0",
  "malloc_size_of_derive",
  "parking_lot",
+ "postcard",
  "rayon",
  "regex",
  "serde",

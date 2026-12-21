@@ -34,8 +34,16 @@
 
 use std::io;
 
+/// What the first process raises its own soft limit on open descriptors to (the number that
+/// Chromium uses, and that `raise_file_handle_limit` of the script crate gives a process that
+/// runs pages itself), or to its hard limit if that is lower. **The first process does this when
+/// it starts in several processes** ([`raise_own_limit`]): every number that the first process's
+/// bounds assume (the limit of a child, the senders that it answers into for a process) is for
+/// this limit, and the 1,024 that most Linux desktops give a process is too few for them.
+pub const FIRST_PROCESS_DESCRIPTORS: u64 = 8192;
+
 /// The most descriptors that a child may have open, and so put in flight: below what the first
-/// process raises its own limit to (`raise_file_handle_limit`: 8,192).
+/// process raises its own limit to ([`FIRST_PROCESS_DESCRIPTORS`]).
 pub const MOST_CHILD_DESCRIPTORS: u64 = 4096;
 
 /// How far below the first process's limit a child's is: more than the 64 descriptors that one
@@ -76,6 +84,50 @@ fn own_limits() -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((limit.rlim_cur, limit.rlim_max))
+}
+
+/// This process's soft limit on open descriptors, if the system says (`None`: no limit, or it
+/// cannot be read).
+#[cfg(target_os = "linux")]
+pub fn soft_limit() -> Option<u64> {
+    let (soft, _) = own_limits().ok()?;
+    (soft != libc::RLIM_INFINITY).then_some(soft)
+}
+
+/// Raise this process's soft limit on open descriptors to [`FIRST_PROCESS_DESCRIPTORS`], or to
+/// its hard limit if that is lower, and say what it is now (`None`: no limit, or it cannot be
+/// read). The first process calls this when it starts in several processes, before it makes a
+/// child or a gate: content processes raise their own (`script::init`), the first process did not
+/// (review of #511, round 1: a first process with the 1,024 that it inherited, and a page of 400
+/// fetches, ran out of descriptors).
+#[cfg(target_os = "linux")]
+pub fn raise_own_limit() -> Option<u64> {
+    let Ok((soft, hard)) = own_limits() else {
+        log::warn!("The limit on open descriptors cannot be read; it is not raised");
+        return None;
+    };
+    if soft != libc::RLIM_INFINITY && soft < FIRST_PROCESS_DESCRIPTORS {
+        let wanted = if hard == libc::RLIM_INFINITY {
+            FIRST_PROCESS_DESCRIPTORS
+        } else {
+            hard.min(FIRST_PROCESS_DESCRIPTORS)
+        };
+        if wanted > soft {
+            let limit = libc::rlimit {
+                rlim_cur: wanted,
+                rlim_max: hard,
+            };
+            // SAFETY: `setrlimit` reads a `rlimit` from the pointer, which is valid for the call.
+            #[allow(unsafe_code)]
+            if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } == -1 {
+                log::warn!(
+                    "The limit on open descriptors could not be raised from {soft}: {}",
+                    io::Error::last_os_error()
+                );
+            }
+        }
+    }
+    soft_limit()
 }
 
 /// What the limit of a child is to be now, as the first process stands: the value of

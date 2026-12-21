@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::thread;
 
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, GenericSender};
+use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 
 use crate::record::ProcessRecord;
 
@@ -108,6 +108,37 @@ where
     gate_direct_notify(record, channel, target, rule, finish, || {})
 }
 
+/// What a gate does with a message that a sender in it turned away (the process already has as
+/// many senders that the first process answers into as it may, F31): the answer that the process
+/// is owed for it, or `None` if nobody waits (the channel of the process closes when the message
+/// is dropped). The answer is written by the thread that serves the process's answers, never by
+/// the gate's own thread.
+pub type TurnedAway<T> = fn(T, &str) -> Option<AnswerJob>;
+
+/// [`gate`], and a message that a sender in it turns away is answered with `turned_away` (a fetch
+/// gets a network error). See [`TurnedAway`].
+pub fn gate_answering<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    turned_away: TurnedAway<T>,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        Some(turned_away),
+    )
+}
+
 /// [`gate_direct_then`], and `passed` runs on the gate's thread after each message that was sent
 /// on to `target`. For a target that sleeps until it is woken (the WebXR registry of the main
 /// thread, check 38): the wake must come after the message is in the target's channel, so that
@@ -127,11 +158,33 @@ where
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
+    gate_direct_inner(record, channel, target, rule, finish, passed, None)
+}
+
+fn gate_direct_inner<T, R, F, N>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+    passed: N,
+    turned_away: Option<TurnedAway<T>>,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+    N: Fn() + Send + 'static,
+{
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own gate");
     #[cfg(windows)]
     let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);
+    #[cfg(not(windows))]
+    let answers = record.answers().channel(channel);
+    #[cfg(windows)]
+    let _ = turned_away;
     thread::Builder::new()
         .name(format!("Gate:{channel}"))
         .spawn(move || {
@@ -143,21 +196,32 @@ where
                 };
                 #[cfg(not(windows))]
                 let received = {
-                    // The senders in the message are read inside the process's scope (F31).
-                    let _scope = record.answers().reading();
-                    match receiver.recv() {
+                    // The senders in the message are read inside the gate's scope (F31). A sender
+                    // that the scope will not admit leaves the message complete and marked.
+                    let scope = answers.reading();
+                    let received = match receiver.recv() {
                         Ok(message) => Ok(message),
                         // Every copy of the sender is gone: the process has ended.
                         Err(generic_channel::ReceiveError::Disconnected) => break,
                         Err(error) => Err(error),
+                    };
+                    match (received, scope.turned_away()) {
+                        (Ok(message), Some(why)) => {
+                            // Read whole, so every descriptor of it is held by `message`. Refused
+                            // whole: nothing of it is passed on, and what is owed for it is
+                            // written by the process's writer.
+                            let owed = turned_away.and_then(|answer| answer(message, &why));
+                            answers.refuse_whole(&record, "(turned away)", &why, owed);
+                            continue;
+                        },
+                        (received, _) => received,
                     }
                 };
                 let message = match received {
                     Ok(message) => message,
                     Err(error) => {
                         // A message that does not read as what the channel carries is not
-                        // passed on; the process that sent it is the one at fault. (A message
-                        // with more senders than the process may have is one of these: F31.)
+                        // passed on; the process that sent it is the one at fault.
                         record.refuse(channel, "(unreadable)", error.to_string());
                         continue;
                     },

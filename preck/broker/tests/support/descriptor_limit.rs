@@ -7,8 +7,9 @@
 //! The limit on open descriptors that the engine runs under, for the tests that make many
 //! channels at once (F31, issue #511).
 //!
-//! The first process raises its soft limit to 8,192 when it starts (`raise_file_handle_limit` of
-//! `components/script/engine/init.rs`); a test program has the 1,024 that the system gives. A
+//! The first process raises its soft limit to 8,192 when it starts, in one process (`script::init`,
+//! `raise_file_handle_limit`) and in several (`preck_process::raise_own_limit`, in `Servo::new`); a
+//! test program has the 1,024 that the system gives. A
 //! sender that a content process wrote costs the first process three descriptors for as long as
 //! the first process answers into it (`preck_broker::answers`), and the tests run in parallel, so
 //! the tests that fill what a process may have raise the limit as the engine does.

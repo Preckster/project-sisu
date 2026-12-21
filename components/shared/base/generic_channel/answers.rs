@@ -20,7 +20,8 @@
 //! * the first process's threads answer into the new sender, and the answer is read at once by a
 //!   thread of the process's own (its router, [`AnswerScope::router`]) that does nothing but put
 //!   it into a queue **that is never waited for** ([`AnswerOutbox::submit`]); a queue that is
-//!   full drops the answer;
+//!   full drops the answer, and **closes the sender**, so that what waits for the answers sees the
+//!   stream end and never a stream with a piece missing;
 //! * another thread of the process's own (its writer) takes the answers out of the queue and
 //!   writes each into the sender that the content process wrote. This is the one place that
 //!   waits for the process, and it is a thread that serves that process only.
@@ -28,6 +29,13 @@
 //! The scope is a thread-local value, because a sender is read by the `Deserialize` of the types
 //! of this module, wherever it is in the message: the one place that finds every sender of every
 //! message without a list of the messages that carry one.
+//!
+//! **A message that the scope turns away is read whole.** A process may have only so many senders
+//! that the first process answers into ([`AnswerScope::admit`]). The sender that is over the bound
+//! is left as the process wrote it, the rest of the message is read as usual (every descriptor in
+//! it is taken out, so that none is lost or left for a `Drop` that does not close it), and the
+//! reader asks the guard ([`AnswerScopeGuard::turned_away`]) afterwards: the message is refused
+//! whole, and may be answered (through the writer, never by the reading thread).
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -42,17 +50,23 @@ use serde::de::DeserializeOwned;
 /// A write that waits for the content process: one answer into one of its senders.
 pub type AnswerJob = Box<dyn FnOnce() + Send + 'static>;
 
+/// What a queued answer costs the first process besides its bytes: the job, the box and the
+/// queue's own entry. So that a stream of answers of no size is bounded too.
+pub const ANSWER_OVERHEAD: usize = 128;
+
 /// Where answers wait for the thread that writes them into a content process's senders.
 pub trait AnswerOutbox: Send + Sync {
-    /// Put `job` into the queue, **without waiting**. `false` if the queue is full or has ended,
-    /// and the job is dropped.
-    fn submit(&self, job: AnswerJob) -> bool;
+    /// Put `job` into the queue, **without waiting**; `bytes` is what it holds in memory (the
+    /// answer's size, and [`ANSWER_OVERHEAD`]). `false` if the queue holds too much already or has
+    /// ended, and the job is dropped.
+    fn submit(&self, job: AnswerJob, bytes: usize) -> bool;
 }
 
 /// What a scope gives for one sender that was read.
 pub struct AnswerPlace {
-    /// What counts the sender, and is dropped when the first process lets it go.
-    pub keep: Box<dyn Any + Send>,
+    /// What counts the sender, and is dropped when the first process lets it go **and** no
+    /// answer queued into it is left: every queued answer holds a copy.
+    pub keep: Arc<dyn Any + Send + Sync>,
     /// Where its answers go.
     pub outbox: Arc<dyn AnswerOutbox>,
 }
@@ -60,8 +74,8 @@ pub struct AnswerPlace {
 /// What a gate of one content process says about the senders of its messages.
 pub trait AnswerScope: Send + Sync {
     /// A sender has been read: it may be answered through the first process, or why not (the
-    /// process has too many already). A message with a sender that may not be answered is not
-    /// read.
+    /// process has too many already). In a read of a message, a sender that may not be answered
+    /// turns the message away (see the module).
     fn admit(&self) -> Result<AnswerPlace, String>;
 
     /// The router that reads the answers of this process: a thread of the process's own, so that
@@ -71,6 +85,11 @@ pub trait AnswerScope: Send + Sync {
 
 thread_local! {
     static SCOPE: RefCell<Option<Arc<dyn AnswerScope>>> = const { RefCell::new(None) };
+    /// Why the message that this thread is reading is turned away, if it is.
+    static TURNED_AWAY: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A channel whose receiving end is gone, to take the descriptors that measuring an answer
+    /// left behind out of this thread (see [`answer_size`]).
+    static DRAIN: RefCell<Option<IpcSender<()>>> = const { RefCell::new(None) };
 }
 
 /// Ends the scope that [`read_answers_through`] began.
@@ -79,10 +98,21 @@ pub struct AnswerScopeGuard {
     previous: Option<Arc<dyn AnswerScope>>,
 }
 
+impl AnswerScopeGuard {
+    /// If a sender of the message that was read since the last call (or since the scope began) was
+    /// turned away: why. The message is complete (every descriptor in it was taken out and is
+    /// held by the value that was read, which is to be answered or dropped), and is **not to be
+    /// passed on**.
+    pub fn turned_away(&self) -> Option<String> {
+        TURNED_AWAY.with(|reason| reason.borrow_mut().take())
+    }
+}
+
 impl Drop for AnswerScopeGuard {
     fn drop(&mut self) {
         let previous = self.previous.take();
         SCOPE.with(|scope| *scope.borrow_mut() = previous);
+        TURNED_AWAY.with(|reason| *reason.borrow_mut() = None);
     }
 }
 
@@ -92,6 +122,7 @@ impl Drop for AnswerScopeGuard {
 /// process answers into without waiting (see the module). Only the reading thread is changed.
 pub fn read_answers_through(scope: &Arc<dyn AnswerScope>) -> AnswerScopeGuard {
     let previous = SCOPE.with(|current| current.borrow_mut().replace(Arc::clone(scope)));
+    TURNED_AWAY.with(|reason| *reason.borrow_mut() = None);
     AnswerScopeGuard { previous }
 }
 
@@ -101,7 +132,9 @@ fn current() -> Option<Arc<dyn AnswerScope>> {
 }
 
 /// A sender that the thread has just read: itself, if no scope is on, or the first process's
-/// sender that answers into it without waiting.
+/// sender that answers into it without waiting. **Never an error**: a sender that the scope will
+/// not admit is returned as it was written, and the message is marked as turned away; the reader
+/// finishes reading it whole (see the module).
 pub(crate) fn intercept<T>(sender: IpcSender<T>) -> Result<IpcSender<T>, String>
 where
     T: Serialize + DeserializeOwned + Send + 'static,
@@ -109,13 +142,27 @@ where
     let Some(scope) = current() else {
         return Ok(sender);
     };
-    proxy_ipc_sender(&scope, sender)
+    match scope.admit() {
+        Ok(place) => replace(&scope, place, sender),
+        Err(reason) => {
+            note_turned_away(reason);
+            Ok(sender)
+        },
+    }
+}
+
+/// The message that this thread is reading is turned away (the first reason is kept).
+fn note_turned_away(reason: String) {
+    TURNED_AWAY.with(|turned| {
+        turned.borrow_mut().get_or_insert(reason);
+    });
 }
 
 /// The first process's own sender that answers into `sender`, a sender that a content process
 /// wrote, without waiting for the process (see the module). For a sender that the thread did not
 /// read inside a scope: one that is a plain `IpcSender` in a message (the body of a request), which
-/// a [`GenericSender`](super::GenericSender) is not, and so the scope does not find it.
+/// a [`GenericSender`](super::GenericSender) is not, and so the scope does not find it. An error
+/// if the scope will not admit it.
 pub fn proxy_ipc_sender<T>(
     scope: &Arc<dyn AnswerScope>,
     sender: IpcSender<T>,
@@ -124,24 +171,82 @@ where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
     let place = scope.admit()?;
+    replace(scope, place, sender)
+}
+
+/// What an answer holds in memory while it waits: its serialized size, which is what the writer
+/// sends, and [`ANSWER_OVERHEAD`].
+///
+/// Measuring serializes the answer, and serializing a sender or a shared memory region puts a copy
+/// of its descriptor into a list of the thread that the next `send` takes. The measure takes that
+/// list out again with a `send` into a channel whose receiving end is gone (it fails, and the
+/// copies are closed), so that no descriptor is left in the list and none is sent with a later
+/// message of the thread.
+fn answer_size<T: Serialize>(answer: &T) -> usize {
+    let size = postcard::serialize_with_flavor(answer, postcard::ser_flavors::Size::default())
+        .unwrap_or(0);
+    DRAIN.with(|drain| {
+        let mut drain = drain.borrow_mut();
+        if drain.is_none() &&
+            let Ok((sender, receiver)) = ipc::channel::<()>()
+        {
+            drop(receiver);
+            *drain = Some(sender);
+        }
+        if let Some(sender) = drain.as_ref() {
+            let _ = sender.send(());
+        }
+    });
+    size.saturating_add(ANSWER_OVERHEAD)
+}
+
+/// The sender that the first process's threads answer into instead of `sender`.
+fn replace<T>(
+    scope: &Arc<dyn AnswerScope>,
+    place: AnswerPlace,
+    sender: IpcSender<T>,
+) -> Result<IpcSender<T>, String>
+where
+    T: Serialize + DeserializeOwned + Send + 'static,
+{
     let (ours, answers) = ipc::channel::<T>()
         .map_err(|error| format!("the first process could not make a channel: {error}"))?;
     let AnswerPlace { keep, outbox } = place;
+    // `None` once an answer has been dropped: the stream is closed there (see below).
+    let mut target = Some(sender);
     // The route is on the process's own router: it is read at once, and what it does with each
     // answer does not wait. It ends, and `keep` is dropped, when every copy of `ours` is gone.
     scope.router().add_typed_route(
         answers,
         Box::new(move |received: Result<T, SerDeError>| {
-            let _keep = &keep;
             let Ok(answer) = received else {
                 return;
             };
-            let target = sender.clone();
-            let _ = outbox.submit(Box::new(move || {
-                // The write that waits. A process that is gone, or that closed the channel, is
-                // an error that nobody is told of: the answer had nobody to read it.
-                let _ = target.send(answer);
-            }));
+            // After the first answer that was dropped, every later one is dropped as well. A
+            // stream that has a piece missing is a wrong stream that nothing can tell from a
+            // right one; one that stops, and whose channel closes, is an error.
+            let Some(sender) = &target else {
+                return;
+            };
+            let bytes = answer_size(&answer);
+            let write = sender.clone();
+            // Each queued answer holds the count of the sender, and the descriptor with it, until
+            // it has been written or dropped.
+            let held = Arc::clone(&keep);
+            let queued = outbox.submit(
+                Box::new(move || {
+                    let _held = held;
+                    // A process that is gone, or that closed the channel, is an error that
+                    // nobody is told of: the answer had nobody to read it.
+                    let _ = write.send(answer);
+                }),
+                bytes,
+            );
+            if !queued {
+                // The answers already queued are written, and then the channel closes: the
+                // sender that the process wrote is dropped here and by the last of them.
+                target = None;
+            }
         }),
     );
     Ok(ours)

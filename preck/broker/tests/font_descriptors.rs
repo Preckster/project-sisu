@@ -33,7 +33,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
-use preck_broker::{MOST_ANSWER_CHANNELS, ProcessRecord, admit_font_service};
+use preck_broker::{AnswerBounds, ProcessRecord, admit_font_service};
 use servo_base::generic_channel::{GenericSender, channel, use_ipc};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 use servo_config::opts::{self, Opts};
@@ -45,6 +45,11 @@ use webrender_api::{FontKey, IdNamespace};
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
+
+/// How many senders that the first process answers into one of the process's gates may hold in
+/// these tests: a bound that is small enough for a flood to pass it without filling the
+/// descriptors of a test program (the engine's is [`preck_broker::MOST_ANSWER_CHANNELS`]).
+const MOST_ANSWER_CHANNELS: usize = 256;
 
 /// How many requests of a flood. The probes of the review used 3,000.
 const FLOOD: usize = 3000;
@@ -137,7 +142,10 @@ impl Peak {
 /// another process.
 fn process() -> (Arc<ProcessRecord>, PainterId, PainterId) {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    let record = ProcessRecord::quiet("test");
+    let record = ProcessRecord::quiet_with_answer_bounds(
+        "test",
+        AnswerBounds::with_channels(MOST_ANSWER_CHANNELS),
+    );
     let own_painter = PainterId::from(IdNamespace(3));
     record.hold_url(&own);
     record.hold_pipeline(
@@ -259,14 +267,20 @@ fn unread_refusals() {
         thread::sleep(Duration::from_millis(5));
     }
     flood.join().expect("the thread that sends");
-    // The router lets go of the senders of the refusals (they are answered, and dropped); a
-    // request that came before it had would be turned away at the bound, which is not what this
-    // part of the test asks.
-    wait_until("the senders of the refusals to be let go of", || {
-        record.answers().open_channels() == 0
+    // While the process holds the way back and never reads it, the answers wait in the first
+    // process's queue and each holds the count of its sender: the process stays at its bound
+    // (review of #511, round 2), and a request that comes then is turned away.
+    assert!(
+        record.answers().open_channels() > 0,
+        "the answers that wait hold the count of their senders"
+    );
+    // The process lets go of the way back: the answers that wait fail, and what the first
+    // process held for it is let go of.
+    drop(unread);
+    wait_until("the answers that waited are done with", || {
+        record.answers().unsent() == 0 && record.answers().open_channels() == 0
     });
-    // And the request after the flood reaches the service. (Its answer, like the refusals', waits
-    // for a process that does not read, and is dropped: what the process is owed is bounded.)
+    // And the request after the flood reaches the service, and is answered.
     gated
         .send(SystemFontServiceMessage::GetFontKey(
             own_painter,
@@ -277,13 +291,6 @@ fn unread_refusals() {
         *reached.lock().unwrap_or_else(PoisonError::into_inner) == 2
     });
     drop(last_answer);
-
-    // The process lets go of the way back: the answers that wait fail, and a request that is
-    // allowed is answered.
-    drop(unread);
-    wait_until("the answers that waited are done with", || {
-        record.answers().unsent() == 0
-    });
     let (reply, answers) = channel::<FontKey>().expect("a channel");
     gated
         .send(SystemFontServiceMessage::GetFontKey(own_painter, reply))

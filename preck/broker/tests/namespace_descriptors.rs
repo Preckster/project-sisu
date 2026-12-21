@@ -28,13 +28,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use preck_broker::profilers::{MOST_HELD_NAMESPACE_REQUESTS, namespace_gate_at};
-use preck_broker::{MOST_ANSWER_CHANNELS, NamespaceRate, ProcessRecord};
+use preck_broker::{AnswerBounds, NamespaceRate, ProcessRecord};
 use servo_base::generic_channel::{GenericSender, channel, use_ipc};
 use servo_base::id::{PipelineNamespaceId, PipelineNamespaceRequest};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
+
+/// How many senders that the first process answers into the process may hold in this test: the
+/// engine's bound is [`preck_broker::MOST_ANSWER_CHANNELS`].
+const MOST_ANSWER_CHANNELS: usize = 256;
 
 fn descriptors() -> usize {
     std::fs::read_dir("/proc/self/fd")
@@ -97,7 +101,10 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     });
     assert!(use_ipc(), "the channels are between processes");
 
-    let record = ProcessRecord::quiet("test");
+    let record = ProcessRecord::quiet_with_answer_bounds(
+        "test",
+        AnswerBounds::with_channels(MOST_ANSWER_CHANNELS),
+    );
     record.hold_url(&ServoUrl::parse("http://www.own.example/page.html").expect("an address"));
     let rate = NamespaceRate {
         most: 2,

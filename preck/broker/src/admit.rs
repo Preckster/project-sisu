@@ -16,13 +16,14 @@ use fonts_traits::SystemFontServiceProxySender;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
-use servo_base::generic_channel::{AnswerScope, GenericSend, GenericSender, SendError};
+use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::ScriptToConstellationSender;
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
-use crate::gate::{gate, gate_direct};
+use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
+use crate::gate::{gate, gate_answering, gate_direct};
 use crate::record::ProcessRecord;
 use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
@@ -80,7 +81,7 @@ pub fn admit_with(
     let script_to_embedder_sender = ScriptToEmbedderChan::new_checked(
         embedder_chan,
         waker,
-        Arc::clone(record.answers()) as Arc<dyn AnswerScope>,
+        record.answers().scope_of(EMBEDDER_CHANNEL),
         move |message| embedder::rule(&checked, message),
     );
 
@@ -98,11 +99,14 @@ pub fn admit_resource_threads(
     record: &Arc<ProcessRecord>,
     resource_threads: &ResourceThreads,
 ) -> ResourceThreads {
-    ResourceThreads::new(gate(
+    // A request that the process may not have answered into (it has as many senders in flight as
+    // it may) is answered with a network error, so that the page does not wait for ever.
+    ResourceThreads::new(gate_answering(
         record,
         resource::CHANNEL,
         resource_threads.core_thread.clone(),
         resource::rule,
+        resource::turned_away,
     ))
 }
 

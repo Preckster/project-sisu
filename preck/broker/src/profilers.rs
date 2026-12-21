@@ -380,6 +380,8 @@ pub fn namespace_gate_at(
     #[cfg(windows)]
     let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);
+    #[cfg(not(windows))]
+    let answers = record.answers().channel(NAMESPACE);
     thread::Builder::new()
         .name(format!("Gate:{NAMESPACE}"))
         .spawn(move || {
@@ -424,8 +426,8 @@ pub fn namespace_gate_at(
                 let received = {
                     // The sender of the request is read inside the process's scope (F31): the
                     // constellation answers into one that never waits for the process.
-                    let _scope = record.answers().reading();
-                    match look {
+                    let scope = answers.reading();
+                    let received = match look {
                         None => match receiver.recv() {
                             Ok(received) => Ok(received),
                             Err(generic_channel::ReceiveError::Disconnected) => return,
@@ -441,6 +443,16 @@ pub fn namespace_gate_at(
                                 Err(error)
                             },
                         },
+                    };
+                    match (received, scope.turned_away()) {
+                        (Ok(request), Some(why)) => {
+                            // Read whole; refused whole (the process has as many senders that
+                            // the first process answers into as it may).
+                            drop(request);
+                            answers.refuse_whole(&record, "PipelineNamespaceRequest", &why, None);
+                            continue;
+                        },
+                        (received, _) => received,
                     }
                 };
                 match received {

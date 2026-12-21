@@ -43,30 +43,56 @@ mutant() {
 }
 
 answers=(cargo test -p preck-broker --test answers)
+bounds=(cargo test -p preck-broker --test answers_bounds)
 
-mutant "the gate reads outside the process's scope" \
-    preck/broker/src/gate.rs \
-    's/let _scope = record.answers().reading();/let _scope = ();/' \
+mutant "no sender is replaced: the gate reads outside the process's scope" \
+    components/shared/base/generic_channel/answers.rs \
+    's/let Some(scope) = current() else {/let Some(scope) = None::<Arc<dyn AnswerScope>> else {/' \
     "${answers[@]}" check_f31_a_process_that_never_reads
 
-mutant "no bound on the senders that are answered into" \
+mutant "no bound on the senders of a gate" \
     preck/broker/src/answers.rs \
-    's/>= self.channels_bound/>= usize::MAX/' \
-    "${answers[@]}" check_f31_a_process_may_have_only_so_many_senders
+    's/>= answers.bounds.per_channel/>= usize::MAX/' \
+    "${bounds[@]}" check_f31_one_gate_cannot_take_all
 
-mutant "the queue of unsent answers has no bound" \
+mutant "no bound on the senders of a process" \
     preck/broker/src/answers.rs \
-    's/bounded(bounds.unsent)/crossbeam_channel::unbounded()/' \
-    "${answers[@]}" check_f31_a_process_that_never_reads
+    's/>= answers.bounds.channels/>= usize::MAX/' \
+    "${bounds[@]}" check_f31_one_gate_cannot_take_all
+
+mutant "the queue of unsent answers has no bound in bytes" \
+    preck/broker/src/answers.rs \
+    's/held.saturating_add(bytes) > self.unsent_bytes_bound/false/' \
+    "${bounds[@]}" check_f31_the_unsent_answers_are_bounded_in_bytes
+
+mutant "a queued answer does not hold the count of its sender" \
+    components/shared/base/generic_channel/answers.rs \
+    's/let held = Arc::clone(&keep);/let held: Arc<dyn Any + Send + Sync> = Arc::new(());/' \
+    "${bounds[@]}" check_f31_a_queued_answer_keeps_the_count
+
+mutant "a message that is turned away is not read to its end" \
+    components/shared/base/generic_channel/answers.rs \
+    's/note_turned_away(reason);/return Err(reason);/' \
+    "${bounds[@]}" check_f31_a_message_that_is_turned_away_is_read_whole
+
+mutant "a dropped answer does not close its sender" \
+    components/shared/base/generic_channel/answers.rs \
+    's/target = None;/let _ = ();/' \
+    "${bounds[@]}" check_f31_a_stream_that_is_dropped_ends
+
+mutant "a fetch that is turned away is not answered" \
+    preck/broker/src/resource.rs \
+    's/Some(Box::new(move || answer_refusal(message, &reason)))/{ let _ = (\&message, \&reason); None }/' \
+    "${bounds[@]}" check_f31_a_fetch_that_is_turned_away_is_answered
 
 mutant "the body stream of a request is used as written" \
     preck/broker/src/resource.rs \
     's/replace_body_stream(record, &message)/Ok::<(), String>(())/' \
     "${answers[@]}" check_f31_the_body_stream
 
-mutant "the embedder's callback reads outside the process's scope" \
+mutant "the embedder's callback is read by the router" \
     components/shared/base/generic_channel/callback.rs \
-    's/let _scope = crate::generic_channel::read_answers_through(&scope);/let _scope = ();/' \
+    's/if !use_ipc() || cfg!(windows) {/if true {/' \
     "${answers[@]}" check_f31_a_process_that_does_not_read_does_not_stop_the_embedder
 
 mutant "the sender of GenerateFontKeys is passed on as the process wrote it" \
@@ -78,5 +104,10 @@ mutant "a child is not given a limit of descriptors" \
     preck/process/src/lifetime.rs \
     's/crate::descriptors::limit_for_children()/None::<u64>/' \
     cargo test -p preck-process --test descriptors
+
+mutant "the first process does not raise its own limit on descriptors" \
+    preck/process/src/descriptors.rs \
+    's/if wanted > soft {/if false {/' \
+    cargo test -p preck-process --test first_process_limit
 
 exit "${missed}"
