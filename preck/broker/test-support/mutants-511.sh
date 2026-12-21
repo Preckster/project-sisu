@@ -132,7 +132,12 @@ mutant "a gate ignores that a message was turned away (the flood of a stopped th
 
 mutant "the body stream of a request is measured by serializing it (an Extract loses its receiver)" \
     components/shared/base/generic_channel/answers.rs \
-    's/Some(bytes) => bytes.saturating_add(ANSWER_OVERHEAD),/Some(_) => answer_size(\&answer),/' \
+    's/Ok(answer) => (answer, stream.bytes.saturating_add(ANSWER_OVERHEAD)),/Ok(answer) => { let measured = answer_size(\&answer); (answer, measured) },/' \
     "${answers[@]}" check_f31_a_redirected_request_gets_its_body_again
+
+mutant "the stream that a redirected request gets is the one that the process reads, as the network wrote it" \
+    preck/broker/src/resource.rs \
+    's/follow: follow_body_stream,/follow: |_, request| Ok(request),/' \
+    "${answers[@]}" check_f31_a_redirected_request_does_not_stop
 
 exit "${missed}"

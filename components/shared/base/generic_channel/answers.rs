@@ -143,9 +143,8 @@ impl Drop for Measure {
 ///
 /// A receiver in a field of a type, which the name of the type does not show, is **not** found.
 /// The engine has one such type: `BodyChunkRequest`, which carries the receiver of a redirected
-/// request's body (`Extract`). It is not measured at all ([`proxy_ipc_sender_unmeasured`]), so
-/// nothing takes the descriptor out of it. Any other type like it must be sent through one of
-/// those two ways.
+/// request's body (`Extract`). It is not measured at all ([`proxy_ipc_stream`]), so
+/// nothing takes the descriptor out of it. Any other type like it must be sent through that.
 fn carries_ipc_receiver<T>() -> bool {
     std::any::type_name::<T>().contains("ipc_channel::ipc::IpcReceiver<")
 }
@@ -243,22 +242,66 @@ where
     replace(scope, place, sender, None)
 }
 
-/// Like [`proxy_ipc_sender`], for a message type that may carry a plain `IpcReceiver` in a field
-/// (`BodyChunkRequest::Extract`), which cannot be measured by serializing it: that takes the
-/// receiver's descriptor out, and the answer would arrive without it (a redirected POST would lose
-/// its body). Each answer is counted as `bytes` (plus [`ANSWER_OVERHEAD`]) and is **never
-/// serialized** before it is written. `bytes` must be an upper bound of what any answer of the
-/// type holds in memory besides descriptors, and the type must hold no shared memory region.
-pub fn proxy_ipc_sender_unmeasured<T>(
+/// How a stream of messages that may carry a plain `IpcReceiver` in a field is counted and
+/// followed ([`proxy_ipc_stream`]): the type of a request's body stream, `BodyChunkRequest`, whose
+/// `Extract` carries the receiver of the stream that a redirected request gets.
+pub struct StreamOf<T> {
+    /// What any message of the type holds in memory besides descriptors (and a region of shared
+    /// memory: the type must hold none). Each is counted as this, plus [`ANSWER_OVERHEAD`], and is
+    /// **never serialized** before it is written: that would take a receiver's descriptor out,
+    /// and the message would arrive without it (a redirected POST would lose its body).
+    pub bytes: usize,
+    /// Called for each message before it is queued, on the process's router. A message that
+    /// carries the other end of another stream puts the first process between that stream and
+    /// the process ([`forward_ipc_stream`]) and returns the message with the end that the process
+    /// is to get; the sender that the stream writes into is then not left as the network wrote
+    /// it, where the thread that writes into it would wait for the process. An error closes the
+    /// stream.
+    pub follow: fn(&Arc<dyn AnswerScope>, T) -> Result<T, String>,
+}
+
+impl<T> Clone for StreamOf<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for StreamOf<T> {}
+
+/// Like [`proxy_ipc_sender`], for a stream of messages that may carry a plain `IpcReceiver` in a
+/// field (see [`StreamOf`]).
+pub fn proxy_ipc_stream<T>(
     scope: &Arc<dyn AnswerScope>,
     sender: IpcSender<T>,
-    bytes: usize,
+    stream: StreamOf<T>,
 ) -> Result<IpcSender<T>, String>
 where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
     let place = scope.admit()?;
-    replace(scope, place, sender, Some(bytes))
+    let (ours, answers) = ipc::channel::<T>()
+        .map_err(|error| format!("the first process could not make a channel: {error}"))?;
+    route(scope, place, answers, sender, Some(stream));
+    Ok(ours)
+}
+
+/// Read `from`, a receiver that the first process holds the sending end of (the stream of a
+/// redirected request: the network writes into it), at once, on the process's router, and write
+/// what arrives into `to` through the process's queue, as a stream made by [`proxy_ipc_stream`]
+/// does. Counted as a sender of the process; an error (the scope will not admit it) drops both
+/// ends.
+pub fn forward_ipc_stream<T>(
+    scope: &Arc<dyn AnswerScope>,
+    from: ipc::IpcReceiver<T>,
+    to: IpcSender<T>,
+    stream: StreamOf<T>,
+) -> Result<(), String>
+where
+    T: Serialize + DeserializeOwned + Send + 'static,
+{
+    let place = scope.admit()?;
+    route(scope, place, from, to, Some(stream));
+    Ok(())
 }
 
 /// What an answer holds in memory while it waits: its serialized size, which is what the writer
@@ -298,18 +341,36 @@ fn replace<T>(
     scope: &Arc<dyn AnswerScope>,
     place: AnswerPlace,
     sender: IpcSender<T>,
-    fixed_size: Option<usize>,
+    stream: Option<StreamOf<T>>,
 ) -> Result<IpcSender<T>, String>
 where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
     let (ours, answers) = ipc::channel::<T>()
         .map_err(|error| format!("the first process could not make a channel: {error}"))?;
+    route(scope, place, answers, sender, stream);
+    Ok(ours)
+}
+
+/// Read `answers` on the process's router, and write each answer into `sender` through the
+/// process's queue (see the module). `stream` is `Some` for a stream of messages that carries
+/// receivers: see [`StreamOf`].
+fn route<T>(
+    scope: &Arc<dyn AnswerScope>,
+    place: AnswerPlace,
+    answers: ipc::IpcReceiver<T>,
+    sender: IpcSender<T>,
+    stream: Option<StreamOf<T>>,
+) where
+    T: Serialize + DeserializeOwned + Send + 'static,
+{
     let AnswerPlace { keep, outbox } = place;
     // `None` once an answer has been dropped: the stream is closed there (see below).
     let mut target = Some(sender);
+    let scope_of_route = Arc::clone(scope);
     // The route is on the process's own router: it is read at once, and what it does with each
-    // answer does not wait. It ends, and `keep` is dropped, when every copy of `ours` is gone.
+    // answer does not wait. It ends, and `keep` is dropped, when every copy of the sending end
+    // of `answers` is gone.
     scope.router().add_typed_route(
         answers,
         Box::new(move |received: Result<T, SerDeError>| {
@@ -322,9 +383,19 @@ where
             let Some(sender) = &target else {
                 return;
             };
-            let bytes = match fixed_size {
-                Some(bytes) => bytes.saturating_add(ANSWER_OVERHEAD),
-                None => answer_size(&answer),
+            let (answer, bytes) = match stream {
+                Some(stream) => match (stream.follow)(&scope_of_route, answer) {
+                    Ok(answer) => (answer, stream.bytes.saturating_add(ANSWER_OVERHEAD)),
+                    Err(reason) => {
+                        log::warn!("a stream of the process is closed: {reason}");
+                        target = None;
+                        return;
+                    },
+                },
+                None => {
+                    let bytes = answer_size(&answer);
+                    (answer, bytes)
+                },
             };
             let write = sender.clone();
             // Each queued answer holds the count of the sender, and the descriptor with it, until
@@ -346,5 +417,4 @@ where
             }
         }),
     );
-    Ok(ours)
 }

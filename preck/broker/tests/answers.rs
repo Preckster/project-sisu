@@ -458,6 +458,93 @@ fn check_f31_a_redirected_request_gets_its_body_again_through_the_stream() {
     }
 }
 
+/// Found by the Reviewer (round 4 of #514): after a 307 or 308 the stream that the network writes
+/// into (`extract_source` makes it in the first process) must not be one that the process reads
+/// as it is. The network writes `Connect` and `Chunk` into it from the router that every fetch
+/// uses (`http_loader`), and a process that reads `Extract(receiver)` and then never reads the
+/// receiver would stop that router, and every page with it. The first process puts itself between
+/// the stream and the process again at every redirect: 20,000 asks into the stream, after one
+/// redirect and after a second one, return while the process reads nothing.
+#[test]
+fn check_f31_a_redirected_request_does_not_stop_the_network_that_asks_for_chunks() {
+    flood_after_redirects(1, "body-redirect-flood-1");
+    flood_after_redirects(2, "body-redirect-flood-2");
+}
+
+/// A request whose body is streamed is redirected `redirects` times, the process reads each
+/// `Extract` that it is given and nothing else, and then the network asks 20,000 times.
+fn flood_after_redirects(redirects: usize, name: &str) {
+    ipc();
+    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    let record = ProcessRecord::quiet_with_answer_bounds(name, few_unsent());
+    record.hold_url(&own);
+    let (stream, process_side) =
+        ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
+    let builder = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(own.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(own.origin())
+    .body(Some(RequestBody::new(stream, BodySource::Object, None)));
+    let Some(CoreResourceMsg::Fetch(builder, _)) = resource::rule(
+        &record,
+        CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch),
+    ) else {
+        panic!("a request for the process's own origin is passed on");
+    };
+    let mut body = builder.body.expect("the body is still there");
+
+    // The network asks for the chunks 20,000 times through the stream that it has now: a few
+    // thousand fill the socket of a stream that the process reads as written. An ask into a
+    // stream that is closed fails at once (the request fails), and counts: what the test looks
+    // for is a network that is not stopped.
+    let ask_20_000_times = |body: &RequestBody| {
+        let net_side = body
+            .clone_stream()
+            .lock()
+            .clone()
+            .expect("the stream is still there");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        thread::spawn(move || {
+            for _ in 0..20_000 {
+                let _ = net_side.send(BodyChunkRequest::Chunk);
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        wait_until(
+            "the network to ask 20,000 times after a redirect (it is stopped after a few \
+             thousand if the stream that it writes into is the one that the process reads)",
+            || asked.load(Ordering::SeqCst) == 20_000,
+        );
+    };
+
+    // Each redirect: the network sends `Extract(receiver)` through the stream that it has, and
+    // the process reads it from the stream that it was given before (the first one, then each
+    // `Extract`), and nothing after that.
+    let mut reading = process_side;
+    for _ in 0..redirects {
+        body.extract_source();
+        let BodyChunkRequest::Extract(next) = reading
+            .try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|error| panic!("the process never got Extract(receiver): {error:?}"))
+        else {
+            panic!("what arrived is not Extract");
+        };
+        reading = next;
+    }
+    ask_20_000_times(&body);
+    let answers = record.answers();
+    assert!(
+        answers.unsent_bytes() <= UNSENT_BYTES + 2 * ANSWER_OVERHEAD,
+        "{} bytes of asks wait for a process that does not read",
+        answers.unsent_bytes()
+    );
+    // The process has read nothing of the last stream, and still holds it.
+    drop(reading);
+}
+
 /// What `ScriptToEmbedderChan::new_checked` makes: the first process reads the process's messages
 /// on a thread of its own, inside the process's scope, so the embedder that answers into the
 /// sender of a message (here: a window's list of devices, 64 KiB) is never stopped by a process

@@ -14,14 +14,17 @@
 use std::sync::Arc;
 
 use net_traits::filemanager_thread::FileManagerThreadMsg;
-use net_traits::request::{Origin, RedirectMode, RequestBuilder, RequestId, RequestMode};
+use net_traits::request::{
+    BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestId, RequestMode,
+};
 use net_traits::response::ResponseInit;
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType,
 };
 use servo_base::generic_channel::{
-    AnswerJob, GenericCallback, SendError, proxy_ipc_sender_unmeasured,
+    AnswerJob, AnswerScope, GenericCallback, SendError, StreamOf, forward_ipc_stream,
+    proxy_ipc_stream,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -943,19 +946,41 @@ fn replace_body_stream(
         return Ok(());
     };
     let scope = record.answers().scope_of(CHANNEL);
-    *stream = Some(proxy_ipc_sender_unmeasured(
-        &scope,
-        sender,
-        BODY_CHUNK_REQUEST_BYTES,
-    )?);
+    *stream = Some(proxy_ipc_stream(&scope, sender, BODY_STREAM)?);
     Ok(())
 }
 
-/// What one `BodyChunkRequest` holds in memory besides its descriptor, at most (`Connect` and
+/// How a request's body stream is counted and followed (see [`StreamOf`]). One
+/// `BodyChunkRequest` holds in memory, besides its descriptor, at most 64 bytes (`Connect` and
 /// `Extract` hold one descriptor, `Chunk` nothing). The stream is not measured by serializing the
 /// request: `Extract` carries a plain `IpcReceiver`, whose descriptor serializing takes out, so a
 /// redirected POST would lose its body in a process that is split off.
-const BODY_CHUNK_REQUEST_BYTES: usize = 64;
+const BODY_STREAM: StreamOf<BodyChunkRequest> = StreamOf {
+    bytes: 64,
+    follow: follow_body_stream,
+};
+
+/// A redirected request (307, 308) gets its body again: the network makes a new stream
+/// (`RequestBody::extract_source`) and sends the process the receiver of it, `Extract`, through
+/// the old one, then asks for the chunks through the new one. The first process keeps the
+/// receiver, **reads it at once** (the network's thread that asks, and the router that passes the
+/// body's chunks on, never wait for the process), and gives the process the receiver of a channel
+/// of its own, which it writes into through the process's queue: the same as the first stream,
+/// on every redirect. A process that has too many senders answered into gets no new stream, and
+/// the stream that it has is closed, so the request fails; it is never left as the network wrote
+/// it.
+fn follow_body_stream(
+    scope: &Arc<dyn AnswerScope>,
+    request: BodyChunkRequest,
+) -> Result<BodyChunkRequest, String> {
+    let BodyChunkRequest::Extract(from_network) = request else {
+        return Ok(request);
+    };
+    let (to_process, for_process) = ipc_channel::ipc::channel::<BodyChunkRequest>()
+        .map_err(|error| format!("the first process could not make a channel: {error}"))?;
+    forward_ipc_stream(scope, from_network, to_process, BODY_STREAM)?;
+    Ok(BodyChunkRequest::Extract(for_process))
+}
 
 /// The answer that a request is owed when a sender in it turned it away (the process has as many
 /// senders that the first process answers into as it may): the refusal of [`answer_refusal`], a
