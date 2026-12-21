@@ -728,7 +728,7 @@ Issue #477 asked for a pull request's checks to finish in about 20 minutes and n
 | 3 (`50923178364`, `50923178198`) | 17.8 min | 15.5, 17.2, 15.7, 15.4, 9.8 | 23.5 min | 14.4, 15.8, 23.3 |
 | **Median** | **20.3 min** | | **23.4 min** | |
 
-The median went from 41.0 to 20.3 minutes on Linux and from 41.1 to 23.4 on Windows. The slowest of the six checks took 21.5, 23.4 and 23.5 minutes in the three runs: under the 25 of the issue, not always the 20 that it hoped for. The long parts are the engine tests on Linux and the unit tests on Windows (`.\\mach test-unit`).
+The median went from 41.0 to 20.3 minutes on Linux and from 41.1 to 23.4 on Windows. The slowest of the six checks took 21.5, 23.4 and 23.5 minutes in the three runs: under the 25 of the issue, not always the 20 that it hoped for. The long parts are the engine tests on Linux and the unit tests on Windows (`.\mach test-unit`).
 
 In run 2 one test of the Linux engine tests part failed, so `Linux build and test` was red: `a_short_file_is_stopped_sooner_than_the_limits_say` (`preck/js-measure/tests/run.rs`) with Boa allows 30 seconds and took about 31 on a slow runner. The test is from `dev`, not from this change, and every step of the part still ran, so the time of the run is counted. It passed in runs 1 and 3; its limit is close to what a debug Boa build needs.
 
