@@ -6,12 +6,6 @@
 mod console;
 #[cfg(test)]
 mod encoding_detection;
-#[cfg(test)]
-mod htmlareaelement;
-#[cfg(test)]
-mod origin;
-#[cfg(all(test, target_pointer_width = "64"))]
-mod size_of;
 #[cfg(all(
     test,
     feature = "boa",
@@ -19,6 +13,12 @@ mod size_of;
     target_pointer_width = "64"
 ))]
 mod glue;
+#[cfg(test)]
+mod htmlareaelement;
+#[cfg(test)]
+mod origin;
+#[cfg(all(test, target_pointer_width = "64"))]
+mod size_of;
 #[cfg(test)]
 mod srcset;
 #[cfg(test)]
