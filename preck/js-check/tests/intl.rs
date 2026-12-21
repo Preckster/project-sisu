@@ -15,10 +15,12 @@
 //! Every locale and time zone is named in the script: what `Intl` does where the script names none is the
 //! host's choice (`preck/js/tests/intl_defaults.rs`, Boa only).
 //!
-//! What Boa 0.22 does not do, and the lines here therefore leave out (they are listed in section 10 of the
-//! decision record): `style: 'currency'` (a `TypeError: unimplemented`), `style: 'percent'` (the number is
-//! formatted as a plain one), `formatToParts` (not defined), and the numeric date forms, which Boa
-//! formats with the short pattern (`1/15/20` for SpiderMonkey's `1/15/2020`).
+//! What Boa 0.22 did not do, and issue #523 added (the fork's topics `intl-numeric-date`, `intl-number-style`,
+//! `intl-date-time-parts`, `intl-relative-time-format` and `array-locale-separator`): `style: 'currency'` (it
+//! was a `TypeError: unimplemented`), `style: 'percent'` (the number was formatted as a plain one),
+//! `formatToParts` (not defined), the numeric date forms (the short pattern: `1/15/20` for SpiderMonkey's
+//! `1/15/2020`), `Intl.RelativeTimeFormat`, and the separator of `Array.prototype.toLocaleString`. The lines
+//! after "Issue #523" below are those. What is still not done is in section 10 of the decision record.
 
 use std::ffi::CString;
 
@@ -140,6 +142,59 @@ const CHECKS: &[(&str, &str)] = &[
     (
         "PluralRules, resolvedOptions",
         "new Intl.PluralRules('en-US').resolvedOptions().pluralCategories.slice().sort().join() === 'one,other'",
+    ),
+    // Issue #523: what Boa 0.22 lacked.
+    (
+        "NumberFormat, currency",
+        "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(1234.5) === '$1,234.50'",
+    ),
+    (
+        "NumberFormat, currency in German",
+        "new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234.5) === '1.234,50\\u00a0\\u20ac'",
+    ),
+    (
+        "NumberFormat, percent",
+        "new Intl.NumberFormat('en-US', { style: 'percent' }).format(0.256) === '26%'",
+    ),
+    (
+        "NumberFormat, unit",
+        "new Intl.NumberFormat('en-US', { style: 'unit', unit: 'kilometer-per-hour' }).format(50) === '50 km/h'",
+    ),
+    (
+        "NumberFormat, formatToParts",
+        "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).formatToParts(1234.5).map(p => p.type + ':' + p.value).join('|') === 'currency:$|integer:1|group:,|integer:234|decimal:.|fraction:50'",
+    ),
+    (
+        "DateTimeFormat, a numeric date",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 0, 15, 12))) === '1/15/2020'",
+    ),
+    (
+        "DateTimeFormat, a numeric date in German",
+        "new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 0, 15, 12))) === '15.1.2020'",
+    ),
+    (
+        "toLocaleDateString",
+        "new Date(Date.UTC(2020, 0, 15, 12)).toLocaleDateString('en-US', { timeZone: 'UTC' }) === '1/15/2020'",
+    ),
+    (
+        "DateTimeFormat, formatToParts",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).formatToParts(new Date(Date.UTC(2020, 0, 15, 12))).map(p => p.type + ':' + p.value).join('|') === 'month:1|literal:/|day:15|literal:/|year:2020'",
+    ),
+    (
+        "RelativeTimeFormat, numeric auto",
+        "new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-1, 'day') === 'yesterday'",
+    ),
+    (
+        "RelativeTimeFormat, plural",
+        "new Intl.RelativeTimeFormat('en').format(3, 'hour') === 'in 3 hours'",
+    ),
+    (
+        "RelativeTimeFormat, German",
+        "new Intl.RelativeTimeFormat('de').format(-2, 'day') === 'vor 2 Tagen'",
+    ),
+    (
+        "toLocaleString of an array",
+        "['a', 'b'].toLocaleString() === 'a,b' && [1234.5, 2].toLocaleString('en-US') === '1,234.5,2'",
     ),
     // Other parts of the locale data.
     (
