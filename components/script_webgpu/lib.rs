@@ -52,6 +52,9 @@ pub mod traits;
 pub mod wgsllanguagefeatures;
 
 pub(crate) use js::gc::Traceable as JSTraceable;
+// On Boa `js::gc::Traceable` is the trait and the derive in one name (as it is for `script`), so the derive of
+// `jstraceable_derive` would be a second import of the same name.
+#[cfg(feature = "spidermonkey")]
 pub(crate) use jstraceable_derive::JSTraceable;
 pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
 pub(crate) use script_bindings::trace::CustomTraceable;

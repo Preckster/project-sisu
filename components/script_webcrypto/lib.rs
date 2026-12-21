@@ -68,5 +68,21 @@ pub(crate) mod codegen {
                 "/ConcreteBindings/SubtleCryptoBinding.rs"
             ));
         }
+
+        // What each interface says about itself to `js::dom` (`DomObject`, `HasPrototype`,
+        // `PrototypeInitializer`): `CryptoKey` is made into a value and read from one by `subtlecrypto.rs`, which
+        // needs `js::dom::DomObject` of it. On SpiderMonkey the file has no text for these interfaces, so it is
+        // included on Boa only, as `script_webgpu` includes it in its own `Bindings` for both.
+        #[cfg(feature = "boa")]
+        mod identity {
+            use crate::codegen::Bindings::import::*;
+            use crate::crypto::Crypto;
+            #[cfg(feature = "subtlecrypto")]
+            use crate::cryptokey::CryptoKey;
+            #[cfg(feature = "subtlecrypto")]
+            use crate::subtlecrypto::SubtleCrypto;
+
+            include!(concat!(env!("OUT_DIR"), "/ConcreteInheritTypes.rs"));
+        }
     }
 }
