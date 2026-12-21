@@ -100,6 +100,9 @@ struct Counters {
     dropped: AtomicUsize,
     /// Answers that the writer has written (or found nobody to read).
     written: AtomicUsize,
+    /// Senders that were not admitted, because the process had too many already (the message
+    /// that carried one was not read, and so nothing is owed for it).
+    turned_away: AtomicUsize,
 }
 
 /// Counts a sender that the process wrote until the first process lets go of it.
@@ -244,6 +247,13 @@ impl Answers {
         self.counters.dropped.load(Ordering::Relaxed)
     }
 
+    /// Senders that were turned away because the process had [`MOST_ANSWER_CHANNELS`] already.
+    /// The message that carried one was not read (it is a refusal of the gate), so no answer is
+    /// owed for it.
+    pub fn turned_away(&self) -> usize {
+        self.counters.turned_away.load(Ordering::Relaxed)
+    }
+
     /// Answers that the writer has written, or found nobody to read.
     pub fn written(&self) -> usize {
         self.counters.written.load(Ordering::Relaxed)
@@ -258,6 +268,7 @@ impl AnswerScope for Answers {
         // Count first, and undo if it is too many: two senders read at once must not both pass.
         if self.counters.open.fetch_add(1, Ordering::Relaxed) >= self.channels_bound {
             self.counters.open.fetch_sub(1, Ordering::Relaxed);
+            self.counters.turned_away.fetch_add(1, Ordering::Relaxed);
             return Err(format!(
                 "it has {} senders that the first process answers into already",
                 self.channels_bound

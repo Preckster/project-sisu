@@ -440,7 +440,12 @@ fn webgl_refusals_that_are_never_read() {
     // refusal, and the rest was dropped, which it can tell from the senders it has (F31).
     let mut read = 0;
     let deadline = Instant::now() + Duration::from_secs(20);
-    while read + record.answers().dropped() < FLOOD && Instant::now() < deadline {
+    // A request that comes while the process has `MOST_ANSWER_CHANNELS` senders that the first
+    // process answers into is not read at all (it is a refusal of the gate, with nothing owed): it
+    // depends on how fast the router lets go of the senders how many that is.
+    let owed_by_now =
+        |read: usize| read + record.answers().dropped() + record.answers().turned_away();
+    while owed_by_now(read) < FLOOD && Instant::now() < deadline {
         if let Ok(answer) = unread.try_recv_timeout(Duration::from_millis(50)) {
             assert!(
                 answer.is_err(),
@@ -451,8 +456,9 @@ fn webgl_refusals_that_are_never_read() {
     }
     assert!(read > 0, "the process was given none of its answers");
     assert_eq!(
-        read + record.answers().dropped(),
+        owed_by_now(read),
         FLOOD,
-        "every answer was either given to the process or dropped"
+        "every request was either not read (too many senders), or its answer was given to the \
+         process or dropped"
     );
 }
