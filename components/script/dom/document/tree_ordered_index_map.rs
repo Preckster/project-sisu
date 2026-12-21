@@ -14,6 +14,8 @@ use script_bindings::root::{Dom, DomRoot};
 use style::Atom;
 
 use crate::dom::Node;
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::bindings::root::LayoutRow;
 use crate::dom::bindings::root::{LayoutDom, MutNullableDom};
 use crate::dom::bindings::trace::HashMapTracedValues;
 use crate::dom::iterators::ShadowIncluding;
@@ -36,6 +38,14 @@ struct TreeOrderedIndexMapEntry {
     /// An ordered list of [`Element`]s that have this key. When this is empty,
     /// it means the list needs to be regenerated after a modification of the map.
     elements: Vec<Dom<Element>>,
+    /// Boa only: the objects of `elements`, in order, as the references that layout reads
+    /// (`TreeOrderedIndexMap::get_all_for_layout`). A `Dom<Element>` of Boa is a handle to the
+    /// collector's allocation, so the row of handles cannot be read as a row of
+    /// `LayoutDom<Element>`. It is changed at every place that changes `elements`.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[no_trace]
+    #[ignore_malloc_size_of = "references to the objects that elements holds"]
+    layout_elements: LayoutRow<Element>,
     /// The number of [`Element`]s that have this key. This is used in order to
     /// do an early return during generation of [`Self::elements`].
     count: usize,
@@ -43,24 +53,46 @@ struct TreeOrderedIndexMapEntry {
 
 impl TreeOrderedIndexMapEntry {
     fn new(element: &Element) -> Self {
+        let dom = Dom::from_ref(element);
+        #[cfg(not(feature = "spidermonkey"))]
+        let mut layout_elements = LayoutRow::default();
+        #[cfg(not(feature = "spidermonkey"))]
+        layout_elements.push(&dom);
         Self {
             element: MutNullableDom::new(Some(element)),
-            elements: vec![Dom::from_ref(element)],
+            elements: vec![dom],
+            #[cfg(not(feature = "spidermonkey"))]
+            layout_elements,
             count: 1,
         }
+    }
+
+    /// Adds `element` to the end of the resolved row.
+    fn push_element(&mut self, element: &Element) {
+        let dom = Dom::from_ref(element);
+        #[cfg(not(feature = "spidermonkey"))]
+        self.layout_elements.push(&dom);
+        self.elements.push(dom);
+    }
+
+    /// Empties the resolved row: the entry needs resolution again.
+    fn clear_elements(&mut self) {
+        self.elements.clear();
+        #[cfg(not(feature = "spidermonkey"))]
+        self.layout_elements.clear();
     }
 
     fn add(&mut self) {
         assert!(self.count >= 1);
         self.count += 1;
         self.element.clear();
-        self.elements.clear()
+        self.clear_elements()
     }
 
     fn remove(&mut self) -> bool {
         self.count -= 1;
         self.element.clear();
-        self.elements.clear();
+        self.clear_elements();
         self.count > 0
     }
 
@@ -259,6 +291,7 @@ impl TreeOrderedIndexMap {
     /// Get all of the entries in the map, in DOM order that share a particular `key`. This
     /// will not resolve any entries. It is an error to call this before an entry is resolved.
     #[expect(unsafe_code)]
+    #[cfg(feature = "spidermonkey")]
     pub(crate) fn get_all_for_layout(&self, key: &Atom) -> &[LayoutDom<'_, Element>] {
         // # Safety: `Dom<Element>` should have the exact same memory layout as
         // `LayoutDom<'_, Element>` so this should be safe.
@@ -268,6 +301,24 @@ impl TreeOrderedIndexMap {
                 .get(key)
                 .map_or(&[], |entry| LayoutDom::to_layout_slice(&entry.elements))
         }
+    }
+
+    /// Get all of the entries in the map, in DOM order that share a particular `key`. This
+    /// will not resolve any entries. It is an error to call this before an entry is resolved.
+    ///
+    /// On Boa a `Dom<Element>` is a handle to the collector's allocation and not a pointer to
+    /// the element, so the row of handles is not read as a row of `LayoutDom<Element>`: each
+    /// entry keeps a [`LayoutRow`] of its own.
+    #[expect(unsafe_code)]
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn get_all_for_layout(&self, key: &Atom) -> &[LayoutDom<'_, Element>] {
+        // SAFETY: layout reads while script does not run, so nothing borrows the map mutably.
+        let entry = unsafe { self.map.borrow_for_layout() }.get(key);
+        debug_assert!(
+            entry.is_none_or(|entry| entry.layout_elements.is_the_objects_of(&entry.elements)),
+            "the layout row of an id map entry is not the objects of its elements"
+        );
+        entry.map_or(&[], |entry| entry.layout_elements.as_slice())
     }
 
     /// Resolve a single entry in the map that has more than one element associated with it.
@@ -286,7 +337,7 @@ impl TreeOrderedIndexMap {
             };
             match index_type.get(element) {
                 Some(id) if id == *key => {
-                    entry.elements.push(Dom::from_ref(element));
+                    entry.push_element(element);
                     entry.element.or_init(|| DomRoot::from_ref(element));
 
                     if entry.count == entry.elements.len() {
@@ -322,7 +373,7 @@ impl TreeOrderedIndexMap {
 
             let mut complete = false;
             if let Some(entry) = entries_needing_rebuild.get_mut(&index) {
-                entry.elements.push(Dom::from_ref(element));
+                entry.push_element(element);
                 entry.element.or_init(|| DomRoot::from_ref(element));
                 complete = entry.count == entry.elements.len();
             }

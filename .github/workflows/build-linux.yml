@@ -179,6 +179,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/build-check"
           time bash docs/design/boa-swap/pictures/check-page.sh plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey.png"
+          # The page with a <details> and a slot (issue 540): the same, for the Boa build to compare with.
+          bash docs/design/boa-swap/pictures/check-page.sh plain target/debug/servoshell \
+            "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
 
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
@@ -798,5 +801,9 @@ jobs:
           bash "$check" ban target/debug/servoshell "$pictures/boa-banned.png"
           bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa.png"
           bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa-banned.png"
+          bash "$check" plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
+          bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
+          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots.png"
+          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots-banned.png"
           echo "The two page loads on Boa and the comparisons took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"

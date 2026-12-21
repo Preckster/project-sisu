@@ -24,6 +24,8 @@ use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
 use crate::dom::bindings::codegen::UnionTypes::ElementOrText;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{Dom, DomRoot};
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::bindings::root::{LayoutDom, LayoutRow};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
@@ -44,6 +46,16 @@ pub(crate) struct HTMLSlotElement {
 
     /// <https://dom.spec.whatwg.org/#slot-assigned-nodes>
     assigned_nodes: RefCell<Vec<Slottable>>,
+
+    /// Boa only: the objects of `assigned_nodes`, in order, as the references that layout reads
+    /// (`HTMLSlotElement::assigned_nodes_for_layout`). A `Dom<Node>` of Boa is a handle to the
+    /// collector's allocation, not a pointer to the `Node`, so the row of handles cannot be
+    /// read as a row of `LayoutDom<Node>`. It is changed in the one place that changes
+    /// `assigned_nodes`, [`HTMLSlotElement::assign_slottables`].
+    #[cfg(not(feature = "spidermonkey"))]
+    #[no_trace]
+    #[ignore_malloc_size_of = "references to the objects that assigned_nodes holds"]
+    assigned_nodes_for_layout: RefCell<LayoutRow<Node>>,
 
     /// <https://html.spec.whatwg.org/multipage/#manually-assigned-nodes>
     manually_assigned_nodes: RefCell<Vec<Slottable>>,
@@ -180,6 +192,8 @@ impl HTMLSlotElement {
         HTMLSlotElement {
             htmlelement: HTMLElement::new_inherited(local_name, prefix, document),
             assigned_nodes: Default::default(),
+            #[cfg(not(feature = "spidermonkey"))]
+            assigned_nodes_for_layout: Default::default(),
             manually_assigned_nodes: Default::default(),
             is_in_agents_signal_slots: Default::default(),
         }
@@ -354,6 +368,10 @@ impl HTMLSlotElement {
 
         // Step 3. Set slot’s assigned nodes to slottables.
         *self.assigned_nodes.borrow_mut() = slottables.iter().cloned().collect();
+        #[cfg(not(feature = "spidermonkey"))]
+        self.assigned_nodes_for_layout
+            .borrow_mut()
+            .set(slottables.iter().map(|slottable| &slottable.0));
 
         // Step 4. For each slottable in slottables, set slottable’s assigned slot to slot.
         for slottable in slottables.iter() {
@@ -413,6 +431,31 @@ impl HTMLSlotElement {
     /// is "named", or the manually assigned nodes otherwise
     pub(crate) fn assigned_nodes(&self) -> Ref<'_, [Slottable]> {
         Ref::map(self.assigned_nodes.borrow(), Vec::as_slice)
+    }
+
+    /// The slot's assigned nodes as the references that layout reads (Boa only; on SpiderMonkey
+    /// layout reads [`Self::assigned_nodes`] itself, whose handles are pointers to the nodes).
+    ///
+    /// # Safety
+    ///
+    /// Layout reads while script does not run (so nothing changes `assigned_nodes` or borrows
+    /// the row mutably), and no garbage collection runs while the references are held.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    pub(crate) unsafe fn assigned_nodes_for_layout(&self) -> &[LayoutDom<'_, Node>] {
+        // SAFETY: as for the caller; this is the read that `DomRefCell::borrow_for_layout` is.
+        let row = unsafe { &*self.assigned_nodes_for_layout.as_ptr() };
+        // Not `borrow()`: style threads read a slot at the same time, and the borrow count of a
+        // `RefCell` is not atomic.
+        debug_assert!(
+            row.is_the_objects_of(
+                unsafe { &*self.assigned_nodes.as_ptr() }
+                    .iter()
+                    .map(|slottable| &slottable.0)
+            ),
+            "the layout row of a slot is not the objects of its assigned nodes"
+        );
+        row.as_slice()
     }
 }
 
