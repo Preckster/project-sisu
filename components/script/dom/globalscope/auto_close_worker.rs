@@ -23,7 +23,7 @@ pub(crate) struct AutoCloseWorker {
     #[ignore_malloc_size_of = "JoinHandle"]
     pub(super) join_handle: Option<JoinHandle<()>>,
     /// A sender of control messages.
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     pub(super) control_sender: Sender<DedicatedWorkerControlMsg>,
     /// The context to request an interrupt on the worker thread.
     #[ignore_malloc_size_of = "mozjs"]

@@ -94,7 +94,38 @@ pub(super) fn allocate<T: Trace + 'static>(value: T) -> Gc<T> {
     // at the place where a `Gc<T>` looks for it. Tracing, finalizing and dropping go on using
     // the functions of `Counted<T>`, which the allocation remembers (`Gc::cast_unchecked`), and
     // that is how its `Drop` gets to count down.
-    unsafe { Gc::cast_unchecked::<T>(counted) }
+    let handle = unsafe { Gc::cast_unchecked::<T>(counted) };
+    #[cfg(debug_assertions)]
+    counted::register(std::ptr::from_ref::<T>(&handle).cast::<()>());
+    handle
+}
+
+/// The check of the plan's 4.1 and risk R10: a handle is cloned and dropped only on the thread
+/// that owns the heap its object is in. It is a debug build's, as the registry of type names
+/// is (a release build checks nothing and pays nothing).
+///
+/// A handle is neither `Send` nor `Sync`, which the compiler enforces, so the check is for what
+/// the compiler cannot see: a handle taken through a raw pointer to another thread, for
+/// example by code that reads the DOM from layout's thread, where its count would change
+/// without a lock and go wrong silently. `what` names the operation for the message.
+///
+/// It does nothing while the collector is dropping values (a sweep, which runs on the owning
+/// thread but frees objects in an order of its own: a handle in an object that is swept can
+/// outlive the registry entry of its target), and when the thread's state is gone (the end of
+/// the thread).
+#[cfg(debug_assertions)]
+#[track_caller]
+pub(super) fn assert_on_heap_thread(object: *const (), what: &str) {
+    if !boa_gc::finalizer_safe() {
+        return;
+    }
+    if counted::is_registered(object) == Some(false) {
+        panic!(
+            "js::dom: a handle was {what} on a thread that does not own the heap of its object \
+             ({object:p}). Handles are not atomic: clone and drop them only on the thread that \
+             made the object (layout reads the DOM through `LayoutDom`, which holds no count)."
+        );
+    }
 }
 
 /// Puts `value` into the collector, as the one allocation of a DOM object. This build does not
@@ -110,7 +141,9 @@ mod counted {
     #[cfg(debug_assertions)]
     use std::cell::RefCell;
     #[cfg(debug_assertions)]
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashSet};
+    #[cfg(debug_assertions)]
+    use std::hash::{BuildHasherDefault, Hasher};
 
     use boa_gc::{Finalize, Trace, Tracer};
 
@@ -124,6 +157,52 @@ mod counted {
     // registry that is gone has nothing left to say. The number is what counts.
     #[cfg(debug_assertions)]
     thread_local!(static TYPES: RefCell<BTreeMap<&'static str, usize>> = const { RefCell::new(BTreeMap::new()) });
+
+    // The addresses of this thread's live DOM objects: the heap an object is in is the one of the
+    // thread that made it, and this is how a handle finds out whether it is on that thread. Like
+    // the registry above it has a destructor, so every use is `try_with`.
+    #[cfg(debug_assertions)]
+    thread_local!(static OWNED: RefCell<HashSet<usize, BuildHasherDefault<AddressHasher>>> = RefCell::new(HashSet::default()));
+
+    /// A hasher for addresses: they are already well spread, and every handle of a debug build
+    /// looks one up when it is cloned and when it is dropped.
+    #[cfg(debug_assertions)]
+    #[derive(Default)]
+    pub(super) struct AddressHasher(u64);
+
+    #[cfg(debug_assertions)]
+    impl Hasher for AddressHasher {
+        fn finish(&self) -> u64 {
+            // The product's low bits are weak for an address that is a multiple of 16; its
+            // high bits are not.
+            self.0.rotate_left(26)
+        }
+
+        fn write(&mut self, bytes: &[u8]) {
+            for &byte in bytes {
+                self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+
+        fn write_usize(&mut self, value: usize) {
+            self.0 = (value as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+
+    /// Records that the object at `object` is in this thread's heap.
+    #[cfg(debug_assertions)]
+    pub(super) fn register(object: *const ()) {
+        let _ = OWNED.try_with(|owned| owned.borrow_mut().insert(object.addr()));
+    }
+
+    /// Whether the object at `object` is in this thread's heap, or `None` when the thread's
+    /// state is gone (it is ending).
+    #[cfg(debug_assertions)]
+    pub(super) fn is_registered(object: *const ()) -> Option<bool> {
+        OWNED
+            .try_with(|owned| owned.borrow().contains(&object.addr()))
+            .ok()
+    }
 
     #[cfg(debug_assertions)]
     pub(super) fn types() -> Vec<(&'static str, usize)> {
@@ -176,6 +255,11 @@ mod counted {
     impl<T> Drop for Counted<T> {
         fn drop(&mut self) {
             LIVE.set(LIVE.get() - 1);
+            // `Counted` is `repr(transparent)`: its address is the value's, which is what a
+            // handle's is.
+            #[cfg(debug_assertions)]
+            let _ =
+                OWNED.try_with(|owned| owned.borrow_mut().remove(&std::ptr::from_ref(self).addr()));
             #[cfg(debug_assertions)]
             let _ = TYPES.try_with(|types| {
                 let mut types = types.borrow_mut();

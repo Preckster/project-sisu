@@ -470,9 +470,7 @@ impl ByteTeeUnderlyingSource {
 
     fn resolve_cancel_promise(&self, cx: &mut JSContext) {
         // Let compositeReason be ! CreateArrayFromList(« reason_1, reason_2 »).
-        rooted_vec!(let mut reasons_values);
-        reasons_values.push(self.reason_1.get());
-        reasons_values.push(self.reason_2.get());
+        rooted!(&in(cx) let reasons_values = vec![self.reason_1.get(), self.reason_2.get()]);
 
         rooted!(&in(cx) let mut reasons_value = UndefinedValue());
         reasons_values.to_jsval(cx, reasons_value.handle_mut());

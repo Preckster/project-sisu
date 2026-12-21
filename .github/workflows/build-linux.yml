@@ -750,3 +750,27 @@ jobs:
         with:
           path: ${{ runner.temp }}/sccache
           key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+
+      # The Boa build (issue 14 of milestone 4, docs/design/boa-swap/milestone-4.md, docs/building.md): the same
+      # servoshell with the other engine, as `./mach build --features boa` makes it. Its features differ from the
+      # SpiderMonkey build's, so Cargo compiles the engine's crates again, and the disk has no room left for a
+      # second build beside the first (73 GB): the output of the first is deleted. It runs after "Save the build
+      # cache" and not before it, on purpose: on a push to dev it adds some 1,500 compiles of the Boa build to
+      # the folder of sccache, which is at its size limit, and the oldest entries (SpiderMonkey's, which every
+      # later run needs) would leave to make room for them. The folder is saved before they are written, so the
+      # cache of dev holds what the SpiderMonkey build made, as it did before this step. The step still reads
+      # the cache that was restored (the Boa build of an earlier run is not in it, so it mostly compiles). It is a
+      # build and no more: the program is not run (issues 15 and 16 of the milestone run pages on it). Its
+      # warnings are not turned into errors: the files of `script` that carry two engines have imports that only
+      # one of them uses, and the milestone's later issues are where they are cleaned.
+      - name: Build servoshell on Boa (./mach build --features boa)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          df -h / | tail -n 1
+          rm -rf target
+          ./mach build --features boa --locked
+          ls -l target/debug/servoshell
+          df -h / | tail -n 1
+          sccache --show-stats || true
+          echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"

@@ -36,6 +36,15 @@ pub mod jsapi {
     pub unsafe fn GetScriptedCallerGlobal(_cx: *mut RawJSContext) -> *mut JSObject {
         std::ptr::null_mut()
     }
+
+    /// Runs a full collection, for the raw context (`js::jsapi::JS_GC` of `mozjs`; `js::rust::wrappers2::JS_GC`
+    /// is the same with the safe context). `TestUtils.gc()` calls it from a task.
+    ///
+    /// # Safety
+    /// As `wrappers2::JS_GC`: anything that is not rooted may be freed.
+    pub unsafe fn JS_GC(_cx: *mut RawJSContext, _reason: crate::boa::jsapi::GCReason) {
+        boa_gc::force_collect();
+    }
 }
 
 /// Re-exported by `js::rust::wrappers2`.

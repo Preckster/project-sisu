@@ -4249,18 +4249,15 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
             // Step 5: If parent is a DocumentFragment, set parent to the result of
             // creating an element given this's node document, "body", and the HTML namespace.
-            NodeTypeId::DocumentFragment(_) => {
-                let body_elem = Element::create(
-                    cx,
-                    QualName::new(None, ns!(html), local_name!("body")),
-                    None,
-                    &context_document,
-                    ElementCreator::ScriptCreated,
-                    CustomElementCreationMode::Synchronous,
-                    None,
-                );
-                DomRoot::upcast(body_elem)
-            },
+            NodeTypeId::DocumentFragment(_) => Element::create(
+                cx,
+                QualName::new(None, ns!(html), local_name!("body")),
+                None,
+                &context_document,
+                ElementCreator::ScriptCreated,
+                CustomElementCreationMode::Synchronous,
+                None,
+            ),
             _ => context_node.GetParentElement().unwrap(),
         };
 
