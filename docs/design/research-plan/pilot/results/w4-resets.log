@@ -1,0 +1,26 @@
+Record of `site-resets.sh`, 21 December 2026 (issue #472, W4). curl 8.14.1 with OpenSSL 3.5, on Linux.
+Two computers on the same outbound network: the build container (A) and the host that runs it (B).
+Only `curl` is used; the browser is not involved.
+
+$ bash site-resets.sh expired.badssl.com 30   # B
+30 secure connections to expired.badssl.com, ended by:
+  22  curl exit 60: the certificate could not be trusted (it has run out, or is not known)
+  8  curl exit 35: the connection was reset while the encryption was set up
+
+$ bash site-resets.sh expired.badssl.com 30   # B, again
+30 secure connections to expired.badssl.com, ended by:
+  22  curl exit 60: the certificate could not be trusted (it has run out, or is not known)
+  8  curl exit 35: the connection was reset while the encryption was set up
+
+$ bash site-resets.sh expired.badssl.com 30   # A
+30 secure connections to expired.badssl.com, ended by:
+  19  curl exit 60: the certificate could not be trusted (it has run out, or is not known)
+  11  curl exit 35: the connection was reset while the encryption was set up
+
+$ bash site-resets.sh example.org 30   # B, a site with nothing wrong
+30 secure connections to example.org, ended by:
+  30  curl exit 0: the page arrived (the certificate was good)
+
+$ bash site-resets.sh example.org 30   # A
+30 secure connections to example.org, ended by:
+  30  curl exit 0: the page arrived (the certificate was good)
