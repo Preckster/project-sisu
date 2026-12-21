@@ -723,13 +723,32 @@ jobs:
       # changes the features of `preck-js`. Only the tests of glue.rs are run: the other tests of the crate
       # are SpiderMonkey's and are run by `./mach test-unit`. Its warnings are not turned into errors, as
       # the Boa build's are not. The step prints the seconds that the build and the tests take together.
+      #
+      # sccache is off for this step (`RUSTC_WRAPPER: ""`; Cargo takes an empty wrapper as none), because the
+      # step comes before "Save the build cache" (the order of the commands is the order that
+      # `etc/ci/check_checks_doc.py` wants) and its some 600 compiles (boa_engine, stylo, webrender, script,
+      # layout) would otherwise go into the folder of sccache, which is at its size limit on dev, and push
+      # SpiderMonkey's entries out of it, as docs/checks.md ("The build cache") forbids for the Boa builds. It
+      # could not have hit the cache anyway: no earlier run saved these builds. The step prints the compile
+      # requests that sccache counts before and after the tests and fails if they differ.
       - name: The generated glue of the real interfaces runs on Boa (cargo test, collecting at every allocation)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        env:
+          RUSTC_WRAPPER: ""
         run: |
           set -euo pipefail
+          requests() { sccache --show-stats | grep -E '^Compile requests +[0-9]+$'; }
+          before=$(requests)
           started=$SECONDS
           cargo test --locked -p script_tests --no-default-features --features boa,gc-stress -- glue::
           echo "The build of the tests and the tests of the glue took $((SECONDS - started)) s"
+          after=$(requests)
+          echo "sccache before the step: $before"
+          echo "sccache after the step:  $after"
+          if [ "$before" != "$after" ]; then
+            echo "The step's compiles went through sccache and into the build cache that is saved after it" >&2
+            exit 1
+          fi
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
 
       # The tests of generated glue (issue #301, docs/checks.md): a build of `servo-script-bindings`
