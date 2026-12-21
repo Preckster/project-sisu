@@ -264,8 +264,9 @@ python3 docs/measurements/boa-vs-spidermonkey/figures.py docs/measurements/boa-v
 
 Not done in this issue; each is for the owner or the orchestrator to turn into a ticket if wanted.
 
-- **Boa gaps.** The recursion limit (30 of the 46 scripts), `Intl` and the type errors in the list of Boa gaps; the numbers are in section 1 and the commonest messages come from `errors.py`.
-- **Does Boa parse more than it needs?** 45% of its time is parsing, and the gap grows with the size of the script; a measurement of lazy parsing in the fork would say how much of the gap is there.
+- **Boa gaps.** Issue #495 did the recursion limit (30 of the 46 scripts; on the second recording, 13 of 27 steps) and the type errors that came from three faults of Boa itself: see section 3 and [`gaps-495.md`](boa-vs-spidermonkey/gaps-495.md). What is left: `Intl` (#516: six scripts on six sites), `arguments.callee.caller` in a function that is not strict (#518: one), and a stack overflow on deeply nested script and data, which the 46 do not hit (#517).
+- **Does Boa parse more than it needs?** Answered in section 13 (issue #496): yes. Boa never calls 90.6% of the functions it compiles on these scripts, and lazy compile and a pre-parse would take 18% and 26% to 46% off its time. The recommendation there: build it after the page engine is in, lazy compile first.
+- **Lazy parsing in the page.** Section 13's saving is for the stand-in page and is too high by an amount not known. When Boa is the page engine, count the functions that run on the real load, and decide step B of section 13.6 from that.
 - **Measure again on the engine in the page.** When Boa is wired in as the page engine (milestone 4), the load time of the sites on Boa and on SpiderMonkey, with the DOM, is what the roadmap's question really asks. `preck-js-measure` and the scripts keep the standalone numbers to compare it with.
 - **Module scripts** are not run in this measurement (305 of them); Boa's module loader is needed first.
 
