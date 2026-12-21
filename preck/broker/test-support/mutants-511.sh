@@ -130,4 +130,9 @@ mutant "a gate ignores that a message was turned away (the flood of a stopped th
     's/match (received, scope.turned_away()) {/match (received, { let _ = \&scope; None::<String> }) {/' \
     cargo test -p preck-broker --test gpu_descriptors
 
+mutant "the body stream of a request is measured by serializing it (an Extract loses its receiver)" \
+    components/shared/base/generic_channel/answers.rs \
+    's/Some(bytes) => bytes.saturating_add(ANSWER_OVERHEAD),/Some(_) => answer_size(\&answer),/' \
+    "${answers[@]}" check_f31_a_redirected_request_gets_its_body_again
+
 exit "${missed}"

@@ -405,6 +405,59 @@ fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_fo
     assert!(answers.dropped() > 0, "{asks} asks do not fit in the queue");
 }
 
+/// A POST whose body is streamed and that is redirected with 307 or 308 (`RequestBody::
+/// extract_source`): the network sends `Extract(receiver)` into the stream that the page wrote, and
+/// asks for the chunks of the body again through the receiver's other end. The stream is the one
+/// the first process answers into; it must not take the receiver's descriptor out of the request
+/// when it counts it (the measure of an answer serializes it). Found by the second review of #514
+/// (round 3): the redirected body was lost with "Request body stream has already been closed".
+#[test]
+fn check_f31_a_redirected_request_gets_its_body_again_through_the_stream() {
+    ipc();
+    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    let record = ProcessRecord::quiet_with_answer_bounds("body-redirect", few_unsent());
+    record.hold_url(&own);
+    // The process reads its end of the stream, as the page's body handler does.
+    let (stream, process_side) =
+        ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
+    let builder = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(own.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(own.origin())
+    .body(Some(RequestBody::new(stream, BodySource::Object, None)));
+    let Some(CoreResourceMsg::Fetch(builder, _)) = resource::rule(
+        &record,
+        CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch),
+    ) else {
+        panic!("a request for the process's own origin is passed on");
+    };
+    let mut body = builder.body.expect("the body is still there");
+
+    // The network follows a 307: it sends Extract(port) into the stream, and from then on asks
+    // for chunks through the new channel.
+    body.extract_source();
+    let received = process_side
+        .try_recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|error| {
+            panic!("the process never got Extract(receiver), the body is lost: {error:?}")
+        });
+    let BodyChunkRequest::Extract(port) = received else {
+        panic!("what arrived is not Extract");
+    };
+    body.clone_stream()
+        .lock()
+        .as_ref()
+        .expect("the stream is still there")
+        .send(BodyChunkRequest::Chunk)
+        .expect("the network asks for a chunk of the body again");
+    match port.try_recv_timeout(Duration::from_secs(10)) {
+        Ok(BodyChunkRequest::Chunk) => {},
+        other => panic!("the chunk asked for through the received port did not arrive: {other:?}"),
+    }
+}
+
 /// What `ScriptToEmbedderChan::new_checked` makes: the first process reads the process's messages
 /// on a thread of its own, inside the process's scope, so the embedder that answers into the
 /// sender of a message (here: a window's list of devices, 64 KiB) is never stopped by a process

@@ -20,7 +20,9 @@ use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType,
 };
-use servo_base::generic_channel::{AnswerJob, GenericCallback, SendError, proxy_ipc_sender};
+use servo_base::generic_channel::{
+    AnswerJob, GenericCallback, SendError, proxy_ipc_sender_unmeasured,
+};
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
@@ -941,9 +943,19 @@ fn replace_body_stream(
         return Ok(());
     };
     let scope = record.answers().scope_of(CHANNEL);
-    *stream = Some(proxy_ipc_sender(&scope, sender)?);
+    *stream = Some(proxy_ipc_sender_unmeasured(
+        &scope,
+        sender,
+        BODY_CHUNK_REQUEST_BYTES,
+    )?);
     Ok(())
 }
+
+/// What one `BodyChunkRequest` holds in memory besides its descriptor, at most (`Connect` and
+/// `Extract` hold one descriptor, `Chunk` nothing). The stream is not measured by serializing the
+/// request: `Extract` carries a plain `IpcReceiver`, whose descriptor serializing takes out, so a
+/// redirected POST would lose its body in a process that is split off.
+const BODY_CHUNK_REQUEST_BYTES: usize = 64;
 
 /// The answer that a request is owed when a sender in it turned it away (the process has as many
 /// senders that the first process answers into as it may): the refusal of [`answer_refusal`], a

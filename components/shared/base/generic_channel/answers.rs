@@ -139,9 +139,13 @@ impl Drop for Measure {
 /// descriptor out of it, so the answer cannot be measured, and an answer that is queued and then
 /// written would arrive without it. The engine's own channels carry a
 /// [`GenericReceiver`](super::GenericReceiver), which is measured without being touched; a plain
-/// receiver is turned away, with the reason, as a sender over a bound is. (A receiver in a field
-/// of a type, which the name of the type does not show, is not found: do not put one in an
-/// answer.)
+/// receiver is turned away, with the reason, as a sender over a bound is.
+///
+/// A receiver in a field of a type, which the name of the type does not show, is **not** found.
+/// The engine has one such type: `BodyChunkRequest`, which carries the receiver of a redirected
+/// request's body (`Extract`). It is not measured at all ([`proxy_ipc_sender_unmeasured`]), so
+/// nothing takes the descriptor out of it. Any other type like it must be sent through one of
+/// those two ways.
 fn carries_ipc_receiver<T>() -> bool {
     std::any::type_name::<T>().contains("ipc_channel::ipc::IpcReceiver<")
 }
@@ -205,7 +209,7 @@ where
         return Ok(sender);
     }
     match scope.admit() {
-        Ok(place) => replace(&scope, place, sender),
+        Ok(place) => replace(&scope, place, sender, None),
         Err(reason) => {
             note_turned_away(reason);
             Ok(sender)
@@ -236,7 +240,25 @@ where
         return Err(RECEIVER_REASON.to_owned());
     }
     let place = scope.admit()?;
-    replace(scope, place, sender)
+    replace(scope, place, sender, None)
+}
+
+/// Like [`proxy_ipc_sender`], for a message type that may carry a plain `IpcReceiver` in a field
+/// (`BodyChunkRequest::Extract`), which cannot be measured by serializing it: that takes the
+/// receiver's descriptor out, and the answer would arrive without it (a redirected POST would lose
+/// its body). Each answer is counted as `bytes` (plus [`ANSWER_OVERHEAD`]) and is **never
+/// serialized** before it is written. `bytes` must be an upper bound of what any answer of the
+/// type holds in memory besides descriptors, and the type must hold no shared memory region.
+pub fn proxy_ipc_sender_unmeasured<T>(
+    scope: &Arc<dyn AnswerScope>,
+    sender: IpcSender<T>,
+    bytes: usize,
+) -> Result<IpcSender<T>, String>
+where
+    T: Serialize + DeserializeOwned + Send + 'static,
+{
+    let place = scope.admit()?;
+    replace(scope, place, sender, Some(bytes))
 }
 
 /// What an answer holds in memory while it waits: its serialized size, which is what the writer
@@ -276,6 +298,7 @@ fn replace<T>(
     scope: &Arc<dyn AnswerScope>,
     place: AnswerPlace,
     sender: IpcSender<T>,
+    fixed_size: Option<usize>,
 ) -> Result<IpcSender<T>, String>
 where
     T: Serialize + DeserializeOwned + Send + 'static,
@@ -299,7 +322,10 @@ where
             let Some(sender) = &target else {
                 return;
             };
-            let bytes = answer_size(&answer);
+            let bytes = match fixed_size {
+                Some(bytes) => bytes.saturating_add(ANSWER_OVERHEAD),
+                None => answer_size(&answer),
+            };
             let write = sender.clone();
             // Each queued answer holds the count of the sender, and the descriptor with it, until
             // it has been written or dropped.
