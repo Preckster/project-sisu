@@ -589,6 +589,12 @@ where
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match &self.0 {
             GenericReceiverVariants::Ipc(receiver) => {
+                if answers::measuring() {
+                    // Serializing a receiver takes its descriptor out of it. The answer that is
+                    // being measured is sent afterwards, so a measure serializes the place of the
+                    // descriptor (an index, as in the message) and leaves the receiver as it is.
+                    return s.serialize_newtype_variant("GenericReceiver", 0, "Ipc", &0usize);
+                }
                 s.serialize_newtype_variant("GenericReceiver", 0, "Ipc", receiver)
             },
             GenericReceiverVariants::Crossbeam(receiver) => {
