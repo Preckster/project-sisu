@@ -13,6 +13,7 @@ scripts (as record_sites.py does: no cookies, the page as referrer) and counts A
 Usage: intl_use.py SITES_CSV OUT_JSON  (SITES_CSV is `docs/measurements/compatibility-target-sites.csv`).
 Writes OUT_JSON (per site counts) and prints how many sites name each API (`results/intl-use.txt`).
 """
+
 import concurrent.futures
 import csv
 import gzip
@@ -57,30 +58,38 @@ RX = {k: re.compile(v) for k, v in PATTERNS.items()}
 
 
 class P(HTMLParser):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self.scripts = []  # (src, text)
         self._cur = None
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "script":
             a = dict(attrs)
             t = (a.get("type") or "").lower().strip()
             if t in ("", "text/javascript", "application/javascript", "module", "application/x-javascript"):
                 self._cur = [a.get("src") or "", ""]
 
-    def handle_data(self, data):
+    def handle_data(self, data: str) -> None:
         if self._cur is not None:
             self._cur[1] += data
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag: str) -> None:
         if tag == "script" and self._cur is not None:
             self.scripts.append(tuple(self._cur))
             self._cur = None
 
 
-def fetch(url, referer=None, limit=8 * 1024 * 1024, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip, deflate", "Accept": "*/*", **({"Referer": referer} if referer else {})})
+def fetch(url: str, referer: str | None = None, limit: int = 8 * 1024 * 1024, timeout: int = 20) -> tuple[str, str]:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": UA,
+            "Accept-Encoding": "gzip, deflate",
+            "Accept": "*/*",
+            **({"Referer": referer} if referer else {}),
+        },
+    )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = r.read(limit)
         enc = r.headers.get("Content-Encoding", "")
@@ -91,7 +100,7 @@ def fetch(url, referer=None, limit=8 * 1024 * 1024, timeout=20):
         return data.decode("utf-8", "replace"), r.geturl()
 
 
-def site(row):
+def site(row: dict[str, str]) -> dict:
     pos, name = row["position"], row["site"]
     out = {"position": int(pos), "site": name, "ok": False, "scripts": 0, "bytes": 0, "counts": {}}
     try:
