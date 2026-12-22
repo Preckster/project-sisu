@@ -197,5 +197,5 @@ pub(crate) fn active_script_fetch_info(cx: &mut JSContext) -> Option<BaseScript>
     // Step 7. Let initiating script be the active script.
     let initiating_script = unsafe { module_script_from_reference_private(value.handle()) }?;
 
-    Some(kept_for_a_timer(&initiating_script))
+    Some(kept_for_a_timer(initiating_script))
 }
