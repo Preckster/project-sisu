@@ -8167,6 +8167,7 @@ dependencies = [
  "boa_engine",
  "nix",
  "preck-js",
+ "servo-allocator",
 ]
 
 [[package]]

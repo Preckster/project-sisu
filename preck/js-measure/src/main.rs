@@ -47,6 +47,9 @@
 use std::io::Write as _;
 use std::time::Duration;
 
+// Linked for the global allocator that it sets, the browser's own.
+use servo_allocator as _;
+
 #[cfg(all(feature = "boa", feature = "spidermonkey"))]
 compile_error!(
     "build with one engine, not both: --features spidermonkey, or --no-default-features --features boa"

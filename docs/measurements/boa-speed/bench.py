@@ -37,7 +37,8 @@ all three configurations when the list was frozen. All other steps run too, beca
 can depend on them, and are not counted. A step that every configuration stopped at its limit when the
 list was frozen (a loop that waits for a real page) gets a twentieth of the limit, so that the run does
 not wait for it; it is not counted in any case. A counted step that now ends differently is printed, and
-the command fails.
+the command fails. A site where that happened, or whose process did not reach its end, is taken out of every
+row of the report and named below it: a program that stops early must not look like a fast one.
 
 Three figures: milliseconds of processor time (all threads of the process), which is the one to compare
 because the machine is shared; milliseconds on the clock, which is what a user waits for and which other
@@ -260,20 +261,21 @@ def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int,
             steps = [done.steps[name] for name in counted if name in done.steps]
             ms, parse = sum(step.ms for step in steps), sum(step.parse_ms for step in steps)
             cpu = sum(step.cpu_ms for step in steps)
+            whole = int(all(name in done.steps and done.steps[name].outcome == frozen[position][name][frozen_column(config)] for name in counted))
             figures = f"{ms:.3f}\t{parse:.3f}\t{cpu:.3f}\t" if kind == "time" else f"\t\t\t{done.instructions}"
-            rows.append(f"{kind}\t{number}\t{config}\t{measure}\t{position}\t{figures}\n")
+            rows.append(f"{kind}\t{number}\t{config}\t{measure}\t{position}\t{figures}\t{whole}\n")
         return rows
 
     def kernel(kind: str, number: int, config: str) -> list[str]:
         arguments = ["--prelude", PRINT, "--after", "__flush()", KERNELS]
         done = execute(config, arguments, ["kernels.js"] if kind == "count" else None)
         if kind == "count":
-            return [f"count\t{number}\t{config}\tkernels\ttotal\t\t\t\t{done.instructions}\n"]
+            return [f"count\t{number}\t{config}\tkernels\ttotal\t\t\t\t{done.instructions}\t1\n"]
         matches = [match for line in done.printed if (match := KERNEL_LINE.match(line))]
         # The kernels time themselves; the processor time is that of the whole file, in the line of the total.
         cpu = f"{done.steps['kernels.js'].cpu_ms:.3f}" if "kernels.js" in done.steps else ""
         return [
-            f"time\t{number}\t{config}\tkernels\t{match[1]}\t{match[2]}\t0\t{cpu if match[1] == 'total' else ''}\t\n"
+            f"time\t{number}\t{config}\tkernels\t{match[1]}\t{match[2]}\t0\t{cpu if match[1] == 'total' else ''}\t\t1\n"
             for match in matches
         ]
 
@@ -281,7 +283,7 @@ def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int,
         os.makedirs(profiles, exist_ok=True)
     work = [(position, config) for position in positions for config in configs]
     with open(path, "w", encoding="utf-8") as results:
-        results.write("kind\trun\tconfig\tmeasure\tname\tms\tparse_ms\tcpu_ms\tinstructions\n")
+        results.write("kind\trun\tconfig\tmeasure\tname\tms\tparse_ms\tcpu_ms\tinstructions\twhole\n")
         for number in range(1, runs + 1):
             with concurrent.futures.ThreadPoolExecutor(max_workers=timed_jobs) as pool:
                 for future in [pool.submit(visit, "time", number, *item) for item in work]:
@@ -299,16 +301,38 @@ def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int,
             results.flush()
             print(f"counted run {number} of {count_runs} done", flush=True)
     report(path, None)
+    groups: dict[tuple[str, str], list[str]] = collections.defaultdict(list)
     for line in sorted(changed):
-        print("CHANGED", line)
+        place, how = line.split(": ", 1)
+        site, step = place.rsplit("/", 1)
+        groups[site, how].append(step)
+    for (site, how), steps in groups.items():
+        print(f"CHANGED {site}: {len(steps)} steps, the first {steps[0]}: {how}")
     return not changed
 
 
-def totals(path: str) -> dict[tuple[str, str], list[list[float]]]:
-    """(measure, config) -> for each run the sums of the four figures: ms, parse_ms, cpu_ms, instructions."""
+def sites_of(path: str) -> tuple[dict[str, set[str]], set[str]]:
+    """The sites that every configuration has, for each measure, and those that one of them did not finish."""
+    seen: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    broken = set()
+    with open(path, newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            seen[row["measure"], row["config"]].add(row["name"])
+            if row["whole"] == "0":
+                broken.add(row["name"])
+    common: dict[str, set[str]] = {}
+    for (measure, _), names in seen.items():
+        common[measure] = common.get(measure, names) & names
+    return common, broken
+
+
+def totals(path: str, wanted: dict[str, set[str]]) -> dict[tuple[str, str], list[list[float]]]:
+    """(measure, config) -> for each run the sums over the sites in `wanted`: ms, parse_ms, cpu_ms, instructions."""
     sums: dict[tuple[str, str], dict[tuple[str, str], list[float]]] = collections.defaultdict(dict)
     with open(path, newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
+            if row["name"] not in wanted.get(row["measure"], set()):
+                continue
             if row["measure"] == "kernels" and row["name"] != "total":
                 continue
             entry = sums[row["measure"], row["config"]].setdefault((row["kind"], row["run"]), [0.0] * 4)
@@ -316,16 +340,23 @@ def totals(path: str) -> dict[tuple[str, str], list[list[float]]]:
                 entry[index] += float(row[column] or 0)
     return {
         key: [
-            [entry[index] for (kind, _), entry in by_run.items() if kind == wanted]
-            for index, wanted in enumerate(("time", "time", "time", "count"))
+            [entry[index] for (kind, _), entry in by_run.items() if kind == figure]
+            for index, figure in enumerate(("time", "time", "time", "count"))
         ]
         for key, by_run in sums.items()
     }
 
 
 def report(path: str, baseline: str | None) -> None:
-    now = totals(path)
-    before = totals(baseline) if baseline else {}
+    common, broken = sites_of(path)
+    if baseline:
+        # Against a baseline only what both have is added up, so that a run of ten sites can be compared too.
+        old_common, old_broken = sites_of(baseline)
+        common = {measure: names & old_common.get(measure, set()) for measure, names in common.items()}
+        broken |= old_broken
+    common = {measure: names - broken for measure, names in common.items()}
+    now = totals(path, common)
+    before = totals(baseline, common) if baseline else {}
     present = list(dict.fromkeys(config for _, config in now))
     builds = [config for config in present if config not in CONFIGS]
     heads = ["Measure", "Configuration", "Processor ms, median (smallest to largest)", "Clock ms", "of it parse"]
@@ -357,6 +388,8 @@ def report(path: str, baseline: str | None) -> None:
                 _, _, old_cpu, old_count = old or [[], [], [], []]
                 cells += [ratio(old_cpu, cpu), ratio(old_count, count)]
             print("| " + " | ".join(cells) + " |")
+    print(f"\nAdded up over {len(common.get('first', []))} sites.", end="")
+    print(f" Left out of every row, because one configuration did not finish them: {' '.join(sorted(broken))}." if broken else "")
 
 
 def option(args: list[str], flag: str, default: str) -> str:

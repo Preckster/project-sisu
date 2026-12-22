@@ -20,16 +20,17 @@ import re
 import sys
 
 KINDS = [
+    ("dropping the tree", r"drop_(in_place|glue)[:<].*boa_ast|<boa_ast.* as core::ops::drop"),
+    ("dropping values and strings", r"drop_(in_place|glue)[:<].*boa_(engine|string|gc)"),
     ("allocation", r"^(_int_|__libc_)?(malloc|free|realloc|calloc|cfree)|^malloc_|^unlink_chunk|^_int_|^tcache|^sysmalloc"
-     r"|^__rust_|^__rdl_|^alloc::|raw_vec|^<alloc::alloc"),
+     r"|^__rust_|^__rdl_|^alloc::|raw_vec|^<alloc::alloc|^_?rjem_|jemalloc"),
     ("copying and comparing memory", r"^_*(mem(cpy|move|set|cmp|chr)|bcmp)"),
     ("garbage collection", r"boa_gc::"),
     ("interning", r"boa_interner"),
     ("scope analysis", r"boa_ast::scope"),
     ("early errors: walks over the finished tree", r"boa_ast::operations"),
-    ("dropping the tree", r"drop_in_place<.*boa_ast|<boa_ast.* as core::ops::drop"),
     ("tree, other walks", r"boa_ast"),
-    ("lexer", r"boa_parser::(lexer|source)"),
+    ("lexer", r"boa_parser::(lexer|source)|buffered_lexer|icu_collections::codepointinvlist"),
     ("parser", r"boa_parser"),
     ("compiler to bytecode", r"boa_engine::bytecompiler|BytecodeEmitter"),
     ("strings", r"boa_string"),
@@ -37,13 +38,14 @@ KINDS = [
     ("objects and properties", r"boa_engine::(object|property|environments)"),
     ("built-ins and the rest of the engine", r"boa_engine|boa_"),
     ("hash tables", r"hashbrown|rustc_hash|indexmap"),
+    ("C library, a function without a name", r"^0x[0-9a-f]+$"),
 ]  # fmt: skip
 PHASES = [
-    ("parse, scope analysis and optimiser", r"boa_engine::script::Script::parse"),
-    ("- of it scope analysis", r"boa_ast::source::Script::analyze_scope$"),
+    ("parse, scope analysis and optimiser", r"boa_engine::script::Script>?::parse"),
+    ("- of it scope analysis", r"boa_ast::source::Script>?::analyze_scope$"),
     ("- of it optimiser", r"Context>?::optimize_statement_list"),
-    ("compile to bytecode", r"boa_engine::script::Script::codeblock"),
-    ("garbage collection (in all phases)", r"boa_gc::(\w+::)*Collector::(collect|run_full|manage_state)"),
+    ("compile to bytecode", r"boa_engine::script::Script>?::codeblock"),
+    ("garbage collection (in all phases)", r"boa_gc::(\w+::)*Collector>?::(collect|run_full|manage_state)"),
 ]
 NAME = re.compile(r"\((\d+)\)(?: (.*))?$")
 
