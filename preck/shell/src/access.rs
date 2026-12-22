@@ -62,6 +62,7 @@ use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
+use crate::title_bar::WindowButton;
 use crate::strings::{
     self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
     find as strings_find, permission as strings_permission,
@@ -116,6 +117,24 @@ pub const ADDRESS: NodeId = NodeId(13);
 pub const SITE_BUTTON: NodeId = NodeId(14);
 /// The button at the end of the row of tabs, which opens a tab: a child of the list of tabs.
 pub const NEW_TAB: NodeId = NodeId(15);
+/// The title bar that the window draws itself, described as Windows describes its own: the
+/// system menu in a menu bar, and the three buttons.
+pub const TITLE_BAR: NodeId = NodeId(40);
+pub const SYSTEM_MENU_BAR: NodeId = NodeId(41);
+pub const SYSTEM_MENU: NodeId = NodeId(42);
+const WINDOW_BUTTONS: [NodeId; 3] = [NodeId(43), NodeId(44), NodeId(45)];
+
+/// The node of one of the window's three buttons.
+pub fn window_button_node(button: WindowButton) -> NodeId {
+    WINDOW_BUTTONS[button as usize]
+}
+
+/// The button of the window that a node stands for, if it stands for one.
+pub fn window_button_of(node: NodeId) -> Option<WindowButton> {
+    WindowButton::ALL
+        .into_iter()
+        .find(|button| window_button_node(*button) == node)
+}
 /// The find bar (`docs/design/ux/find-and-zoom.md`, rule FP3): a group between the toolbar and the
 /// page that holds its field, the count and three buttons; and the zoom indicator, a button
 /// inside the address field (rule PZ5).
@@ -269,6 +288,7 @@ pub const RUN: usize = 200;
 pub fn node_of(focus: Focus) -> NodeId {
     match focus {
         Focus::Tab(index) => NodeId(TAB_FIRST + index as u64),
+        Focus::Window(button) => window_button_node(button),
         Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
         Focus::Site => SITE_BUTTON,
         Focus::Address => ADDRESS,
@@ -296,6 +316,9 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if node == SITE_BUTTON {
         return Some(Focus::Site);
+    }
+    if let Some(button) = window_button_of(node) {
+        return Some(Focus::Window(button));
     }
     if node == STAR {
         return Some(Focus::Star);
@@ -427,6 +450,8 @@ pub fn command_of(node: NodeId) -> Option<Command> {
 pub enum Part {
     /// The tab with this number.
     Tab(usize),
+    /// One of the window's three buttons.
+    WindowButton(WindowButton),
     Toolbar,
     /// A button of the toolbar.
     Button(Command),
@@ -516,6 +541,8 @@ pub struct PageTree {
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
+    /// The window's own three buttons, while it draws its title bar: whether it is maximised.
+    pub window_buttons: Option<bool>,
     /// The star in the address field.
     pub star: Star,
     /// The find bar, while it is open (`docs/design/ux/find-and-zoom.md`, rule FP3).
@@ -663,7 +690,11 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if layout.scale != 1.0 {
         window.set_transform(Affine::scale(layout.scale));
     }
-    let mut window_children = vec![TAB_LIST, TOOLBAR];
+    let mut window_children = vec![TAB_LIST];
+    if state.window_buttons.is_some() {
+        window_children.push(TITLE_BAR);
+    }
+    window_children.push(TOOLBAR);
     if state.suggestions.is_some() {
         window_children.push(SUGGESTIONS);
     }
@@ -750,6 +781,10 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         tab.add_action(Action::Focus);
         tab.add_action(Action::Click);
         nodes.push((id, tab));
+    }
+
+    if let Some(maximised) = state.window_buttons {
+        title_bar_nodes(&mut nodes, maximised, layout);
     }
 
     // The toolbar: the buttons, then the site button, then the address field (rule SB1 and the
@@ -962,6 +997,41 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         // When the page has it and the page's tree has been sent, it is on the graft, which
         // is how a reader finds it on the node of the page that has it.
         focus: keyboard_node(state),
+    }
+}
+
+/// The title bar, the system menu and the three buttons.
+fn title_bar_nodes(nodes: &mut Vec<(NodeId, Node)>, maximised: bool, layout: &Layout) {
+    let mut bar = Node::new(Role::TitleBar);
+    bar.set_children(
+        [SYSTEM_MENU_BAR]
+            .into_iter()
+            .chain(WINDOW_BUTTONS)
+            .collect::<Vec<_>>(),
+    );
+    let places: Vec<Rect> = WindowButton::ALL
+        .into_iter()
+        .filter_map(|button| layout.parts.get(&Part::WindowButton(button)).copied())
+        .collect();
+    if let Some(first) = places.first() {
+        bar.set_bounds(places.iter().fold(*first, |all, place| all.union(*place)));
+    }
+    nodes.push((TITLE_BAR, bar));
+    let mut menu_bar = Node::new(Role::MenuBar);
+    menu_bar.set_label(strings::SYSTEM_MENU_BAR);
+    menu_bar.set_children(vec![SYSTEM_MENU]);
+    nodes.push((SYSTEM_MENU_BAR, menu_bar));
+    let mut menu = Node::new(Role::MenuItem);
+    menu.set_label(strings::SYSTEM_MENU);
+    menu.add_action(Action::Click);
+    nodes.push((SYSTEM_MENU, menu));
+    for button in WindowButton::ALL {
+        let mut node = Node::new(Role::Button);
+        node.set_label(button.name(maximised));
+        set_bounds(&mut node, layout, Part::WindowButton(button));
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        nodes.push((window_button_node(button), node));
     }
 }
 

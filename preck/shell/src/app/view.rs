@@ -441,10 +441,47 @@ impl App {
         .width(Fill)
         .height(Fill);
 
-        let strip = container(tab_row)
+        // The band of the row. While the window draws its own title bar the three buttons stand
+        // at its right end, and its empty part drags the window.
+        let band = match self.chrome {
+            Some(chrome) => {
+                let buttons = title_bar_view::buttons(
+                    paint,
+                    &title_bar_view::Buttons {
+                        maximised: chrome.maximised,
+                        hover: chrome.hover,
+                        keyboard: match focus {
+                            Focus::Window(button) => Some(button),
+                            _ => None,
+                        },
+                        scale: self.pixel_scale(),
+                    },
+                    |button| Message::Chrome(ChromeMessage::Press(button)),
+                );
+                Element::from(
+                    row![
+                        tab_row,
+                        Space::new().width(look::WINDOW_BUTTONS_BEFORE),
+                        buttons
+                    ]
+                    .align_y(iced::Center),
+                )
+            },
+            None => tab_row,
+        };
+        let strip = container(band)
             .padding([look::STRIP_PADDING, look::GAP])
             .width(Fill)
             .style(paint.strip());
+        let strip: Element<'_, Message> = if self.chrome.is_some() {
+            mouse_area(strip)
+                .on_press(Message::Chrome(ChromeMessage::Drag))
+                .on_double_click(Message::Chrome(ChromeMessage::ToggleMaximise))
+                .on_right_press(Message::Chrome(ChromeMessage::Menu))
+                .into()
+        } else {
+            strip.into()
+        };
         let mut layout = column![toolbar];
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
@@ -470,7 +507,17 @@ impl App {
             .padding(look::GAP)
             .width(Fill)
             .height(Fill);
-        column![strip, below].into()
+        let window: Element<'_, Message> = column![strip, below].into();
+        // A contrast theme draws no border round a window with no title bar, so the window draws
+        // its own (title-bar.md, section 3.3).
+        let window = match self.chrome {
+            Some(chrome) if !chrome.maximised && paint.has_window_edge() => container(window)
+                .padding(look::EDGE_WIDTH)
+                .style(paint.window_edge())
+                .into(),
+            _ => window,
+        };
+        self.with_edges(window)
     }
 }
 

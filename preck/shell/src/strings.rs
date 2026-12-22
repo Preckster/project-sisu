@@ -84,6 +84,14 @@ pub const STATUS: &str = "Status";
 pub const LINE_REGION: &str = "Message";
 pub const TAB: &str = "Tab";
 /// The names of the groups the controls are in, for whatever reads the interface to a person.
+/// The window's own title bar, by the names that Windows gives its parts.
+pub const MINIMIZE: &str = "Minimize";
+pub const MAXIMIZE: &str = "Maximize";
+pub const RESTORE: &str = "Restore";
+pub const CLOSE_WINDOW: &str = "Close";
+pub const SYSTEM_MENU_BAR: &str = "System Menu Bar";
+pub const SYSTEM_MENU: &str = "System";
+
 pub const TABS: &str = "Tabs";
 pub const NAVIGATION: &str = "Navigation";
 

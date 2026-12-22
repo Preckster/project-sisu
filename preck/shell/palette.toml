@@ -70,6 +70,11 @@ tab_close_padding = 4.0
 tab_spacing = 8.0
 tab_line = 16.0
 new_tab_target = 28.0
+# The three buttons of the window at the right of the row: their side, the space between them
+# and before them, and the sides of their icons.
+window_button = 32.0
+window_button_gap = 2.0
+window_buttons_before = 8.0
 # The space above and below the row of tabs, inside its band: with the ring round a tab it makes
 # the band 42 high.
 strip_padding = 4.0
@@ -96,6 +101,9 @@ icon_close = 12.0
 icon_new_tab = 16.0
 icon_tab = 14.0
 icon_star = 16.0
+icon_minimise = 14.0
+icon_maximise = 12.0
+icon_close_window = 15.0
 icon_site = 15.0
 # The room that the star and the
 # zoom take at the end of the address field, and where the suggestions under the field begin.

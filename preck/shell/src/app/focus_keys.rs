@@ -155,6 +155,7 @@ impl App {
             Some(Command::GoToAddress) => match self.access_state().focus {
                 Focus::Tab(index) => self.show_tab(index),
                 Focus::Button(command) => self.press(command),
+                Focus::Window(button) => self.window_button(button),
                 Focus::Stop(index) => self.activate(index),
                 Focus::Line(index) => self.line_press(index),
                 Focus::Site => self.toggle_site_panel(),
@@ -280,6 +281,7 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
             operation::select_all(find::FIELD_ID),
         ]),
         Focus::Tab(_) |
+        Focus::Window(_) |
         Focus::Button(_) |
         Focus::Site |
         Focus::Star |

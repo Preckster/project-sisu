@@ -65,6 +65,8 @@ icons! {
     Downloads => "download",
     Failed => "circle-exclamation-point",
     Camera => "video",
+    Minimise => "minus",
+    Maximise => "square",
 }
 
 impl From<Shape> for Icon {
