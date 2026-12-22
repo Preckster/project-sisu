@@ -142,7 +142,7 @@ A limit is what is left when a part costs nothing at all. The shares are those o
 | The same | hot loops | 56 times | measured |
 | Parse and compile on all cores | first visit, on the clock only | the 4 to 6 times above | and never more than the cores there are; the processor time grows a little |
 
-**So, plainly: on a first visit none of the known ways reaches 100 times, and all of them together do not either.** 100 times is 3.2 s for 532 MB of script on 108 sites, 30 ms a site. SpiderMonkey, with thirty years of work and three compilers, takes 34 s. With parse and compile at zero, running would still have to be 13 to 18 times as fast as today, on code that mostly runs once and so gains little from a compiler.
+**So, plainly: on a first visit none of the known ways reaches 100 times, and all of them together do not either.** 100 times is 3.2 s for 532 MB of script on 108 sites, 30 ms a site. SpiderMonkey, with thirty years of work and three compilers, takes 34 s. With parse and compile at zero, running would still have to be 17 to 24 times as fast as today, on code that mostly runs once and so gains little from a compiler.
 
 - **Later visit:** kept code alone ends at 4 to 6 times. What goes further is not running the start-up at all (section 7, A).
 - **Hot loops:** 100 times is 1.8 times faster than SpiderMonkey's compiled code. Two of the kernels are slow for reasons of their own and have more room than that; `fib`, `sieve` and `objects` need compiled code, and better code than SpiderMonkey's for the sum to get there.
@@ -157,7 +157,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 
 ### Tried and not merged
 
-- **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped at the cap on address space at once, and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, no better than jemalloc there. `bench.py` now leaves a site that one build does not finish out of every row and says so.
+- **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (probably at the benchmark's cap on address space; @@MIMALLOC@@), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 
 ## 6. The plan
 
