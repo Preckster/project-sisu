@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use std::{io, mem, str};
 
 use base64::Engine as _;
@@ -1058,8 +1059,19 @@ fn create_about_memory(url: ServoUrl, timing_type: ResourceTimingType) -> Respon
     response
 }
 
+/// How long the body of a `chrome:allowcert` request is waited for. The page that sends it holds
+/// the whole body (a short string) when it starts the request, so it arrives at once; a page that
+/// never writes it must not keep anything of the first process waiting for ever.
+pub const ALLOWCERT_BODY_WAIT: Duration = Duration::from_secs(5);
+
 /// Handle a request from the user interface to ignore validation errors for a certificate.
-fn handle_allowcert_request(request: &mut Request, context: &FetchContext) -> io::Result<()> {
+///
+/// A content process in several processes never gets here: the gate refuses it every `chrome:`
+/// address (check 40 of `docs/design/process-broker.md`).
+async fn handle_allowcert_request(
+    request: &mut Request,
+    context: &FetchContext,
+) -> io::Result<()> {
     let error = |string| Err(io::Error::other(string));
 
     let body = match request.body.as_mut() {
@@ -1067,34 +1079,45 @@ fn handle_allowcert_request(request: &mut Request, context: &FetchContext) -> io
         None => return error("No body found"),
     };
 
-    let stream = body.clone_stream();
-    let mut stream = stream.lock();
-    let (body_chan, body_port) = ipc::channel().unwrap();
-    let Some(chunk_requester) = stream.as_mut() else {
-        log::error!(
-            "Could not connect to the request body stream because it has already been closed."
-        );
-        return Err(std::io::Error::other("Could not send BodyChunkRequest"));
+    // The lock on the stream is not held while the body is waited for.
+    let body_port = {
+        let stream = body.clone_stream();
+        let mut stream = stream.lock();
+        let (body_chan, body_port) = ipc::channel().unwrap();
+        let Some(chunk_requester) = stream.as_mut() else {
+            log::error!(
+                "Could not connect to the request body stream because it has already been closed."
+            );
+            return Err(std::io::Error::other("Could not send BodyChunkRequest"));
+        };
+        chunk_requester
+            .send(BodyChunkRequest::Connect(body_chan))
+            .map_err(|error| {
+                log::error!(
+                    "Could not connect to the request body stream because it has already been closed: {error}"
+                );
+                std::io::Error::other("Could not connect to request body stream")
+            })?;
+        chunk_requester
+            .send(BodyChunkRequest::Chunk)
+            .map_err(|error| {
+                log::error!(
+                    "Could not request the first request body chunk because the body stream has already been closed: {error}"
+                );
+                std::io::Error::other("Could not request request body chunk")
+            })?;
+        body_port
     };
-    chunk_requester
-        .send(BodyChunkRequest::Connect(body_chan))
-        .map_err(|error| {
-            log::error!(
-                "Could not connect to the request body stream because it has already been closed: {error}"
-            );
-            std::io::Error::other("Could not connect to request body stream")
-        })?;
-    chunk_requester
-        .send(BodyChunkRequest::Chunk)
-        .map_err(|error| {
-            log::error!(
-                "Could not request the first request body chunk because the body stream has already been closed: {error}"
-            );
-            std::io::Error::other("Could not request request body chunk")
-        })?;
-    let body_bytes = match body_port.recv().ok() {
+
+    // The wait is on a thread for blocking work. It ends after `ALLOWCERT_BODY_WAIT`, or at once
+    // if the other end is closed, and the receiving end is dropped with it.
+    let received =
+        tokio::task::spawn_blocking(move || body_port.try_recv_timeout(ALLOWCERT_BODY_WAIT))
+            .await
+            .map_err(io::Error::other)?;
+    let body_bytes = match received.ok() {
         Some(BodyChunkResponse::Chunk(bytes)) => bytes,
-        _ => return error("Certificate not sent in a single chunk"),
+        _ => return error("Certificate not sent in a single chunk in time"),
     };
 
     let split_idx = match body_bytes.iter().position(|b| *b == b'&') {
@@ -1143,7 +1166,7 @@ async fn scheme_fetch(
         },
 
         "chrome" if url_and_blob_lock.path() == "allowcert" => {
-            if let Err(error) = handle_allowcert_request(request, context) {
+            if let Err(error) = handle_allowcert_request(request, context).await {
                 warn!("Could not handle allowcert request: {error}");
             }
             create_blank_reply(url_and_blob_lock.url(), request.timing_type())

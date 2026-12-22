@@ -8,7 +8,8 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use content_security_policy as csp;
 use crossbeam_channel::{Sender, unbounded};
@@ -26,6 +27,7 @@ use http::{Method, StatusCode};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
+use ipc_channel::ipc;
 use mime::{self, Mime};
 use net::async_runtime::spawn_blocking_task;
 use net::connector::CACertificates;
@@ -39,12 +41,14 @@ use net_traits::blob_url_store::{BlobTokenCommunicator, UrlWithBlobClaim};
 use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{
-    Destination, RedirectMode, Referrer, Request, RequestBuilder, RequestMode,
+    BodyChunkRequest, BodyChunkResponse, BodySource, Destination, RedirectMode, Referrer, Request,
+    RequestBody, RequestBuilder, RequestMode,
 };
 use net_traits::response::{CacheState, Response, ResponseBody, ResponseType};
 use net_traits::{
     FetchTaskTarget, IncludeSubdomains, NetworkError, ReferrerPolicy, get_current_locale,
 };
+use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::Mutex as TokioMutex;
@@ -1620,4 +1624,111 @@ fn test_fetch_request_intercepted() {
         STATUS_MESSAGE,
         "The status_message was not set correctly!"
     );
+}
+
+/// A `POST` to `chrome:allowcert` of the kind that reaches its handler, with a body whose
+/// messages the caller reads.
+fn allowcert_request() -> (Request, ipc::IpcReceiver<BodyChunkRequest>) {
+    let (body_sender, body_receiver) = ipc::channel().unwrap();
+    let url = ServoUrl::parse("chrome:allowcert").unwrap();
+    let origin = ServoUrl::parse("https://www.example.org/").unwrap();
+    let request = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::new(url, None),
+        Referrer::NoReferrer,
+    )
+    .origin(origin.origin())
+    .method(Method::POST)
+    .mode(RequestMode::NoCors)
+    .body(Some(RequestBody::new(body_sender, BodySource::Object, None)))
+    .policy_container(Default::default())
+    .build();
+    (request, body_receiver)
+}
+
+#[test]
+fn test_allowcert_does_not_wait_for_ever_for_a_body_that_is_never_written() {
+    let (request, body_receiver) = allowcert_request();
+    // The other side takes the sender for the body, keeps it, and writes nothing.
+    let holder = thread::spawn(move || match body_receiver.recv() {
+        Ok(BodyChunkRequest::Connect(sender)) => (sender, body_receiver),
+        other => panic!("expected the sender for the body, got {other:?}"),
+    });
+
+    let started = Instant::now();
+    let response = fetch(request, None);
+    let waited = started.elapsed();
+    assert!(!response.is_network_error());
+    assert!(
+        waited >= methods::ALLOWCERT_BODY_WAIT &&
+            waited < methods::ALLOWCERT_BODY_WAIT + Duration::from_secs(5),
+        "{waited:?}"
+    );
+
+    // Nothing waits for the body any more: the receiving end is gone.
+    let (sender, _body_receiver) = holder.join().unwrap();
+    assert!(sender.send(BodyChunkResponse::Done).is_err());
+}
+
+#[test]
+fn test_allowcert_ends_at_once_when_the_body_stream_is_closed() {
+    let (request, body_receiver) = allowcert_request();
+    let closer = thread::spawn(move || {
+        let connect = body_receiver.recv();
+        let chunk = body_receiver.recv();
+        drop((connect, chunk));
+    });
+
+    let started = Instant::now();
+    fetch(request, None);
+    let waited = started.elapsed();
+    assert!(waited < methods::ALLOWCERT_BODY_WAIT, "{waited:?}");
+    closer.join().unwrap();
+}
+
+#[test]
+fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, url) = make_ssl_server(handler);
+    let mut context = new_fetch_context(None, None, None);
+    let certificate = server.certificates.as_ref().unwrap()[0].clone();
+
+    let (request, body_receiver) = allowcert_request();
+    let body = format!(
+        "{}&{}",
+        *net_traits::PRIVILEGED_SECRET,
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(&certificate)
+    );
+    let writer = thread::spawn(move || {
+        let Ok(BodyChunkRequest::Connect(sender)) = body_receiver.recv() else {
+            panic!("expected the sender for the body");
+        };
+        sender
+            .send(BodyChunkResponse::Chunk(GenericSharedMemory::from_vec(
+                body.into_bytes(),
+            )))
+            .unwrap();
+        // Open until the handler has read the chunk.
+        let _ = body_receiver.recv();
+        let _ = body_receiver.recv();
+    });
+    fetch_with_context(request, &mut context);
+
+    let page = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .build();
+    let response = fetch_with_context(page, &mut context);
+    let _ = server.close();
+    assert!(
+        !response.is_network_error(),
+        "{:?}",
+        response.get_network_error()
+    );
+    drop(context);
+    writer.join().unwrap();
 }
