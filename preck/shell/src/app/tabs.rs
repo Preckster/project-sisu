@@ -18,6 +18,7 @@
 use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
+use crate::permission::Kind;
 
 impl App {
     /// Where the tabs of the row are (`tab_row.rs`).
@@ -26,9 +27,10 @@ impl App {
             || self.options.size.0 as f32 - 2.0 * look::GAP,
             |size| size.width,
         );
-        let pad = look::RING_WIDTH + look::RING_GAP;
-        // The button at the end of the row, and the space between it and the tabs.
-        let button = look::TARGET + 2.0 * pad + look::GAP;
+        // The ring of a tab is drawn in the space round it, which is the space between two tabs.
+        let pad = look::RING_WIDTH;
+        // The button that opens a tab, with its own room for the ring.
+        let button = look::NEW_TAB_TARGET + 2.0 * pad;
         TabRow {
             count: self.tabs.len(),
             room: (width - button).max(0.0),
@@ -36,6 +38,24 @@ impl App {
             least: look::TAB_MIN_WIDTH,
             most: look::TAB_MAX_WIDTH,
         }
+    }
+
+    /// What stands on each tab beside its words.
+    pub(super) fn tab_marks(&self) -> Vec<tab_view::Mark> {
+        self.tabs
+            .iter()
+            .map(|tab| tab_view::Mark {
+                icon: tab.own_icon(),
+                site: tab.site_icon().cloned(),
+                camera: self.permissions.in_use(tab.id).contains(&Kind::Camera),
+            })
+            .collect()
+    }
+
+    /// The tab that the pointer is on.
+    pub(super) fn pointed_tab(&self) -> Option<usize> {
+        self.tab_geometry()
+            .tab_at(self.tabs_pointer?, self.tab_scroll)
     }
 
     /// The words of a tab: its title, and what its page is using, if it is using something (rule

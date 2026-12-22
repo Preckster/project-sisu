@@ -29,8 +29,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  clippy:
-    name: Clippy
+  # Whether the builds are needed: not for a pull request into dev that changes only documents that no
+  # build and no test reads (docs/checks.md, "Documents only"). In every other case they are. When this
+  # job fails or is cancelled, the check that the rulesets require fails.
+  changes:
+    name: Clippy changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      # The merge commit of a pull request and its first parent, the base branch, are all that the
+      # list of changed files needs.
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: etc/ci
+
+      - name: Are the builds needed? (etc/ci/builds_needed.py)
+        id: decide
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: python3 etc/ci/builds_needed.py decide
+
+  run:
+    name: Clippy run
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -141,3 +170,29 @@ jobs:
           df -h / | tail -n 1
           du -sh target || true
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+
+  # The check that the rulesets of `dev` and `main` require. It passes when Clippy passed, or when the
+  # first job said that the builds are not needed. It runs (and fails) also when a job before it failed
+  # or was cancelled, so that a skipped job can never pass for the check.
+  clippy:
+    name: Clippy
+    needs: [changes, run]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Clippy passed, or was not needed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.changes.outputs.build }}
+          REASON: ${{ needs.changes.outputs.reason }}
+          RUN: ${{ needs.run.result }}
+        run: |
+          echo "The first job: $CHANGES, the builds needed: $BUILD. The result of Clippy: $RUN"
+          test "$CHANGES" = success
+          if [ "$BUILD" = false ] && [ "$RUN" = skipped ]; then
+            echo "::notice title=Nothing was built::$REASON"
+            echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
+          else
+            test "$RUN" = success
+          fi
