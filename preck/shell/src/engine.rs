@@ -32,7 +32,8 @@ use servo::{
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
     EventLoopWaker, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus,
     Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
-    Notification, PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo,
+    Image, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
+    RenderingContext, Servo,
     ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
     WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
@@ -171,6 +172,8 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
+    /// The site's icon, and the site that it was given for.
+    icon: RefCell<Option<(SiteIcon, Site)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
     permissions: RefCell<Vec<PermissionAsk>>,
