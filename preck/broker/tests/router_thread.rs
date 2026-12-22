@@ -17,14 +17,15 @@
 
 #![cfg(target_os = "linux")]
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{BodyChunkRequest, BodySource, Referrer, RequestBody, RequestBuilder};
 use net_traits::{CoreResourceMsg, FetchChannels};
-use preck_broker::{ProcessRecord, resource};
+use preck_broker::{Answers, ProcessRecord, resource};
 use servo_base::generic_channel::proxy_ipc_sender;
 use servo_base::id::TEST_WEBVIEW_ID;
 use servo_config::opts::{self, Opts};
@@ -32,16 +33,22 @@ use servo_config::opts::{self, Opts};
 use servo_default_resources as _;
 use servo_url::ServoUrl;
 
-/// The threads of this program that are the router of a `RouterProxy`.
-fn router_threads() -> usize {
+/// The threads of this program whose name starts so, each with its directory in `/proc`.
+fn threads_named(prefix: &str) -> Vec<(String, PathBuf)> {
     std::fs::read_dir("/proc/self/task")
         .expect("the threads")
         .filter_map(Result::ok)
-        .filter(|task| {
-            std::fs::read_to_string(task.path().join("comm"))
-                .is_ok_and(|name| name.trim_end() == "router-proxy")
+        .filter_map(|task| {
+            let name = std::fs::read_to_string(task.path().join("comm")).ok()?;
+            name.starts_with(prefix)
+                .then(|| (name.trim_end().to_owned(), task.path()))
         })
-        .count()
+        .collect()
+}
+
+/// The threads of this program that are the router of a `RouterProxy`.
+fn router_threads() -> usize {
+    threads_named("router-proxy").len()
 }
 
 fn descriptors() -> usize {
@@ -59,6 +66,45 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
             router_threads(),
             descriptors()
         );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The state of a thread, and what it waits for in the kernel.
+fn what_it_does((name, task): &(String, PathBuf)) -> String {
+    let stat = std::fs::read_to_string(task.join("stat")).unwrap_or_default();
+    // The state is the first field after the name, which stands in brackets.
+    let state = stat
+        .rsplit_once(") ")
+        .and_then(|(_, rest)| rest.split(' ').next())
+        .unwrap_or("gone");
+    let wchan = std::fs::read_to_string(task.join("wchan")).unwrap_or_default();
+    format!("{name}: state {state}, wchan {wchan}")
+}
+
+/// Waits for the router to end. If it does not, says which of three things happened: something
+/// still holds the answers, the thread that ends the router is stuck, or nothing asked the
+/// router to end.
+fn wait_for_the_router_to_end(what: &str, answers: &Weak<Answers>) {
+    let start = Instant::now();
+    while router_threads() != 0 {
+        if start.elapsed() >= Duration::from_secs(5) {
+            let alive = answers.upgrade().is_some();
+            let enders = threads_named("Gate:end:");
+            let threads: Vec<String> = threads_named("router-proxy")
+                .iter()
+                .chain(&enders)
+                .map(what_it_does)
+                .collect();
+            panic!(
+                "waited for {what} for 5 seconds: the answers are {}, {} Gate:end threads, \
+                 {} descriptors; {}",
+                if alive { "still alive" } else { "gone" },
+                enders.len(),
+                descriptors(),
+                threads.join("; ")
+            );
+        }
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -114,8 +160,9 @@ fn check_f31_the_router_of_a_process_ends_with_it_and_never_waits_for_itself() {
         let record = ProcessRecord::quiet("warm-up");
         let body = redirected_body(&record);
         drop(body);
+        let answers = Arc::downgrade(record.answers());
         drop(record);
-        wait_until("the router of the warm-up to end", || router_threads() == 0);
+        wait_for_the_router_to_end("the router of the warm-up to end", &answers);
     }
     let at_start = descriptors();
 
@@ -123,10 +170,11 @@ fn check_f31_the_router_of_a_process_ends_with_it_and_never_waits_for_itself() {
     let record = ProcessRecord::quiet("record-first-body");
     let (body, process_side) = redirected_body(&record);
     wait_for_the_router();
+    let answers = Arc::downgrade(record.answers());
     drop(record);
-    wait_until(
+    wait_for_the_router_to_end(
         "the router to end with the record, while the body stream is still held",
-        || router_threads() == 0,
+        &answers,
     );
     drop(body);
     drop(process_side);
@@ -138,10 +186,11 @@ fn check_f31_the_router_of_a_process_ends_with_it_and_never_waits_for_itself() {
     let ours = proxy_ipc_sender(&record.answers().scope_of("resource"), sender)
         .expect("the process may have it");
     wait_for_the_router();
+    let answers = Arc::downgrade(record.answers());
     drop(record);
-    wait_until(
+    wait_for_the_router_to_end(
         "the router to end with the record, while the sender is still held",
-        || router_threads() == 0,
+        &answers,
     );
     drop(ours);
     drop(receiver);
@@ -160,16 +209,19 @@ fn check_f31_the_router_of_a_process_ends_with_it_and_never_waits_for_itself() {
             let _ = &held;
         }),
     );
-    // The route is in place when the router has passed a message on to it.
+    // Nothing is sent to the route, so nothing says that the router has taken it: the sleep gives
+    // it time to. The test holds without it, as the request to add the route is in the router's
+    // queue before the one to end.
     thread::sleep(Duration::from_millis(200));
     wait_for_the_router();
     drop(scope);
+    let answers = Arc::downgrade(record.answers());
     drop(record);
     assert_eq!(router_threads(), 1, "the route keeps the router");
     drop(ours);
-    wait_until(
+    wait_for_the_router_to_end(
         "the router to end, although its own thread let go of the answers last",
-        || router_threads() == 0,
+        &answers,
     );
     wait_until("the descriptors to be closed", || descriptors() == at_start);
 }
