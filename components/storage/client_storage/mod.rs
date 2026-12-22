@@ -54,28 +54,43 @@ mod storage_manager;
 
 pub trait ClientStorageThreadFactory {
     fn new(storage_directory: &DataDirectory) -> Self;
+    /// A thread whose registry and databases are held in memory, for private pages.
+    fn in_memory() -> Self;
 }
 
 impl ClientStorageThreadFactory for ClientStorageThreadHandle {
     fn new(storage_directory: &DataDirectory) -> ClientStorageThreadHandle {
-        let (generic_sender, generic_receiver) = generic_channel::channel().unwrap();
         let storage_directory = storage_directory.subdirectory("client-storage-v1");
         std::fs::create_dir_all(&storage_directory)
             .expect("Failed to create ClientStorage storage directory");
-        let sender_clone = generic_sender.clone();
-        thread::Builder::new()
-            .name("ClientStorageThread".to_owned())
-            .spawn(move || {
-                let engine = SqliteEngine::new(storage_directory.clone()).unwrap_or_else(|error| {
-                    warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
-                    SqliteEngine::memory(storage_directory).unwrap()
-                });
-                ClientStorageThread::new(sender_clone, generic_receiver, engine).start();
+        spawn_client_storage_thread(move || {
+            SqliteEngine::new(storage_directory.clone()).unwrap_or_else(|error| {
+                warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
+                SqliteEngine::memory(storage_directory).unwrap()
             })
-            .expect("Thread spawning failed");
-
-        ClientStorageThreadHandle::new(generic_sender)
+        })
     }
+
+    fn in_memory() -> ClientStorageThreadHandle {
+        spawn_client_storage_thread(|| {
+            SqliteEngine::without_files().expect("Failed to initialize ClientStorage in memory")
+        })
+    }
+}
+
+fn spawn_client_storage_thread(
+    engine: impl FnOnce() -> SqliteEngine + Send + 'static,
+) -> ClientStorageThreadHandle {
+    let (generic_sender, generic_receiver) = generic_channel::channel().unwrap();
+    let sender_clone = generic_sender.clone();
+    thread::Builder::new()
+        .name("ClientStorageThread".to_owned())
+        .spawn(move || {
+            ClientStorageThread::new(sender_clone, generic_receiver, engine()).start();
+        })
+        .expect("Thread spawning failed");
+
+    ClientStorageThreadHandle::new(generic_sender)
 }
 
 struct ClientStorageThread<E: RegistryEngine> {

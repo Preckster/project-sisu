@@ -1314,6 +1314,9 @@ pub struct NewWebViewDetails {
     pub webview_id: WebViewId,
     pub viewport_details: ViewportDetails,
     pub user_content_manager_id: Option<UserContentManagerId>,
+    /// Whether this is a private page. Read for a `WebView` that the embedder opens itself; one
+    /// that a page opened has its opener's kind.
+    pub is_private: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

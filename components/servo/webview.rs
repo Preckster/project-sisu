@@ -224,6 +224,7 @@ impl WebView {
             webview_id: webview.id(),
             viewport_details,
             user_content_manager_id,
+            is_private: builder.private,
         };
 
         // There are two possibilities here. Either the WebView is a new toplevel
@@ -1194,6 +1195,7 @@ pub struct WebViewBuilder {
     rendering_context: Rc<dyn RenderingContext>,
     delegate: Rc<dyn WebViewDelegate>,
     url: Option<Url>,
+    private: bool,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     create_new_webview_responder: Option<AutomaticResponder<Option<NewWebViewDetails>>>,
     user_content_manager: Option<Rc<UserContentManager>>,
@@ -1213,6 +1215,7 @@ impl WebViewBuilder {
             servo: servo.clone(),
             rendering_context,
             url: None,
+            private: false,
             hidpi_scale_factor: Scale::new(1.0),
             delegate: Rc::new(DefaultWebViewDelegate),
             create_new_webview_responder: None,
@@ -1244,6 +1247,14 @@ impl WebViewBuilder {
     /// Set the initial URL to load in the [`WebView`] being created.
     pub fn url(mut self, url: Url) -> Self {
         self.url = Some(url);
+        self
+    }
+
+    /// Make the [`WebView`] a private one: it uses the second set of network and storage
+    /// threads, as do its frames and the pages that it opens. Ignored for a `WebView` that a
+    /// page asked for, which has that page's kind.
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = private;
         self
     }
 

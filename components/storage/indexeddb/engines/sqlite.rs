@@ -15,6 +15,7 @@ use storage_traits::indexeddb::{
     BackendError, CreateObjectResult, IndexedDBIndex, IndexedDBKeyRange, IndexedDBKeyType,
     IndexedDBRecord, IndexedDBTxnMode, IterationLimit, KeyPath, PutItemResult,
 };
+use vedro::{DATABASE_FILE, database_in, keep_in_memory};
 
 use crate::indexeddb::IndexedDBDescription;
 use crate::indexeddb::engines::{KvsEngine, KvsTransaction};
@@ -88,13 +89,14 @@ impl SqliteEngine {
         db_info: &IndexedDBDescription,
         pool: Arc<ThreadPool>,
     ) -> Result<Self, Error> {
-        let db_path = path.join("indexeddb.sqlite");
+        let db_path = database_in(&path, DATABASE_FILE);
         let connection = Self::init_db(&db_path, db_info)?;
 
         for stmt in DB_PRAGMAS {
             // TODO: Handle errors properly
             let _ = connection.execute(stmt, ());
         }
+        keep_in_memory(&connection, &db_path)?;
 
         Ok(Self {
             connection,
@@ -112,6 +114,7 @@ impl SqliteEngine {
 
     fn init_db(path: &Path, db_info: &IndexedDBDescription) -> Result<Connection, Error> {
         let connection = Connection::open(path)?;
+        keep_in_memory(&connection, path)?;
         if connection.table_exists(None, "database")? {
             // Database already exists, no need to initialize
             return Ok(connection);
@@ -121,6 +124,8 @@ impl SqliteEngine {
             // FIXME(arihant2math): this fails occasionally
             let _ = connection.execute(stmt, ());
         }
+        // Again: the statements above choose a journal for a file.
+        keep_in_memory(&connection, path)?;
         create::create_tables(&connection)?;
         // From https://w3c.github.io/IndexedDB/#database-version:
         // "When a database is first created, its version is 0 (zero)."
@@ -556,7 +561,10 @@ impl KvsEngine for SqliteEngine {
         };
         let path = self.db_path.clone();
         spawning_pool.spawn(move || {
-            let connection = match Connection::open(path) {
+            let connection = match Connection::open(&path).and_then(|connection| {
+                keep_in_memory(&connection, &path)?;
+                Ok(connection)
+            }) {
                 Ok(connection) => connection,
                 Err(error) => {
                     for request in transaction.requests {

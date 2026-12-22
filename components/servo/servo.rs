@@ -245,9 +245,6 @@ struct ServoInner {
     /// The [`DataDirectory`] that tracks the target caches. This serves to keep temporary
     /// directories alive in the case that caches are not meant to persist.
     _cache_directory: DataDirectory,
-    /// The [`DataDirectory`] that refers to a temporary directory to use for private data, when
-    /// it is *impossible* to avoid writing that data to disk.
-    _private_storage_directory: DataDirectory,
     /// A struct that tracks ongoing JavaScript evaluations and is responsible for
     /// calling the callback when the evaluation is complete.
     javascript_evaluator: Rc<RefCell<JavaScriptEvaluator>>,
@@ -1111,9 +1108,6 @@ impl Servo {
             Some(cache_directory) => DataDirectory::from_path(cache_directory.clone()),
             None => DataDirectory::temporary_with_fallback(None),
         };
-        let private_storage_directory =
-            DataDirectory::temporary_with_fallback(opts.cache_directory.as_deref());
-
         let (public_resource_threads, private_resource_threads, async_runtime) =
             new_resource_threads(
                 devtools_sender.clone(),
@@ -1130,7 +1124,6 @@ impl Servo {
         let (private_storage_threads, public_storage_threads) = new_storage_threads(
             mem_profiler_chan.clone(),
             &storage_directory,
-            &private_storage_directory,
         );
 
         create_constellation(
@@ -1174,7 +1167,6 @@ impl Servo {
             ),
             _storage_directory: storage_directory,
             _cache_directory: cache_directory,
-            _private_storage_directory: private_storage_directory,
             javascript_evaluator: Rc::new(RefCell::new(JavaScriptEvaluator::new(
                 constellation_proxy.clone(),
             ))),

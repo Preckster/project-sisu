@@ -1,0 +1,384 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! What a private page and an ordinary page of one site can tell each other: nothing
+//! (`docs/design/ux/windows.md`, PV2). Each test sends or stores on one side, finds nothing on
+//! the other, and finds it on the same side, so that a page that does nothing does not pass.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use http::header::{CONTENT_TYPE, HeaderValue};
+use http_body_util::combinators::BoxBody;
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request as HyperRequest, Response as HyperResponse};
+use net::test_util::{Server, make_body, make_server};
+use servo::{JSValue, Opts, WebView, WebViewBuilder};
+use url::Url;
+
+use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
+
+const PRIVATE: bool = true;
+const ORDINARY: bool = false;
+
+/// Both orders: what is done on the first side must not reach the second.
+const BOTH_WAYS: [(bool, bool); 2] = [(PRIVATE, ORDINARY), (ORDINARY, PRIVATE)];
+
+fn servo_test() -> ServoTest {
+    ServoTest::new_with_builder(|builder| {
+        let mut preferences = servo::Preferences::default();
+        preferences.network_http_proxy_uri = String::new();
+        preferences.network_https_proxy_uri = String::new();
+        // Off by default. What is on by default in a later build must be apart already.
+        preferences.dom_indexeddb_enabled = true;
+        preferences.dom_serviceworker_enabled = true;
+        preferences.dom_storage_manager_api_enabled = true;
+        builder.preferences(preferences)
+    })
+}
+
+fn server() -> (Server, Url) {
+    let (server, url) = make_server(
+        |request: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let (content_type, body) = if request.uri().path() == "/worker.js" {
+                ("text/javascript", "self.addEventListener('install', () => {});")
+            } else {
+                ("text/html", "<!DOCTYPE html><title>page</title>")
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            *response.body_mut() = make_body(body.as_bytes().to_vec());
+        },
+    );
+    (server, url.url().into_url())
+}
+
+struct Page<'a> {
+    servo_test: &'a ServoTest,
+    webview: WebView,
+    delegate: Rc<WebViewDelegateImpl>,
+}
+
+impl<'a> Page<'a> {
+    fn open(servo_test: &'a ServoTest, url: &Url, private: bool) -> Self {
+        let delegate = Rc::new(WebViewDelegateImpl::default());
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .private(private)
+            .url(url.clone())
+            .build();
+        let load = delegate.clone();
+        spin(servo_test, "the page to load", || load.load_status_changed.get());
+        Self {
+            servo_test,
+            webview,
+            delegate,
+        }
+    }
+
+    fn string(&self, script: &str) -> String {
+        match evaluate_javascript(self.servo_test, self.webview.clone(), script) {
+            Ok(JSValue::String(value)) => value,
+            other => panic!("{script} gave {other:?}"),
+        }
+    }
+
+    fn run(&self, script: &str) {
+        self.string(&format!("{script}; 'run'"));
+    }
+
+    /// Run the body of an async function in the page and return the string that it returns.
+    fn await_string(&self, body: &str) -> String {
+        self.run(&format!(
+            "window.result = undefined; (async () => {{ {body} }})().then(
+                 value => window.result = String(value),
+                 error => window.result = 'error: ' + error)"
+        ));
+        self.wait_for("window.result !== undefined");
+        self.string("window.result")
+    }
+
+    fn wait_for(&self, condition: &str) {
+        let script = format!("String(Boolean({condition}))");
+        spin(self.servo_test, condition, || self.string(&script) == "true");
+    }
+}
+
+impl Drop for Page<'_> {
+    fn drop(&mut self) {
+        self.delegate.reset();
+    }
+}
+
+fn spin(servo_test: &ServoTest, what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "gave up waiting for {what}"
+        );
+        servo_test.servo().spin_event_loop();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn test_broadcast_channel() {
+    let servo_test = servo_test();
+    let (_server, url) = server();
+    let pages: Vec<_> = [ORDINARY, ORDINARY, PRIVATE, PRIVATE]
+        .into_iter()
+        .map(|private| Page::open(&servo_test, &url, private))
+        .collect();
+    let [ordinary_sender, ordinary, private_sender, private] = &pages[..] else {
+        unreachable!();
+    };
+    for page in [ordinary, private] {
+        page.run(
+            "window.heard = [];
+             window.channel = new BroadcastChannel('c');
+             channel.onmessage = event => heard.push(event.data)",
+        );
+    }
+
+    private_sender.run("new BroadcastChannel('c').postMessage('private')");
+    private.wait_for("heard.length >= 1");
+    ordinary_sender.run("new BroadcastChannel('c').postMessage('ordinary')");
+    ordinary.wait_for("heard.includes('ordinary')");
+    private_sender.run("new BroadcastChannel('c').postMessage('private again')");
+    private.wait_for("heard.includes('private again')");
+
+    assert_eq!(ordinary.string("heard.join()"), "ordinary");
+    assert_eq!(private.string("heard.join()"), "private,private again");
+}
+
+#[test]
+fn test_storage_events() {
+    let servo_test = servo_test();
+    let (_server, url) = server();
+    let pages: Vec<_> = [ORDINARY, ORDINARY, PRIVATE, PRIVATE]
+        .into_iter()
+        .map(|private| Page::open(&servo_test, &url, private))
+        .collect();
+    let [ordinary_writer, ordinary, private_writer, private] = &pages[..] else {
+        unreachable!();
+    };
+    for page in [ordinary, private] {
+        page.run(
+            "window.heard = [];
+             addEventListener('storage', event => heard.push(event.newValue))",
+        );
+    }
+
+    private_writer.run("localStorage.setItem('k', 'private')");
+    private.wait_for("heard.length >= 1");
+    ordinary_writer.run("localStorage.setItem('k', 'ordinary')");
+    ordinary.wait_for("heard.includes('ordinary')");
+
+    assert_eq!(ordinary.string("heard.join()"), "ordinary");
+    assert_eq!(private.string("heard.join()"), "private");
+}
+
+#[test]
+fn test_blob_urls() {
+    let servo_test = servo_test();
+    let (_server, url) = server();
+    for (from, to) in BOTH_WAYS {
+        let maker = Page::open(&servo_test, &url, from);
+        let same_kind = Page::open(&servo_test, &url, from);
+        let other_kind = Page::open(&servo_test, &url, to);
+        let blob = maker.string("URL.createObjectURL(new Blob(['secret']))");
+        let read = format!("return await (await fetch('{blob}')).text()");
+
+        assert!(
+            other_kind.await_string(&read).starts_with("error: "),
+            "a page of the other kind read the blob (private maker: {from})"
+        );
+        // Nor may it take the address away.
+        other_kind.run(&format!("URL.revokeObjectURL('{blob}')"));
+        assert_eq!(same_kind.await_string(&read), "secret");
+        assert_eq!(maker.await_string(&read), "secret");
+    }
+}
+
+#[test]
+fn test_service_workers() {
+    let servo_test = servo_test();
+    let (_server, url) = server();
+    for (from, to) in BOTH_WAYS {
+        // A path for each round, so that one round's registration is not the other's.
+        let url = url.join(if from { "/private/" } else { "/ordinary/" }).unwrap();
+        let registrant = Page::open(&servo_test, &url, from);
+        let same_kind = Page::open(&servo_test, &url, from);
+        let other_kind = Page::open(&servo_test, &url, to);
+        assert_eq!(
+            registrant.await_string(&format!(
+                "await navigator.serviceWorker.register('/worker.js', {{ scope: '{}' }});
+                 return 'registered'",
+                url.path()
+            )),
+            "registered"
+        );
+        let find = "const found = await navigator.serviceWorker.getRegistration();
+                    return found ? 'found' : 'none'";
+
+        assert_eq!(same_kind.await_string(find), "found", "private: {from}");
+        assert_eq!(other_kind.await_string(find), "none", "private: {from}");
+    }
+}
+
+/// Opens the database `db`, and returns the names of its object stores.
+const STORE_NAMES: &str = "
+    const request = indexedDB.open('db');
+    const db = await new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    const names = Array.from(db.objectStoreNames).join();
+    db.close();
+    return names";
+
+/// Creates the database `db` with a store and a large value in it.
+const WRITE: &str = "
+    const request = indexedDB.open('db');
+    request.onupgradeneeded = () => {
+        request.result.createObjectStore('secret').put('x'.repeat(100000), 'key');
+    };
+    const db = await new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return 'written'";
+
+const READ_LENGTH: &str = "
+    const request = indexedDB.open('db');
+    const db = await new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    const get = db.transaction('secret').objectStore('secret').get('key');
+    const value = await new Promise((resolve, reject) => {
+        get.onsuccess = () => resolve(get.result);
+        get.onerror = () => reject(get.error);
+    });
+    db.close();
+    return value.length";
+
+#[test]
+fn test_indexed_db() {
+    let servo_test = servo_test();
+    let (_server, url) = server();
+    for (from, to) in BOTH_WAYS {
+        let url = url.join(if from { "/private" } else { "/ordinary" }).unwrap();
+        // Another origin for each round: another server.
+        let (_server, origin) = server();
+        let url = origin.join(url.path()).unwrap();
+        let writer = Page::open(&servo_test, &url, from);
+        let other_kind = Page::open(&servo_test, &url, to);
+        assert_eq!(writer.await_string(WRITE), "written");
+
+        assert_eq!(other_kind.await_string(STORE_NAMES), "", "private: {from}");
+        // Read by a second page of the same kind, after every connection was closed.
+        let same_kind = Page::open(&servo_test, &url, from);
+        assert_eq!(same_kind.await_string(READ_LENGTH), "100000", "private: {from}");
+        // A private page's database has a size too: a page must not tell the two apart.
+        let usage: u64 = same_kind
+            .await_string("return (await navigator.storage.estimate()).usage")
+            .parse()
+            .expect("a number of bytes");
+        assert!(usage >= 100000, "usage {usage}, private: {from}");
+        // Deleting a database works, and it is gone.
+        assert_eq!(
+            same_kind.await_string(
+                "await new Promise((resolve, reject) => {
+                     const request = indexedDB.deleteDatabase('db');
+                     request.onsuccess = resolve;
+                     request.onerror = () => reject(request.error);
+                 });
+                 return 'deleted'"
+            ),
+            "deleted"
+        );
+        assert_eq!(writer.await_string(STORE_NAMES), "", "private: {from}");
+    }
+}
+
+fn entries(directory: &Path, found: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        found.insert(entry.path().display().to_string());
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            entries(&entry.path(), found);
+        }
+    }
+}
+
+/// A private page stores all that it can, and no file or directory appears under the folders
+/// that the engine writes to. A file that is made and removed again is not seen here; `strace`
+/// sees it, between the two marks (`mkdir` of a path that cannot be made).
+#[test]
+fn test_private_page_creates_no_file() {
+    let root = std::env::temp_dir().join(format!("private-pages-{}", std::process::id()));
+    for name in ["storage", "cache", "tmp"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    // The engine's temporary folders. `nextest`, which `mach` uses, runs each test in a
+    // process of its own, and no other thread of this one runs yet.
+    #[expect(unsafe_code)]
+    unsafe {
+        std::env::set_var("TMPDIR", root.join("tmp"));
+    }
+    let opts = Opts {
+        storage_directory: Some(root.join("storage")),
+        cache_directory: Some(root.join("cache")),
+        ..Default::default()
+    };
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = servo::Preferences::default();
+        preferences.network_http_proxy_uri = String::new();
+        preferences.network_https_proxy_uri = String::new();
+        preferences.dom_indexeddb_enabled = true;
+        preferences.dom_serviceworker_enabled = true;
+        preferences.dom_storage_manager_api_enabled = true;
+        builder.opts(opts).preferences(preferences)
+    });
+    let (_server, url) = server();
+    // An ordinary page first, so that what the engine makes for any page is there.
+    let _ordinary = Page::open(&servo_test, &url, ORDINARY);
+    let mut before = BTreeSet::new();
+    entries(&root, &mut before);
+    let _ = std::fs::create_dir("/nonexistent/private-page-begins");
+
+    let page = Page::open(&servo_test, &url, PRIVATE);
+    assert_eq!(page.await_string(WRITE), "written");
+    assert_eq!(
+        page.await_string(
+            "document.cookie = 'a=b; max-age=1000';
+             localStorage.setItem('k', 'v');
+             sessionStorage.setItem('k', 'v');
+             const cache = await caches.open('c');
+             await cache.put('/cached', new Response('body'));
+             await fetch(URL.createObjectURL(new Blob(['secret'])));
+             new BroadcastChannel('c').postMessage('m');
+             await navigator.serviceWorker.register('/worker.js');
+             await navigator.storage.estimate();
+             return 'stored'"
+        ),
+        "stored"
+    );
+
+    let _ = std::fs::create_dir("/nonexistent/private-page-ends");
+    let mut after = BTreeSet::new();
+    entries(&root, &mut after);
+    let made: Vec<_> = after.difference(&before).collect();
+    assert!(made.is_empty(), "the private page made {made:?}");
+    drop(page);
+    let _ = std::fs::remove_dir_all(&root);
+}
