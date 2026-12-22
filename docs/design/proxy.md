@@ -37,15 +37,26 @@ Read and not run: WebTransport and HTTP/3 are not in the engine. On Windows the 
 
 ## 2. The settings, as the engine sees them
 
-The three preferences `network_http_proxy_uri`, `network_https_proxy_uri` and `network_http_no_proxy` are replaced by one configuration, held by the first process only:
+The three preferences `network_http_proxy_uri`, `network_https_proxy_uri` and `network_http_no_proxy` are replaced by one configuration, held by the first process only. It holds **two values, one for `http:` and `ws:` and one for `https:` and `wss:`**, and one list of exceptions. Each of the two values is one of:
 
 | Value | Meaning |
 | --- | --- |
 | `Direct` | No proxy |
-| `Proxy(kind, host, port, user)` | `kind` is HTTP or SOCKS5. One proxy for all schemes |
-| `Refuse(reason)` | A proxy was asked for and cannot be used. Nothing leaves |
+| `Proxy(kind, host, port, user, password)` | `kind` is HTTP or SOCKS5. User and password may be absent; the password is in memory only (XP9) |
+| `Refuse(reason)` | A proxy was asked for and cannot be used. Nothing of these schemes leaves |
 
-and a list of exceptions. They are the preferences `network_proxy_mode` (`none`, `system`, `manual`), `network_proxy_url` and `network_proxy_bypass`. The settings page offers "none", "the system's" and "one you set" ([settings, section 5.1](ux/settings.md#51-general)); each ends in one of the three values.
+The preferences are `network_proxy_mode`, `network_proxy_url` and `network_proxy_bypass`:
+
+| `network_proxy_mode` | The two values |
+| --- | --- |
+| `none` | Both `Direct` |
+| `manual` | Both the same, from `network_proxy_url` (kind, user, host, port) with the exceptions of `network_proxy_bypass`. An address that holds a password is `Refuse` |
+| `system` (the usual value of the engine) | The first process reads what [section 5](#5-the-systems-settings) says and fills each value, and the exceptions, on its own. `network_proxy_url` and `network_proxy_bypass` are not used |
+| `refuse`, and any value that is not known | Both `Refuse`. The window sets it when its settings cannot be read (XP3) |
+
+So no preference has to carry a value for each scheme. The settings page offers "none", "the system's" and "one you set" ([settings, section 5.1](ux/settings.md#51-general)).
+
+A part of the engine that asks whether "the connection is direct" (XP10 to XP16) means that both values are `Direct`.
 
 ## 3. Rules
 
@@ -53,7 +64,9 @@ and a list of exceptions. They are the preferences `network_proxy_mode` (`none`,
 
 **XP2. No fallback.** While the configuration is not `Direct`, a failure of the proxy (not there, refuses, wrong password, broken answer) fails the request. Nothing is tried another way, then or later.
 
-**XP3. What cannot be read is `Refuse`.** An unknown scheme, a missing host, a port out of range, system settings that cannot be read or that need what the browser cannot do: all give `Refuse`, never `Direct`.
+**XP3. What cannot be read is `Refuse`.** An unknown scheme, a missing host, a port out of range, system settings that cannot be read or that need what the browser cannot do: all give `Refuse`, never `Direct`. An address in an environment variable or in the system's settings that names no scheme (`host:3128`) is an HTTP proxy, as it is read today.
+
+The same holds for the window's own settings file. **A file that is there and cannot be read** (no permission, not JSON, a form that is not known), **or a value of `network.proxy` that is not known, is `Refuse`**, whatever the environment says. Only a missing file, or a readable one without the value, is "no choice". (Today `Store::open` gives the usual values for such a file, and the usual value of `network.proxy` is `none`.) The page says why pages do not load. A choice made there holds for that run only, since the file is left as it is; "No proxy" asks the question of [settings, rule EG6](ux/settings.md#51-general) first.
 
 **XP4. One proxy for everything.** `http:`, `https:`, `ws:` and `wss:` all use it. There is no setting that leaves one scheme direct.
 
@@ -61,19 +74,19 @@ and a list of exceptions. They are the preferences `network_proxy_mode` (`none`,
 
 **XP6. HTTP and SOCKS5, spoken correctly.** To an HTTP proxy, `http:` is sent in absolute form (`GET http://host/path`), and `https:`, `ws:` and `wss:` through `CONNECT` with the destination's own port (80 or 443 when the address names none). SOCKS5 carries all four. SOCKS4 and TLS to the proxy (`https://` proxy addresses) are not offered and are `Refuse` until they are built.
 
-**XP7. Nothing bypasses the proxy unless the person wrote it.** That includes `localhost` and addresses of the local network. An exception is a host name (which covers the names under it), an address, or a range of addresses. A name is matched as text; it is never looked up to see whether it falls in a range. A listed destination is connected to directly, and its name goes to the system's resolver. `*` is not accepted.
+**XP7. Nothing bypasses the proxy unless the person wrote it.** That includes `localhost` and addresses of the local network. An exception is a host name (which covers the names under it; a leading `.` or `*.` is dropped), an address, or a range of addresses. A name is matched as text; it is never looked up to see whether it falls in a range. A listed destination is connected to directly, and its name goes to the system's resolver. `*` is not accepted. An entry that is none of these forms is ignored, so the request goes to the proxy.
 
 **XP8. `.onion` names never go to the system's resolver.** Without a proxy, a `.onion` address fails at once with its own message. With one, it goes to the proxy, and an exception never matches it.[^rfc7686]
 
-**XP9. The password is kept in memory only.** The address and user name are stored in the settings file; the password is asked for when the proxy first wants it in a run of the browser. It is not given to pages, content processes, the developer tools or the log. A `407` asks for it only when it comes from the proxy itself; a `407` from a site is an ordinary failed request.
+**XP9. The password is kept in memory only.** The address and user name are stored in the settings file; the password is asked for when the proxy first wants it in a run of the browser. A password written in an environment variable (`http://user:password@host`), which works today, is used from there and not asked for; it is never shown or stored. No password is given to pages, content processes, the developer tools or the log. A `407` asks for it only when it comes from the proxy itself; a `407` from a site is an ordinary failed request.
 
 **XP10. A change closes the old road first.** When the configuration changes, idle connections are dropped, requests in flight and WebSockets are closed, and media stops, before anything is sent under the new one. No restart.
 
-**XP11. Content processes are not told.** The configuration stays in the first process, as the three preferences do today. A content process may be told one thing: that the connection is not direct (for XP12).
+**XP11. Content processes are not told.** The configuration stays in the first process, as the three preferences do today. A content process may be told one thing: that the connection is not direct (for XP12). The environment is a second road: today every content process inherits `http_proxy` and the rest, password included. [#570](https://github.com/Preckster/project-sisu/issues/570) closes it with a list of the variables that a content process is given; no proxy variable belongs on that list.
 
 **XP12. WebRTC is off while the connection is not direct.** `new RTCPeerConnection` fails with `NotSupportedError`, whatever `dom_webrtc_enabled` says, so there is no candidate and no datagram. There is no way yet to carry it through a proxy. A later design may allow TURN over TCP through the door.
 
-**XP13. GStreamer does not use the network.** At start, the plugins that open connections by themselves are taken out of its registry: HLS, DASH and Smooth Streaming demuxers (old and new), `soup`, RTSP, RTMP and any like them; the browser then does not say that it can play those types. This holds **with and without a proxy**, because of M9. Media gets its bytes from `servosrc`, which the engine feeds.
+**XP13. GStreamer does not use the network.** The criterion: **nothing that media can reach may open a connection or listen.** At start, the registry keeps only the plugins on a written list and drops every other one, so a plugin that a later GStreamer adds does not slip in. A plugin goes on the list when its elements open no connection; an element of a listed plugin that does is dropped by name. That rules out, among others, the adaptive streaming demuxers, `soup`, `curl`, `neon`, RTSP, RTMP, SRT, RIST, RFB, SDP, UDP and TCP. No URI handler for a network protocol remains. The one exception is what WebRTC itself needs to send (the plugin `nice`), which only `RTCPeerConnection` reaches and XP12 closes. The browser then does not say that it can play the types it lost. This holds **with and without a proxy**, because of M9. Media gets its bytes from `servosrc`, which the engine feeds. The test starts the browser, walks the registry and fails on a plugin that is not on the list and on any URI handler of a network protocol.
 
 **XP14. Certificates are checked without fetching anything.** While the connection is not direct, on Windows and macOS the engine's own verifier is used with the built-in roots and the roots the system holds locally (so a workplace's root still works). No revocation request and no fetch of a missing certificate is made. On Linux nothing changes. The cost: a revoked certificate is not noticed, and a site that sends an incomplete chain fails.
 
@@ -110,15 +123,23 @@ and a list of exceptions. They are the preferences `network_proxy_mode` (`none`,
 
 | System | Read | Result |
 | --- | --- | --- |
-| Linux | `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`, either case. Desktop settings (GNOME, KDE) are **not** read, and the page says so | No proxy variable: direct, and the page says that the system names no proxy. Any variable: each scheme needs its own or `all_proxy`, else that scheme is refused. `http_proxy` serves `http:` and `ws:`, `https_proxy` serves `https:` and `wss:` |
-| Windows | The user's proxy settings (`WinHttpGetIEProxyConfigForCurrentUser`), watched for changes | A fixed proxy: used, with the system's exceptions. A setup script or "detect automatically" switched on: `Refuse`, with a message that says which, since the browser runs no script and does no discovery. Neither and no proxy: direct, said on the page |
+| Environment, on every system | `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`, either case | No proxy variable: see the next rows. Any variable: `http:` and `ws:` take `http_proxy` or else `all_proxy`, `https:` and `wss:` take `https_proxy` or else `all_proxy`, and a value with neither is `Refuse` |
+| Linux, no variable | Nothing more. Desktop settings (GNOME, KDE) are **not** read, and the page says so | Both `Direct`, and the page says that the system names no proxy |
+| Windows, no variable | The user's proxy settings (`WinHttpGetIEProxyConfigForCurrentUser`), watched for changes | A fixed proxy: used, for each scheme it is named for; a scheme it names none for is `Refuse`. A setup script or "detect automatically" switched on: both `Refuse`, with a message that says which, since the browser runs no script and does no discovery. Neither and no proxy: both `Direct`, said on the page |
 | macOS | Not shipped. Not offered | |
+
+The exceptions:
+
+- `no_proxy` and the Windows list are read in the forms of XP7.
+- `no_proxy=*` sends everything directly today. It is **ignored**, so the proxy is used, and the page (or the log, where there is no page) says so.
+- On Windows two more forms are understood: `<local>`, which is every host name without a dot (so also `localhost`), and an IPv4 address whose last parts are `*` (`192.168.*`), which is that range.
+- Any other entry is ignored, and the request goes to the proxy.
 
 This is the one place where XP4 and XP7 give way: the system may name a proxy for each scheme and has exceptions of its own. The page shows what was read.
 
 "Detect automatically" is on in many Windows installations where no proxy exists. Those people see the message and choose another setting. That is the safe side: a network that does hand out a proxy this way would otherwise be bypassed without a word.
 
-**Existing behaviour is kept, never made weaker.** A profile that holds no choice is "none", except where the environment names a proxy: there it behaves as "the system's" and the page shows that. Today such a person's requests use the proxy, and an update must not stop that. servoshell and the headless program, which have no settings page, keep reading the environment by the Linux rows above, on every system, and take the preferences of section 2 for scripts and tests.
+**Existing behaviour is kept unless it sends something around a proxy.** A profile that holds no choice (XP3) is "none", except where the environment names a proxy: there it behaves as "the system's" and the page shows that. Today such a person's requests use the proxy, and an update must not stop that. A choice that the person makes is written to the file, **"No proxy" included**, although it is the usual value: otherwise the environment would win over it at the next start. servoshell and the headless program, which have no settings page, stay at `system` and read the environment, and on Linux and Windows alike nothing else; they take the preferences of section 2 for scripts and tests.
 
 ## 6. What the person sees
 
@@ -130,17 +151,17 @@ A fake proxy only shows what reaches it. A leak is what does **not** reach it, s
 
 **XT1. The leak test (Linux).** `etc/ci/check_proxy_leaks.py`, grown from `proxy/measure.py`, runs the built browser under `strace -f` (`connect`, `sendto`, `sendmsg`, `sendmmsg`), so libraries are seen too. A page does every row of section 4 that a page can: each element and API, WebSocket, an HLS video with a second playlist, WebRTC, `.onion`, `preconnect`. It runs once with a SOCKS5 proxy and once with an HTTP proxy. **It fails if any process connects or sends to an internet address that is not the proxy's, or if a resolver is asked anything.** Destination names end in `.invalid`, so that only the fake proxy can answer them.
 
-**XT2. The test must be able to fail.** The same page with no proxy must make the detector report direct connections and lookups. Without that, a silent detector looks like a pass.
+**XT2. The test must be able to fail, row by row.** Each row has a destination name of its own. A control run with no proxy must show a direct lookup or connection **for every row** that can make one; a silent row fails the test, because it would pass the other runs without having been tried. The rows that make none by design (`.onion`, `preconnect`, `dns-prefetch`, WebRTC, the second playlist of HLS after XP13) are listed in the script, each with its reason. The page comes from an ordinary `http:` name, not from `127.0.0.1`: from a trustworthy origin the `http:` requests are blocked as mixed content before any lookup. In the control run `HOST_FILE` maps the page's name, and no other, to the local server.
 
-**XT3. Proxy down.** Nothing but connections to the proxy's address, and the error page's text.
+**XT3. Proxy down.** Nothing but connections to the proxy's address. The window also shows the error page's text.
 
-**XT4. Unreadable configuration** (`socks://`, `https://`, an empty host): no connection at all.
+**XT4. Unreadable configuration** (`socks://`, `https://`, an empty host, an unknown `network_proxy_mode`): no connection at all. In the window also a settings file that is not JSON, and one with an unknown value of `network.proxy`.
 
 **XT5. A change while running:** an open WebSocket and a slow download under one proxy are closed when the configuration changes, and the old proxy gets nothing afterwards.
 
 **XT6. Unit tests** in `components/net` with in-process fake proxies: what each proxy is asked (XP6), the exceptions (XP7), `.onion` (XP8), the password and `407` (XP9), WebSocket, and the browser's own requests once they exist. These run on Linux and Windows.
 
-**XT7. No second door.** The Style check fails if `components/`, `ports/` or `preck/` gain a `TcpStream::connect`, `UdpSocket`, `to_socket_addrs` or `lookup_host` outside the door and a written list of exceptions (listening servers, tests). It cannot see inside dependencies; XT1 is for them.
+**XT7. No second door.** The Style check fails if `components/`, `ports/` or `preck/` gain a `TcpStream::connect`, `HttpConnector` (it looks up names and connects), `connect_async`, `UdpSocket`, `to_socket_addrs` or `lookup_host` outside the door and a written list of exceptions (listening servers, tests). It cannot see inside dependencies; XT1 is for them.
 
 **Not covered:** XT1 does not run on Windows, which has no `strace`. XP14 to XP16 are tested there by unit tests of which code path is chosen; that Windows itself sends nothing is not observed. A by-hand check with a packet capture on Windows belongs in the release checklist before the Windows window says that it has proxy settings.
 
@@ -150,18 +171,19 @@ Each is one pull request. 1 is a fault of `dev` today and needs none of the othe
 
 | # | Title | What | Needs |
 | --- | --- | --- | --- |
-| 1 | Media: GStreamer fetches nothing by itself | XP13, with a test that the HLS case of `measure.py` reaches only the engine's requests | |
-| 2 | Proxy: one configuration, one door, fail closed | Sections 2 and 5 (environment rows), XP1 to XP5, XP7, XP11; HTTP proxy done right (the HTTP half of XP6); unit tests | |
-| 3 | Proxy: WebSocket through the door, and no second door | WebSocket, XT7 | 2 |
-| 4 | Proxy: SOCKS5 | The SOCKS5 half of XP6 (hyper-util's `SocksV5`, names not looked up locally) | 2 |
-| 5 | Proxy: the leak test | XT1 to XT4 in `build-linux.yml` | 1, 3, 4 |
-| 6 | Proxy: refuse what cannot go through it | XP8, XP12, XP15, XP16 | 2 |
-| 7 | Proxy: certificates without fetching | XP14 | 2 |
-| 8 | Proxy: change without a restart | XP10, XT5 | 3, 4 |
-| 9 | Proxy: user name and password | XP9 and the question for the password | 4, 10 |
-| 10 | Settings: Network, "none" and "one you set" | The group of [settings](ux/settings.md#51-general) (the user name field comes with 9), its words, the error page of section 6 | 1, 6, 7, 8, and 5 green |
-| 11 | Settings: Network, "the system's" | Section 5, the Windows row and the kept behaviour | 10 |
+| 1 | Media: GStreamer fetches nothing by itself ([#569](https://github.com/Preckster/project-sisu/issues/569)) | XP13 and its test; the HLS case of `measure.py` reaches only the engine's requests | |
+| 2 | Proxy: one configuration, one door, fail closed | Sections 2 and 5 (environment rows), XP1 to XP5, XP7, the password of a variable (XP9); SOCKS5 is `Refuse` until 5; unit tests | |
+| 3 | Proxy: speak to an HTTP proxy correctly | The HTTP half of XP6; unit tests | 2 |
+| 4 | Proxy: WebSocket through the door, and no second door | WebSocket, XT7 | 3 |
+| 5 | Proxy: SOCKS5 | The SOCKS5 half of XP6 (hyper-util's `SocksV5`, names not looked up locally) | 2 |
+| 6 | Proxy: the leak test | XT1, XT2, and the connections of XT3 and XT4, in `build-linux.yml` | 1, 3, 4, 5, 7 |
+| 7 | Proxy: refuse what cannot go through it | XP8, XP12, XP15, XP16 | 2 |
+| 8 | Proxy: certificates without fetching | XP14 | 2 |
+| 9 | Proxy: change without a restart | XP10, XT5 | 4, 5 |
+| 10 | Proxy: user name and password | XP9, the question for the password and the user name field | 5, 11 |
+| 11 | Settings: Network | The group of [settings](ux/settings.md#51-general) with its three choices and its words; "the system's" from the environment, on Linux and Windows, with the kept behaviour of section 5; the settings file of XP3; the error page of section 6 and its text in XT3; the window's cases of XT4 | 1, 7, 8, 9, and 6 green |
+| 12 | Settings: Network, the Windows settings | The Windows row of section 5 and its exceptions; "the system's" is then offered there without a variable too | 11 |
 
-The window offers the setting (10) only when the leak test passes, so that it never promises what it does not hold.
+The window offers the setting (11) only when the leak test passes, so that it never promises what it does not hold. #570 (XP11) is an issue of its own and waits for none of these.
 
 [^rfc7686]: RFC 7686, "The `.onion` Special-Use Domain Name", asks that such names are not looked up in the ordinary DNS.
