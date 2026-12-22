@@ -30,7 +30,7 @@ pub const BLOCKED_ID: &str = "blocked-label";
 pub const QUESTION_LABEL_ID: &str = "question-label";
 
 /// How wide the question is, in logical pixels.
-const WIDTH: f32 = 540.0;
+const WIDTH: f32 = look::QUESTION_WIDTH;
 
 /// The id of an answer.
 pub fn answer_id(answer: Answer) -> Id {
@@ -78,6 +78,7 @@ pub fn label<'a, M: Clone + 'a>(
         container(
             button(text(words.to_owned()).size(look::SMALL_TEXT))
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(press),
         )
@@ -122,6 +123,7 @@ pub fn card<'a, M: Clone + 'a>(
                     button(face)
                         .width(Fill)
                         .height(look::TARGET)
+                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                         .style(paint.button())
                         .on_press(press(answer)),
                     container(text(question.tip(answer)).size(look::SMALL_TEXT))

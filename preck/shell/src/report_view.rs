@@ -15,22 +15,16 @@
 //! `start_view.rs` does. The page is longer than a window, so it scrolls.
 
 use iced::advanced::widget;
-use iced::font::Weight;
 use iced::widget::{
     button, checkbox, column, container, radio, row, scrollable, text, text_editor, text_input,
 };
-use iced::{Element, Fill, Font};
+use iced::{Element, Fill};
 
 use crate::access::{Part, State};
-use crate::look;
 use crate::paint::Paint;
 use crate::report_page::{Screen, Stop};
 use crate::strings::broken as words;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, look};
 
 const REPORT_ID: &str = "report";
 /// The field that the person writes in. It is Iced's own: the keyboard is given to it with
@@ -115,8 +109,8 @@ pub fn page<'a, M: Clone + 'a>(
         press,
     } = handlers;
     let small = |line: &'static str| text(line).size(look::SMALL_TEXT);
-    let mut body =
-        column![text(screen.heading).size(look::HEADING).font(BOLD)].spacing(look::GAP * 2.0);
+    let mut body = column![text(screen.heading).size(look::HEADING).font(fonts::BOLD)]
+        .spacing(look::GAP * 2.0);
     let mut sentences = column![].spacing(look::GAP);
     for sentence in &screen.sentences {
         sentences = sentences.push(text(sentence.clone()).size(look::TEXT));
@@ -135,14 +129,14 @@ pub fn page<'a, M: Clone + 'a>(
                 for (problem, _) in &screen.problems {
                     choices = choices.push(
                         radio(problem.words(), *problem, chosen, choose)
-                            .size(look::TARGET - 8.0)
+                            .size(look::SMALL_TARGET)
                             .text_size(look::TEXT)
                             .style(paint.radio()),
                     );
                 }
                 body = body.push(
                     column![
-                        text(words::REP_PROBLEM).size(look::TEXT).font(BOLD),
+                        text(words::REP_PROBLEM).size(look::TEXT).font(fonts::BOLD),
                         stop(paint, index, choices, focus),
                     ]
                     .spacing(look::GAP),
@@ -151,7 +145,7 @@ pub fn page<'a, M: Clone + 'a>(
             Stop::Describe => {
                 body = body.push(
                     column![
-                        text(words::REP_DESCRIBE).size(look::TEXT).font(BOLD),
+                        text(words::REP_DESCRIBE).size(look::TEXT).font(fonts::BOLD),
                         stop(
                             paint,
                             index,
@@ -180,14 +174,14 @@ pub fn page<'a, M: Clone + 'a>(
                     Some(index);
                 let mut part = column![].spacing(look::GAP);
                 if first {
-                    part = part.push(text(words::REP_ADD).size(look::TEXT).font(BOLD));
+                    part = part.push(text(words::REP_ADD).size(look::TEXT).font(fonts::BOLD));
                 }
                 part = part.push(stop(
                     paint,
                     index,
                     checkbox(ticked)
                         .label(which.words())
-                        .size(look::TARGET - 8.0)
+                        .size(look::SMALL_TARGET)
                         .text_size(look::TEXT)
                         .style(paint.checkbox())
                         .on_toggle(move |_| tick(which)),
@@ -198,7 +192,7 @@ pub fn page<'a, M: Clone + 'a>(
             Stop::Text => {
                 body = body.push(
                     column![
-                        text(words::REP_TEXT).size(look::TEXT).font(BOLD),
+                        text(words::REP_TEXT).size(look::TEXT).font(fonts::BOLD),
                         stop(
                             paint,
                             index,
@@ -223,6 +217,7 @@ pub fn page<'a, M: Clone + 'a>(
                     index,
                     button(text(label).size(look::TEXT))
                         .height(look::TARGET)
+                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                         .style(paint.button())
                         .on_press(press(index)),
                     focus,

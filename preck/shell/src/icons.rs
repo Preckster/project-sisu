@@ -220,7 +220,7 @@ mod widget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::look::{self, Colours, Role, System, Variant};
+    use crate::look::{self, Colours, Role, Scheme, System, Variant};
 
     /// The scalings that section 11.2 asks for.
     const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
@@ -270,8 +270,8 @@ mod tests {
 
     /// The test of section 11.2: draw the shape in the colour of the button's text on the
     /// button's face, and reduce the picture to two values, drawn or not drawn.
-    fn two_values(shape: Shape, size: u32, variant: Variant) -> Vec<bool> {
-        let colours = Colours::new(variant, &System::default());
+    fn two_values(shape: Shape, size: u32, scheme: Scheme, variant: Variant) -> Vec<bool> {
+        let colours = Colours::new(scheme, variant, &System::default());
         let (light, dark) = (
             luminance(colours.get(Role::Text)),
             luminance(colours.get(Role::Button)),
@@ -289,17 +289,20 @@ mod tests {
 
     #[test]
     fn the_four_shapes_differ_without_colour() {
-        for variant in Variant::ALL {
+        for (scheme, variant) in Scheme::ALL
+            .into_iter()
+            .flat_map(|scheme| Variant::ALL.map(|variant| (scheme, variant)))
+        {
             for scale in SCALES {
                 let size = side(look::ICON_SITE, scale);
                 let pictures: Vec<(Shape, Vec<bool>)> = Shape::ALL
                     .iter()
-                    .map(|shape| (*shape, two_values(*shape, size, variant)))
+                    .map(|shape| (*shape, two_values(*shape, size, scheme, variant)))
                     .collect();
                 for (shape, picture) in &pictures {
                     assert!(
                         picture.iter().any(|drawn| *drawn),
-                        "{shape:?} draws nothing in {variant:?} at {scale}"
+                        "{shape:?} draws nothing in {scheme:?} {variant:?} at {scale}"
                     );
                 }
                 for (index, (one, first)) in pictures.iter().enumerate() {
@@ -314,7 +317,7 @@ mod tests {
                         assert!(
                             differ * 5 >= smaller,
                             "{one:?} and {other:?} differ in {differ} pixels, and the smaller draws \
-                             {smaller}, in {variant:?} at {scale}"
+                             {smaller}, in {scheme:?} {variant:?} at {scale}"
                         );
                     }
                 }

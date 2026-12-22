@@ -13,16 +13,15 @@
 //! control that has it, as for every other control of the window.
 
 use iced::advanced::widget::Id;
-use iced::font::Weight;
 use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, tooltip};
-use iced::{Element, Fill, Font, Length};
+use iced::{Element, Fill, Length};
 
 use crate::focus::Focus;
 use crate::icons::Picture;
 use crate::paint::Paint;
 use crate::panel::{Control, Panel, Row};
 use crate::site_button::Button;
-use crate::{look, strings};
+use crate::{fonts, look, strings};
 
 /// The ids that the survey finds the places of the button and of the panel by.
 pub const BUTTON_ID: &str = "site-button";
@@ -35,15 +34,10 @@ pub fn control_id(control: Control) -> Id {
 }
 
 /// How wide the panel is, in logical pixels.
-const PANEL_WIDTH: f32 = 380.0;
+const PANEL_WIDTH: f32 = look::PANEL_WIDTH;
 
 /// How tall the panel may be before it scrolls.
-const PANEL_MAX_HEIGHT: f32 = 460.0;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+const PANEL_MAX_HEIGHT: f32 = look::PANEL_MAX_HEIGHT;
 
 /// A ring round a control that has the keyboard, there and transparent when it does not.
 fn ring<'a, M: 'a>(
@@ -80,7 +74,8 @@ pub fn site_button<'a, M: Clone + 'a>(
         container(tooltip(
             button(face)
                 .height(look::TARGET)
-                .style(paint.button())
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .style(paint.small_button())
                 .on_press(press),
             container(text(site.description.clone()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
@@ -112,6 +107,7 @@ fn control<'a, M: Clone + 'a>(
         container(
             button(face)
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(press(which)),
         )
@@ -130,7 +126,12 @@ pub fn panel<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let mut body = column![ring(
         paint,
-        container(text(panel.heading.clone()).size(look::TEXT).font(BOLD)).id(Id::new(HEADING_ID)),
+        container(
+            text(panel.heading.clone())
+                .size(look::TEXT)
+                .font(fonts::BOLD)
+        )
+        .id(Id::new(HEADING_ID)),
         focus == Focus::Heading,
     )]
     .spacing(look::GAP)
@@ -143,7 +144,10 @@ pub fn panel<'a, M: Clone + 'a>(
         for row_of in &section.rows {
             rows = rows.push(match row_of {
                 Row::Text(words) => line(words.clone()),
-                Row::Title(words) => text(words.clone()).size(look::SMALL_TEXT).font(BOLD).into(),
+                Row::Title(words) => text(words.clone())
+                    .size(look::SMALL_TEXT)
+                    .font(fonts::BOLD)
+                    .into(),
                 Row::Switch { label, on, .. } => {
                     // The state is a word as well as a place: "On" or "Off" (rule SP5), so that
                     // colour is not the only sign of it.
@@ -158,7 +162,7 @@ pub fn panel<'a, M: Clone + 'a>(
                         row![
                             text(*label).size(look::SMALL_TEXT),
                             Space::new().width(Fill),
-                            text(state).size(look::SMALL_TEXT).font(BOLD),
+                            text(state).size(look::SMALL_TEXT).font(fonts::BOLD),
                         ]
                         .spacing(look::GAP)
                         .width(Fill)

@@ -11,24 +11,18 @@
 //! that was pressed. Sizes and colours are the palette's (`look.rs`).
 
 use iced::advanced::widget::Id;
-use iced::font::Weight;
 use iced::widget::{
     Column, Space, button, center, column, container, mouse_area, row, scrollable, text,
 };
-use iced::{Element, Fill, Font};
+use iced::{Element, Fill};
 
 use crate::access::{Part, State};
 use crate::bookmarks::describe::{Item, Kind, has_keyboard};
 use crate::bookmarks::page::{Page, Stop};
 use crate::icons::{Icon, Picture};
-use crate::look;
 use crate::paint::Paint;
 use crate::strings::bookmarks as words;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, look};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -37,7 +31,7 @@ pub const STAR_ID: &str = "star";
 pub const SUGGESTIONS_ID: &str = "suggestions";
 
 /// The room the address field leaves at its right end for the star.
-pub const STAR_ROOM: f32 = 30.0;
+pub const STAR_ROOM: f32 = look::STAR_ROOM;
 
 /// The id of the widget of an item, so that the window can ask where it is
 /// (`Part::Bookmarks`).
@@ -82,10 +76,10 @@ pub fn star<'a, M: Clone + 'a>(
     let picture = Picture::new(Icon::Bookmark, look::ICON_STAR, scale).filled(kept);
     // As large as the button that closes a tab: the least that WCAG 2.2 asks (criterion 2.5.8).
     let face = button(center(picture))
-        .width(look::TARGET - 8.0)
-        .height(look::TARGET - 8.0)
+        .width(look::SMALL_TARGET)
+        .height(look::SMALL_TARGET)
         .padding(0)
-        .style(paint.button())
+        .style(paint.small_button())
         .on_press_maybe(available.then_some(press));
     container(
         container(
@@ -114,7 +108,7 @@ pub fn suggestions<'a, M: Clone + 'a>(
     let mut column = column![].spacing(0);
     for (index, entry) in rows.iter().enumerate() {
         let lit = highlighted == Some(index);
-        let font = if lit { BOLD } else { Font::DEFAULT };
+        let font = if lit { fonts::BOLD } else { fonts::REGULAR };
         let mut line = row![
             text(entry.title.clone())
                 .size(look::TEXT)
@@ -147,12 +141,12 @@ pub fn suggestions<'a, M: Clone + 'a>(
         container(column)
             .padding(look::PANEL_PADDING)
             .style(paint.panel())
-            .max_width(640)
+            .max_width(look::PAGE_COLUMN)
             .id(Id::new(SUGGESTIONS_ID)),
     )
     .width(Fill)
     .padding(iced::Padding {
-        left: 170.0,
+        left: look::SUGGESTIONS_LEFT,
         ..iced::Padding::new(look::GAP)
     })
     .into()
@@ -209,11 +203,17 @@ fn entry<'a, M: Clone + 'a>(
         Kind::Radio | Kind::Check => return None,
         Kind::Heading => text(item.name.clone())
             .size(look::HEADING)
-            .font(BOLD)
+            .font(fonts::BOLD)
             .into(),
-        Kind::Name => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        Kind::Name => text(item.name.clone())
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         Kind::Text => text(item.name.clone()).size(look::SMALL_TEXT).into(),
-        Kind::Status => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        Kind::Status => text(item.name.clone())
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         Kind::Search => field(paint, item, keyboard, press(&item.stop), true),
         Kind::Field => {
             let label = text(item.name.clone()).size(look::SMALL_TEXT);
@@ -228,11 +228,16 @@ fn entry<'a, M: Clone + 'a>(
             let opens_a_page = matches!(item.stop, Some(Stop::Open(_)));
             let face = text(item.label.clone())
                 .size(look::TEXT)
-                .font(if opens_a_page { BOLD } else { Font::DEFAULT });
+                .font(if opens_a_page {
+                    fonts::BOLD
+                } else {
+                    fonts::REGULAR
+                });
             stop(
                 paint,
                 button(face)
                     .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                     .style(paint.button())
                     .on_press(press(&item.stop)),
                 keyboard,

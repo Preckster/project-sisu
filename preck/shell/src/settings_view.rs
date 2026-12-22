@@ -9,22 +9,16 @@
 //! from), and what a key or a click does is `settings/page.rs`'s: this file draws, and sends the
 //! act of the item that was pressed. Sizes and colours are the palette's (`look.rs`).
 
-use iced::font::Weight;
 use iced::widget::{
     Id, Space, button, checkbox, column, container, mouse_area, row, scrollable, text,
 };
-use iced::{Element, Fill, Font};
+use iced::{Element, Fill};
 
-use crate::look;
 use crate::paint::Paint;
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::Page;
 use crate::strings::settings as words;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, look};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -72,16 +66,22 @@ fn item<'a, M: Clone + 'a>(
         |words: &str, size: f32| -> Element<'a, M> { text(words.to_owned()).size(size).into() };
     let widget: Element<'a, M> = match item.kind {
         Kind::Document | Kind::Categories | Kind::Dialog | Kind::Group => return None,
-        Kind::List => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        Kind::List => text(item.name.clone())
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         Kind::Heading(1) => text(item.name.clone())
             .size(look::HEADING)
-            .font(BOLD)
+            .font(fonts::BOLD)
             .into(),
         Kind::Heading(2) => text(item.name.clone())
-            .size(look::TEXT + 4.0)
-            .font(BOLD)
+            .size(look::SUBHEADING)
+            .font(fonts::BOLD)
             .into(),
-        Kind::Heading(_) => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        Kind::Heading(_) => text(item.name.clone())
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         // A line that is a stop of the keyboard (the version) has the ring when it has it.
         Kind::Text | Kind::Status if item.stop.is_some() => {
             stop(paint, line(&item.name, look::SMALL_TEXT), keyboard)
@@ -110,6 +110,7 @@ fn item<'a, M: Clone + 'a>(
             paint,
             button(text(item.label.clone()).size(look::TEXT))
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(press(item.act.clone())),
             keyboard,
@@ -117,13 +118,14 @@ fn item<'a, M: Clone + 'a>(
         Kind::Category { selected } => stop(
             paint,
             button(text(item.name.clone()).size(look::TEXT).font(if selected {
-                BOLD
+                fonts::BOLD
             } else {
-                Font::DEFAULT
+                fonts::REGULAR
             }))
             .width(Fill)
             .height(look::TARGET)
-            .style(paint.button())
+            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+            .style(paint.category(selected))
             .on_press(press(item.act.clone())),
             keyboard,
         ),
@@ -133,7 +135,7 @@ fn item<'a, M: Clone + 'a>(
                 paint,
                 checkbox(on)
                     .label(label)
-                    .size(look::TARGET - 8.0)
+                    .size(look::SMALL_TARGET)
                     .text_size(look::TEXT)
                     .style(paint.checkbox())
                     .on_toggle({
@@ -154,7 +156,7 @@ fn item<'a, M: Clone + 'a>(
                 ))
                 .size(look::TEXT),
             )
-            .height(look::TARGET)
+            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
             .style(paint.button())
             .on_press(press(item.act.clone())),
             keyboard,
@@ -162,21 +164,24 @@ fn item<'a, M: Clone + 'a>(
         Kind::Option { current, .. } => stop(
             paint,
             button(text(item.name.clone()).size(look::TEXT).font(if current {
-                BOLD
+                fonts::BOLD
             } else {
-                Font::DEFAULT
+                fonts::REGULAR
             }))
-            .height(look::TARGET)
+            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
             .style(paint.button())
             .on_press(press(item.act.clone())),
             keyboard,
         ),
-        Kind::ModeGroup => text(words::MODE_GROUP).size(look::TEXT).font(BOLD).into(),
+        Kind::ModeGroup => text(words::MODE_GROUP)
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         Kind::Mode { chosen, .. } => stop(
             paint,
             checkbox(chosen)
                 .label(item.name.clone())
-                .size(look::TARGET - 8.0)
+                .size(look::SMALL_TARGET)
                 .text_size(look::TEXT)
                 .style(paint.checkbox())
                 .on_toggle({
@@ -189,7 +194,7 @@ fn item<'a, M: Clone + 'a>(
             paint,
             checkbox(ticked)
                 .label(item.name.clone())
-                .size(look::TARGET - 8.0)
+                .size(look::SMALL_TARGET)
                 .text_size(look::TEXT)
                 .style(paint.checkbox())
                 .on_toggle({
@@ -223,7 +228,7 @@ pub fn page<'a, M: Clone + 'a>(
     send: fn(Act) -> M,
 ) -> Element<'a, M> {
     let mut top = column![].spacing(look::GAP);
-    let mut side = column![].spacing(look::GAP).width(260);
+    let mut side = column![].spacing(look::GAP).width(look::SIDEBAR_WIDTH);
     let mut main = column![].spacing(look::GAP);
     for (index, entry) in items.iter().enumerate() {
         let Some(widget) = item(paint, state, index, entry, send) else {

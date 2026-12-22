@@ -10,7 +10,7 @@
 - **Source:** [Lucide](https://lucide.dev) **1.94.0** (ISC licence; MIT for the icons that come from Feather). The files are in [`preck/shell/icons/`](../../../preck/shell/icons/), unchanged, with the licence. Only the icons that the window draws are there.
 - **One module:** `preck/shell/src/icons.rs` draws them all, with the `resvg` that the engine already has. To add an icon, put its file in that folder and its line in the module's list; its size is an `icon_*` of `palette.toml`, and its colour is the text's where it stands.
 - **State described:** the window (`preck/shell/`) as issue #537 leaves it.
-- **Names:** the proposed Lucide names are those of section 5 of `main-window.md` ([pull request #556](https://github.com/Preckster/project-sisu/pull/556), open when this was written). A blank cell means that no name is settled; a candidate may stand in the notes.
+- **Names:** the proposed Lucide names are those of section 5 of [`main-window.md`](main-window.md). A blank cell means that no name is settled; a candidate may stand in the notes.
 
 ## How to read the table
 

@@ -74,6 +74,7 @@ impl App {
             focus: Focus::default(),
             system,
             paint: Paint::new(look::Colours::new(
+                options.palette,
                 look::variant(options.colours, &system),
                 &system,
             )),

@@ -10,16 +10,15 @@ use iced::widget::column;
 
 use super::*;
 
-/// How far from the left edge of the page area the address field begins, as near as the window
-/// has it (the three buttons and the site button stand before it): the message about an address
-/// that was refused is put there, under the field (issue #472, W5).
-const ADDRESS_FIELD_LEFT: f32 = 312.0;
-
 impl App {
     /// Draws in the colours that `--colours` and the system now call for.
     pub(super) fn restyle(&mut self) {
         let variant = look::variant(self.options.colours, &self.system);
-        self.paint = Paint::new(look::Colours::new(variant, &self.system));
+        self.paint = Paint::new(look::Colours::new(
+            self.options.palette,
+            variant,
+            &self.system,
+        ));
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
@@ -135,6 +134,8 @@ impl App {
                                 .on_submit(Message::Command(Command::GoToAddress))
                                 .size(look::TEXT)
                                 .padding(iced::Padding {
+                                    top: look::FIELD_PADDING,
+                                    bottom: look::FIELD_PADDING,
                                     right: look::GAP +
                                         bookmarks_view::STAR_ROOM +
                                         if state.zoom.is_some() {
@@ -394,7 +395,7 @@ impl App {
             page = page.push(if at_field {
                 container(panel)
                     .padding(iced::Padding {
-                        left: ADDRESS_FIELD_LEFT,
+                        left: look::ADDRESS_FIELD_LEFT,
                         ..iced::Padding::new(look::GAP)
                     })
                     .align_left(Fill)
@@ -437,7 +438,11 @@ impl App {
         .width(Fill)
         .height(Fill);
 
-        let mut layout = column![tab_row, toolbar];
+        let strip = container(tab_row)
+            .padding([look::STRIP_PADDING, look::GAP])
+            .width(Fill)
+            .style(paint.strip());
+        let mut layout = column![toolbar];
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
@@ -456,13 +461,13 @@ impl App {
         if let Some(bar) = find_bar {
             layout = layout.push(bar);
         }
-        layout
+        let below = layout
             .push(page)
             .spacing(look::GAP)
             .padding(look::GAP)
             .width(Fill)
-            .height(Fill)
-            .into()
+            .height(Fill);
+        column![strip, below].into()
     }
 }
 
@@ -481,7 +486,8 @@ pub(super) fn command_button(
         container(tooltip(
             button(text(command.label()).size(look::TEXT))
                 .height(look::TARGET)
-                .style(paint.button())
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .style(paint.tool_button(look::BUTTON_RADIUS))
                 .on_press_maybe(enabled.then_some(Message::Pressed(command))),
             container(text(command.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
