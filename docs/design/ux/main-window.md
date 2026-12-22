@@ -20,12 +20,13 @@
 5. [Icons](#5-icons)
 6. [Rules the design changes](#6-rules-the-design-changes)
 7. [Where the design is not followed as drawn](#7-where-the-design-is-not-followed-as-drawn)
-8. [What no issue builds yet](#8-what-no-issue-builds-yet)
+8. [What the pictures do not draw](#8-what-the-pictures-do-not-draw)
 
 ## 1. How to read it
 
 - **The design wins** where it differs from an earlier specification or sketch. The pull request that builds a part changes the specification of that part, as the table of [section 6](#6-rules-the-design-changes) says.
-- **What the design does not show stays as specified:** keys, names for screen readers, wording rules, what is sent.
+- **The drawn words win.** A drawn label, heading or sentence replaces the specified one, and the building issue changes the specification in the same pull request. [Section 7](#words) lists them and says what is kept beside them.
+- **What the design does not show stays as specified:** keys, names for screen readers, wording rules for words it does not draw, what is sent.
 - **For every part of the window:** names and roles in the accessibility tree stay as specified; every control can be reached by key and shows the ring; a press area is at least 24 by 24 logical pixels even where the drawing is smaller; it works at 600 pixels wide, at 100%, 150% and 200% scale, and in the high-contrast variant.
 - **The drawings are grey on purpose.** The colours come from the palettes. [Section 3](#3-the-greys-and-the-roles-of-the-palettes) says which role each grey stands for.
 - **The black numbered circles and the text under each window** explain the picture. They are not part of the window. A "Today" line in that text speaks of the day the picture was made.
@@ -103,7 +104,7 @@ The sidebar, "Library" (Bookmarks 24, History, Downloads 3) over "Settings" (Gen
 
 ![Sketch 9. A page that says nowhere.example could not be found, with three buttons; and a window with a line under the toolbar about protected video.](main-window/09-failed-page.png)
 
-An icon of its own on the tab and above the heading; heading, what happened, what to try, "Try again" with an icon, "Report this site", "Details" (#552). The line: an information icon, one sentence, "Close", on a surface of its own with a border under it ([section 8](#8-what-no-issue-builds-yet)).
+An icon of its own on the tab and above the heading; heading, what happened, what to try, "Try again" with an icon, "Report this site", "Details" (#552). The line: an information icon, one sentence, "Close", on a surface of its own with a border under it. Built by #552.
 
 ### 10. The first-run screen
 
@@ -121,7 +122,7 @@ At 600 pixels: tabs at their least width that scroll, the folded group "Shop 2" 
 
 ![Sketch 12. The window with every control, numbered 1 to 18 in the order of the Tab key, with a zoom button, a line under the toolbar and the find bar.](main-window/12-keyboard-order.png)
 
-The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar".
+The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar". The find bar and the line are built by #552.
 
 ### 13 and 14. Set aside
 
@@ -146,6 +147,7 @@ The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-key
 | `#1c1c1c` with `#ffffff` | the bar "Deleted: …" with "Undo" | Text as the ground, Background for the words |
 | `#595959` | the dimmer part of an address, second lines, keys, headings of the sidebar | Muted text |
 | `#7a7a7a` | the edge of an unchosen circle and of a dashed box | Muted text |
+| `#8a8a8a` | the edge of "Undo" on the dark bar | Border |
 | `#a3a3a3` | a button that cannot be pressed | the disabled colour of `palette.toml`, which #544 sets |
 | `#dbe4fb` with `#1d4ed8`, `#fbe3d6` with `#b03a0a` | the tab groups | the group colours of the palettes page |
 
@@ -179,7 +181,8 @@ In logical pixels, from the numbered pages. A radius is that of a corner. #544 p
 | Line between tabs | 1 by 16 |
 | Button that opens a tab | 28; icon 16 |
 | Window buttons | 32; icons 12 to 15; 8 before them and 6 after |
-| Group | band with 2 around; label 26 high, 12 bold, 10 at each side; a folded label 30 high |
+| Gap between tabs / inside a group | 4 / 2 |
+| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side; a folded label 30 high |
 
 ### Toolbar and address field (#545)
 
@@ -207,15 +210,25 @@ In logical pixels, from the numbered pages. A radius is that of a corner. #544 p
 | Button | 30 high, padding 12; 36 high and 16 at the sides on the first-run screen; 36 high for the question and the filter |
 | Switch | 40 by 22, knob 18 |
 | Circle of a choice | 18, edge 2 |
+| A row's menu | rows 34 high, padding 10, gap 10 |
 | Sidebar (#548) | 226 wide, padding 14 by 10, a line of 1 at its right |
+| Sidebar row | 34 high, padding 12, gap 10, icon 17, radius 8, 1 between rows |
+| Narrow sidebar entry | 30 high, padding 9, gap 6, icon 15, 2 between entries; the narrow page's padding is 16 above, 22 at the sides and below |
 | Browser page | padding 18 by 30; search field 36 high; 20 under the search |
-| Card | edge 1, rows with padding 12 by 14 (11 by 14 for a setting), a line of 1 between rows |
+| Card | edge 1, a line of 1 between rows |
+| Row padding: a mode, a running download on the page / a setting / a bookmark, a history entry, another download | 12 by 14 / 11 by 14 / 10 by 14 |
+| Icon buttons in rows (pause, cancel, show in folder, three dots, cross) | 30, 4 between them |
+| Zoom minus and plus / "100%" / "Undo" | 28 / 28 high, padding 9 / 28 high |
+| File icon's box | 32, radius 8, edge 1 |
+| Progress line in rows | 4 high (that of the toolbar button is 3) |
+| Icons: menu row / chevron of a list / arrow of a row / information line / blocked line on the new tab page / failed page | 16 / 15 / 16 / 16 / 18 / 28 |
+| Find bar (#552) | field 220 by 30, radius 8, gap 10 |
 | List in a settings row | 200 wide, 32 high |
 | Failed page / new tab column | at most 600 / 620 wide, centred |
 | New tab tile | 72, dashed edge, radius 12, icon 22 |
 | Line under the toolbar | padding 7 above and below, 18 left, 10 right, gap 10 |
 
-The prototype and sketch 12 differ in small ways, and the numbered pages above are followed: the prototype's tab name is 13 and its star 28; its toolbar icons are 18; sketch 12 draws the toolbar and the line under it a little taller, to make room for the numbers.
+The prototype and sketch 12 differ in small ways, and the numbered pages above are followed: the prototype's tab name is 13 and its star 28; its toolbar icons are 18, its toolbar gap 6, its dot 8, its window buttons 34 by 28 and the weight of its site name 700; sketch 12 draws the toolbar and the line under it a little taller, to make room for the numbers.
 
 ## 5. Icons
 
@@ -265,7 +278,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 
 | Rule | Old | New | Issue |
 | --- | --- | --- | --- |
-| [Direction 5.2](../ux-direction.md#52-layout), [TB1](tabs.md#2-what-we-do-and-why) | "One row of tabs, under the system's title bar"; an ordinary title bar until it has been tried on Windows 11 | The tabs sit in the title bar, on Linux too. An option brings the system's title bar back. The hand trial of [the title bar, section 6](title-bar.md#6-what-a-person-must-try-by-hand) is a condition of the first release | #546 |
+| [Direction 5.2](../ux-direction.md#52-layout), [TB1](tabs.md#2-what-we-do-and-why), [direction, section 8, item 11](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect) | "One row of tabs, under the system's title bar"; an ordinary title bar until it has been tried on Windows 11; "Do not draw a custom one yet" | The tabs sit in the title bar, on Linux too. An option brings the system's title bar back. The hand trial of [the title bar, section 6](title-bar.md#6-what-a-person-must-try-by-hand) is a condition of the first release | #546 |
 | [Title bar, section 5](title-bar.md#5-what-to-do) | "Keep the system's title bar" for now | Move the row, with the conditions on names and high contrast kept | #546 |
 | [TB2](tabs.md#2-what-we-do-and-why) | A tab is at most 220 wide | At most 224 | #546 |
 | [TB3](tabs.md#2-what-we-do-and-why) | "It has a bar along its top, its name is bold, and its face is the panel's" | Flat tabs with a thin line between; the shown tab is raised on Background, bold, with a shadow and no bar. Its close button shows; the others show theirs when pointed at or reached by key | #546 |
@@ -292,15 +305,17 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [G9, G10](address-field.md#41-the-rules) | "Each kind also has its own icon shape" | A row's icon is the site's own; the words at its end say the kind. Title and address stand side by side | #551 |
 | [PQ5](permission-prompts.md#32-the-rules) | A label beside the site button | Drawn as a button with an edge; the question has an icon of its kind and three buttons of equal width | #552 |
 | [Site panel 5.1](site-button.md#51-what-it-looks-like) | The drawing in text | The layout of sketch 3, with a switch and icons on the last two buttons | #552 |
-| [NM3](broken-site.md#41-the-rules) | "The line has no icon that carries meaning" | An information icon, which carries none, on Surface | no issue yet |
+| [SP6](site-button.md#52-the-rules) | The panel is 360 wide | 440 wide | #552 |
+| [MN12](menu.md#2-what-we-do-and-why) | The menu is as wide as its longest entry and key need | 330 wide, and never wider than the window | #547 |
+| [NM3](broken-site.md#41-the-rules) | "The line has no icon that carries meaning" | An information icon, which carries none, on Surface | #552 |
 | [Broken site 5](broken-site.md#5-a-page-that-could-not-be-loaded) | Four parts | The same four in a centred column under an icon | #552 |
 | [Sketches](sketches.md) and [the direction's drawings](../ux-direction.md#52-layout) of the window, the new tab page and the panel | The greyscale drawings | This page | #543 |
 
 ## 7. Where the design is not followed as drawn
 
-The design is not redrawn here. Where something in it would harm privacy or access, the nearest thing that does not is built.
+The design is not redrawn here. Where something in it would harm privacy or access, or would be untrue, the nearest thing that does not is built.
 
-1. **The connection's second line** (sketch 3) lacks "This says nothing about who runs the site." The sentence stays: it is a wording rule ([SC4](site-button.md#41-the-rules)).
+1. **The connection's second line** (sketch 3) lacks "This says nothing about who runs the site." The sentence stays: a person needs that fact to judge the line ([SC4](site-button.md#41-the-rules)).
 2. **Press areas** drawn under 24 are at least 24.
 3. **The shown tab in high contrast** cannot be told by a shadow. It has an edge of the system's colour as well as the bold name.
 4. **Icons of sites** are the sites' own, from visits only, never fetched for a list or from a service.
@@ -308,9 +323,32 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 6. **Buttons with an icon alone** (pause, cancel, show in folder, the three dots, the cross) keep a name in words and a tooltip.
 7. **Unbuilt commands** are left out of the menu (MN4), and "Clear this site's cookies and data" stays out until the engine can do it (SD2).
 8. **The mark "Camera in use" and "Stop"** appear only when the engine says that the camera is in use, which it does not yet (TB10).
+9. **The word "On" or "Off" stays beside each switch** (sketches 3 and 7 draw none), so that colour and position are not the only sign ([SP5](site-button.md#52-the-rules), [EE7](settings.md#41-the-rules); #548, #552).
+10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
+11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
 
-## 8. What no issue builds yet
+### Words
 
-- **The find bar** of sketch 12 and **the line under the toolbar** of sketches 9 and 12 have no issue of their own in the redesign. #544 gives them the colours and shapes; their layout and the line's icon are still to be taken up.
+The drawn words replace the specified ones. Where a shorter label loses a fact that a person needs to decide, the label stays as drawn and the fact goes into the sentence under the setting, or into the list's entry when it is open. A name for a screen reader stays complete where the drawn word only makes sense beside its heading. The issue named changes the specification.
+
+| Drawn | Specified before | Kept beside the drawn words | Issue |
+| --- | --- | --- | --- |
+| "Cookies and site data on close" | "Cookies and site data when you close the browser" | | #548 |
+| "Deleting them signs you out of every site." | "Decides whether what sites have stored is deleted every time you close the browser, which signs you out of them." | The exception of item 10 | #548 |
+| "Kept apart per site" | "Kept apart for each site it is shown in" | The full phrase in the list's entry | #548 |
+| "Ask first" | "Tried with encryption first; opened without it only after you agree" | The full phrase in the list's entry | #548 |
+| "Whether an embedded site, like a video, can keep cookies there." | "Decides whether a site shown inside another site, such as an embedded video, can keep cookies there." | | #548 |
+| "Opens at once, or only after you agree." | "Decides whether a page without encryption opens at once or only after you agree." | | #548 |
+| Group "Blocking" | "Blocking ads and trackers" | | #548 |
+| "On every site, unless you turn it off for one in its site panel." | "Requests to known advertising and tracking services are not sent, except on the sites listed below." | | #548 |
+| "Clear browsing data", with "History, cookies, cached files" | "Clear data" | The form says what else it can clear | #548 |
+| "Only settings that can send something" | "Show the settings that can send something from this computer" | The long sentence as the description (EF11) | #548 |
+| "What sites may store and see, and what is blocked." | no sentence | | #548 |
+| The modes: "You stay signed in to sites when you close the browser. A page without encryption opens, marked “Not secure”." and "Cookies and site data are deleted every time you close the browser. A page without encryption opens only after you agree." | `uf_1` to `uf_3` and `pf_1` to `pf_3` of [the first-run screen](../first-run.md#12-every-word-of-the-screen) | What a mode does to embedded sites' cookies is in the comparison, and in Settings in the setting below | #548, #553 |
+| "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
+| "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
+
+## 8. What the pictures do not draw
+
 - **The zoom button in the field** is part of #545.
 - **The form "Clear browsing data"**, the edit form of a bookmark, the forms of import and export, the search results of Settings, the list behind "Show", the certificate warning and the crash and report pages are not drawn. They keep their specified layout, with the colours and shapes of #544.
