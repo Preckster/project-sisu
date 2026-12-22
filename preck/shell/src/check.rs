@@ -23,6 +23,7 @@ use crate::check_tabs::{self, TabFact};
 use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
 use crate::focus::Focus;
+use crate::menu::{Entry, Stop as MenuStop};
 use crate::page::PageState;
 use crate::page_tree::{FORBIDDEN, PageFacts};
 use crate::report_page::{Screen, Stop as ReportStop};
@@ -258,13 +259,29 @@ pub fn tour() -> Vec<TourStep> {
         tab(Focus::Site, "site"),
         tab(Focus::Address, "address"),
         tab(Focus::Star, "star"),
-        tab(Focus::Button(Command::ShowBookmarks), "bookmarks"),
-        tab(Focus::Button(Command::ShowHistory), "history"),
-        tab(Focus::Button(Command::OpenSettings), "settings"),
+        tab(Focus::MenuButton, "menu-button"),
+        // The menu: Enter opens it with the keyboard on its first entry (and the window is
+        // photographed so), Down goes to the next, and Escape closes it with the keyboard back on
+        // the button (rules MN10 and MN11).
+        TourStep {
+            key: key(false, Key::Enter),
+            expect: Focus::Menu(Some(MenuStop::Entry(Entry::NewTab))),
+            shot: Some("menu"),
+        },
+        TourStep {
+            key: key(false, Key::Down),
+            expect: Focus::Menu(Some(MenuStop::Entry(Entry::Bookmarks))),
+            shot: None,
+        },
+        TourStep {
+            key: key(false, Key::Escape),
+            expect: Focus::MenuButton,
+            shot: None,
+        },
         tab(Focus::Page, "page"),
         TourStep {
             key: key(true, Key::Tab),
-            expect: Focus::Button(Command::OpenSettings),
+            expect: Focus::MenuButton,
             shot: None,
         },
         TourStep {
@@ -330,6 +347,9 @@ fn describe(focus: Focus) -> String {
         Focus::Find => "the field of the find bar".to_owned(),
         Focus::Downloads => "the downloads button".to_owned(),
         Focus::Download(_) => "a button of the downloads panel".to_owned(),
+        Focus::MenuButton => "the menu button".to_owned(),
+        Focus::Menu(Some(_)) => "a control of the menu".to_owned(),
+        Focus::Menu(None) => "the menu".to_owned(),
     }
 }
 

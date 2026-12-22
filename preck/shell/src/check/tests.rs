@@ -136,10 +136,10 @@ fn a_whole_run_passes() {
         script.screenshot_taken(Ok("saved".to_string())),
         Some(Action::Finish(Ok(())))
     );
-    // Seven steps of the pages loading and going back and forth, twenty moves of the keyboard
-    // (thirteen of them with a picture), seven edits of the address field, four of the page's
-    // tree, and the last picture.
-    assert_eq!(script.report().len(), 7 + 20 + 13 + 7 + 4 + 1);
+    // Seven steps of the pages loading and going back and forth, twenty-one moves of the
+    // keyboard (twelve of them with a picture), seven edits of the address field, four of the
+    // page's tree, and the last picture.
+    assert_eq!(script.report().len(), 7 + 21 + 12 + 7 + 4 + 1);
 }
 
 /// What the reader of the window's tree finds on the second test page.
@@ -496,9 +496,8 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
             "site",
             "address",
             "star",
-            "bookmarks",
-            "history",
-            "settings",
+            "menu-button",
+            "menu",
             "page",
             "panel"
         ]
@@ -506,7 +505,9 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
     // Every control that Tab stops at is in it once, before the keyboard comes round.
     let stops: Vec<Focus> = steps
         .iter()
-        .filter(|step| step.shot.is_some() && step.expect != Focus::Heading)
+        .filter(|step| {
+            step.shot.is_some() && !matches!(step.expect, Focus::Heading | Focus::Menu(_))
+        })
         .map(|step| step.expect)
         .collect();
     let state = crate::access::State {

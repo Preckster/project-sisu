@@ -205,6 +205,87 @@ impl Paint {
         }
     }
 
+    /// The menu: a card on the window's colour with a wide soft shadow, which high contrast
+    /// does without.
+    pub fn menu(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style {
+                text_color: Some(self.colour(Role::Text)),
+                background: Some(Background::Color(self.colour(Role::Background))),
+                border: self.edge(Role::Edge, look::CARD_RADIUS),
+                ..container::Style::default()
+            };
+            if !self.colours.high_contrast() {
+                let [red, green, blue, opaque] = look::SHADOW;
+                style.shadow = Shadow {
+                    color: Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0),
+                    offset: Vector::new(0.0, look::MENU_SHADOW_OFFSET),
+                    blur_radius: look::MENU_SHADOW_BLUR,
+                };
+            }
+            style
+        }
+    }
+
+    /// A row of the menu: flat until the pointer is on it. The ring is its own line, so that the
+    /// rows stand as close as the design draws them; in high contrast too it has no other line,
+    /// which the ring could be taken for.
+    pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let tool = self.tool_button(look::BUTTON_RADIUS);
+        move |theme, status| {
+            let mut style = tool(theme, status);
+            style.border = Border {
+                color: self.colour(Role::Ring),
+                width: if focused { look::RING_WIDTH } else { 0.0 },
+                radius: look::BUTTON_RADIUS.into(),
+            };
+            style
+        }
+    }
+
+    /// The box inside the menu that holds the line about an update.
+    pub fn inset(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Panel))),
+            border: if self.colours.high_contrast() {
+                self.edge(Role::Edge, look::BUTTON_RADIUS)
+            } else {
+                Border {
+                    radius: look::BUTTON_RADIUS.into(),
+                    ..Border::default()
+                }
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// The line between two groups of the menu.
+    pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Edge))),
+            ..container::Style::default()
+        }
+    }
+
+    /// The dot on the menu button: a shape, with a line of the window's colour round it.
+    pub fn dot(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Text))),
+            border: Border {
+                color: self.colour(Role::Background),
+                width: look::MENU_DOT_RING,
+                radius: (look::MENU_DOT / 2.0 + look::MENU_DOT_RING).into(),
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// The colour of the quieter words beside an entry, its key. In high contrast there is
+    /// none: they are drawn as the entry's words are, also while the pointer is on the row.
+    pub fn muted(self) -> Option<Color> {
+        (!self.colours.high_contrast()).then(|| self.colour(Role::Placeholder))
+    }
+
     pub fn field(self) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
         move |_, status| {
             let disabled = matches!(status, text_input::Status::Disabled);
@@ -353,6 +434,25 @@ mod tests {
             high.category(true)(&theme, at_rest).background,
             Some(Background::Color(high.colour(Role::Button)))
         );
+    }
+
+    #[test]
+    fn a_row_of_the_menu_has_a_line_only_when_it_has_the_keyboard() {
+        for variant in Variant::ALL {
+            let paint = paint(variant);
+            let theme = paint.theme();
+            let at_rest = button::Status::Active;
+            assert_eq!(paint.menu_row(false)(&theme, at_rest).border.width, 0.0);
+            let ringed = paint.menu_row(true)(&theme, at_rest).border;
+            assert_eq!(ringed.width, look::RING_WIDTH);
+            assert_eq!(ringed.color, paint.colour(Role::Ring));
+        }
+        let high = paint(Variant::HighContrast);
+        assert_eq!(high.muted(), None);
+        assert_eq!(high.menu()(&high.theme()).shadow, Shadow::default());
+        let light = paint(Variant::Light);
+        assert_eq!(light.muted(), Some(light.colour(Role::Placeholder)));
+        assert!(light.menu()(&light.theme()).shadow.blur_radius > 0.0);
     }
 
     #[test]

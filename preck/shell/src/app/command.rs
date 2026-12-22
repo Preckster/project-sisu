@@ -11,6 +11,7 @@ use super::*;
 impl App {
     /// Does what a command says. Buttons, keys and the self-check all come here.
     pub(super) fn run(&mut self, command: Command) -> Task<Message> {
+        self.menu_gives_way(command);
         match command {
             Command::Back => {
                 // On the report page, Back leaves it for the page it was opened from, and asks
@@ -66,6 +67,7 @@ impl App {
                 Focus::Blocked => return self.blocked_press(),
                 Focus::Notification => return self.close_notification(),
                 Focus::Downloads => return self.toggle_downloads(),
+                Focus::MenuButton => return self.toggle_menu(true),
                 Focus::Download(index) => return self.downloads_panel_press(index),
                 Focus::Question(QuestionStop::Answer(answer)) => {
                     return self.answer_question(answer);
