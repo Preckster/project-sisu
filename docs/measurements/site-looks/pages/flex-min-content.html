@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The smallest width of an icon with a text beside it</title>
+<style>
+  body { font: 16px sans-serif; }
+  .panel { display: flex; width: 300px; border: 1px solid; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; width: 600px; border: 1px solid; }
+  .row { display: flex; background: #cfc; }
+  .icon { flex: none; width: 24px; height: 24px; background: #0a0; }
+</style>
+<p>Each text breaks into lines and stays inside its box; the two columns of the grid are equally wide.
+<p>A panel:
+<div class="panel"><div><div class="row"><div class="icon"></div><div>A text that is much longer than the
+  panel is wide, so that it has to break into several lines beside its icon.</div></div></div></div>
+<p>A grid:
+<div class="grid">
+  <div class="row"><div>A title that is much longer than its column is wide, so that it has to break into
+    several lines, and the menu button stays at its right.</div><div class="icon"></div></div>
+  <div class="row"><div>Short</div><div class="icon"></div></div>
+</div>
+<p>The same panel without the icon:
+<div class="panel"><div><div class="row"><div>A text that is much longer than the
+  panel is wide, so that it has to break into several lines without an icon.</div></div></div></div>

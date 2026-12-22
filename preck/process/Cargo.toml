@@ -39,6 +39,13 @@ name = "preck-process-lockdown-child"
 path = "test-support/lockdown_child.rs"
 test = false
 
+# The child of the media process's lockdown tests (issue #460). On systems with no such lockdown it
+# is an empty program.
+[[bin]]
+name = "preck-process-media-child"
+path = "test-support/media_child.rs"
+test = false
+
 # The child of the Windows test token's tests (issue #91): it says at which integrity level it
 # runs and whether it can open the process that started it, and passes handles both ways. On
 # other systems it is an empty program.

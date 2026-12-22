@@ -96,6 +96,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
+        #[cfg(target_os = "linux")]
+        report(check_first_process_raises_its_descriptor_limit(
+            &server,
+            &options.load,
+        ));
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
@@ -107,6 +112,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
         report(check_pages_say_what_they_hold(&server, &options.load));
+    }
+    #[cfg(target_os = "linux")]
+    if options.load.shell.multiprocess {
+        report(check_environment(&server, &pages[0], &options.load));
     }
     #[cfg(windows)]
     if options.load.shell.sandbox {
@@ -185,6 +194,117 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
                  open, socket and exec are refused ...\": it was not locked down (the processes \
                  that did: {locked_down:?})"
             ));
+        }
+    }
+    result
+}
+
+/// A content process is given the variables on a written list and no others (issue #570,
+/// `docs/design/process-split.md`). The engine is started with a made-up secret in the proxy
+/// variables and in one of a name that nobody knows, and `/proc/<pid>/environ` of each content
+/// process, which is what it was started with, must hold neither the names nor the secret. It
+/// must hold the time zone and the language that the engine was given, and the page must see
+/// them.
+#[cfg(target_os = "linux")]
+fn check_environment(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    const SECRET: &str = "preck-smoke-made-up-secret";
+    let mut result = CheckResult {
+        name: "environment: a content process gets the listed variables and no secrets".to_owned(),
+        problems: Vec::new(),
+    };
+    // Nothing listens on port 9, and the test's own server is exempted from the proxy.
+    let proxy = format!("http://someone:{SECRET}@127.0.0.1:9");
+    let mut options = options.clone();
+    options.shell.environment = [
+        ("http_proxy", proxy.as_str()),
+        ("HTTPS_PROXY", proxy.as_str()),
+        ("no_proxy", "127.0.0.1"),
+        ("PRECK_SMOKE_UNKNOWN", SECRET),
+        // A zone with an offset of its own, and a language that no runner has by default.
+        ("TZ", "Asia/Kathmandu"),
+        ("LC_ALL", "de_DE.UTF-8"),
+        // For a content process that plays sound itself, which a locked down one cannot.
+        ("PULSE_SERVER", "preck-smoke-sound"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .to_vec();
+
+    let mut run = match Run::start(&options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let seen = run.client.execute(
+            "return navigator.language + ' ' + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()",
+        )?;
+        let mut environments = Vec::new();
+        for pid in run.content_processes()? {
+            let path = format!("/proc/{pid}/environ");
+            let block = fs::read(&path).context(format!("cannot read {path}"))?;
+            environments.push((pid, String::from_utf8_lossy(&block).into_owned()));
+        }
+        Ok((seen, environments))
+    });
+    run.finish();
+    let (seen, environments) = match found {
+        Ok(found) => found,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not look at the content processes: {error}"));
+            return result;
+        },
+    };
+
+    if seen.as_str() != Some("de-DE -345") {
+        result.problems.push(format!(
+            "the page does not see the language and the time zone that the engine was given: \
+             expected \"de-DE -345\", got {seen}"
+        ));
+    }
+    if environments.is_empty() {
+        result
+            .problems
+            .push("the page ran in the servoshell process: there is no content process".to_owned());
+    }
+    for (pid, block) in environments {
+        let variables: Vec<&str> = block.split('\0').filter(|line| !line.is_empty()).collect();
+        for expected in ["TZ=Asia/Kathmandu", "LC_ALL=de_DE.UTF-8"] {
+            if !variables.contains(&expected) {
+                result
+                    .problems
+                    .push(format!("content process {pid} was not given {expected}"));
+            }
+        }
+        let sound = variables.contains(&"PULSE_SERVER=preck-smoke-sound");
+        if sound == options.shell.sandbox {
+            result.problems.push(format!(
+                "content process {pid} was {} PULSE_SERVER",
+                if sound { "given" } else { "not given" }
+            ));
+        }
+        // Only the names are printed: the values could be secrets of the machine that runs this.
+        for variable in variables {
+            let name = variable.split('=').next().unwrap_or_default();
+            if variable.contains(SECRET) ||
+                [
+                    "http_proxy",
+                    "HTTPS_PROXY",
+                    "no_proxy",
+                    "PRECK_SMOKE_UNKNOWN",
+                    "HOME",
+                ]
+                .contains(&name)
+            {
+                result
+                    .problems
+                    .push(format!("content process {pid} was given {name}"));
+            }
         }
     }
     result
@@ -1044,6 +1164,99 @@ fn check_multiprocess(server: &Server, page: &str, options: &LoadOptions) -> Che
                 break;
             },
         }
+    }
+    result
+}
+
+/// The first process's limit on open descriptors in several processes (#511, review round 1). The
+/// bounds of what the first process holds for a content process, and the limit that a child is
+/// given, are for the 8,192 that the first process raises its own limit to when it starts. A
+/// program that is started the way a desktop starts it (1,024) must still end up with that limit
+/// in the first process, and its children with a lower one; and a page of 400 fetches in flight
+/// at once (`gallery.html`) must load, which at 1,024 it does not if the first process holds three
+/// descriptors for each of them and has not raised its limit.
+#[cfg(target_os = "linux")]
+fn check_first_process_raises_its_descriptor_limit(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name:
+            "multi-process: the first process raises its limit on descriptors, and a page of 400 \
+               fetches loads from a start with 1,024"
+                .to_owned(),
+        problems: Vec::new(),
+    };
+    let mut options = options.clone();
+    options.shell.descriptor_limit = Some(1024);
+    let mut run = match Run::start(&options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let page = collect_page_when(
+        &mut run,
+        &server.url("/gallery.html"),
+        PAGE_PATIENCE,
+        |page| page.text.contains("400 of 400"),
+    );
+    let engine = run.engine_process();
+    let content = run.content_processes();
+    // Look at the limits while the processes still run.
+    let first = engine.map(crate::shell::open_files_limit);
+    let children: Vec<_> = content
+        .iter()
+        .flatten()
+        .map(|pid| (*pid, crate::shell::open_files_limit(*pid)))
+        .collect();
+    run.finish();
+    match page {
+        Ok(page) if page.text.contains("400 of 400 fetched, 0 failed") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page of 400 fetches does not say that all arrived: {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    match first {
+        Some(Ok((Some(soft), Some(hard)))) => {
+            let wanted = hard.min(8192);
+            if soft < wanted {
+                result.problems.push(format!(
+                    "the first process has {soft} descriptors (hard limit {hard}), and the bounds \
+                     of the first process assume {wanted}"
+                ));
+            }
+            for (pid, limit) in &children {
+                match limit {
+                    Ok((Some(child), _)) if *child < soft => {},
+                    other => result.problems.push(format!(
+                        "content process {pid} has {other:?} descriptors, which is not below the \
+                         first process's {soft}"
+                    )),
+                }
+            }
+            if children.is_empty() {
+                result
+                    .problems
+                    .push("the page ran in no content process".to_owned());
+            }
+        },
+        Some(Ok(other)) => result
+            .problems
+            .push(format!("the first process has no limit to read: {other:?}")),
+        Some(Err(error)) => result
+            .problems
+            .push(format!("could not read the first process's limit: {error}")),
+        None => result
+            .problems
+            .push("the engine has no process id".to_owned()),
     }
     result
 }
