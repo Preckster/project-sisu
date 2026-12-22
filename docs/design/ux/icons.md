@@ -83,7 +83,8 @@
 | Window, close | "Close" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `x` | #546 |
 | Failed page heading and its tab | The page could not be loaded | [A broken site](broken-site.md) section 5; `main-window.md` section 5 | **not built, no code** | | `circle-exclamation-point` | Formerly `circle-alert` |
 | Line under the toolbar, information | An information mark | [A broken site](broken-site.md) NM3; `main-window.md` section 5 | **not built, no code** | | `info` | NM3: carries no meaning |
-| Settings categories | General; Privacy and protection; Appearance; Keyboard; Accessibility | `main-window.md` section 5 | **not built, no code** | | `sliders-horizontal`, `shield`, `palette`, `keyboard`, `person-wheelchair-mobility` | #548. Search is `search`, About `info`. The last is formerly `accessibility` |
+| Sidebar, the Library | Bookmarks; History; Downloads | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | Lucide, 17 (15 in a narrow window). Quiet colour; the text's on the shown page and in high contrast | `bookmark`, `rotate-ccw-clock`, `download` | #548 |
+| Sidebar, Settings categories | The seven categories | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | As above | `sliders-horizontal`, `shield`, `search`, `palette`, `keyboard`, `person-wheelchair-mobility`, `info` | #548. The accessibility one is formerly `accessibility` |
 | Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **not built, no code** (the button is words) | | `funnel` | #548. Formerly `filter` |
 | Row that opens further; open or closed list | Opens more | `main-window.md` section 5 | **not built, no code** | | `chevron-right`, `chevron-down` | |
 | Folder | A bookmark folder | `main-window.md` section 5 | **not built, no code** | | `folder` | #549 |
