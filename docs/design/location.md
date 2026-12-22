@@ -592,3 +592,5 @@ Read on 16 December 2026. Under each source are the sentences that this document
   - "cities15000.zip : all cities with a population > 15000 or capitals (ca 25.000)"
 
 <!-- sources: end -->
+
+A line added by a trial of issue 566.
