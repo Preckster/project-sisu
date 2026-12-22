@@ -63,8 +63,8 @@ pub fn face<'a, M: Clone + 'a>(
     } else {
         fonts::REGULAR
     };
-    let icon = container(Picture::new(entry.icon(), icon_size, scale))
-        .style(paint.quiet(!selected));
+    let icon =
+        container(Picture::new(entry.icon(), icon_size, scale)).style(paint.quiet(!selected));
     let words = text(name)
         .size(look::TEXT)
         .font(font)
@@ -132,19 +132,19 @@ pub fn entry<'a, M: Clone + 'a>(
 
 /// The heading over a group of rows, in the wide sidebar.
 pub fn heading<'a, M: 'a>(paint: Paint, words: &'static str, first: bool) -> Element<'a, M> {
-    container(
-        text(words)
-            .size(look::SMALL_TEXT)
-            .font(fonts::BOLD),
-    )
-    .style(paint.quiet(true))
-    .padding(Padding {
-        top: if first { look::LINE_GAP * 2.0 } else { look::SIDE_HEADING_TOP },
-        bottom: look::LINE_GAP * 2.0,
-        left: look::SIDE_PAD + look::RING_WIDTH,
-        right: look::SIDE_PAD,
-    })
-    .into()
+    container(text(words).size(look::SMALL_TEXT).font(fonts::BOLD))
+        .style(paint.quiet(true))
+        .padding(Padding {
+            top: if first {
+                look::LINE_GAP * 2.0
+            } else {
+                look::SIDE_HEADING_TOP
+            },
+            bottom: look::LINE_GAP * 2.0,
+            left: look::SIDE_PAD + look::RING_WIDTH,
+            right: look::SIDE_PAD,
+        })
+        .into()
 }
 
 /// The rows of the Library, under their heading in a wide window, and in one row that wraps in

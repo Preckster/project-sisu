@@ -280,22 +280,20 @@ impl App {
                 Message::Proceed,
             ),
             Content::Settings => match &self.settings {
-                Some(page) => {
-                    settings_view::page(
-                        paint,
-                        page,
-                        &self.settings_items,
-                        Message::SettingsAct,
-                        settings_view::Around {
-                            sidebar: state.side.clone(),
-                            focused: side_focus,
-                            narrow,
-                            scale: self.pixel_scale(),
-                            active: focus == Focus::Page,
-                            press: Message::SidePressed,
-                        },
-                    )
-                },
+                Some(page) => settings_view::page(
+                    paint,
+                    page,
+                    &self.settings_items,
+                    Message::SettingsAct,
+                    settings_view::Around {
+                        sidebar: state.side.clone(),
+                        focused: side_focus,
+                        narrow,
+                        scale: self.pixel_scale(),
+                        active: focus == Focus::Page,
+                        press: Message::SidePressed,
+                    },
+                ),
                 None => Space::new().into(),
             },
             Content::Bookmarks => bookmarks_view::page(

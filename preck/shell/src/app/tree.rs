@@ -573,7 +573,10 @@ impl App {
             AccessAction::Click if access::side_entry_of(request.target_node).is_some() => {
                 match access::side_entry_of(request.target_node) {
                     Some(entry) if self.sidebar().is_some() => {
-                        eprintln!("preck-shell: an assistive tool pressed {:?} of the sidebar", entry);
+                        eprintln!(
+                            "preck-shell: an assistive tool pressed {:?} of the sidebar",
+                            entry
+                        );
                         self.press_side(entry)
                     },
                     _ => Task::none(),

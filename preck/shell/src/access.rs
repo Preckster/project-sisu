@@ -44,9 +44,8 @@
 use std::collections::HashMap;
 
 use accesskit::{
-    AriaCurrent,
-    Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled, TreeId,
-    TreeInfo, TreeUpdate,
+    Action, Affine, AriaCurrent, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection,
+    Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 
 use crate::bookmarks::describe::{Item as BookmarkItem, Kind as BookmarkKind};
@@ -98,8 +97,8 @@ use self::question::{notification_nodes, question_nodes};
 use self::report::report_nodes;
 pub use self::report::report_radio_of;
 use self::settings::settings_nodes;
-use self::sidebar::sidebar_nodes;
 pub use self::settings::{SettingsTree, settings_item_of, settings_node};
+use self::sidebar::sidebar_nodes;
 pub use self::sidebar::{SIDE_NAV, side_entry_of, side_node};
 use self::suggestions::suggestion_nodes;
 pub use self::suggestions::{SuggestionList, suggestion_node, suggestion_of};

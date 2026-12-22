@@ -44,7 +44,12 @@ pub(super) fn sidebar_nodes(sidebar: &Sidebar, layout: &Layout, nodes: &mut Vec<
         let mut list = Node::new(Role::List);
         list.set_label(name);
         list.set_size_of_set(entries.len());
-        list.set_children(entries.iter().map(|entry| side_node(*entry)).collect::<Vec<_>>());
+        list.set_children(
+            entries
+                .iter()
+                .map(|entry| side_node(*entry))
+                .collect::<Vec<_>>(),
+        );
         let mut bounds: Option<Rect> = None;
         for (at, entry) in entries.iter().enumerate() {
             let mut node = Node::new(Role::Link);

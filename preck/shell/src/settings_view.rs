@@ -18,8 +18,7 @@ use crate::paint::Paint;
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::Page;
 use crate::sidebar::{Entry, Sidebar};
-use crate::strings::sidebar as sidebar_words;
-use crate::strings::settings as words;
+use crate::strings::{settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard

@@ -86,7 +86,10 @@ impl App {
         let entry = match self.tabs.active().content {
             // A question holds the keyboard (rule EO6).
             Content::Settings => {
-                let page = self.settings.as_ref().filter(|page| page.question.is_none())?;
+                let page = self
+                    .settings
+                    .as_ref()
+                    .filter(|page| page.question.is_none())?;
                 entry_from_page(&side, &page.stops(), &page.focus, backwards)
             },
             Content::Bookmarks => entry_from_page(
@@ -95,12 +98,9 @@ impl App {
                 &self.bookmarks.focus,
                 backwards,
             ),
-            Content::History => entry_from_page(
-                &side,
-                &self.history.stops(),
-                &self.history.focus,
-                backwards,
-            ),
+            Content::History => {
+                entry_from_page(&side, &self.history.stops(), &self.history.focus, backwards)
+            },
             Content::Web | Content::Start(_) | Content::Report | Content::Downloads => None,
         }?;
         Some(self.set_focus(Focus::Side(entry)))
