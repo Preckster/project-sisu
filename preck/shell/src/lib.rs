@@ -111,6 +111,7 @@ pub mod scroll;
 pub mod settings;
 pub mod site;
 pub mod site_button;
+pub mod site_icon;
 pub mod site_state;
 pub mod start_page;
 pub mod stats;
