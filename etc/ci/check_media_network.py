@@ -25,10 +25,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REQUESTS: list[tuple[str, str]] = []
 DONE = threading.Event()
+# Where the second playlist is, and the start of the first one's address. `main` sets both.
+ELSEWHERE = 0
+MEDIA = ""
 
 
 def serve(name: str) -> int:
     class Handler(BaseHTTPRequestHandler):
+        # The connection stays open after `CONNECT`.
+        protocol_version = "HTTP/1.1"
+
+        def do_CONNECT(self) -> None:
+            # The browser tunnels through its proxy, for `http:` too. What it sends into the
+            # tunnel is answered by this same server.
+            self.send_response(200)
+            self.end_headers()
+
         def log_message(self, format: str, *args: object) -> None:
             pass
 
