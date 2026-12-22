@@ -5,9 +5,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Windows build and test: a debug build of servoshell with Servo's own `mach`,
-# then the smoke test and the unit tests. Windows is the first target platform.
-# The work is split into three parts that run at the same time (the job `parts`, one run for
-# each row of its matrix), and the job `windows`, which waits for the three and is the check
+# then the smoke test and the unit tests, and a build of servoshell on Boa that renders the
+# build-check pages. Windows is the first target platform.
+# The work is split into four parts that run at the same time (the job `parts`, one run for
+# each row of its matrix), and the job `windows`, which waits for the four and is the check
 # that the rulesets require. See docs/checks.md.
 
 name: Windows build and test
@@ -58,14 +59,14 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: python3 etc/ci/builds_needed.py decide
 
-  # Three parts at the same time. Each runs the same set-up, build cache and report steps with its
+  # Four parts at the same time. Each runs the same set-up, build cache and report steps with its
   # own row of the matrix, and each test step names the part that runs it in its `if:`. A new test
   # step goes in the place its command takes in the alphabetical order (etc/ci/check_checks_doc.py)
   # and names one part. `gstreamer` says whether the part installs GStreamer (the unit tests build
   # the engine's GStreamer back end; the programs are built without it). Every part restores the
-  # same build cache. None of them saves it: after a push to dev each hands on what it added, and
-  # the job `windows-cache` below puts the three together and saves the one cache (docs/checks.md,
-  # "The build cache").
+  # same build cache. None of them saves it: after a push to dev each hands on what it added
+  # (except the Boa part), and the job `windows-cache` below puts the other three together and saves
+  # the one cache (docs/checks.md, "The build cache").
   parts:
     name: Windows part ${{ matrix.title }}
     needs: [changes]
@@ -85,6 +86,9 @@ jobs:
           - group: unit
             title: (unit tests)
             gstreamer: true
+          - group: boa
+            title: (servoshell on Boa)
+            gstreamer: false
     env:
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
@@ -1139,6 +1143,59 @@ jobs:
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
 
+      # The Boa build on Windows (issue #633, issue 12 of milestone 5 of the Boa plan,
+      # docs/design/boa-swap/milestone-5.md, decision D9), so that what Boa breaks on Windows is
+      # found early. It is the same program as `.\mach build --features boa` makes on Linux, and a
+      # part of its own for the same reasons (build-linux.yml): Cargo compiles the engine's crates
+      # again for it. As there, the part hands nothing on to the build cache, on purpose: its
+      # compiles would push SpiderMonkey's entries, which every later run needs, out of a cache
+      # that is at its size limit. It still reads the cache that was restored. Its warnings are not
+      # turned into errors.
+      - name: Build servoshell on Boa (.\mach build --media-stack dummy --features boa)
+        id: build-boa
+        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        run: |
+          .\mach build --media-stack dummy --features boa --locked
+          if ($LASTEXITCODE -ne 0) { throw 'mach build --features boa failed' }
+
+      # The pages of docs/design/boa-swap/pictures/, as the Linux part renders them: the build-check
+      # page with its script, a page of classic scripts, and a page with slots. Each is loaded in
+      # one process and in a content process (`--multiprocess --sandbox`: on Windows that is the
+      # pieces of the lockdown, which write no line to the log, so `ban`, the Linux check of the
+      # ban on new machine code, is not run here). check-page.sh says what each run must show; a
+      # picture of a page with a script must be the one of the page that shows the expected text
+      # without one.
+      - name: The build-check pages on the Boa build (check-page.sh)
+        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && matrix.group == 'boa' }}
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          check=docs/design/boa-swap/pictures/check-page.sh
+          program=target/debug/servoshell.exe
+          pictures="$(cygpath -m "$RUNNER_TEMP")/build-check-boa"
+          mkdir -p "$pictures"
+          started=$SECONDS
+          bash "$check" plain "$program" "$pictures/expected.png" build-check-expected.html
+          bash "$check" plain "$program" "$pictures/scripts-expected.png" build-check-scripts-expected.html
+          for mode in plain processes; do
+            bash "$check" "$mode" "$program" "$pictures/boa-$mode.png"
+            bash "$check" same "$pictures/expected.png" "$pictures/boa-$mode.png"
+            bash "$check" "$mode" "$program" "$pictures/scripts-$mode.png" build-check-scripts.html
+            bash "$check" same "$pictures/scripts-expected.png" "$pictures/scripts-$mode.png"
+            bash "$check" "$mode" "$program" "$pictures/slots-$mode.png" build-check-slots.html
+          done
+          echo "The page loads on Boa took $((SECONDS - started)) s"
+
+      - name: Keep the pictures of the Boa build (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && matrix.group == 'boa' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-check-boa-windows-${{ github.sha }}
+          path: ${{ runner.temp }}\build-check-boa\*.png
+          retention-days: 14
+          if-no-files-found: warn
+
       # One step for each `cargo test` command, in alphabetical order of the command (the
       # arguments after `--locked`), so that a new one lands in a place of its own and does not
       # touch its neighbours. docs/checks.md has one row for each, in the same order, and
@@ -1285,6 +1342,7 @@ jobs:
       # on a tester's machine.
       - name: Run both programs from the collected copy
         if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
@@ -1297,11 +1355,15 @@ jobs:
 
           $failed = @()
           function Invoke-Collected([string]$Program, [string[]]$Arguments) {
-            $p = Start-Process -FilePath "$stage\$Program" -ArgumentList $Arguments -WorkingDirectory $work -PassThru
-            if (-not $p.WaitForExit(120000)) {
+            # -NoNewWindow: what the program prints goes into this step's log. The wait is longer
+            # than the 180 seconds after which preck-shell --check says which step it was in.
+            $p = Start-Process -FilePath "$stage\$Program" -ArgumentList $Arguments -WorkingDirectory $work -PassThru -NoNewWindow
+            # Read at once, or `ExitCode` can be empty after the program has ended.
+            $null = $p.Handle
+            if (-not $p.WaitForExit(210000)) {
               Write-Host "Window title: '$($p.MainWindowTitle)'; responding: $($p.Responding); DLLs loaded: $($p.Modules.Count)"
               $p.Kill()
-              $script:failed += "$Program did not finish in 120 seconds"
+              $script:failed += "$Program did not finish in 210 seconds"
             } elseif ($p.ExitCode -ne 0) {
               $script:failed += "$Program exited with code $($p.ExitCode)"
             } else {
@@ -1352,7 +1414,7 @@ jobs:
       # sccache's own limit was). The step and the one after it do not fail the run: the cache only
       # makes it quicker.
       - name: Collect what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
         continue-on-error: true
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1380,7 +1442,7 @@ jobs:
           Get-ChildItem $out | Select-Object Name, Length
 
       - name: Hand on what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1408,7 +1470,7 @@ jobs:
           "Lowest memory available, MiB: $($low.Minimum) of $total in total"
 
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
-  # It passes when all three parts passed, or when the first job said that the builds are not needed.
+  # It passes when all four parts passed, or when the first job said that the builds are not needed.
   # It runs (and fails) also when a job before it has failed or was cancelled, so that the check is
   # never left waiting and a skipped part never passes for it.
   windows:
