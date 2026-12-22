@@ -97,6 +97,8 @@ pub struct Targets {
     /// A copy of a library of Windows, in a folder of the user, that was given a low label
     /// (issue #270): what a file has that a process at low integrity wrote.
     pub library_with_a_low_label: String,
+    /// The user's own folder. The child is not told it by its environment (issue #570).
+    pub home: String,
 }
 
 /// What the child is sent when the launcher starts it.

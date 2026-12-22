@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSharedMemory};
 use preck_process::{
     ChildKind, ChildProcess, Confinement, Inherited, Launcher, Lockdown, WindowsLockdown,
-    lockdown_for_this_system,
+    lockdown_for_this_system, set_child_environment,
 };
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 
@@ -328,6 +328,7 @@ impl Stage {
             file_of_the_user: self.file.path().display().to_string(),
             port: self.listener.local_addr().expect("the port").port(),
             library_with_a_low_label: self.library(),
+            home: std::env::var("USERPROFILE").expect("the user's own folder"),
         }
     }
 }
@@ -381,6 +382,7 @@ fn start_alone(
 ) -> io::Result<ChildProcess> {
     let mut command = Command::new(program);
     command.args(arguments);
+    set_child_environment(&mut command, Confinement::LockedDown);
     lockdown.prepare(ChildKind::Content, &mut command)?;
     let mut child = lockdown.start(
         ChildKind::Content,
@@ -418,6 +420,7 @@ fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
             format!("{:x}", targets.port),
             targets.file_of_the_user.clone(),
             targets.library_with_a_low_label.clone(),
+            targets.home.clone(),
         ],
     );
     if let Some(sibling) = &mut sibling {

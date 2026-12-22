@@ -22,15 +22,42 @@ permissions:
   contents: read
 
 # A pull request has one group for all its runs, and a new push to it cancels
-# the run that it makes out of date. A push to dev or main has a group of its
-# own (the run id), so no run of a push is cancelled, and none waits behind
-# another: with one group for the branch, GitHub cancels a run that is waiting
-# when a newer one arrives, and a cancelled run turns the badges red.
+# the run that it makes out of date. All pushes to dev share one group: the run
+# in progress finishes, the newest one waits, and GitHub cancels an older one
+# that was still waiting (docs/checks.md, "Concurrency"). A push to main has a
+# group of its own (the run id).
 concurrency:
-  group: build-windows-${{ github.event.pull_request.number || github.run_id }}
+  group: build-windows-${{ github.event.pull_request.number || github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether the builds are needed: not for a pull request into dev that changes only documents that no
+  # build and no test reads (docs/checks.md, "Documents only"). In every other case they are. When this
+  # job fails or is cancelled, the check that the rulesets require fails.
+  changes:
+    name: Windows changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      # The merge commit of a pull request and its first parent, the base branch, are all that the
+      # list of changed files needs.
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: etc/ci
+
+      - name: Are the builds needed? (etc/ci/builds_needed.py)
+        id: decide
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: python3 etc/ci/builds_needed.py decide
+
   # Three parts at the same time. Each runs the same set-up, build cache and report steps with its
   # own row of the matrix, and each test step names the part that runs it in its `if:`. A new test
   # step goes in the place its command takes in the alphabetical order (etc/ci/check_checks_doc.py)
@@ -41,6 +68,8 @@ jobs:
   # "The build cache").
   parts:
     name: Windows part ${{ matrix.title }}
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' }}
     runs-on: windows-2022
     timeout-minutes: 150
     strategy:
@@ -1370,11 +1399,12 @@ jobs:
           "Lowest memory available, MiB: $($low.Minimum) of $total in total"
 
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
-  # It passes when all three parts passed. It runs (and fails) also when a part has failed or was
-  # cancelled, so that the check is never left waiting.
+  # It passes when all three parts passed, or when the first job said that the builds are not needed.
+  # It runs (and fails) also when a job before it has failed or was cancelled, so that the check is
+  # never left waiting and a skipped part never passes for it.
   windows:
     name: Windows build and test
-    needs: [parts]
+    needs: [changes, parts]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1382,12 +1412,21 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: All the parts passed
+      - name: All the parts passed, or none was needed
         env:
+          CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.changes.outputs.build }}
+          REASON: ${{ needs.changes.outputs.reason }}
           PARTS: ${{ needs.parts.result }}
         run: |
-          echo "The result of the parts: $PARTS"
-          test "$PARTS" = success
+          echo "The first job: $CHANGES, the builds needed: $BUILD. The result of the parts: $PARTS"
+          test "$CHANGES" = success
+          if [ "$BUILD" = false ] && [ "$PARTS" = skipped ]; then
+            echo "::notice title=Nothing was built::$REASON"
+            echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
+          else
+            test "$PARTS" = success
+          fi
 
   # Saves the build cache after a push to dev (and only then): the cache that the parts restored,
   # and what each of them added to it, less the oldest files so that it stays within 3500 MB, as

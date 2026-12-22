@@ -285,7 +285,7 @@ This is close to what the roadmap calls site isolation, "one content process per
 ### 3.3 How a content process starts
 
 1. The constellation makes the channels the new event loop needs and puts their ends into one value, `InitialScriptState` (`event_loop.rs:76-105`; the type is at `components/shared/script/lib.rs:476-524`).
-2. It makes a one-shot server, a named meeting point, and starts the program again with `--content-process <name>` (`sandboxing.rs:166-176` on Windows and on ARM, `223-248` elsewhere). The environment is inherited.
+2. It makes a one-shot server, a named meeting point, and starts the program again with `--content-process <name>` (`sandboxing.rs:166-176` on Windows and on ARM, `223-248` elsewhere). The environment is inherited. (Since #570 it is not: [section 3.7](#37-the-environment-of-a-child).)
 3. It **waits** for the child to connect (`sandboxing.rs:178`, `250`), then sends one message with everything: the channels, a copy of all options and all preferences (`event_loop.rs:163-173`).
 4. The child connects, receives the message, sets its options and preferences from it, enters the sandbox if asked, starts the JavaScript engine and the media library, and runs the script thread until it is told to exit (`servo.rs:1461-1522`).
 5. A "lifeline" channel tells the constellation when the process is gone: its receiving end reports an error when the child's end closes (`event_loop.rs:160-161` and `175-178`; `constellation.rs:1229` and `1264-1270`).
@@ -327,6 +327,38 @@ One option, `-S` or `--sandbox` (`ports/servoshell/prefs.rs:530-532`), meaningfu
 - **It does not start today**, as measured.
 
 So the roadmap's lockdown has no base to build on in Servo. What Servo gives is the split and the channels.
+
+### 3.7 The environment of a child
+
+This section is of the code since issue #570, not of the commit that the rest of section 3 describes.
+
+What is in a process's environment is in its memory: whoever can read that memory can read it, and no lockdown can hide it. A proxy address can hold a password; other variables hold the user's name, the home directory or a token that some program put there. So `preck-process` gives a child **the variables on a written list and no others**, with and without `--sandbox`. A variable that is not on the list is dropped. The list is in [`preck/process/src/environment.rs`](../../preck/process/src/environment.rs), and `Launcher::spawn` applies it to every kind of child, so a new kind (the media process, #460) has it without doing anything.
+
+**What the list protects against, and what not.** It keeps the variables out of the child's *own* memory: a fault that lets a page read that memory, or a dump of the child, does not show them. It does **not** protect against code that runs in the child. On Linux the child runs as the same user as the first process, so that code can read the first process's environment, proxy password included, from `/proc/<first process>/environ`, with and without `--sandbox`. A lockdown that is to be a boundary must refuse this file (issue #621).
+
+| Variables | System | Why a child needs them |
+| --- | --- | --- |
+| `TZ` | all | The time zone, when the person set one. |
+| `TZDIR` | Linux | Where the time zone database is, on a system that keeps it elsewhere. |
+| `LANG`, `LANGUAGE`, `LC_ALL`, `LC_ADDRESS`, `LC_COLLATE`, `LC_CTYPE`, `LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NAME`, `LC_NUMERIC`, `LC_PAPER`, `LC_TELEPHONE`, `LC_TIME` | Linux | The language and formats: `navigator.language`, `Intl`, and the C library. Each is named; there is no rule for everything that begins with `LC_`. |
+| `LD_LIBRARY_PATH` | Linux | Without it the program does not start on an installation that keeps its libraries in a place of its own. |
+| `XDG_RUNTIME_DIR`, `PULSE_SERVER`, `PIPEWIRE_REMOTE`, `PIPEWIRE_RUNTIME_DIR` | Linux | Only for a child that is not locked down: such a content process plays sound itself, and these say where the sound server is. A locked down one cannot reach the server. |
+| `GST_PLUGIN_PATH`, `GST_PLUGIN_SYSTEM_PATH`, `GST_PLUGIN_SCANNER`, `GST_REGISTRY`, each also with `_1_0` | all | Where GStreamer finds its plug-ins, on an installation that has to say it. |
+| `SystemRoot`, `SystemDrive`, `windir` | Windows | Windows and its libraries find their own files through them. |
+
+`PRECK_WINDOWS_LOCKDOWN` is not on the list: it is not inherited but set by the lockdown's `prepare`, which runs after the list is applied.
+
+One Windows lockdown adds a variable there too. In an AppContainer that has a profile (`appcontainer` or `lpac` with `profile`, which `--sandbox` does not use), `CreateProcessW` fails with error 203 without `LOCALAPPDATA`, so `prepare` passes it for these; Windows points it at the container's folder. That path holds the user's name, which an AppContainer as a later layer has to take into account.
+
+**What a content process asks for** was measured on Linux (a debug build of servoshell with SpiderMonkey and GStreamer, x86-64, no sound server and no display): every `getenv` of the content processes of the smoke test and of a page that uses `Intl`, several scripts, audio, video and WebGL. Besides the variables of the table it asked for the home directory and the `XDG_*_HOME` directories; settings of the sound libraries (`PULSE_*`, `PIPEWIRE_*`, `ALSA_*`, `ALSOFT_*`, `JACK_*`, `AUDIODEV`) and `DISPLAY`; settings of GStreamer and its plug-ins (more `GST_*`, `LIBVA_*`, `VK_*`, `LADSPA_PATH`, `LV2_PATH`, `FREI0R_PATH`, `ORC_*`); debugging switches of SpiderMonkey, GLib and the C libraries (`JIT_OPTION_*`, `JS_GC_*`, `G_*`); and a few others, none of which a page needs in order to show. It asked for **no `FONTCONFIG_*` variable**. They are not passed, so a person who chooses a sound device or a video decoding driver with one of them gets the default in a content process. The Windows list was not measured: it is what Windows needs to start a program, and the Windows check runs the smoke test with it.
+
+**Developer builds and release builds.** A build with debug assertions also passes `RUST_BACKTRACE`, `RUST_LIB_BACKTRACE`, `RUST_LOG`, `RUST_LOG_STYLE`, `RUST_MIN_STACK`, `GST_DEBUG`, `GST_DEBUG_NO_COLOR`, `PRECK_LOCKDOWN_STACKS` and `SERVO_TEST_CONTENT_PROCESS_LIST` (Servo's multi-process test), and on Windows `PATH`, `TEMP` and `TMP` (a developer's build finds GStreamer's libraries on the path). **A release build passes none of these**: `RUST_LOG` and `RUST_BACKTRACE` then have no effect on a content process. On Windows a release build has its libraries beside the program.
+
+**What is not passed, and what that changes.** `HOME`, `USER`, `LOGNAME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, the `XDG_*_HOME` directories, `PATH`, `TEMP` and `TMP` (the last three in release builds), the display's variables and every proxy variable. The proxy is used by the first process only, and the preferences that hold it are not given to a content process either (issue #94). A library that asks for the home directory and finds no `HOME` asks the system's list of users. So a person who moved `HOME` or `XDG_CACHE_HOME` elsewhere finds that GStreamer in a content process that is not locked down keeps its list of plug-ins in the usual home directory, and that a content process does not see a PulseAudio cookie that is only in the other one. Fonts are not affected: the first process finds them and hands the content process the path of each.
+
+**What is passed and can tell something.** These are only there when the person or their system set them, and the first process cannot pass a finished result in their place, because libraries read them inside the child: a path in the home directory in `LD_LIBRARY_PATH`, `TZ`, `TZDIR` or a `GST_*` variable; the number of the user in `XDG_RUNTIME_DIR`; the address of a sound server in `PULSE_SERVER` (the last two only in a child that is not locked down). The language and the time zone are what a page is told anyway. This list does not hide the home directory from a process that can read the system's list of users or open files: that is the lockdown's work.
+
+**Tests.** `preck-headless smoke` starts the engine with a made-up secret in `http_proxy`, `HTTPS_PROXY` and a variable of an unknown name, and reads `/proc/<pid>/environ` of each content process (Linux). That is the environment the process was started with: a variable that a program sets later, or a value that arrives in a message, never appears there. Unit tests of `preck-process` hold the list, and on Windows the block that `CreateProcessW` is given.
 
 ## 4. What the sandbox design needs that is missing
 

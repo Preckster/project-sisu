@@ -599,8 +599,6 @@ struct App {
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
-    /// The picture of the button's shape, kept while what it is made from stays the same.
-    shape: Option<(site_view::ShapeKey, Handle)>,
     /// The panel was closed because the page changed under it (rule SP3), and the status says
     /// so until the next key or click.
     panel_closed_by_page: bool,
@@ -670,8 +668,6 @@ struct App {
     /// The suggestions that the address field makes for what is typed (bookmarks and history),
     /// and the row that is highlighted, while they are shown.
     suggestions: Option<(Vec<Suggested>, Option<usize>)>,
-    /// The picture of the star, kept while what it is made from stays the same.
-    star_picture: Option<(bookmarks_view::StarKey, Handle)>,
     /// What the tabs that are not shown keep, by their numbers.
     parked: HashMap<TabId, Parked>,
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
@@ -782,8 +778,6 @@ impl App {
         self.remember_tabs();
         // The connection of a page of ours is the one of a page that could not be loaded.
         self.site.set_failed(self.ours().is_some());
-        self.refresh_shape();
-        self.refresh_star();
         self.refresh_bookmarks();
         self.refresh_history();
         // What the page answered to the find bar, and the zoom that each page has (`app/find.rs`,
