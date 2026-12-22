@@ -84,9 +84,8 @@ pub fn resting(address: &str) -> Resting {
             ..Resting::default()
         },
         "blob" => {
-            let maker = Url::parse(url.path())
-                .ok()
-                .filter(|maker| matches!(maker.scheme(), "http" | "https"));
+            // `Site::of` answers for a maker that is a site and for no other.
+            let maker = Url::parse(url.path()).ok();
             match maker.and_then(|maker| of_a_site(&maker, address)) {
                 Some(maker) => Resting {
                     lead: "blob:",
@@ -427,6 +426,8 @@ mod tests {
                 "/…",
             ),
             ("blob:null/3f1c6b1e", "", "blob:", "…"),
+            // Only a site makes a blob: the host in any other address is not shown as one.
+            ("blob:ftp://bank.example.com/3f1c6b1e", "", "blob:", "…"),
             ("file:///home/ana/a.html", "", "", "file:///home/ana/a.html"),
             ("not an address", "", "", "not an address"),
         ] {
