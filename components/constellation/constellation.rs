@@ -4237,7 +4237,6 @@ where
             browsing_context_id,
             webview_id,
             new_pipeline_id,
-            is_private,
             mut history_handling,
             target_snapshot_params,
             name,
@@ -4266,7 +4265,8 @@ where
             );
         }
 
-        let is_parent_private = {
+        // A frame has the kind of its parent, whatever the parent's process says.
+        let is_private = {
             let parent_browsing_context_id = match self.pipelines.get(&parent_pipeline_id) {
                 Some(pipeline) => pipeline.browsing_context_id,
                 None => {
@@ -4285,7 +4285,6 @@ where
             };
             ctx.is_private
         };
-        let is_private = is_private || is_parent_private;
 
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return warn!(
@@ -4348,7 +4347,6 @@ where
             new_pipeline_id,
             browsing_context_id,
             webview_id,
-            is_private,
             ..
         } = load_info.info;
 
@@ -4362,7 +4360,7 @@ where
                     );
                 },
             };
-        let (is_parent_private, is_parent_secure, parent_upgrade_insecure_navigations_set) =
+        let (is_private, is_parent_secure, parent_upgrade_insecure_navigations_set) =
             match self.browsing_contexts.get(&parent_browsing_context_id) {
                 Some(ctx) => (
                     ctx.is_private,
@@ -4381,7 +4379,6 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
-        let is_private = is_private || is_parent_private;
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,

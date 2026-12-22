@@ -117,7 +117,7 @@ Read in the code on the development branch, 22 December 2026. Nothing was run fo
 | IndexedDB, client storage | Yes, in memory (`vedro/registry.rs`, `SqliteEngine::without_files`). A database holds at most about 1 GiB, SQLite's limit for one in memory | Emptying. |
 | Shared workers | Yes: keyed by origin and `is_private` | Stopped at the end of the session. |
 | `BroadcastChannel` | Yes: keyed by origin and kind (`constellation/broadcastchannel.rs`) | Emptying. |
-| Service workers | Yes: a manager for each origin and kind, with the network threads of that kind (`constellation.rs`). Off by default in every window (`config/prefs.rs`) | Stopped at the end of the session. |
+| Service workers | Yes: a manager for each origin and kind, with the network threads of that kind (`constellation.rs`). Off by default in every window (`config/prefs.rs`) | Stopped at the end of the session. Before `dom_serviceworker_enabled` is turned on, two things need a test of their own: the kind filter in the install flow (`UpdateWorkerState`), which has none yet, and the kind in the key for `postMessage` to a service worker (`ForwardDOMMessage`; `test_service_worker_messages`). |
 | `blob:` addresses | Yes: a store for each kind (`net/resource_thread.rs`) | Emptying. |
 | The page that replaces a crashed one | **No:** started as not private (`constellation.rs`; finding 3 of [crash reports](crash-reports.md)) | Keep the old page's kind. |
 | Downloads asked again, and resumed | **No:** `fetch_download` uses the ordinary threads (`servo/network_manager.rs`) | A kind on `DownloadFetch`. |

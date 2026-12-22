@@ -32,7 +32,11 @@ const ORDINARY: bool = false;
 const BOTH_WAYS: [(bool, bool); 2] = [(PRIVATE, ORDINARY), (ORDINARY, PRIVATE)];
 
 fn servo_test() -> ServoTest {
-    ServoTest::new_with_builder(|builder| {
+    servo_test_with(|_| ())
+}
+
+fn servo_test_with(change: fn(&mut servo::Preferences)) -> ServoTest {
+    ServoTest::new_with_builder(move |builder| {
         let mut preferences = servo::Preferences::default();
         preferences.network_http_proxy_uri = String::new();
         preferences.network_https_proxy_uri = String::new();
@@ -40,6 +44,7 @@ fn servo_test() -> ServoTest {
         preferences.dom_indexeddb_enabled = true;
         preferences.dom_serviceworker_enabled = true;
         preferences.dom_storage_manager_api_enabled = true;
+        change(&mut preferences);
         builder.preferences(preferences)
     })
 }
@@ -399,4 +404,173 @@ fn test_private_page_creates_no_file() {
     assert!(made.is_empty(), "the private page made {made:?}");
     drop(page);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn recording_server() -> (Server, Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let path = request.uri().to_string();
+            let cookie = request
+                .headers()
+                .get("cookie")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("-")
+                .to_owned();
+            let (content_type, body) = if path.contains("worker-") {
+                let name = if path.contains("worker-private") {
+                    "private"
+                } else {
+                    "ordinary"
+                };
+                (
+                    "text/javascript",
+                    format!(
+                        "self.addEventListener('message', event => {{
+                             fetch('/heard/{name}/' + event.data, {{credentials: 'include'}});
+                         }});"
+                    ),
+                )
+            } else {
+                (
+                    "text/html",
+                    "<!DOCTYPE html><title>page</title>".to_owned(),
+                )
+            };
+            record.lock().unwrap().push(format!("{path} cookie={cookie}"));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+    (server, url.url().into_url(), seen)
+}
+
+/// Both kinds register a worker for one scope; a message reaches the sender's kind only, and
+/// the worker's own requests carry the cookies of its kind.
+#[test]
+fn test_service_worker_messages() {
+    let servo_test = servo_test();
+    let (_server, url, seen) = recording_server();
+    let ordinary = Page::open(&servo_test, &url, ORDINARY);
+    let private = Page::open(&servo_test, &url, PRIVATE);
+    for (page, name) in [(&ordinary, "ordinary"), (&private, "private")] {
+        page.run(&format!("document.cookie = 'kind={name}'"));
+        assert_eq!(
+            page.await_string(&format!(
+                "window.reg = await navigator.serviceWorker.register('/worker-{name}.js',
+                     {{ scope: '/' }});
+                 return 'registered'"
+            )),
+            "registered"
+        );
+    }
+    for (page, name) in [(&private, "private"), (&ordinary, "ordinary")] {
+        page.wait_for("reg.active || reg.waiting || reg.installing");
+        page.run(&format!(
+            "(reg.active || reg.waiting || reg.installing).postMessage('from-{name}')"
+        ));
+        spin(&servo_test, "the worker to hear", || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains(&format!("/from-{name}")))
+        });
+    }
+    let heard: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.contains("/heard/"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            "/heard/private/from-private cookie=kind=private",
+            "/heard/ordinary/from-ordinary cookie=kind=ordinary"
+        ]
+    );
+}
+
+/// A page that holds a frame of another server, and asks it to store and to read.
+const ADD_FRAME: &str = "
+    window.frame = document.createElement('iframe');
+    frame.src = url;
+    await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+    window.ask = (page, value) => new Promise(resolve => {
+        const timer = setInterval(() => frame.contentWindow.postMessage(value, '*'), 20);
+        const hear = event => {
+            const [from, stored] = event.data.split('|');
+            if (from !== page || (value !== null && stored !== value)) {
+                return;
+            }
+            clearInterval(timer);
+            removeEventListener('message', hear);
+            resolve(stored);
+        };
+        addEventListener('message', hear);
+    });
+    return 'added'";
+
+/// The frame answers each message with its address's query and what it holds. It stores the
+/// message first, unless that is `null`.
+fn frame_server() -> (Server, Url) {
+    let (server, url) = make_server(
+        |_: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(
+                b"<!DOCTYPE html><script>
+                  addEventListener('message', event => {
+                      if (event.data !== null) localStorage.setItem('k', event.data);
+                      const stored = localStorage.getItem('k') ?? 'none';
+                      event.source.postMessage(location.search + '|' + stored, '*');
+                  });
+                  </script>"
+                    .to_vec(),
+            );
+        },
+    );
+    (server, url.url().into_url())
+}
+
+/// A frame has the kind of the page that holds it, also when history brings it back.
+#[test]
+fn test_frames() {
+    // One step of history is kept, so that going back makes the frame's page anew.
+    let servo_test = servo_test_with(|preferences| preferences.session_history_max_length = 1);
+    let (_server, url) = server();
+    for (from, to) in BOTH_WAYS {
+        // Another frame origin for each round: another server.
+        let (_frame_server, frame_url) = frame_server();
+        let add = format!("const url = '{frame_url}'; {ADD_FRAME}");
+        let writer = Page::open(&servo_test, &url, from);
+        let same_kind = Page::open(&servo_test, &url, from);
+        let other_kind = Page::open(&servo_test, &url, to);
+        for page in [&writer, &same_kind, &other_kind] {
+            assert_eq!(page.await_string(&add), "added");
+        }
+        assert_eq!(writer.await_string("return ask('', 'secret')"), "secret");
+        let read = "return ask('', null)";
+        assert_eq!(other_kind.await_string(read), "none", "private: {from}");
+        assert_eq!(same_kind.await_string(read), "secret", "private: {from}");
+
+        // Two more pages in the frame, then back to the first, which was given up.
+        for query in ["?second", "?third"] {
+            writer.run(&format!("frame.src = '{frame_url}{query}'"));
+            assert_eq!(
+                writer.await_string(&format!("return ask('{query}', null)")),
+                "secret"
+            );
+        }
+        writer.run("history.go(-2)");
+        assert_eq!(writer.await_string(read), "secret", "private: {from}");
+        assert_eq!(other_kind.await_string(read), "none", "private: {from}");
+    }
 }
