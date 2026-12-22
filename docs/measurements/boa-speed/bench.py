@@ -10,7 +10,7 @@
 
 Usage: bench.py freeze OUT_DIR SITES_CSV [--jobs N]
        bench.py run    OUT_DIR SITES_CSV --label NAME [--runs N] [--count-runs N] [--configs a,b,c]
-                       [--sites 001,002] [--jobs N] [--no-kernels] [--keep-profiles DIR]
+                       [--sites 001,002] [--jobs N] [--no-kernels] [--first-only] [--keep-profiles DIR]
        bench.py report FILE [BASELINE_FILE]
 
 `docs/design/boa-speed.md` says what the figures mean. OUT_DIR holds the recording that
@@ -204,7 +204,7 @@ def read_frozen(out: str) -> dict[str, dict[str, dict[str, str]]]:
 
 
 def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int, configs: list[str],
-        only: list[str], jobs: int, kernels: bool, profiles: str) -> bool:  # fmt: skip
+        only: list[str], jobs: int, kernels: bool, profiles: str, visits: list[str]) -> bool:  # fmt: skip
     frozen = read_frozen(out)
     positions = [position for position in sorted(frozen) if not only or position in only]
     os.makedirs(f"{HERE}/results", exist_ok=True)
@@ -215,7 +215,7 @@ def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int,
         """The two visits of one site; `kind` is `time` or `count`."""
         rows = []
         counted = [name for name, row in frozen[position].items() if row["counted"] == "1"]
-        for measure in ("first", "later"):
+        for measure in visits:
             profile = f"{profiles}/{config}-{position}-{measure}.callgrind" if profiles and number == 1 else None
             done = execute(
                 config, site_arguments(out, position, sites[position]), counted if kind == "count" else None, profile
@@ -333,14 +333,15 @@ def main() -> None:
     configs = option(args, "--configs", ",".join(CONFIGS)).split(",")
     only = [position for position in option(args, "--sites", "").split(",") if position]
     kernels = "--no-kernels" not in args
-    args = [argument for argument in args if argument != "--no-kernels"]
+    visits = ["first"] if "--first-only" in args else ["first", "later"]
+    args = [argument for argument in args if argument not in ("--no-kernels", "--first-only")]
     if len(args) in (2, 3) and args[0] == "report":
         report(args[1], args[2] if len(args) == 3 else None)
     elif len(args) == 3 and args[0] == "freeze":
         freeze(os.path.abspath(args[1]), read_sites(args[2]), jobs)
     elif len(args) == 3 and args[0] == "run" and label:
         if not run(os.path.abspath(args[1]), read_sites(args[2]), label, runs, count_runs, configs, only, jobs, kernels,
-                   profiles):  # fmt: skip
+                   profiles, visits):  # fmt: skip
             sys.exit(1)
     else:
         sys.exit(__doc__)
