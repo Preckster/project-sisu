@@ -807,23 +807,30 @@ fn coverage_of_raster_image(
     // The colors are already multiplied with the alpha value.
     let values: Vec<u8> = match (image.format, use_luminance) {
         (PixelFormat::RGBA8 | PixelFormat::BGRA8, false) => {
-            frame.bytes.chunks_exact(4).map(|pixel| pixel[3]).collect()
+            let (pixels, _) = frame.bytes.as_chunks::<4>();
+            pixels.iter().map(|[.., alpha]| *alpha).collect()
         },
-        (PixelFormat::RGBA8, true) => frame
-            .bytes
-            .chunks_exact(4)
-            .map(|pixel| luminance_u8(pixel[0], pixel[1], pixel[2]))
-            .collect(),
-        (PixelFormat::BGRA8, true) => frame
-            .bytes
-            .chunks_exact(4)
-            .map(|pixel| luminance_u8(pixel[2], pixel[1], pixel[0]))
-            .collect(),
-        (PixelFormat::RGB8, true) => frame
-            .bytes
-            .chunks_exact(3)
-            .map(|pixel| luminance_u8(pixel[0], pixel[1], pixel[2]))
-            .collect(),
+        (PixelFormat::RGBA8, true) => {
+            let (pixels, _) = frame.bytes.as_chunks::<4>();
+            pixels
+                .iter()
+                .map(|[red, green, blue, _]| luminance_u8(*red, *green, *blue))
+                .collect()
+        },
+        (PixelFormat::BGRA8, true) => {
+            let (pixels, _) = frame.bytes.as_chunks::<4>();
+            pixels
+                .iter()
+                .map(|[blue, green, red, _]| luminance_u8(*red, *green, *blue))
+                .collect()
+        },
+        (PixelFormat::RGB8, true) => {
+            let (pixels, _) = frame.bytes.as_chunks::<3>();
+            pixels
+                .iter()
+                .map(|[red, green, blue]| luminance_u8(*red, *green, *blue))
+                .collect()
+        },
         // These have no alpha channel or are not produced by the image decoders.
         (PixelFormat::RGB8, false) | (PixelFormat::K8 | PixelFormat::KA8, _) => {
             vec![255; frame.width as usize * frame.height as usize]
