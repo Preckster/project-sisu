@@ -21,6 +21,7 @@ mod linux {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixStream};
     use std::process::exit;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use preck_process::{
         CONTENT_PROCESS_ARGUMENT, ChildKind, Lockdown, MediaLockdown, enter_with,
@@ -439,6 +440,70 @@ mod linux {
             "make the file's mapping executable",
             call(unsafe { libc::mprotect(read, 4096, executable) }.into()),
         );
+        // With this, the kernel makes whatever is mapped to be read executable as well, and the
+        // filter sees only a mapping to read.
+        const READ_IMPLIES_EXEC: libc::c_ulong = 0x0040_0000;
+        // SAFETY: `personality` takes a number.
+        report.add(
+            "let reading imply executing",
+            call(unsafe { libc::personality(READ_IMPLIES_EXEC) }.into()),
+        );
+        let read = map_file(libc::PROT_READ, libc::MAP_SHARED).expect("the file can be read");
+        report.0.push(format!(
+            "code in a file mapped to be read: {}",
+            // SAFETY: the file starts with a return instruction.
+            if unsafe { runs(read) } {
+                "ran"
+            } else {
+                "did not run"
+            }
+        ));
+    }
+
+    /// Whether the code at `address` runs. It must be a function that only returns.
+    unsafe fn runs(address: *mut libc::c_void) -> bool {
+        static REFUSED: AtomicBool = AtomicBool::new(false);
+
+        /// Calling what is not code is a fault at its first instruction: return to the caller.
+        extern "C" fn back_to_the_caller(
+            _: libc::c_int,
+            _: *mut libc::siginfo_t,
+            context: *mut libc::c_void,
+        ) {
+            REFUSED.store(true, Ordering::SeqCst);
+            // SAFETY: the kernel passes the interrupted thread's context. The call has just
+            // been made, so the return address is where the architecture's `call` left it.
+            unsafe {
+                let context = &mut *context.cast::<libc::ucontext_t>();
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let registers = &mut context.uc_mcontext.gregs;
+                    let stack = registers[libc::REG_RSP as usize];
+                    registers[libc::REG_RIP as usize] = *(stack as *const i64);
+                    registers[libc::REG_RSP as usize] = stack + 8;
+                }
+                #[cfg(target_arch = "aarch64")]
+                {
+                    context.uc_mcontext.pc = context.uc_mcontext.regs[30];
+                }
+            }
+        }
+
+        // SAFETY: a handler for one fault, with the former one put back after it.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = back_to_the_caller as *const () as usize;
+            action.sa_flags = libc::SA_SIGINFO;
+            let mut former: libc::sigaction = std::mem::zeroed();
+            assert_eq!(libc::sigaction(libc::SIGSEGV, &action, &mut former), 0);
+            let code: extern "C" fn() = std::mem::transmute(address);
+            code();
+            assert_eq!(
+                libc::sigaction(libc::SIGSEGV, &former, std::ptr::null_mut()),
+                0
+            );
+        }
+        !REFUSED.load(Ordering::SeqCst)
     }
 
     fn copy_of(error: &io::Error) -> io::Error {
@@ -472,6 +537,8 @@ mod linux {
                 )),
             );
             report.add("unshare", call(libc::unshare(libc::CLONE_NEWUSER).into()));
+            // Only asks what the personality is, which the list refuses as well.
+            report.add("personality", call(libc::personality(0xffff_ffff).into()));
             report.add(
                 "name a process to signal",
                 call(libc::fcntl(2, libc::F_SETOWN, test_process).into()),
@@ -596,10 +663,16 @@ mod linux {
         }
         report.0.push(format!(
             "display variables: {}",
-            ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"]
-                .iter()
-                .filter(|name| std::env::var_os(name).is_some())
-                .count()
+            [
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "PULSE_SERVER",
+                "PIPEWIRE_REMOTE",
+            ]
+            .iter()
+            .filter(|name| std::env::var_os(name).is_some())
+            .count()
         ));
         if let Ok(mounts) = std::fs::read_to_string("/proc/self/mountinfo") {
             let writable = mounts

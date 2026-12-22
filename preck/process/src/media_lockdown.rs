@@ -927,7 +927,7 @@ fn allowed_calls() -> Vec<c_long> {
         libc::SYS_getrandom,
         libc::SYS_getrusage,
         libc::SYS_getcpu,
-        // Sockets that there are (making and connecting them have rules of their own).
+        // Sockets that there are (none can be made or connected; `socketpair` has its own rule).
         libc::SYS_sendto,
         libc::SYS_sendmsg,
         libc::SYS_sendmmsg,

@@ -54,7 +54,10 @@ impl Lockdown for ForTest {
         // As a user's session would have them.
         command
             .env("DISPLAY", ":0")
-            .env("WAYLAND_DISPLAY", "wayland-0");
+            .env("WAYLAND_DISPLAY", "wayland-0")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus")
+            .env("PULSE_SERVER", "unix:/run/pulse/native")
+            .env("PIPEWIRE_REMOTE", "pipewire-0");
         // What a user's environment says must not widen the list.
         command.env("PRECK_MEDIA_PATH_RULE", "landlock");
         self.lockdown.prepare(kind, command)
@@ -463,6 +466,9 @@ fn code_written_into_a_file_in_memory_cannot_be_run() {
         ] {
             run.says(name, "EPERM");
         }
+        // The personality that would make a mapping to read executable cannot be taken.
+        run.says("code in a file mapped to be read", "did not run");
+        run.says("let reading imply executing", "EPERM");
     });
 }
 
@@ -498,6 +504,7 @@ fn a_system_call_that_is_not_listed_is_refused() {
             "tgkill the test",
             "ptrace",
             "unshare",
+            "personality",
             "mount",
             "io_uring",
             "keep alive after the launcher",
