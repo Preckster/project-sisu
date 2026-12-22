@@ -112,6 +112,13 @@ jobs:
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
 
+      # The build workflows skip their builds for a pull request that changes only documents. A document
+      # that a build or a test reads must not be one of those: this reads the code for names of documents.
+      - name: Documents that a build or a test reads (etc/ci/builds_needed.py)
+        run: |
+          python3 etc/ci/builds_needed.py --self-test
+          python3 etc/ci/builds_needed.py check
+
       - name: Install uv, taplo and cargo-deny
         run: |
           set -euo pipefail
