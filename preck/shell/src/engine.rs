@@ -30,12 +30,11 @@ use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
-    EventLoopWaker, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus,
-    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
-    Image, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo,
-    ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
-    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
+    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
+    RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId,
+    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -43,9 +42,9 @@ use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
-use crate::site_icon::SiteIcon;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
@@ -381,7 +380,9 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
         PixelFormat::RGBA8 => image.unmultiply_data(),
         PixelFormat::BGRA8 => {
             let mut pixels = image.unmultiply_data();
-            pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+            pixels
+                .chunks_exact_mut(4)
+                .for_each(|pixel| pixel.swap(0, 2));
             pixels
         },
         PixelFormat::RGB8 => image

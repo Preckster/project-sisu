@@ -57,7 +57,8 @@ impl SiteIcon {
         let (small_width, small_height, rgba) = if longest <= SIDE {
             (width, height, rgba.to_vec())
         } else {
-            let scaled = |side: u32| (u64::from(side) * u64::from(SIDE) / u64::from(longest)) as u32;
+            let scaled =
+                |side: u32| (u64::from(side) * u64::from(SIDE) / u64::from(longest)) as u32;
             let (to_width, to_height) = (scaled(width).max(1), scaled(height).max(1));
             (
                 to_width,
@@ -134,7 +135,9 @@ mod tests {
     #[test]
     fn what_cannot_be_seen_does_not_tint_the_mean() {
         // Half opaque red, half clear green, 56 wide so that each small pixel covers two.
-        let pixels: Vec<u8> = [[255, 0, 0, 255], [0, 255, 0, 0]].concat().repeat(28 * 28 * 2);
+        let pixels: Vec<u8> = [[255, 0, 0, 255], [0, 255, 0, 0]]
+            .concat()
+            .repeat(28 * 28 * 2);
         let icon = SiteIcon::new(56, 56, &pixels).expect("an icon");
         assert_eq!(&icon.0.rgba[..4], [255, 0, 0, 127]);
     }

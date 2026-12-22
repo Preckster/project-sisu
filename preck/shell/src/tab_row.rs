@@ -106,7 +106,12 @@ impl Row {
 
 /// Which tab has its button that closes it: the one that is shown, the one that the pointer is
 /// on, and the one that has the keyboard.
-pub fn has_close(index: usize, shown: usize, pointed: Option<usize>, keyboard: Option<usize>) -> bool {
+pub fn has_close(
+    index: usize,
+    shown: usize,
+    pointed: Option<usize>,
+    keyboard: Option<usize>,
+) -> bool {
     index == shown || pointed == Some(index) || keyboard == Some(index)
 }
 
@@ -239,7 +244,9 @@ mod tests {
 
     #[test]
     fn the_close_button_is_on_the_shown_the_pointed_and_the_keyboard_tab() {
-        let has: Vec<bool> = (0..4).map(|at| has_close(at, 0, Some(2), Some(3))).collect();
+        let has: Vec<bool> = (0..4)
+            .map(|at| has_close(at, 0, Some(2), Some(3)))
+            .collect();
         assert_eq!(has, [true, false, true, true]);
         assert!(!has_close(1, 0, None, None));
     }

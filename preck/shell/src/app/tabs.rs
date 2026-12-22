@@ -18,6 +18,7 @@
 use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
+use crate::permission::Kind;
 
 impl App {
     /// Where the tabs of the row are (`tab_row.rs`).
