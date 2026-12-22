@@ -96,3 +96,4 @@ mod tests {
         );
     }
 }
+// A line added by a trial of issue 566.
