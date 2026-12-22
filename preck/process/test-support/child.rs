@@ -49,7 +49,7 @@ fn main() {
         .unwrap_or_default();
     // The test about descriptors in flight (F37) asks the child to fill sockets with them, or to
     // try to send one, and to say what it was given.
-    let descriptors = descriptors::report();
+    let descriptors = descriptors::report(probe.descriptors.as_deref());
     probe
         .reply
         .send(format!(

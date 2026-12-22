@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     A page without script that makes layout read the nodes assigned to a slot (issue 540 of the Boa plan, whose
+     reference tests are in docs/design/boa-swap/reftests-on-boa.md, section 3.2). Style's traversal reads them
+     through ConcreteNode rows that layout's own code makes; on a Boa build that row was once a row of handles read as
+     references, which is undefined behaviour and panicked. It must render the same PNG, byte for byte, on the
+     SpiderMonkey build and the Boa build. check-page.sh, in this folder, renders it and says how it is checked.
+
+     1. A <details> with content: its shadow tree has two slots, and the summary and the content are assigned to them.
+     2. A shadow tree made by the parser (a declarative shadow root, no script) with a slot that a span is assigned to,
+        and a slot with nothing assigned to it, which shows its fallback content. -->
+<title>Slots check</title>
+<h1 style="color: green">It works</h1>
+<details open>
+  <summary>The summary of the details element</summary>
+  <p>The content of the details element, assigned to its slot.</p>
+</details>
+<details>
+  <summary>A closed details element</summary>
+  <p>Hidden content.</p>
+</details>
+<div id="host">
+  <template shadowrootmode="open">
+    <p>Before the slot: <slot><i>fallback of the named slot</i></slot> After the slot.</p>
+    <p>Empty slot: <slot name="none"><b>fallback of an empty slot</b></slot></p>
+  </template>
+  <span style="color: blue">Assigned to the slot of the shadow tree.</span>
+</div>

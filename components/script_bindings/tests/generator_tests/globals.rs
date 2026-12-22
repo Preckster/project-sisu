@@ -298,7 +298,7 @@ mod window {
 
 // --- The glue of `TestWorkerGlobalScope` --------------------------------------------------------------
 
-mod worker {
+pub(crate) mod worker {
     use super::*;
 
     fn get_label(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -560,8 +560,10 @@ fn a_global_is_a_realm_that_is_a_world_and_its_global_object_is_the_wrapper() {
         let root = new_window(cx);
         run_in(cx, &*root, 0, |page| {
             assert_eq!(page.world_number(), Some(0));
-            // `globalThis` is the global, the top level's `this` is it, and the DOM object is what it wraps.
-            page.check("return globalThis === this;");
+            // `globalThis` is the global, and the DOM object is what it wraps. The top level's `this` of a window is
+            // its proxy since issue 6 of milestone 4 (a plain object that points at the global: `window_proxy.rs`),
+            // and not the global; the global of a worker is its own `this` (`window_proxy.rs` tests it).
+            page.check("return globalThis !== this && typeof this === 'object';");
             page.check("return Object.getPrototypeOf(globalThis) === Window.prototype;");
             page.check("return globalThis instanceof Window;");
             page.check("return Object.prototype.toString.call(globalThis) === '[object Window]';");

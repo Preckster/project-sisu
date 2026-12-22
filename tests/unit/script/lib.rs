@@ -6,6 +6,13 @@
 mod console;
 #[cfg(test)]
 mod encoding_detection;
+#[cfg(all(
+    test,
+    feature = "boa",
+    not(feature = "spidermonkey"),
+    target_pointer_width = "64"
+))]
+mod glue;
 #[cfg(test)]
 mod htmlareaelement;
 #[cfg(test)]

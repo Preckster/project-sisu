@@ -17,11 +17,11 @@ use crate::dom::document::Document;
 #[derive(JSTraceable, MallocSizeOf)]
 pub(super) struct DetectingState {
     /// The `charset` that was specified in the `Content-Type` header, if any.
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     encoding_hint_from_content_type: Option<&'static Encoding>,
     /// The encoding of a same-origin container document, if this document is in an
     /// `<iframe>`.
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     encoding_of_container_document: Option<&'static Encoding>,
     start_timestamp: Instant,
     attempted_bom_sniffing: bool,
@@ -37,7 +37,7 @@ pub(super) struct DecodingState {
     #[ignore_malloc_size_of = "Defined in tendril"]
     #[no_trace]
     decoder: Option<LossyDecoder<NetworkSink>>,
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     pub(super) encoding: &'static Encoding,
 }
 

@@ -24,10 +24,15 @@ const SYSTEM_NAMES: [&str; 5] = [
     "Highlight",
     "HighlightText",
 ];
-const VARIANTS: [(&str, &str); 3] = [
-    ("light", "LIGHT"),
-    ("dark", "DARK"),
-    ("high-contrast", "HIGH_CONTRAST"),
+/// The tables of the palettes, and the constant each becomes.
+const PALETTES: [(&str, &str); 7] = [
+    ("fjord-light", "FJORD_LIGHT"),
+    ("fjord-dark", "FJORD_DARK"),
+    ("birch-light", "BIRCH_LIGHT"),
+    ("birch-dark", "BIRCH_DARK"),
+    ("aurora-light", "AURORA_LIGHT"),
+    ("aurora-dark", "AURORA_DARK"),
+    ("kaamos-dark", "KAAMOS_DARK"),
 ];
 
 type Table = Vec<(String, String)>;
@@ -119,6 +124,27 @@ fn colour(table: &str, name: &str, text: &str) -> [u8; 4] {
     ]
 }
 
+/// One table of colours, in the order of the roles.
+fn write_variant(
+    code: &mut String,
+    table: &str,
+    constant: &str,
+    roles: &[&String],
+    colour_of: impl Fn(&String) -> [u8; 4],
+) {
+    writeln!(
+        code,
+        "\n/// The colours of the {table} variant, red, green, blue and how much of it is opaque."
+    )
+    .unwrap();
+    writeln!(code, "pub const {constant}: [Rgba; ROLE_COUNT] = [").unwrap();
+    for role in roles {
+        let [red, green, blue, alpha] = colour_of(role);
+        writeln!(code, "    [{red}, {green}, {blue}, {alpha}], // {role}").unwrap();
+    }
+    code.push_str("];\n");
+}
+
 fn write(tables: &HashMap<String, Table>) -> String {
     let get = |name: &str| -> &Table {
         tables
@@ -142,14 +168,24 @@ fn write(tables: &HashMap<String, Table>) -> String {
         }
     }
 
-    let roles: Vec<&String> = get("light").iter().map(|(name, _)| name).collect();
+    for (name, value) in get("fixed") {
+        let constant = name.to_uppercase();
+        let [red, green, blue, alpha] = colour("fixed", name, value);
+        writeln!(
+            code,
+            "pub const {constant}: [u8; 4] = [{red}, {green}, {blue}, {alpha}];"
+        )
+        .unwrap();
+    }
+
+    let roles: Vec<&String> = get("roles").iter().map(|(name, _)| name).collect();
     writeln!(
         code,
         "\n/// The number of colours of a variant.\npub const ROLE_COUNT: usize = {};",
         roles.len()
     )
     .unwrap();
-    code.push_str("\n/// What a colour of the window is for. `palette.toml` has one line for each, in each variant.\n");
+    code.push_str("\n/// What a colour of the window is for. `palette.toml`, [roles], has one line for each.\n");
     code.push_str("#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]\npub enum Role {\n");
     for role in &roles {
         writeln!(code, "    {},", camel(role)).unwrap();
@@ -165,24 +201,78 @@ fn write(tables: &HashMap<String, Table>) -> String {
     }
     code.push_str("        }\n    }\n}\n");
 
-    for (table, constant) in VARIANTS {
-        let entries = get(table);
-        if entries.len() != roles.len() {
-            panic!(
-                "palette.toml: [{table}] has {} colours and [light] has {}",
-                entries.len(),
-                roles.len()
-            );
-        }
-        writeln!(code, "\n/// The colours of the {table} variant, red, green, blue and how much of it is opaque.").unwrap();
-        writeln!(code, "pub const {constant}: [Rgba; ROLE_COUNT] = [").unwrap();
-        for role in &roles {
-            let (_, text) = entries
+    for (table, constant) in PALETTES {
+        let colours = get(table);
+        write_variant(&mut code, table, constant, &roles, |role| {
+            let (_, taken) = get("roles")
                 .iter()
-                .find(|(name, _)| name == *role)
-                .unwrap_or_else(|| panic!("palette.toml: [{table}] has no {role}"));
-            let [red, green, blue, alpha] = colour(table, role, text);
-            writeln!(code, "    [{red}, {green}, {blue}, {alpha}], // {role}").unwrap();
+                .find(|(name, _)| name == role)
+                .expect("the role is from this table");
+            let (name, percent) = taken.split_once('@').unwrap_or((taken, "100"));
+            let (_, text) = colours
+                .iter()
+                .find(|(colour, _)| colour == name)
+                .unwrap_or_else(|| panic!("palette.toml: [{table}] has no {name}"));
+            let [red, green, blue, alpha] = colour(table, name, text);
+            let percent: u32 = percent
+                .parse()
+                .ok()
+                .filter(|p| *p <= 100)
+                .unwrap_or_else(|| {
+                    panic!("palette.toml: [roles] {role} = {taken:?}: not a percentage")
+                });
+            let alpha = (u32::from(alpha) * percent + 50) / 100;
+            [red, green, blue, alpha as u8]
+        });
+    }
+    let high = get("high-contrast");
+    if high.len() != roles.len() {
+        panic!(
+            "palette.toml: [high-contrast] has {} colours and [roles] has {}",
+            high.len(),
+            roles.len()
+        );
+    }
+    write_variant(
+        &mut code,
+        "high-contrast",
+        "HIGH_CONTRAST",
+        &roles,
+        |role| {
+            let (_, text) = high
+                .iter()
+                .find(|(name, _)| name == role)
+                .unwrap_or_else(|| panic!("palette.toml: [high-contrast] has no {role}"));
+            colour("high-contrast", role, text)
+        },
+    );
+
+    for (table, constant) in [
+        ("groups-light", "GROUPS_LIGHT"),
+        ("groups-dark", "GROUPS_DARK"),
+    ] {
+        let groups = get(table);
+        writeln!(
+            code,
+            "\n/// The tab-group colours of [{table}]: the name's colour and the band's."
+        )
+        .unwrap();
+        writeln!(
+            code,
+            "pub const {constant}: [(&str, [Rgba; 2]); {}] = [",
+            groups.len()
+        )
+        .unwrap();
+        for (name, list) in groups {
+            let colours: Vec<[u8; 4]> = list
+                .trim_matches(|c| c == '[' || c == ']')
+                .split(',')
+                .map(|part| colour(table, name, part.trim().trim_matches('"')))
+                .collect();
+            let [strong, band] = colours[..] else {
+                panic!("palette.toml: [{table}] {name} is not two colours");
+            };
+            writeln!(code, "    ({name:?}, [{strong:?}, {band:?}]),").unwrap();
         }
         code.push_str("];\n");
     }

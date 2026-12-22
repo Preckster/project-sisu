@@ -9,16 +9,6 @@
 use super::*;
 
 impl App {
-    /// Makes the picture of the button's shape again if what it is made from has changed: the
-    /// shape, the scale of the window, or the colours.
-    pub(super) fn refresh_shape(&mut self) {
-        let shape = self.site.button(&self.page_address()).shape;
-        let key = site_view::shape_key(self.paint, shape, self.scale);
-        if self.shape.as_ref().map(|(cached, _)| cached) != Some(&key) {
-            self.shape = Some((key, site_view::shape_handle(key)));
-        }
-    }
-
     /// The switch `blocking.enabled`: blocking is on for all sites or off for all sites. Where
     /// no blocker was started there is nothing to turn on, and the page says so.
     pub(super) fn apply_blocking(&mut self) {

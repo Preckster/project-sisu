@@ -13,10 +13,11 @@
 //! and fails if a pair of text and background is under 4.5 to 1 or a control's edge is under
 //! 3 to 1, so no colour is drawn that was not measured.
 //!
-//! There are three variants: light, dark and high contrast. [`variant`] chooses between them
-//! from what the person asked for on the command line and what the system says ([`System`]);
-//! [`Colours::new`] gives the colours of the one chosen, and, while Windows has a contrast theme
-//! on, takes them from the theme.
+//! There are four palettes ([`Scheme`]) and three variants: light, dark and high contrast.
+//! [`variant`] chooses the variant from what the person asked for on the command line and what
+//! the system says ([`System`]); [`Colours::new`] gives the colours of a palette in that variant.
+//! High contrast is the same whatever the palette, and, while Windows has a contrast theme on,
+//! takes its colours from the theme.
 
 include!(concat!(env!("OUT_DIR"), "/palette.rs"));
 
@@ -40,7 +41,38 @@ pub const SYSTEM_COUNT: usize = 5;
 /// The values of the system's colours, in the order of [`SystemColour`], red, green and blue.
 pub type SystemColours = [[u8; 3]; SYSTEM_COUNT];
 
-/// One of the three sets of colours.
+/// One of the four palettes of `palette.toml`.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Scheme {
+    #[default]
+    Fjord,
+    Birch,
+    Aurora,
+    /// Made for OLED screens: it has a dark variant only, which is drawn when light is asked for.
+    Kaamos,
+}
+
+impl Scheme {
+    pub const ALL: [Scheme; 4] = [Scheme::Fjord, Scheme::Birch, Scheme::Aurora, Scheme::Kaamos];
+
+    /// The words that `--palette` takes.
+    pub const NAMES: &'static str = "fjord, birch, aurora or kaamos";
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Scheme::Fjord => "fjord",
+            Scheme::Birch => "birch",
+            Scheme::Aurora => "aurora",
+            Scheme::Kaamos => "kaamos",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Scheme> {
+        Scheme::ALL.into_iter().find(|scheme| scheme.name() == text)
+    }
+}
+
+/// One of the three kinds of colours.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Variant {
     Light,
@@ -114,17 +146,23 @@ pub fn variant(choice: Choice, system: &System) -> Variant {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Colours {
     table: [Rgba; ROLE_COUNT],
+    high_contrast: bool,
 }
 
 impl Colours {
-    /// The colours of a variant. For the high-contrast variant, while the system has a contrast
+    /// The colours of a palette in a variant. For the high-contrast variant, while the system has a contrast
     /// theme on, a role that takes one of the system's colours takes the theme's value of it;
     /// the others, and every role of the other variants, are as `palette.toml` has them.
-    pub fn new(variant: Variant, system: &System) -> Colours {
-        let mut table = match variant {
-            Variant::Light => LIGHT,
-            Variant::Dark => DARK,
-            Variant::HighContrast => HIGH_CONTRAST,
+    pub fn new(scheme: Scheme, variant: Variant, system: &System) -> Colours {
+        let mut table = match (variant, scheme) {
+            (Variant::HighContrast, _) => HIGH_CONTRAST,
+            (Variant::Light, Scheme::Fjord) => FJORD_LIGHT,
+            (Variant::Light, Scheme::Birch) => BIRCH_LIGHT,
+            (Variant::Light, Scheme::Aurora) => AURORA_LIGHT,
+            (Variant::Dark, Scheme::Fjord) => FJORD_DARK,
+            (Variant::Dark, Scheme::Birch) => BIRCH_DARK,
+            (Variant::Dark, Scheme::Aurora) => AURORA_DARK,
+            (_, Scheme::Kaamos) => KAAMOS_DARK,
         };
         if let (Variant::HighContrast, Some(theme)) = (variant, &system.contrast) {
             for role in Role::ALL {
@@ -134,7 +172,15 @@ impl Colours {
                 }
             }
         }
-        Colours { table }
+        Colours {
+            table,
+            high_contrast: variant == Variant::HighContrast,
+        }
+    }
+
+    /// Whether these are the colours of high contrast, which keeps every line and face.
+    pub fn high_contrast(&self) -> bool {
+        self.high_contrast
     }
 
     pub fn get(&self, role: Role) -> Rgba {
@@ -226,18 +272,48 @@ mod tests {
     #[test]
     fn each_variant_is_its_own_table() {
         let none = System::default();
-        let light = Colours::new(Variant::Light, &none);
-        let dark = Colours::new(Variant::Dark, &none);
-        let high = Colours::new(Variant::HighContrast, &none);
+        let light = Colours::new(Scheme::Fjord, Variant::Light, &none);
+        let dark = Colours::new(Scheme::Fjord, Variant::Dark, &none);
+        let high = Colours::new(Scheme::Fjord, Variant::HighContrast, &none);
         assert_ne!(light.get(Role::Background), dark.get(Role::Background));
         assert_ne!(light.get(Role::Background), high.get(Role::Background));
+        // High contrast wins over every palette, Kaamos is dark whatever is asked, and no two
+        // palettes look alike.
+        for scheme in Scheme::ALL {
+            assert_eq!(Colours::new(scheme, Variant::HighContrast, &none), high);
+            assert_eq!(Scheme::parse(scheme.name()), Some(scheme));
+        }
+        assert_eq!(
+            Colours::new(Scheme::Kaamos, Variant::Light, &none),
+            Colours::new(Scheme::Kaamos, Variant::Dark, &none)
+        );
+        assert_eq!(
+            Colours::new(Scheme::Kaamos, Variant::Light, &none).get(Role::Background),
+            [0, 0, 0, 255]
+        );
+        for variant in [Variant::Light, Variant::Dark] {
+            let mut backgrounds: Vec<[Rgba; 2]> = Scheme::ALL
+                .into_iter()
+                .map(|scheme| {
+                    let colours = Colours::new(scheme, variant, &none);
+                    [colours.get(Role::Background), colours.get(Role::Ring)]
+                })
+                .collect();
+            backgrounds.sort_unstable();
+            backgrounds.dedup();
+            assert_eq!(backgrounds.len(), Scheme::ALL.len());
+        }
+        assert_eq!(Scheme::default(), Scheme::Fjord);
+        assert_eq!(Scheme::parse("Fjord"), None);
+        // The selection is the accent, partly opaque.
+        assert_eq!(light.get(Role::Selection), [0x1a, 0x63, 0xd6, 64]);
         // The system's colours are used only for the high-contrast variant.
         let themed = System {
             dark: false,
             contrast: Some([[1, 2, 3]; SYSTEM_COUNT]),
         };
-        assert_eq!(Colours::new(Variant::Light, &themed), light);
-        assert_eq!(Colours::new(Variant::Dark, &themed), dark);
+        assert_eq!(Colours::new(Scheme::Fjord, Variant::Light, &themed), light);
+        assert_eq!(Colours::new(Scheme::Fjord, Variant::Dark, &themed), dark);
     }
 
     #[test]
@@ -252,7 +328,7 @@ mod tests {
                 [40, 41, 42],
             ]),
         };
-        let colours = Colours::new(Variant::HighContrast, &themed);
+        let colours = Colours::new(Scheme::Fjord, Variant::HighContrast, &themed);
         assert_eq!(colours.get(Role::Background), [10, 11, 12, 255]);
         assert_eq!(colours.get(Role::Text), [200, 201, 202, 255]);
         assert_eq!(colours.get(Role::DisabledText), [90, 91, 92, 255]);
@@ -274,7 +350,7 @@ mod tests {
 
     #[test]
     fn without_the_systems_colours_the_fallback_is_used() {
-        let colours = Colours::new(Variant::HighContrast, &System::default());
+        let colours = Colours::new(Scheme::Fjord, Variant::HighContrast, &System::default());
         assert_eq!(colours.get(Role::Background), HIGH_CONTRAST[0]);
     }
 }

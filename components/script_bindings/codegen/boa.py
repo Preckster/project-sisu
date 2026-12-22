@@ -618,10 +618,13 @@ def unforgeable_issue(descriptor: Descriptor) -> int | None:
     (or, for a proxy, issue 20) does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's
     properties to, and an interface of proxies (`Document`), whose target is such an ordinary object and holds
     them, which is where script's own properties go as well. The other places that the members would go are not
-    those issues': the global object, which has its own `Wrap` (issue 22), and what other origins can reach
-    (`Window`, `Location`, `DissimilarOriginWindow`: milestone 6e), which has no holder at all, as
-    `CGPrototypeJSClass` says."""
-    if descriptor.interface.hasCrossOriginMembers:
+    those issues': what other origins can reach (`Location`, `DissimilarOriginWindow`: milestone 6e), which has no
+    holder at all, as `CGPrototypeJSClass` says. The global object of a `Window` is the exception (issue 18 of
+    milestone 4): its own `Wrap` defines the members on it with `define_global_properties` and copies nothing from
+    a holder, so the `[LegacyUnforgeable]` members of `Window` that other origins cannot reach (`document`) are
+    written; the ones that are `[CrossOriginReadable]` (`window`, `location`, `top`) wait for 6e by
+    `attribute_issue`."""
+    if descriptor.interface.hasCrossOriginMembers and not descriptor.isGlobal():
         return LATER_THAN_ALL
     return None
 
@@ -2447,8 +2450,10 @@ class CGBoaWrap(CGThing):
     """`Wrap`: the page world's wrapper of a new DOM object, from the global it is made for. It is what
     `DomObjectWrap::WRAP` of the concrete bindings points at, and what `reflect_dom_object` calls.
 
-    It is `js::dom::reflect_dom_object` (`utils.rs`, `wrap_dom_object`), which makes the wrapper with the
-    the prototype that the world has for the interface's id (issue 10 fills it), and nothing else yet: the class and
+    It is `js::dom::reflect_dom_object` (`utils.rs`, `wrap_dom_object_with_prototype`), which first makes the
+    prototype object of the interface in the realm if it has none (an interface with no interface object, or whose
+    `ConstructorEnabled` is false, is not defined with the realm), then makes the wrapper with the prototype that the
+    world has for the interface's id, and nothing else yet: the class and
     the proxy handler of SpiderMonkey's `Wrap` have no counterpart. The unforgeable members are the library's too:
     `wrap` copies the properties of the world's holder for the interface (`create_unforgeable_holder`, which
     `CreateInterfaceObjects` calls), as `CopyLegacyUnforgeablePropertiesToInstance` does; and a prototype from
@@ -2461,15 +2466,15 @@ class CGBoaWrap(CGThing):
     def define(self) -> str:
         descriptor = self.descriptor
         wrapped = f"{'Rc' if descriptor.weakReferenceable else 'Box'}<{descriptor.concreteType}>"
-        function = "wrap_dom_rc" if descriptor.weakReferenceable else "wrap_dom_object"
         global_object = "crate::reflector::DomObject::reflector(scope).get_jsobject()"
-        if descriptor.interface.isIteratorInterface():
-            # The prototype object of an iterator interface is made by the first iterator that is wrapped in a realm:
-            # no global defines it (it has no interface object), and SpiderMonkey's `Wrap` asks `GetProtoObject`
-            # too.
-            call = f"crate::utils::wrap_iterator_object(cx, {global_object}, given_proto, object, GetProtoObject::<D>)"
-        else:
-            call = f"crate::utils::{function}(cx, {global_object}, given_proto, object)"
+        # The prototype object is made here if the realm has none, as SpiderMonkey's `Wrap` asks `GetProtoObject`
+        # for it every time. `define_all_exposed_interfaces` makes the prototypes of the interfaces that are exposed
+        # in the realm when it is made (D7), and an interface's object can be wrapped in a realm that has none: an
+        # interface that has no interface object (an iterator interface, `[LegacyNoInterfaceObject]`: `ServoParser`,
+        # the WebGL extensions), and one that the realm does not define because `ConstructorEnabled` says no (a
+        # `[Pref]` that is off: `FontFaceSetLoadEvent`, which the engine itself makes and fires).
+        wrapper = "wrap_dom_rc_with_prototype" if descriptor.weakReferenceable else "wrap_dom_object_with_prototype"
+        call = f"crate::utils::{wrapper}(cx, {global_object}, given_proto, object, GetProtoObject::<D>)"
         return (
             "/// The wrapper of `object` in the page world, made in the realm of `scope`'s wrapper.\n"
             "///\n"

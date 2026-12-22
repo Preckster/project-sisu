@@ -260,6 +260,10 @@ skip = [
 
     # Duplicated by wasmtime, which is still on 0.6 (macOS only)
     "mach2",
+
+    # Duplicated by icu_experimental (0.4, the compact decimal formatter of Boa's Intl on ICU4X 2.1), which is
+    # on num-bigint 0.4, where boa_engine is on 0.5
+    "num-bigint",
 ]
 
 # github.com organizations to allow git sources for

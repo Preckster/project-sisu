@@ -16,6 +16,7 @@
 #   published-no-annex-b   the same without `annex-b`
 #   ours                   the features of decision record 0003, section 6
 #   ours-no-annex-b        the same without `annex-b`
+#   ours-intl              `ours` with `Intl` (`boa_engine/intl_bundled`), as the fork builds it since issue 516
 #
 # Environment:
 #   BOA_REPOSITORY   where to clone Boa from (default: Boa's own repository,
@@ -64,6 +65,10 @@ case "${variant}" in
         ;;
     ours)
         flags=(--no-default-features --features annex-b,boa_engine/xsum)
+        patched=yes
+        ;;
+    ours-intl)
+        flags=(--no-default-features --features annex-b,boa_engine/xsum,boa_engine/intl_bundled)
         patched=yes
         ;;
     ours-no-annex-b)

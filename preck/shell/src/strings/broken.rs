@@ -139,6 +139,16 @@ pub const FAIL_UNREADABLE_B: &str = "The site answered, but not in a form that t
 pub const FAIL_UNREADABLE_T: &str = "If the page opens in another browser, report the site.";
 
 /// Heading.
+pub const FAIL_HANDSHAKE_H: &str = "The connection to {host} was cut off";
+
+/// What happened.
+pub const FAIL_HANDSHAKE_B: &str = "The connection was cut off while encryption was being set up.";
+
+/// What to try.
+pub const FAIL_HANDSHAKE_T: &str =
+    "Try again. If it keeps happening here and not in another browser, report the site.";
+
+/// Heading.
 pub const FAIL_EMPTY_H: &str = "{host} answered with an error and no page";
 
 /// What happened, for a number with no row in section 5.3.
@@ -207,7 +217,7 @@ pub const MEAN_5XX: &str = "that something went wrong on the site's side";
 /// Button, on a page that could not be loaded and on both warnings.
 pub const FAIL_TRY: &str = "Try again";
 
-/// Button, on eight of the pages that could not be loaded, under "More" on the certificate warning and on the page that asks; it opens the report in a new tab and sends nothing.
+/// Button, on nine of the pages that could not be loaded, under "More" on the certificate warning and on the page that asks; it opens the report in a new tab and sends nothing.
 pub const FAIL_REPORT: &str = "Report this site";
 
 /// Button that opens and closes the engine's own words.
@@ -279,6 +289,9 @@ pub const HTTP_B_NONE: &str = "This browser asked for https://{host} and got no 
 
 /// What happened, when a certificate arrived and could not be checked.
 pub const HTTP_B_CERT: &str = "This browser asked for https://{host}, and the certificate that arrived could not be checked. The site may have no working encryption, or someone on the network may be standing in for it.";
+
+/// What happened, when the connection was cut off while encryption was being set up.
+pub const HTTP_B_CUT: &str = "This browser asked for https://{host}, and the connection was cut off while encryption was being set up. Someone on the network may be blocking it.";
 
 /// Why the person is asked, after a name typed without a scheme.
 pub const HTTP_WHY_TYPED: &str =
@@ -501,7 +514,7 @@ pub const RW_MORE: &str = "and {n} more that are not listed";
 pub const RW_UNREADABLE: &str = "(an address that could not be read)";
 
 /// Every string, in the order of the document's table.
-pub const ALL: [(&str, &str, Kind); 148] = [
+pub const ALL: [(&str, &str, Kind); 152] = [
     ("line_video", LINE_VIDEO, Kind::Text),
     ("line_calls", LINE_CALLS, Kind::Text),
     ("line_screen", LINE_SCREEN, Kind::Text),
@@ -529,6 +542,9 @@ pub const ALL: [(&str, &str, Kind); 148] = [
     ("fail_cut_h", FAIL_CUT_H, Kind::Heading),
     ("fail_cut_b", FAIL_CUT_B, Kind::Text),
     ("fail_cut_t", FAIL_CUT_T, Kind::Text),
+    ("fail_handshake_h", FAIL_HANDSHAKE_H, Kind::Heading),
+    ("fail_handshake_b", FAIL_HANDSHAKE_B, Kind::Text),
+    ("fail_handshake_t", FAIL_HANDSHAKE_T, Kind::Text),
     ("fail_redirect_h", FAIL_REDIRECT_H, Kind::Heading),
     ("fail_redirect_b", FAIL_REDIRECT_B, Kind::Text),
     ("fail_redirect_t", FAIL_REDIRECT_T, Kind::Text),
@@ -580,6 +596,7 @@ pub const ALL: [(&str, &str, Kind); 148] = [
     ("http_h", HTTP_H, Kind::Heading),
     ("http_b_none", HTTP_B_NONE, Kind::Text),
     ("http_b_cert", HTTP_B_CERT, Kind::Text),
+    ("http_b_cut", HTTP_B_CUT, Kind::Text),
     ("http_why_typed", HTTP_WHY_TYPED, Kind::Text),
     ("http_why_setting", HTTP_WHY_SETTING, Kind::Text),
     ("http_risk", HTTP_RISK, Kind::Text),

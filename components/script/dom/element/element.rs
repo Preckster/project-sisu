@@ -345,8 +345,38 @@ impl Element {
         prefix: Option<Prefix>,
         document: &Document,
     ) -> Element {
+        Element::new_with_node(
+            Node::new_inherited(document),
+            state,
+            local_name,
+            namespace,
+            prefix,
+        )
+    }
+
+    /// An element with no document, no attributes and no prefix, for
+    /// `docs/design/boa-swap/measure/dom_nodes_real.rs` (see `Node::new_without_document`).
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn new_without_document(local_name: LocalName, namespace: Namespace) -> Element {
+        Element::new_with_node(
+            Node::new_without_document(),
+            ElementState::empty(),
+            local_name,
+            namespace,
+            None,
+        )
+    }
+
+    #[cfg_attr(crown, allow(crown::unrooted_must_root))]
+    fn new_with_node(
+        node: Node,
+        state: ElementState,
+        local_name: LocalName,
+        namespace: Namespace,
+        prefix: Option<Prefix>,
+    ) -> Element {
         Element {
-            node: Node::new_inherited(document),
+            node,
             local_name,
             namespace,
             prefix: DomRefCell::new(prefix),
@@ -4249,18 +4279,15 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
             // Step 5: If parent is a DocumentFragment, set parent to the result of
             // creating an element given this's node document, "body", and the HTML namespace.
-            NodeTypeId::DocumentFragment(_) => {
-                let body_elem = Element::create(
-                    cx,
-                    QualName::new(None, ns!(html), local_name!("body")),
-                    None,
-                    &context_document,
-                    ElementCreator::ScriptCreated,
-                    CustomElementCreationMode::Synchronous,
-                    None,
-                );
-                DomRoot::upcast(body_elem)
-            },
+            NodeTypeId::DocumentFragment(_) => Element::create(
+                cx,
+                QualName::new(None, ns!(html), local_name!("body")),
+                None,
+                &context_document,
+                ElementCreator::ScriptCreated,
+                CustomElementCreationMode::Synchronous,
+                None,
+            ),
             _ => context_node.GetParentElement().unwrap(),
         };
 

@@ -24,7 +24,7 @@
 use std::ops::{Deref, DerefMut};
 
 use super::context::RawJSContext;
-use super::gc::{Keep, RootKind};
+use super::gc::{Handle, Keep, RootKind};
 use super::jsapi::JSObject;
 use super::jsval::JSVal;
 use super::typedarray::{TypedArray, TypedArrayElement};
@@ -117,6 +117,27 @@ impl<'a, E: TypedArrayElement + 'a> DerefMut
 {
     fn deref_mut(&mut self) -> &mut TypedArray<E, *mut JSObject> {
         &mut self.rooter.data
+    }
+}
+
+/// The same for a typed array that may be absent (`pixels.as_mut()` of `readPixels`, which writes into the array):
+/// a `&mut` of the `Option` reaches the pointer only through the typed array, as above.
+impl<'a, E: TypedArrayElement + 'a> DerefMut
+    for CustomAutoRooterGuard<'a, Option<TypedArray<E, *mut JSObject>>>
+{
+    fn deref_mut(&mut self) -> &mut Option<TypedArray<E, *mut JSObject>> {
+        &mut self.rooter.data
+    }
+}
+
+impl<'a, T: 'a + RootKind> CustomAutoRooterGuard<'a, T> {
+    /// A handle to the value, as `mozjs`'s guard gives (`seq.handle().iter()`, for a `sequence<any>`). The value
+    /// is rooted from `CustomAutoRooter::new` on, and the guard has no `DerefMut` for it, so what the handle
+    /// points at is what was rooted.
+    pub fn handle(&'a self) -> Handle<'a, T> {
+        // SAFETY: the value of a rooter is held by the rooter for as long as the guard lives, and it does not
+        // move.
+        unsafe { Handle::from_marked_location(&raw const self.rooter.data) }
     }
 }
 

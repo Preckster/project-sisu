@@ -1350,6 +1350,8 @@ pub enum NetworkError {
     BlobURLStoreError(String),
     HttpError(String),
     DecompressionError,
+    /// The connection was reset or closed during the TLS handshake, on two tries.
+    HandshakeCutOff,
 }
 
 impl fmt::Debug for NetworkError {
@@ -1398,6 +1400,9 @@ impl fmt::Debug for NetworkError {
             },
             NetworkError::HttpError(s) => write!(f, "HTTP failure: {}", s),
             NetworkError::DecompressionError => write!(f, "Decompression error"),
+            NetworkError::HandshakeCutOff => {
+                write!(f, "Connection cut off while encryption was being set up")
+            },
         }
     }
 }

@@ -300,8 +300,8 @@ pub mod limits {
     /// is 16 bytes, so 6 MiB is this many.
     pub const STACK_SIZE_LIMIT: usize = 6 * 1024 * 1024 / 16;
 
-    /// How deep calls may nest before Boa stops the script with a runtime-limit error (one that script cannot catch,
-    /// unlike SpiderMonkey's `RangeError`): Boa's own default, which the test of this module shows holds for a
+    /// How deep calls may nest before Boa throws a `RangeError` ("Maximum call stack size exceeded", which script
+    /// can catch, as it can SpiderMonkey's): Boa's own default, which the test of this module shows holds for a
     /// thread of 2 MiB (less than the script thread's 8 MiB) with native functions in the chain.
     pub const RECURSION_LIMIT: usize = 512;
 
@@ -749,8 +749,8 @@ mod tests {
         });
     }
 
-    /// Runs `code`, which must be stopped by one of the runtime's limits: Boa ends the script with an error that
-    /// script cannot catch (SpiderMonkey's `RangeError` can be caught), and the context is left with it pending.
+    /// Runs `code`, which must be stopped by one of the runtime's limits: Boa throws a `RangeError` that the code
+    /// does not catch (script can catch it, as it can SpiderMonkey's), and the context is left with it pending.
     fn assert_stopped_by_a_limit(cx: &mut JSContext, global: HandleObject, code: &str) {
         rooted!(in(raw(cx)) let mut rval = UndefinedValue());
         let options = CompileOptionsWrapper::new(cx, CString::new("test").expect("no nul"), 1);
@@ -759,16 +759,19 @@ mod tests {
             "{code:?} was not stopped"
         );
         let error = cx.take_pending().expect("the stopped script left an error");
+        let range_error = error.as_native().is_some_and(|native| {
+            native.is_range() && native.message() == "Maximum call stack size exceeded"
+        });
         let error = format!("{error:?}");
         assert!(
-            error.starts_with("JsError { inner: Engine(RuntimeLimit("),
+            range_error,
             "{code:?} ended with another error: {}",
             &error[..error.len().min(200)]
         );
     }
 
     /// The limits are what keep a script from using up the stack of a thread: recursion in script and recursion
-    /// through native functions both end the script with a runtime-limit error, and the runtime goes on. The
+    /// through native functions both end in a `RangeError`, which script can catch, and the runtime goes on. The
     /// thread of a test has the smallest stack that a thread of ours has (2 MiB; the script thread's is 8 MiB), so
     /// a run that passes here passes there.
     #[test]
@@ -803,6 +806,17 @@ mod tests {
                 cx,
                 global.handle(),
                 "var p = new Proxy({}, { get(target, key, receiver) { return receiver[key]; } }); p.x",
+            );
+            // Script can catch the error and go on, at the limit and afterwards.
+            check(
+                cx,
+                global.handle(),
+                "function h() { return h() + 1; } function t() { try { h(); } catch (e) { return e instanceof RangeError; } } t()",
+            );
+            check(
+                cx,
+                global.handle(),
+                "function m() { return [1].map(m); } function u() { try { m(); } catch (e) { return e instanceof RangeError; } } u()",
             );
             // The runtime is usable afterwards.
             check(cx, global.handle(), "1 + 1 === 2");

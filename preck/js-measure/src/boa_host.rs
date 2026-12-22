@@ -89,6 +89,12 @@ pub fn run(config: &Config, work: impl FnOnce(&mut Engine)) {
     context
         .runtime_limits_mut()
         .set_loop_iteration_limit(config.loop_limit);
+    if let Some(limit) = config.recursion_limit {
+        context.runtime_limits_mut().set_recursion_limit(limit);
+    }
+    if let Some(limit) = config.stack_limit {
+        context.runtime_limits_mut().set_stack_size_limit(limit);
+    }
     work(&mut Engine {
         context,
         loop_limit: config.loop_limit,

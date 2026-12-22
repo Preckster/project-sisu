@@ -153,6 +153,9 @@ pub struct ShellOptions {
     /// program (1,024), instead of the limit that this program has. The hard limit is not
     /// changed. For the check that the first process raises its own limit (#511).
     pub descriptor_limit: Option<u64>,
+    /// Variables added to servoshell's environment, after those that this program sets itself.
+    /// Empty by default.
+    pub environment: Vec<(String, String)>,
 }
 
 impl Default for ShellOptions {
@@ -167,6 +170,7 @@ impl Default for ShellOptions {
             multiprocess: true,
             sandbox: false,
             descriptor_limit: None,
+            environment: Vec::new(),
         }
     }
 }
@@ -250,6 +254,7 @@ impl Shell {
             .env("XDG_STATE_HOME", dir_of("state"))
             .env("APPDATA", dir_of("config"))
             .env("LOCALAPPDATA", dir_of("data"))
+            .envs(options.environment.iter().cloned())
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log));

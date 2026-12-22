@@ -38,7 +38,7 @@ From a checkout of this repository, with `git` and the Rust toolchain that `rust
 bash docs/design/boa-swap/measure/run_test262.sh <work directory> <variant>
 ```
 
-`<variant>` is one of the four in the tables below: `published`, `published-no-annex-b`, `ours` or `ours-no-annex-b`. The script clones Boa at the pin into the work directory (read-only; it never contacts Boa's project in any other way), lets Boa's tester clone Test262, builds the tester in release mode, runs it and prints the totals and the times. It installs nothing and writes nothing outside the work directory. `BOA_REPOSITORY` points it at our fork once there is one. The results of each variant are in `<work directory>/results-<variant>/latest.json` and the tester's output in `<work directory>/results-<variant>.log`.
+`<variant>` is one of the four in the tables below: `published`, `published-no-annex-b`, `ours` or `ours-no-annex-b` (and, since issue #516, `ours-intl`: [section 8](#8-with-intl-on-issue-516)). The script clones Boa at the pin into the work directory (read-only; it never contacts Boa's project in any other way), lets Boa's tester clone Test262, builds the tester in release mode, runs it and prints the totals and the times. It installs nothing and writes nothing outside the work directory. `BOA_REPOSITORY` points it at our fork once there is one. The results of each variant are in `<work directory>/results-<variant>/latest.json` and the tester's output in `<work directory>/results-<variant>.log`.
 
 What it runs, in Boa's own terms:
 
@@ -131,3 +131,32 @@ A move of the pin to a release that changes Test262's commit, or of the toolchai
 - The run on the fork: it does not exist yet.
 - Boa's own unit tests (`cargo test --workspace`), which the pull requests of the fork are also to report (record 0003, section 2).
 - A run on ICU4X 2.1, the line the widened range will select, because that needs the fork.
+
+## 8. With `Intl` on (issue #516)
+
+Our Boa has `Intl` since issue [#516](https://github.com/Preckster/project-sisu/issues/516) (decision record 0003, [section 10](../../decisions/0003-boa-and-wasmtime.md#10-how-the-boa-build-gets-intl-issue-516-21-december-2026)): the fork is on ICU4X 2.1, the line that SpiderMonkey pins, and Test262 was run on it, on 21 December 2026 with Rust 1.99.1, in the build container, with the variants of section 2 (the fork's own `Cargo.lock`, `--locked`) and a new one, `ours-intl`: `ours` with `boa_engine/intl_bundled`.
+
+| Run | Passed | Failed | Ignored | Panics |
+| --- | ---: | ---: | ---: | ---: |
+| `preck-0.22` at `fcbfdc6b`, `ours` (after the four topics of issue #495) | 43,760 | 8,037 | 1,781 | 0 |
+| the topic `intl`, `ours` | 43,760 | 8,037 | 1,781 | 0 |
+| the topic `intl`, **`ours-intl`** | **44,434** | 7,363 | 1,781 | 0 |
+
+`ours` is the same before and after the topic, test by test (`boa_tester compare` finds no difference). Between `ours` and `ours-intl`, 677 tests start to pass and 3 stop: `intl402` goes from 26 to 699 of 3,357 (342 ignored); four tests outside it start to pass (`built-ins/Array/prototype/toLocaleString/invoke-element-tolocalestring`, `built-ins/String/prototype/localeCompare/15.5.4.9_CE`, and `staging/sm/Array/toLocaleString-nointl` and `staging/sm/TypedArray/toLocaleString-nointl`); and three of `staging/sm` stop, the three that section 5.1 found failing in Boa's published run, because they run only where `Intl` exists and then use what Boa's `Intl` lacks (`staging/sm/String/internalUsage`: the numeric date with the full year; `staging/sm/extensions/quote-string-for-nul-character`: `Intl.RelativeTimeFormat`; `staging/sm/Proxy/revoked-get-function-realm-typeerror`). **The baseline for a change to our Boa with `Intl` is 44,434.** Without `Intl`, as before, 43,760.
+
+The figures of section 3 are those of the pin before the fork had topics; the 43,759 of the row `ours` became 43,760 with the topic `recursion-range-error` of issue #495.
+
+### 8.1 After issue #523
+
+Five topics of the fork on top of the one above (`intl-numeric-date`, `intl-number-style`, `intl-date-time-parts`, `intl-relative-time-format`, `array-locale-separator`; decision record 0003, section 10), run with `ours-intl` at Test262 `d86b2294`, Rust 1.99.1, in the build container; the pin is `preck-0.22` at `9ea8ad9e73af573d251cc3f30d1354106cabb596`.
+
+| Run | Passed |
+| --- | ---: |
+| `preck-0.22` at `fd00d5bd`, `ours-intl` (above) | 44,434 |
+| after the numeric date | 44,435 |
+| after the number styles | 44,463 |
+| after the parts of `DateTimeFormat` | 44,504 |
+| after `RelativeTimeFormat` (the stack of four) | 44,584 |
+| the whole, with `array-locale-separator` (the pin) | **44,585** |
+
+No test that passed before fails after, in any of the runs. `staging/sm`: `String/internalUsage`, `extensions/quote-string-for-nul-character`, `Proxy/revoked-get-function-realm-typeerror` (the three of section 8) and `Array/toLocaleString-01` pass. The gain is 151 tests: `RelativeTimeFormat` 76, `DateTimeFormat` 41, `NumberFormat` 26, `BigInt` 3, and the four of `staging/sm`. **The baseline for a change to our Boa with `Intl` is now 44,585.**
