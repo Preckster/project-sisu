@@ -559,8 +559,8 @@ mod tests {
         tab.page.crashed = None;
         tab.page.failure = Some(LoadFailure {
             kind: LoadFailureKind::Error,
-            url: "https://example.org/".to_string(),
-            details: String::new(),
+            reason: String::new(),
+            address: "https://example.org/".to_string(),
         });
         assert!(tab.site_icon().is_none());
         assert_eq!(tab.own_icon(), Icon::Failed);

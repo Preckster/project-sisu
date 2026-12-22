@@ -42,6 +42,7 @@ impl TreeChangeHandler for NoChanges {
 
 fn state() -> State {
     State {
+        window_buttons: None,
         title: "Page one - Preck".to_owned(),
         tabs: vec!["Page one".to_owned()],
         active_tab: 0,
@@ -258,6 +259,7 @@ fn settings_state() -> State {
     let items = describe(&page);
     let keyboard = items.iter().position(|item| has_keyboard(&page, item));
     State {
+        window_buttons: None,
         title: "Settings - Preck".to_owned(),
         tabs: vec!["Settings".to_owned()],
         active_tab: 0,
