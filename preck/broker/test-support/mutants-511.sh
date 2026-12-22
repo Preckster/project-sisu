@@ -140,4 +140,14 @@ mutant "the stream that a redirected request gets is the one that the process re
     's/follow: follow_body_stream,/follow: |_, request| Ok(request),/' \
     "${answers[@]}" check_f31_a_redirected_request_does_not_stop
 
+mutant "a route of the router keeps the process's answers, and the router, alive" \
+    preck/broker/src/answers.rs \
+    's/let answers = Arc::downgrade(&self.answers);/let strong = Arc::clone(\&self.answers); let answers = Arc::downgrade(\&strong);/; s/answers: answers.upgrade()?,/answers: { let _ = (\&strong, \&answers); Arc::clone(\&strong) },/' \
+    cargo test -p preck-broker --test router_thread
+
+mutant "the router is ended by whichever thread lets go of the answers last" \
+    preck/broker/src/answers.rs \
+    's/let Some(router) = self.router.take() else {/let Some(router) = None::<RouterProxy> else {/' \
+    cargo test -p preck-broker --test router_thread
+
 exit "${missed}"

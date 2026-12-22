@@ -81,7 +81,16 @@ pub trait AnswerScope: Send + Sync {
     /// The router that reads the answers of this process: a thread of the process's own, so that
     /// the work of reading them does not hold up what every process shares.
     fn router(&self) -> &RouterProxy;
+
+    /// This scope, to be had again later, **without keeping the process's router alive**: for
+    /// what a route of that router holds. A route that owned the scope could be the last owner of
+    /// the router it is a route of.
+    fn later(&self) -> LaterScope;
 }
+
+/// Gives the scope that [`AnswerScope::later`] was asked of, or `None` if the process's answers
+/// are gone.
+pub type LaterScope = Box<dyn Fn() -> Option<Arc<dyn AnswerScope>> + Send>;
 
 thread_local! {
     static SCOPE: RefCell<Option<Arc<dyn AnswerScope>>> = const { RefCell::new(None) };
@@ -255,9 +264,10 @@ pub struct StreamOf<T> {
     /// carries the other end of another stream puts the first process between that stream and
     /// the process ([`forward_ipc_stream`]) and returns the message with the end that the process
     /// is to get; the sender that the stream writes into is then not left as the network wrote
-    /// it, where the thread that writes into it would wait for the process. An error closes the
-    /// stream.
-    pub follow: fn(&Arc<dyn AnswerScope>, T) -> Result<T, String>,
+    /// it, where the thread that writes into it would wait for the process. The scope is asked
+    /// for only when it is needed, and is `None` if the process's answers are gone. An error
+    /// closes the stream.
+    pub follow: fn(&LaterScope, T) -> Result<T, String>,
 }
 
 impl<T> Clone for StreamOf<T> {
@@ -367,7 +377,8 @@ fn route<T>(
     let AnswerPlace { keep, outbox } = place;
     // `None` once an answer has been dropped: the stream is closed there (see below).
     let mut target = Some(sender);
-    let scope_of_route = Arc::clone(scope);
+    // The route must not own the scope: see `AnswerScope::later`.
+    let follow = stream.map(|stream| (stream, scope.later()));
     // The route is on the process's own router: it is read at once, and what it does with each
     // answer does not wait. It ends, and `keep` is dropped, when every copy of the sending end
     // of `answers` is gone.
@@ -383,8 +394,8 @@ fn route<T>(
             let Some(sender) = &target else {
                 return;
             };
-            let (answer, bytes) = match stream {
-                Some(stream) => match (stream.follow)(&scope_of_route, answer) {
+            let (answer, bytes) = match &follow {
+                Some((stream, later)) => match (stream.follow)(later, answer) {
                     Ok(answer) => (answer, stream.bytes.saturating_add(ANSWER_OVERHEAD)),
                     Err(reason) => {
                         log::warn!("a stream of the process is closed: {reason}");

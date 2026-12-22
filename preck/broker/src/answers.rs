@@ -61,7 +61,8 @@ use std::thread;
 use crossbeam_channel::{Receiver, Sender, TrySendError, unbounded};
 use ipc_channel::router::RouterProxy;
 use servo_base::generic_channel::{
-    AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard, read_answers_through,
+    AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard, LaterScope,
+    read_answers_through,
 };
 
 /// How many senders that a content process wrote the first process may answer into at once, at
@@ -383,6 +384,28 @@ impl Answers {
     }
 }
 
+impl Drop for Answers {
+    /// Ends the router on a thread of its own. Dropping a `RouterProxy` waits for the router's
+    /// thread to answer, and the last holder of the answers may be that very thread (a route
+    /// that has the scope for a moment while the record is dropped elsewhere), which would wait
+    /// for itself for ever.
+    fn drop(&mut self) {
+        let Some(router) = self.router.take() else {
+            return;
+        };
+        if let Err(error) = thread::Builder::new()
+            .name(format!("Gate:end:{}", self.outbox.label))
+            .spawn(move || drop(router))
+        {
+            eprintln!(
+                "preck-broker: content process {}: no thread to end the router of its answers: \
+                 {error}",
+                self.outbox.label
+            );
+        }
+    }
+}
+
 /// The scope of one gate of one content process (see [`Answers::channel`]).
 #[derive(Clone)]
 pub struct ChannelAnswers(Arc<ChannelScope>);
@@ -472,5 +495,18 @@ impl AnswerScope for ChannelScope {
 
     fn router(&self) -> &RouterProxy {
         self.answers.router.get_or_init(RouterProxy::new)
+    }
+
+    fn later(&self) -> LaterScope {
+        let answers = Arc::downgrade(&self.answers);
+        let (channel, count) = (self.channel, Arc::clone(&self.count));
+        Box::new(move || {
+            let scope = ChannelScope {
+                answers: answers.upgrade()?,
+                channel,
+                count: Arc::clone(&count),
+            };
+            Some(Arc::new(scope) as Arc<dyn AnswerScope>)
+        })
     }
 }
