@@ -16,8 +16,17 @@
 //!
 //! The images are kept in [`MaskImages`] for as long as display lists use them.
 //!
+//! What a mask costs: the element becomes a stacking context, and WebRender draws that into a
+//! surface of its own, of the size of the visible part of the element, before it puts it on the
+//! page through the mask. The mask image takes one byte for each device pixel (at most
+//! [`MAX_MASK_PIXELS`]) in this process until it is sent, and in the renderer while it is used.
+//! It is made on the CPU, once, and again when the size of the element or the mask changes, so
+//! an animated size or gradient makes a new image for every frame. An element without a mask
+//! only pays for the look at its style.
+//!
 //! Not supported: `mask-composite` (layers are always added), `mask-border`, and references to
-//! an SVG `<mask>` element, for which the element is painted without a mask.
+//! an SVG `<mask>` element, for which the element is painted without a mask. Mask images are
+//! fetched like background images, and not with CORS as the specification asks.
 
 use app_units::Au;
 use euclid::Point2D;
