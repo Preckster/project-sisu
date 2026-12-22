@@ -76,6 +76,8 @@ Names such as `example.com`, `example.org`, `evil.test` and `tripwire.invalid` a
 - **Resting:** short, and built to answer one question at a glance: whose page is this?
 - **Focused:** the whole address, so that it can be read, copied and edited. Focusing the field selects all of it ([section 8, item 9 of the UX direction](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)).
 
+**As built (issue [#545](https://github.com/Preckster/project-sisu/issues/545)).** The resting form is drawn by `preck/shell/src/resting.rs`, with the examples of section 3.4 about misleading addresses among its tests. Where it does less than the rules below, it shows more of the coded form, never less of the site's name: every host is shown in the `xn--` form the parser gives (the look-alike check of D6 is not built), and nothing after the host is decoded (D9), so the case of D10 does not arise. The words "Not secure" of D4 are those of the site button, which now stands inside the field. The line of D13 about an address that is too long is not built.
+
 ### 3.2 The rules
 
 **D1. The address comes from the tab, as a parsed address.** The field shows the address of the document that is on screen in the active tab. Every part it shows (scheme, host, port, path) is asked of the parser. No rule below is carried out by cutting up a string.

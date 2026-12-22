@@ -6,9 +6,13 @@
 
 //! What the window draws: the toolbar, the tab row, the page area and the panels over it.
 
-use iced::widget::column;
+use iced::widget::{center, column};
 
 use super::*;
+use crate::icons::{Icon, Picture};
+use crate::look::Role;
+use crate::resting;
+use crate::resting_view::RestingText;
 
 impl App {
     /// Draws in the colours that `--colours` and the system now call for.
@@ -62,118 +66,115 @@ impl App {
             outside.clone(),
         );
 
+        let narrow = !crate::toolbar::is_one_row(self.window_width);
+        let scale = self.pixel_scale();
+        let history = |command, icon, size| {
+            watch(
+                icon_button(
+                    paint,
+                    command,
+                    Picture::new(icon, size, scale),
+                    state.enabled(command),
+                    focus == Focus::Button(command),
+                ),
+                outside.clone(),
+            )
+        };
+        // The address field: the site button, the address, the zoom and the star in one box
+        // (sketches 1 and 12).
+        let mut field = row![site_view::site_button(
+            paint,
+            &state.site,
+            scale,
+            focus == Focus::Site,
+            Message::SiteButton,
+        )]
+        .height(Fill)
+        .align_y(iced::Center);
+        // Beside the site button, the question in a few words while one is open (rule PQ5), or
+        // the label after a blocked request (rule PA6).
+        if let Some(question) = &state.question {
+            field = field.push(question_view::label(
+                paint,
+                question.label,
+                false,
+                question_view::QUESTION_LABEL_ID,
+                Message::QuestionLabel,
+            ));
+        } else if let Some(blocked) = &state.blocked {
+            field = field.push(question_view::label(
+                paint,
+                blocked,
+                focus == Focus::Blocked,
+                question_view::BLOCKED_ID,
+                Message::BlockedLabel,
+            ));
+        }
+        // At rest the address is drawn over the field's own text: the site name strong, the
+        // rest dim, no scheme. With the keyboard the whole address is there, and so is text that
+        // was typed and not sent (rule D15).
+        let resting = resting::rests(focus == Focus::Address, tab.address_edited, &tab.address);
+        let padding = iced::Padding {
+            top: look::FIELD_PADDING,
+            bottom: look::FIELD_PADDING,
+            ..iced::Padding::new(look::RING_WIDTH + look::RING_GAP)
+        };
+        let mut words = Stack::new()
+            .push(watched(
+                ADDRESS_ID,
+                &tab.address,
+                text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
+                    .on_input(Message::AddressEdited)
+                    .on_submit(Message::Command(Command::GoToAddress))
+                    .size(look::TEXT)
+                    .padding(padding)
+                    .style(paint.address_text(resting)),
+            ))
+            .width(Fill);
+        if resting {
+            words = words.push(
+                container(RestingText {
+                    address: resting::resting(&tab.address),
+                    dim: paint.colour(Role::Placeholder),
+                })
+                .padding(padding),
+            );
+        }
+        field = field.push(watch(words, outside.clone()));
+        if let Some(indicator) = state.zoom {
+            field = field.push(watch(
+                self.zoom_button(indicator, focus == Focus::Button(Command::ZoomReset)),
+                outside.clone(),
+            ));
+        }
+        field = field.push(watch(
+            bookmarks_view::star(
+                paint,
+                state.star.kept,
+                scale,
+                state.star.available,
+                focus == Focus::Star,
+                Message::StarPressed,
+            ),
+            outside.clone(),
+        ));
+        let field = container(field)
+            .height(look::FIELD_HEIGHT)
+            .width(Fill)
+            .padding(look::EDGE_WIDTH)
+            .style(paint.address_box(focus == Focus::Address));
+        // The ring of the whole field, when the keyboard is in its text.
+        let field = container(field)
+            .width(Fill)
+            .padding(look::RING_WIDTH)
+            .style(paint.ring(focus == Focus::Address));
+
         let toolbar = row![
-            watch(
-                command_button(
-                    paint,
-                    Command::Back,
-                    state.enabled(Command::Back),
-                    focus == Focus::Button(Command::Back)
-                ),
-                outside.clone()
-            ),
-            watch(
-                command_button(
-                    paint,
-                    Command::Forward,
-                    state.enabled(Command::Forward),
-                    focus == Focus::Button(Command::Forward)
-                ),
-                outside.clone()
-            ),
-            watch(
-                command_button(
-                    paint,
-                    Command::Reload,
-                    state.enabled(Command::Reload),
-                    focus == Focus::Button(Command::Reload)
-                ),
-                outside.clone()
-            ),
-            {
-                // The site button, and beside it the question in a few words while one is open
-                // (rule PQ5), or the label after a blocked request (rule PA6).
-                let mut group = row![site_view::site_button(
-                    paint,
-                    &state.site,
-                    self.pixel_scale(),
-                    focus == Focus::Site,
-                    Message::SiteButton,
-                )]
-                .spacing(look::GAP)
-                .align_y(iced::Center);
-                if let Some(question) = &state.question {
-                    group = group.push(question_view::label(
-                        paint,
-                        question.label,
-                        false,
-                        question_view::QUESTION_LABEL_ID,
-                        Message::QuestionLabel,
-                    ));
-                } else if let Some(blocked) = &state.blocked {
-                    group = group.push(question_view::label(
-                        paint,
-                        blocked,
-                        focus == Focus::Blocked,
-                        question_view::BLOCKED_ID,
-                        Message::BlockedLabel,
-                    ));
-                }
-                Element::from(group)
-            },
-            watch(
-                {
-                    let state_star = state.star;
-                    let field = ring(
-                        paint,
-                        watched(
-                            ADDRESS_ID,
-                            &tab.address,
-                            text_input(strings::ADDRESS_PLACEHOLDER, &tab.address)
-                                .on_input(Message::AddressEdited)
-                                .on_submit(Message::Command(Command::GoToAddress))
-                                .size(look::TEXT)
-                                .padding(iced::Padding {
-                                    top: look::FIELD_PADDING,
-                                    bottom: look::FIELD_PADDING,
-                                    right: look::GAP +
-                                        bookmarks_view::STAR_ROOM +
-                                        if state.zoom.is_some() {
-                                            zoom::INDICATOR_ROOM
-                                        } else {
-                                            0.0
-                                        },
-                                    ..iced::Padding::new(look::GAP)
-                                })
-                                .style(paint.field()),
-                        ),
-                        focus == Focus::Address,
-                    )
-                    .width(Fill);
-                    // The star lies over the right end of the field (rule BK1).
-                    let mut stack = Stack::new().push(field).push(bookmarks_view::star(
-                        paint,
-                        state_star.kept,
-                        self.pixel_scale(),
-                        state_star.available,
-                        focus == Focus::Star,
-                        Message::StarPressed,
-                    ));
-                    // The zoom, when the page is not at the default, stands left of the star
-                    // (rule PZ5).
-                    if let Some(indicator) = state.zoom {
-                        stack =
-                            stack.push(self.zoom_overlay(
-                                indicator,
-                                focus == Focus::Button(Command::ZoomReset),
-                            ));
-                    }
-                    stack.width(Fill)
-                },
-                outside.clone()
-            ),
+            history(Command::Back, Icon::Back, look::ICON_HISTORY),
+            history(Command::Forward, Icon::Forward, look::ICON_HISTORY),
+            history(Command::Reload, Icon::Reload, look::ICON_RELOAD),
+            field,
         ]
-        .spacing(look::GAP)
         .align_y(iced::Center);
         // The downloads button, after the address field, from the first download (rule DL5).
         let toolbar = match &state.downloads {
@@ -181,6 +182,8 @@ impl App {
                 download_view::button_of(
                     paint,
                     bar,
+                    narrow,
+                    scale,
                     matches!(focus, Focus::Downloads),
                     Message::DownloadsButton,
                 ),
@@ -210,21 +213,21 @@ impl App {
         // W1): the field keeps its width, and no button is cut off. The toolbar is a column of
         // two rows in either case (the second empty in a wide window), so that crossing the
         // width does not make Iced forget the address field's state.
-        let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) =
-            if !crate::toolbar::is_one_row(self.window_width) {
-                (
-                    toolbar,
-                    container(pages)
-                        .width(Fill)
-                        .align_x(iced::alignment::Horizontal::Right)
-                        .into(),
-                )
-            } else {
-                (toolbar.push(pages), Space::new().into())
-            };
+        let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) = if narrow {
+            (
+                toolbar,
+                container(pages)
+                    .width(Fill)
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .into(),
+            )
+        } else {
+            (toolbar.push(pages), Space::new().into())
+        };
         let toolbar: Element<'_, Message> = column![toolbar, second].into();
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
+            .padding(look::TOOLBAR_PADDING)
             .width(Fill)
             .into();
         // The line that moves along the toolbar's lower edge while a page loads, over the
@@ -442,7 +445,7 @@ impl App {
             .padding([look::STRIP_PADDING, look::GAP])
             .width(Fill)
             .style(paint.strip());
-        let mut layout = column![toolbar];
+        let mut layout = column![];
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
@@ -467,8 +470,28 @@ impl App {
             .padding(look::GAP)
             .width(Fill)
             .height(Fill);
-        column![strip, below].into()
+        let rule = container(Space::new())
+            .width(Fill)
+            .height(look::EDGE_WIDTH)
+            .style(paint.rule());
+        column![strip, toolbar, rule, below].into()
     }
+}
+
+/// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
+/// name in the accessibility tree and its tooltip are those of [`command_button`].
+fn icon_button(
+    paint: Paint,
+    command: Command,
+    icon: Picture,
+    enabled: bool,
+    focused: bool,
+) -> Element<'static, Message> {
+    let face = button(center(icon))
+        .width(look::TARGET)
+        .height(look::TARGET)
+        .padding(0);
+    with_hint(paint, command, face, enabled, focused)
 }
 
 /// A button that sends a command, with the command's label and key in its tooltip. The container
@@ -481,13 +504,23 @@ pub(super) fn command_button(
     enabled: bool,
     focused: bool,
 ) -> Element<'static, Message> {
+    let face = button(text(command.label()).size(look::TEXT))
+        .height(look::TARGET)
+        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
+    with_hint(paint, command, face, enabled, focused)
+}
+
+fn with_hint(
+    paint: Paint,
+    command: Command,
+    face: iced::widget::Button<'static, Message>,
+    enabled: bool,
+    focused: bool,
+) -> Element<'static, Message> {
     ring(
         paint,
         container(tooltip(
-            button(text(command.label()).size(look::TEXT))
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.tool_button(look::BUTTON_RADIUS))
+            face.style(paint.tool_button(look::BUTTON_RADIUS))
                 .on_press_maybe(enabled.then_some(Message::Pressed(command))),
             container(text(command.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)

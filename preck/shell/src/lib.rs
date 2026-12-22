@@ -53,6 +53,7 @@
 //! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
 //!   scroll, and what dragging one does.
 //! * [`toolbar`] is the width of the window as the toolbar counts it, and when it has two rows.
+//! * [`resting`] is the address at rest: which part of it is strong, and what is cut.
 //! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
 //! * [`strings`] has every word the window shows.
 //! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
@@ -64,6 +65,7 @@
 //! * [`engine`] is the only code that touches the embedding API.
 //! * [`keys`] decides which key presses go to the page and which are the window's, and makes the
 //!   engine's key from Iced's.
+//! * [`resting_view`] draws the address at rest over the address field.
 //! * [`tab_view`] draws the row of tabs.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
 //! * [`press_watch`] says that the left button was pressed over a part of the window, whatever
@@ -107,6 +109,7 @@ pub mod page_tree;
 pub mod panel;
 pub mod permission;
 pub mod report_page;
+pub mod resting;
 pub mod scroll;
 pub mod settings;
 pub mod site;
@@ -158,6 +161,8 @@ pub mod press_watch;
 pub mod question_view;
 #[cfg(feature = "window")]
 pub mod report_view;
+#[cfg(feature = "window")]
+pub mod resting_view;
 #[cfg(feature = "window")]
 pub mod settings_view;
 #[cfg(feature = "window")]

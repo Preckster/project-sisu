@@ -15,10 +15,11 @@
 //! it, as for every other control of the window.
 
 use iced::advanced::widget::Id;
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{Space, Stack, button, column, container, row, scrollable, text};
 use iced::{Element, Fill, Length};
 
 use crate::download_page::{Bar, Screen, Stop};
+use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::strings::downloads as words;
 use crate::{fonts, look};
@@ -30,8 +31,6 @@ pub const PAGE_ID: &str = "downloads-page";
 
 /// How wide the panel is, in logical pixels.
 const PANEL_WIDTH: f32 = look::PANEL_WIDTH;
-/// How wide the button is: room for "Downloads 100%" and the line under it.
-const BUTTON_WIDTH: f32 = look::DOWNLOADS_BUTTON_WIDTH;
 /// How tall the line of progress is.
 const LINE_HEIGHT: f32 = look::DOWNLOADS_LINE_HEIGHT;
 
@@ -98,35 +97,65 @@ fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
     row(parts).width(Fill).into()
 }
 
-/// The downloads button, after the address field: its words and, under them, the line.
+/// What the button shows in a narrow window, where its words go first (rule D12 of the address
+/// field): the share, or "…" for a file of unknown size, and "!" when the last to end did not
+/// finish. `None` when there is neither, and the button shows its icon.
+pub fn narrow_words(bar: &Bar) -> Option<String> {
+    let words = button_words(bar);
+    let rest = words.strip_prefix(words::BUTTON).unwrap_or(&words).trim();
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// The downloads button, after the address field: its words and, near its lower edge, the line
+/// that fills. `narrow` leaves the words out.
 pub fn button_of<'a, M: Clone + 'a>(
     paint: Paint,
     bar: &Bar,
+    narrow: bool,
+    scale: f32,
     focused: bool,
     press: M,
 ) -> Element<'a, M> {
-    ring(
-        paint,
-        container(
-            button(
-                column![
-                    text(button_words(bar)).size(look::SMALL_TEXT),
-                    line(paint, bar.fraction.filter(|_| bar.running)),
-                ]
-                .spacing(look::LINE_GAP)
-                .width(Fill)
-                .align_x(iced::Center),
-            )
-            .width(BUTTON_WIDTH)
-            .height(look::TARGET)
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .style(paint.button())
-            .on_press(press),
-        )
-        .id(Id::new(BUTTON_ID)),
-        focused,
-    )
-    .into()
+    let words = if narrow {
+        narrow_words(bar)
+    } else {
+        Some(button_words(bar))
+    };
+    let face: Element<'a, M> = match words {
+        Some(words) => text(words)
+            .size(look::SMALL_TEXT)
+            .height(Fill)
+            .align_y(iced::Center)
+            .into(),
+        None => container(Picture::new(Icon::Download, look::ICON_DOWNLOAD, scale))
+            .center_y(Fill)
+            .into(),
+    };
+    let face = button(face)
+        .height(look::TARGET)
+        .padding(iced::Padding {
+            left: look::DOWNLOADS_PADDING,
+            right: look::DOWNLOADS_PADDING,
+            bottom: look::DOWNLOADS_LINE_BOTTOM + LINE_HEIGHT,
+            top: 0.0,
+        })
+        .style(paint.button())
+        .on_press(press);
+    let mut stack = Stack::new().push(face);
+    if bar.running {
+        stack = stack.push(
+            container(line(paint, bar.fraction))
+                .height(Fill)
+                .align_bottom(Fill)
+                .padding(iced::Padding {
+                    left: look::DOWNLOADS_LINE_INSET,
+                    right: look::DOWNLOADS_LINE_INSET,
+                    bottom: look::DOWNLOADS_LINE_BOTTOM,
+                    top: 0.0,
+                }),
+        );
+    }
+    ring(paint, container(stack).id(Id::new(BUTTON_ID)), focused).into()
 }
 
 /// The buttons of one row, each with its ring if it has the keyboard. `first` is the number of
@@ -290,4 +319,37 @@ pub fn wanted(state: &crate::access::State) -> Vec<(Id, crate::access::Part)> {
         }
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(running: bool, failed: bool, fraction: Option<f32>) -> Bar {
+        Bar {
+            name: String::new(),
+            fraction,
+            failed,
+            running,
+            panel: None,
+        }
+    }
+
+    /// Rule D12 of the address field: in a narrow window the words of the button go first, and
+    /// the share and the mark of a failure stay.
+    #[test]
+    fn a_narrow_button_keeps_the_share_and_the_mark() {
+        for (running, failed, fraction, words) in [
+            (true, false, Some(0.45), Some("45%")),
+            (true, false, None, Some("…")),
+            (false, true, None, Some("!")),
+            (true, true, Some(0.45), Some("45%")),
+            (false, false, None, None),
+        ] {
+            assert_eq!(
+                narrow_words(&bar(running, failed, fraction)).as_deref(),
+                words
+            );
+        }
+    }
 }

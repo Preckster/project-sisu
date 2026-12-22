@@ -59,6 +59,10 @@ icons! {
     BlockingOff => "shield-off",
     NotSecure => "triangle-exclamation-point",
     Page => "file",
+    Back => "arrow-left",
+    Forward => "arrow-right",
+    Reload => "rotate-cw",
+    Download => "download",
 }
 
 impl From<Shape> for Icon {
@@ -227,6 +231,20 @@ mod tests {
 
     fn side(size: f32, scale: f32) -> u32 {
         (size * scale).round() as u32
+    }
+
+    /// A shield for a page that is not secure, or a page's sheet, would tell a person something
+    /// untrue: each shape has the icon that the specification gives it.
+    #[test]
+    fn each_shape_of_the_site_button_has_its_own_icon() {
+        let names: Vec<&str> = Shape::ALL
+            .iter()
+            .map(|shape| Icon::from(*shape).name())
+            .collect();
+        assert_eq!(
+            names,
+            ["shield", "shield-off", "triangle-exclamation-point", "file"]
+        );
     }
 
     #[test]
