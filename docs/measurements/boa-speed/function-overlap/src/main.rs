@@ -10,6 +10,8 @@
 //! function-overlap RECORDING FROZEN_TSV [--again OTHER_RECORDING] [--skip 066,067]
 //! function-overlap RECORDING FROZEN_TSV --library [--skip 066,067]
 //! function-overlap RECORDING FROZEN_TSV --skim
+//! function-overlap RECORDING FROZEN_TSV --check [CHANGES]
+//! function-overlap RECORDING FROZEN_TSV --test262 DIR
 //! ```
 //!
 //! `--skip` leaves sites out (see `overlap.py`: twelve entries of the list are one site).
@@ -27,7 +29,12 @@
 //! second site and looks for them on the *other* heavy sites, because the browser cannot know the site
 //! that a user will visit.
 //!
+//! `--test262` gives the checker the scripts under DIR of Test262: whether each has an early error is in its head.
+//!
 //! `--skim` holds `skim.rs`, which finds the ends of functions without a grammar, against the parser.
+//!
+//! `--check` does the same with `check.rs`, which checks the syntax without making a tree: on every script,
+//! and on CHANGES copies of each script of up to 200 kB with one token taken out, doubled or replaced.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -48,6 +55,7 @@ use boa_ast::{LinearSpan, Position, Spanned};
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 
+mod check;
 mod skim;
 
 const LEAST: usize = 100;
@@ -405,6 +413,139 @@ fn skim_all(recording: &Path, heavy: &HashSet<String>) {
     println!("{:.1} million bytes in {:.0} ms", bytes as f64 / 1e6, time.as_secs_f64() * 1000.0);
 }
 
+/// Whether Boa's parser takes the text, and how long it needed.
+fn accepts(text: &str) -> (Result<(), String>, std::time::Duration) {
+    let mut interner = Interner::default();
+    let started = std::time::Instant::now();
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Parser::new(Source::from_bytes(text.as_bytes()))
+            .parse_script(&Scope::new_global(), &mut interner)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }));
+    (parsed.unwrap_or_else(|_| Err("Boa panics".into())), started.elapsed())
+}
+
+/// `check.rs` and the parser on the scripts of Test262 in this folder.
+fn test262(folder: &Path, counts: &mut [[usize; 2]; 2]) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(folder).expect("a folder").map(|entry| entry.expect("an entry").path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            test262(&path, counts);
+            continue;
+        }
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Some(head) = text.split("/*---").nth(1).and_then(|rest| rest.split("---*/").next()) else { continue };
+        if !name.ends_with(".js") || name.contains("_FIXTURE") {
+            continue;
+        }
+        let flags = head.lines().find(|line| line.starts_with("flags:")).unwrap_or_default();
+        if flags.contains("module") {
+            continue;
+        }
+        let refused = head.contains("negative:") && head.contains("phase: parse");
+        // Both ways, as the harness does.
+        for strict in [false, true] {
+            let single = flags.contains("raw") || flags.contains("noStrict");
+            if (strict && single) || (!strict && flags.contains("onlyStrict")) {
+                continue;
+            }
+            let text = if strict { format!("'use strict';\n{text}") } else { text.clone() };
+            let checker = check::Checker::new(text.as_bytes()).script().is_err() == refused;
+            let parser = accepts(&text).0.is_err() == refused;
+            counts[usize::from(checker)][usize::from(parser)] += 1;
+            if !checker {
+                println!("{}{}: {}, the parser is {}", path.display(), if strict { " strict" } else { "" },
+                    if refused { "an early error that the checker does not see" } else { "refused, and it is right" },
+                    if parser { "right" } else { "wrong too" });
+            }
+        }
+    }
+}
+
+/// `check.rs` against the parser, on one thread.
+fn check_all(recording: &Path, heavy: &HashSet<String>, changes: usize) {
+    let (mut scripts, mut bytes, mut names, mut shown) = (0, 0, 0, 0);
+    let (mut time, mut parser_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    // [both take it, only the parser takes it, only the checker takes it, neither], as recorded and changed.
+    let mut answers = [[0_usize; 4]; 2];
+    let mut random = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |limit: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % limit as u64) as usize
+    };
+    let mut hold = |path: &Path, text: &str, changed: bool, what: &str| {
+        let started = std::time::Instant::now();
+        let mut checker = check::Checker::new(text.as_bytes());
+        let answer = checker.script();
+        let took = started.elapsed();
+        let (parsed, parser_took) = accepts(text);
+        let place = usize::from(parsed.is_err()) * 2 + usize::from(answer.is_err());
+        // 0 both, 1 only the parser, 2 only the checker, 3 neither.
+        answers[usize::from(changed)][place] += 1;
+        if matches!(place, 1 | 2) && shown < 400 {
+            shown += 1;
+            let at = answer.err().unwrap_or(0);
+            let near = |at: usize| String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(50)..(at + 30).min(text.len())]).replace('\n', " ");
+            println!(
+                "{} {what}: {}",
+                path.display(),
+                if place == 1 { format!("only the checker refuses, at {at}: {}", near(at)) } else { format!("only the parser refuses: {}", parsed.unwrap_err()) }
+            );
+        }
+        (took, parser_took, checker.uses)
+    };
+    for (position, path) in list(recording) {
+        if !heavy.contains(&position) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&std::fs::read(&path).expect("a script")).into_owned();
+        let (took, parser_took, uses) = hold(&path, &text, false, "");
+        time += took;
+        parser_time += parser_took;
+        scripts += 1;
+        bytes += text.len();
+        names += uses;
+        if changes == 0 || text.len() > 200_000 {
+            continue;
+        }
+        let mut checker = check::Checker::new(text.as_bytes());
+        checker.starts = Some(Vec::new());
+        if checker.script().is_err() {
+            continue;
+        }
+        let mut starts = checker.starts.take().unwrap_or_default();
+        starts.sort_unstable();
+        starts.dedup();
+        if starts.len() < 4 {
+            continue;
+        }
+        for _ in 0..changes {
+            let (one, other) = (below(starts.len() - 1), below(starts.len() - 1));
+            let token = |at: usize| &text[starts[at]..starts[at + 1]];
+            let (before, after) = (&text[..starts[one]], &text[starts[one + 1]..]);
+            let changed = match below(3) {
+                0 => format!("{before} {after}"),
+                1 => format!("{before}{} {}{after}", token(one), token(one)),
+                _ => format!("{before}{} {after}", token(other)),
+            };
+            let what = format!("changed at {}: {}", starts[one], changed[before.len()..].chars().take(30).collect::<String>().replace('\n', " "));
+            hold(&path, &changed, true, &what);
+        }
+    }
+    for (what, [both, parser, checker, neither]) in ["as recorded", "changed"].iter().zip(answers) {
+        println!("{what}: both take {both}, only the parser takes {parser}, only the checker takes {checker}, neither takes {neither}");
+    }
+    println!(
+        "{scripts} scripts, {:.1} million bytes: the checker {:.0} ms, the parser with scope analysis {:.0} ms; {names} names of functions",
+        bytes as f64 / 1e6, time.as_secs_f64() * 1000.0, parser_time.as_secs_f64() * 1000.0
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let recording = PathBuf::from(&args[0]);
@@ -421,6 +562,23 @@ fn main() {
         .filter(|position| !skip.contains(position))
         .map(str::to_owned)
         .collect();
+    if let Some(at) = args.iter().position(|arg| arg == "--check") {
+        let changes = args.get(at + 1).map_or(0, |count| count.parse().expect("a number"));
+        let work = move || check_all(&recording, &heavy, changes);
+        std::thread::Builder::new().stack_size(1 << 30).spawn(work).expect("a thread").join().expect("no panic");
+        return;
+    }
+    if let Some(at) = args.iter().position(|arg| arg == "--test262") {
+        let folder = PathBuf::from(&args[at + 1]);
+        let work = move || {
+            let mut counts = [[0; 2]; 2];
+            test262(&folder, &mut counts);
+            let [[none, parser], [checker, both]] = counts;
+            println!("both right {both}, only the checker {checker}, only the parser {parser}, neither {none}");
+        };
+        std::thread::Builder::new().stack_size(1 << 30).spawn(work).expect("a thread").join().expect("no panic");
+        return;
+    }
     if args.iter().any(|arg| arg == "--skim") {
         // The parser goes one level deeper for each level of the script.
         let work = move || skim_all(&recording, &heavy);

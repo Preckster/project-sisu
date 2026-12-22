@@ -15,7 +15,7 @@ The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561
 | `baseline.tsv` | The baseline, one row for each run, engine, measure and site |
 | `profile.py` | Adds up Callgrind's files: by phase, by kind of work, by function |
 | `overlap.py` | How much script is the same file on several sites, on another day, or in a public package |
-| `function-overlap/` | The same for single functions, with and without the names a minifier chose. `--library` takes the functions that every second site shares and looks for them on the other heavy sites. `--skim` holds a search for the ends of functions without a grammar (`skim.rs`) against the parser. It has a workspace of its own, so the browser's build does not see it |
+| `function-overlap/` | The same for single functions, with and without the names a minifier chose. `--library` takes the functions that every second site shares and looks for them on the other heavy sites. `--skim` holds a search for the ends of functions without a grammar (`skim.rs`) against the parser. `--check` does it with a check of the whole syntax that makes no tree (`check.rs`), on the scripts as they are and with one token changed, and `--test262` runs that check on Test262. It has a workspace of its own, so the browser's build does not see it |
 | `reads.js`, `reads.py` | Which scripts read something that can change between two visits: the time, a random number, storage, the size of the window |
 | `path.js`, `path.py` | Whether a start-up runs the same instructions with another clock and other random numbers. Needs a Boa from the fork's branch `probe/path-hash`, which is for measuring only |
 

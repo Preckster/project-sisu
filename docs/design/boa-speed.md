@@ -12,7 +12,11 @@
 
 **In short.**
 
-@@SHORT@@
+- **The benchmark is frozen:** the scripts of the 108 sites that take over a second on Boa. One command runs it (section 1). A first visit to all of them takes 324.9 s of processor time, so the goal is 3.2 s.
+- **Now: 1.9 times on a first and a later visit, 2.5 times on hot loops.** So 53 and 41 times are missing. Two steps are done (section 5).
+- **Half of all the time was one linear search for names.** With it gone, half is the parser, and 46% of what is left is spent on functions that nobody calls.
+- **Next: check a function and parse it only when it is called** (section 8). @@SHORTCHECK@@
+- **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what is left, about 50 s) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
 
 ## 1. The benchmark
 
@@ -95,7 +99,7 @@ The hot loops one by one, milliseconds (median of five):
 | `strings(4e4)` | 5,063 | 71 | 16 |
 | `json(2e4 x5)` | 2,118 | 143 | 126 |
 
-Two of the six are 70% of the sum, and neither is slow because of the interpreter: section 6, step 3.
+Two of the six are 70% of the sum, and neither is slow because of the interpreter: section 5, step 2.
 
 ## 3. Where the time goes
 
@@ -158,6 +162,23 @@ Callgrind's profile of the ten heaviest sites (positions 53, 119, 129, 131, 135,
 - **What the first kind spends:** position 175 makes five million function environments, each with a second object for its place in the chain, and collects garbage 170 times. Pushing the environment of a function, with the collections that it sets off, is 34% of that site and 16% of position 135.
 - **The collector starts too often.** It runs when 1 MiB is in use, and sets the next limit at 1.4 times what was left. Each run looks at everything that is alive.
 
+### All 108 sites after step 1
+
+`lazy-probe` (section 13.2 of the older document) on the same Boa, one run, processor time. It counts what the profile cannot: what the functions cost that nobody calls.
+
+| | Milliseconds | Share |
+| --- | ---: | ---: |
+| Parse, with scope analysis and optimiser | 113,012 | **51.1%** |
+| - of it scope analysis | 15,703 | 7.1% |
+| - of it optimiser | 10,245 | 4.6% |
+| Compile to bytecode | 41,868 | 18.9% |
+| Run | 64,620 | 29.2% |
+| **All** | **220,945** | |
+| Parse of the functions that are never called, without scope analysis and optimiser | 58,078 | 26.3% |
+| Compile of the same functions | 26,421 | 12.0% |
+
+**So on the whole list half is now the parser**, and not running as on the ten heaviest. 2,254,012 of the 2,487,232 functions (90.6%) are never called, and they hold 69% of the text. If their share of the scope analysis and of the optimiser is their share of the text (an assumption), they cost 102,400 ms: **46% of all the time that is left, for work that nobody uses.**
+
 ### The sites that Boa does not finish
 
 | Positions | Where they stop |
@@ -208,7 +229,45 @@ Ten heaviest sites, first visit, five runs in turns, 22 December 2026. Processor
 - **The gain is 2.18 times on these ten sites.** The distance is counted on all 108 when the browser has the new Boa. Sites with smaller bundles gain less, because their scopes are smaller.
 - **Read the small ones by their instructions.** `object-literal-walk` executes the same number of instructions and still shows 4% less time, so 4% of time is not a gain by itself here.
 - By site the five together bring 1.4 times (position 175) to 3.7 times (position 173).
-- **Hot loops: no gain.** The sum went from 10,215 to 9,702 ms. Four of the single topics show about 7,800 ms, and that is not their work: the kernel `strings(4e4)` takes either 5.0 s or 2.65 s, always the same for one build, and nothing in these topics touches it. It does two things whose cost grows with the square of the length of the text (step 3). Why a build falls on one side or the other is not known. So a change of up to 2.4 s in the hot loops says nothing until both are gone.
+- **Hot loops: no gain.** The sum went from 10,215 to 9,702 ms. Four of the single topics show about 7,800 ms, and that is not their work: the kernel `strings(4e4)` takes either 5.0 s or 2.65 s, always the same for one build, and nothing in these topics touches it. It does two things whose cost grows with the square of the length of the text (step 2). Why a build falls on one side or the other is not known. So a change of up to 2.4 s in the hot loops says nothing until both are gone.
+
+**On all 108 sites**, five runs in turns, 22 December 2026, first visit. `object-literal-walk` is not in it. Every script that counts ended as before.
+
+| Boa | Processor time, ms | Times less |
+| --- | ---: | ---: |
+| Before (`a15823b0`) | 361,400 (335,907 to 387,994) | |
+| Step 1, the four topics that were merged | 189,731 (176,698 to 205,560) | **1.90** |
+| Steps 1 and 2 | 189,671 (176,570 to 205,803) | **1.91** |
+
+The machine was busier than when the baseline was taken (324,852 ms for the same Boa), so the gain is read from the runs in turns and never against section 2. The reviewer measured the four topics apart, on the ten heaviest sites: 1.99 times on a first visit and 2.00 on a later one.
+
+### Step 2: three causes in the hot loops
+
+Three topics of the fork, on top of step 1. Five runs in turns, processor time; one counted run.
+
+| Boa | All six loops, ms | Times less | Instructions, millions | `strings(4e4)`, ms | `json(2e4 x5)`, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before (`a15823b0`) | 11,063 (10,308 to 12,710) | | 86,148 | 5,961 | 2,441 |
+| Step 1 | 10,275 (10,208 to 11,839) | 1.08 | 83,630 | 5,985 | 1,673 |
+| and `json-parse-direct`: `JSON.parse` makes the value in one pass | 9,686 (8,672 to 10,590) | 1.14 | 75,792 | 5,958 | **653** |
+| and `regexp-copies`: a pattern is compiled once, a long text is copied once | 8,010 (7,304 to 9,313) | 1.38 | 82,806 | **2,622** | 1,661 |
+| and `index-of-start`: a search in a text starts at its position | 5,003 (4,939 to 6,449) | 2.21 | 49,536 | **272** | 1,682 |
+| **All three** | **3,957** (3,789 to 5,956) | **2.80** | **41,143** | **201** | **665** |
+
+- With the runs of the 108 sites, which measured the loops again, it is 2.46 times (10,341 and 4,205 ms). The loops vary by up to 60% between runs on this machine, so take **2.1 to 2.8 times**: the instructions are 2.09 times fewer.
+- The other four loops did not move. They need a cheaper interpreter (step 5 of the plan).
+- Pages did not move either. They are measured with it because nothing may get slower there.
+- Test262 with both steps: 44,588 pass, 44,585 before. Nothing broke.
+
+### The distance to 100 times
+
+| Measure | Now, against the baseline | Still missing |
+| --- | ---: | ---: |
+| First visit | 1.9 times | 53 times |
+| Later visit | 1.9 times: Boa keeps nothing, so it is a first visit | 53 times |
+| Hot loops | 2.5 times | 41 times |
+
+Step 1 is in the fork's branch `preck-0.22`; step 2 was in review there when this was written. Neither is in the browser before the next move of its pin.
 
 ### Tried and not merged
 
@@ -221,17 +280,16 @@ In the order of expected gain for the work. An estimate is an estimate until its
 
 | | Step | Measure | Estimate | Reason |
 | --- | --- | --- | --- | --- |
-| 1 | The scope search, the copies of the tree, the lexer, one loop for operators: four topics in the fork | first, later | see section 5 | Half of the profile is the search. No new `unsafe`, no change of behaviour |
-| 2 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. Measure again after step 1. The profile-guided part makes the release build a two-step one, which is a question for whoever owns the release workflow |
-| 3 | `JSON.parse`, `split`, and the text that a regular expression runs on | hot loops; pages that load data as JSON | 2 to 3 times on hot loops | `JSON.parse` checks the text with one parser, then compiles it as a script and runs that. A regular expression copies the *whole* text to UTF-16 for each match, so `replace(/x/g, ...)` costs the length of the text times the number of matches. `split` looks for each separator from the front of the text again, because `index_of` steps through every position before the one it starts from. They are most of the two kernels that are 70% of the sum |
-| 4 | Lazy compile: a function is compiled when it is first called | first, later | up to 1.2 times (section 13.3) | 90.6% of the functions are never called. The bookkeeping is known (section 13.5, A) |
-| 5 | Pre-parse: a function that is not called gets no tree | first, later | with step 4, 1.3 to 1.9 times (section 13.3) | The largest known item for a first visit. Its early errors must stay, so it is a second, smaller parser and not a search for the closing brace |
-| 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread; step 5 makes the unit of work small first |
-| 7 | Compiled code kept between visits, per site, never from a private window | later | up to the 4 to 6 times of section 4 | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
-| 8 | Interpreter: find names of the global object once, inline caches for more kinds of access, cheaper calls | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code |
-| 9 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
+| 1 | The scope search, the copies of the tree, the lexer, one loop for operators | first, later | **done: 1.90 times** | section 5 |
+| 2 | `JSON.parse`, regular expressions, the search in a text | hot loops | **done: 2.1 to 2.8 times** | section 5 |
+| 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | @@STEP3@@ | section 8. The largest piece that is left on a first visit |
+| 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. Measure again after step 3. The profile-guided part makes the release build a two-step one, which is a question for whoever owns the release workflow |
+| 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3 |
+| 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
+| 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured after step 3, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
+| 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
 
-After steps 1 and 2 the profile is taken again and the rest is put in order again.
+After step 3 the profile is taken again and the rest is put in order again.
 
 **Where steps 6 and 7 attach.** Issue #614 (not merged when this was written) gives the browser one entry, `compile_script(cx, source, filename, first_line)` in `preck/js/src/boa/rust.rs`, and `execute_script` for its result. Both steps go behind `compile_script`:
 
@@ -259,6 +317,8 @@ The right column is the honest one: twelve domains of one company are not twelve
 
 The share that is the same a day later needs a second recording, on 23 December.
 
+**Where they stand:** A as a whole picture is dead, with holes it is open. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
+
 **A. A picture of the memory after start-up** (later visit). *Most:* the only way past the 4 to 6 times of kept code, because the scripts do not run; the cost becomes reading the picture, a few milliseconds for each 10 MB. *What could break:* the page would get another result if a script had read something that has changed: the time, a random number, a cookie, storage, the size of the window, the answer of a server. So each script is recorded with what it read, and its part of the picture is used only when every one of those reads gives the same again; from the first script that differs on, everything runs. It is kept per site and never made in a private window.
 
 *The experiment was run, and the idea is dead in this form.* [`reads.py`](../measurements/boa-speed/reads.py) counts the reads on the 108 sites and weighs the scripts by their processor time on Boa:
@@ -273,16 +333,51 @@ The share that is the same a day later needs a second recording, on 23 December.
 
 A picture of the beginning saves 3.6%. Even a picture for each script, if scripts did not depend on each other (they do), saves at most 31%: 1.4 times.
 
-*What is left of it: a picture with holes.* A script mostly keeps the time that it read and does not decide by it. If a start-up takes the same path whatever the clock and the random numbers say, only those values differ in the picture, and they can be filled in again. *Smallest experiment:* run each site twice with another clock and other random numbers, and compare the order of the function calls. The share of the time in sites where it is the same is the most that this can bring.
+*What is left of it: a picture with holes.* A script mostly keeps the time that it read and does not decide by it. If a start-up takes the same path whatever the clock and the random numbers say, only those values differ in the picture, and they can be filled in again. [`path.py`](../measurements/boa-speed/path.py) ran each site with another clock and other random numbers and compared the order of the instructions:
 
-**B. Run first, check beside it** (first visit, on the clock). A skimmer finds where function bodies end without a grammar, at about the speed of memory, and the script starts at once. The full syntax check of the skipped bodies runs on other threads, and nothing that the outside can see (a request, a paint, a message) leaves before it is done. *Most:* the parse of everything that is not called goes from the time that a user waits for: with step 4, up to the 4 to 6 times. *What could break:* a syntax error in a skipped body must stop the script before it did anything, so the engine must be able to go back to before the script; and a skimmer can take a division for a regular expression. *Smallest experiment:* the skimmer alone on the recorded scripts, its function ends against the parser's. One wrong end in 2.9 million functions decides whether it needs the check for that too.
+@@PATH@@
 
-**C. Functions of common libraries that ship with the browser, compiled** (first visit). Whole files are no use: 0.3% are files of a public package. By *function* it is up to 39%. The set is the same for everybody and nothing is looked up over the network, so it says nothing about a user. *Most:* that share of parse and compile, so well under 2 times. *What could break:* the size of the download; a function text that means something else inside another scope, so only the parsed form can be shared and not the scopes. *Smallest experiment:* how many functions make up half of the shared bytes. If it is over a hundred thousand, the idea is dead.
+**B. Run first, check beside it** (first visit, on the clock). A skimmer finds where function bodies end without a grammar, at about the speed of memory, and the script starts at once. The full syntax check of the skipped bodies runs on other threads, and nothing that the outside can see (a request, a paint, a message) leaves before it is done. *Most:* the parse of everything that is not called goes from the time that a user waits for: with step 4, up to the 4 to 6 times. *What could break:* a syntax error in a skipped body must stop the script before it did anything, so the engine must be able to go back to before the script; and a skimmer can take a division for a regular expression. 
 
-**D. The machine code of those functions in the signed program** (hot loops, first visit). It keeps the ban whole: a content process makes nothing. *Most:* bounded by C, times the 17% to 24% that is running. *Smallest experiment:* none of its own; it stands or falls with C.
+*The experiment was run, twice, and the idea got better than it was.* [`skim.rs`](../measurements/boa-speed/function-overlap/src/skim.rs) finds the braces without a grammar: 2,406,220 functions in 7,205 scripts, **no wrong end**, 616 million bytes in 3.2 seconds. Then [`check.rs`](../measurements/boa-speed/function-overlap/src/check.rs), a full check of the syntax that makes no tree, turned out nearly as cheap (section 8). A check that costs so little need not run beside the script, so nothing has to go back. This is step 3, and moving the check to another thread is left for step 6.
+
+**C. Functions of common libraries that ship with the browser, compiled** (first visit). Whole files are no use: 0.3% are files of a public package. By *function* it is up to 39%. The set is the same for everybody and nothing is looked up over the network, so it says nothing about a user. *Most:* that share of parse and compile, so well under 2 times. *What could break:* the size of the download; a function text that means something else inside another scope, so only the parsed form can be shared and not the scopes. *The experiment was run: it works and is not worth it.* The library was made from every second site and looked for on the other heavy ones, Google's domains counted once (names numbered in order):
+
+| Functions in the library | To ship, million code units | Share of the other sites' script |
+| --- | ---: | ---: |
+| 100 | 13.4 | 16.4% |
+| 1,000 | 15.6 | 21.5% |
+| 10,000 | 21.6 | 26.0% |
+| all 26,971 | 25.1 | 26.9% |
+
+It is not dead by the rule that was set before (a few percent for 10,000 functions). But 26% of the text, free of all parsing and compiling (70% of the time), is 18% of the time: **1.2 times at most**, for over 20 MB in the browser that grow old with every release of a library. Step 3 takes most of the same work away without shipping anything. Look at it again only if step 3 fails.
+
+**D. The machine code of those functions in the signed program** (hot loops, first visit). It falls with C.
 
 **E. Compiled code kept in memory for the length of a visit.** The second page of a site loads mostly the scripts of the first. Nothing is written to disk, it is dropped with the site's last tab, and it works in a private window. *Most:* the 4 to 6 times, from the second page on. *What could break:* memory. *Smallest experiment:* record three pages of 20 sites and count the bytes of script that the second and third share with the first. The benchmark has no such measure, and it would get a line of its own and not change the three.
 
 **F. The compiler in a process of its own** that hands finished machine code to the content process. *Most:* that of any compiler, section 4. *What could break:* the content process must be able to map code that it cannot write, which is what the ban is about. *Smallest experiment:* a design for the Senior, before any code.
 
-Next come the experiments of A with holes and of B: they are the two that go past a limit of section 4, or change who waits for the work, and both need only the recording.
+## 8. Step 3: check a function, and parse it when it is called
+
+**The idea.** When the parser comes to the body of a function, a checker runs over it: is it right, where does it end, which names are in it. The function object keeps its place in the source. At its first call it is parsed, analysed and compiled as today. 90.6% of the functions never get that far.
+
+**What was missing was the price of the check.** The older document put it at the least a third of a parse (a lexer alone) and more likely half, and expected 5,000 to 8,000 lines in the parser. So it was written, as an experiment outside Boa: `check.rs`, about 2,400 lines without its tests, the whole grammar of a script and its early errors, with no tree and no copies of names.
+
+@@CHECK@@
+
+**What stays to be shown, the cheapest first:**
+
+1. *Variables.* A skipped function must say which variables of the functions around it it uses, because those cannot live in registers. The checker gives every name in the body, which is never too few and mostly too many. *Experiment:* let the scope analysis treat those names as captured, skip nothing, and time the running part. If it gets slower by more than a tenth, the checker has to resolve names itself (it already knows the declarations).
+2. *A function that is called is read twice:* once by the checker and once by the parser; one that is nested in others, once more for each that is called around it. *Experiment:* in the prototype. A function that is called on the spot, `(function () { ... })()`, is parsed at once and never checked first.
+3. *The whole gain:* the prototype in the fork on the frozen list.
+
+**What could break, and what guards it:**
+
+- *An early error that the checker does not see* would come at the first call and not before the script starts. Guard: Test262, and the parser itself: when it parses a skipped body and finds an error, that is a fault of ours, and a debug build stops there.
+- *A right script that is refused* breaks a page. Guard: when the checker refuses a body, the parser reads it and decides. The checker can then only cost time.
+- *`eval` in a skipped body* can read every variable around it. The body counts as using all of them, and the scope that holds the name of a function expression is one of them (#623 is that fault without any skipping).
+- *Positions* in messages of errors and `toString` must be those of the whole script.
+- *Memory:* the source is kept anyway; a function that is not called costs its place in it and no tree.
+
+**Size:** the checker in `boa_parser`; an entry that parses one function from the middle of a script; a kind of code block that is not compiled yet, and its first call. About 3,000 to 4,000 lines with tests, in three pull requests: the checker with its tests against the parser (nothing uses it), the late compile, and the switch.

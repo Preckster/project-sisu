@@ -40,14 +40,15 @@ def paths(folder: str, seed: int, out: str, position: str, site: str, steps: dic
     files = arguments[after + 2 :]
     mark = os.path.join(folder, "mark.js")
     first = ["--prelude", os.path.join(folder, f"seed{seed}.js"), "--prelude", os.path.join(bench.HERE, "path.js")]
-    with_marks = [argument for file in files for argument in (file, mark)]
+    # The mark before the first script leaves out what ran before it: the seed and the stand-in page.
+    with_marks = [mark, *(argument for file in files for argument in (file, mark))]
     done = bench.execute("boa", [*first, *arguments[:after], "--after", "__marks()", *with_marks])
     marks = [line for line in done.printed if len(line.split()) == 2 and len(line.split()[0]) == 16]
-    if done.status != "ok" or len(marks) != len(files):
-        print(f"path.py: {position}: {done.status}, {len(marks)} marks of {len(files)}", file=sys.stderr)
+    if done.status != "ok" or len(marks) != len(files) + 1:
+        print(f"path.py: {position}: {done.status}, {len(marks)} marks of {len(files) + 1}", file=sys.stderr)
         return None
     names = [os.path.basename(file) for file in files]
-    return [(name, done.steps[name].cpu_ms, path) for name, path in zip(names, marks)]
+    return [(name, done.steps[name].cpu_ms, path) for name, path in zip(names, marks[1:])]
 
 
 def main() -> None:
