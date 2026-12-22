@@ -1011,6 +1011,7 @@ impl CoreResourceManager {
     }
 
     /// <https://websockets.spec.whatwg.org/#concept-websocket-establish>
+    #[expect(clippy::too_many_arguments)]
     fn websocket_connect(
         &self,
         mut request: RequestBuilder,
