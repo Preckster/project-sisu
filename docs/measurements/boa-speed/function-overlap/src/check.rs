@@ -108,7 +108,9 @@ fn word(text: &[u8]) -> Word {
         b"void" => Word::Void,
         b"while" => Word::While,
         b"with" => Word::With,
-        b"implements" | b"interface" | b"package" | b"private" | b"protected" | b"public" => Word::Reserved,
+        b"implements" | b"interface" | b"package" | b"private" | b"protected" | b"public" => {
+            Word::Reserved
+        },
         b"let" => Word::Let,
         b"static" => Word::Static,
         b"yield" => Word::Yield,
@@ -256,7 +258,15 @@ fn is_part(byte: u8) -> bool {
 
 impl<'a> Checker<'a> {
     pub fn new(text: &'a [u8]) -> Self {
-        let nothing = Token { tok: Tok::Eof, start: 0, end: 0, line: true, odd: false, word: Word::Plain, id: 0 };
+        let nothing = Token {
+            tok: Tok::Eof,
+            start: 0,
+            end: 0,
+            line: true,
+            odd: false,
+            word: Word::Plain,
+            id: 0,
+        };
         let context = Context {
             strict: false,
             function: false,
@@ -338,7 +348,12 @@ impl<'a> Checker<'a> {
 
     fn character(&self, at: usize) -> Option<char> {
         let end = (at + 4).min(self.text.len());
-        self.text[at..end].utf8_chunks().next()?.valid().chars().next()
+        self.text[at..end]
+            .utf8_chunks()
+            .next()?
+            .valid()
+            .chars()
+            .next()
     }
 
     fn next(&mut self) {
@@ -351,7 +366,7 @@ impl<'a> Checker<'a> {
                 b'\n' | b'\r' => {
                     self.at += 1;
                     self.t.line = true;
-                }
+                },
                 b'/' if self.byte(self.at + 1) == b'/' => self.line_comment(),
                 b'/' if self.byte(self.at + 1) == b'*' => {
                     let mut at = self.at + 2;
@@ -361,22 +376,26 @@ impl<'a> Checker<'a> {
                             Some(b'*') if self.byte(at + 1) == b'/' => break,
                             Some(b'\n' | b'\r') => self.t.line = true,
                             Some(0xE2) if self.separator(at) => self.t.line = true,
-                            _ => {}
+                            _ => {},
                         }
                         at += 1;
                     }
                     self.at = at + 2;
-                }
+                },
                 b'<' if self.text[self.at..].starts_with(b"<!--") => self.line_comment(),
-                b'-' if (self.t.line || self.t.end == 0) && self.text[self.at..].starts_with(b"-->") => {
+                b'-' if (self.t.line || self.t.end == 0)
+                    && self.text[self.at..].starts_with(b"-->") =>
+                {
                     self.line_comment();
-                }
+                },
                 0x80.. => match self.character(self.at) {
                     Some('\u{2028}' | '\u{2029}') => {
                         self.at += 3;
                         self.t.line = true;
-                    }
-                    Some(c) if c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{85}') => self.at += c.len_utf8(),
+                    },
+                    Some(c) if c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{85}') => {
+                        self.at += c.len_utf8()
+                    },
                     _ => break,
                 },
                 _ => break,
@@ -395,7 +414,9 @@ impl<'a> Checker<'a> {
         let one = self.byte(self.at);
         let two = self.byte(self.at + 1);
         let (tok, more) = match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | b'\\' | 0x80.. => return self.name(Tok::Name),
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | b'\\' | 0x80.. => {
+                return self.name(Tok::Name);
+            },
             b'#' => {
                 self.t.start += 1;
                 if !(is_part(one) || one == b'\\' || one >= 0x80) || one.is_ascii_digit() {
@@ -403,7 +424,7 @@ impl<'a> Checker<'a> {
                 }
                 self.at += 1;
                 return self.name(Tok::Private);
-            }
+            },
             b'0'..=b'9' => return self.number(),
             b'.' if one.is_ascii_digit() => return self.number(),
             b'"' | b'\'' => return self.string(byte),
@@ -471,7 +492,7 @@ impl<'a> Checker<'a> {
                     (_, true) => (Tok::OperatorAssign, signs),
                     (_, false) => (Tok::Binary(8), signs - 1),
                 }
-            }
+            },
             _ => (Tok::Bad, 0),
         };
         self.at += more;
@@ -590,7 +611,8 @@ impl<'a> Checker<'a> {
         self.t.word = word(&plain);
         let mut hash = 0x811C_9DC5_u32;
         for c in String::from_utf8_lossy(&plain).chars() {
-            hash = (hash ^ u32::from(c.encode_utf8(&mut [0; 4]).as_bytes()[0])).wrapping_mul(0x0100_0193);
+            hash = (hash ^ u32::from(c.encode_utf8(&mut [0; 4]).as_bytes()[0]))
+                .wrapping_mul(0x0100_0193);
         }
         self.escaped.push(plain.into());
         self.t.id = self.intern(hash, self.escaped.len() as u32 - 1, NONE);
@@ -629,7 +651,10 @@ impl<'a> Checker<'a> {
             let byte = self.byte(self.at);
             if byte == b'_' {
                 // Only between two digits.
-                if self.at == start || self.byte(self.at - 1) == b'_' || !allowed(self.byte(self.at + 1)) {
+                if self.at == start
+                    || self.byte(self.at - 1) == b'_'
+                    || !allowed(self.byte(self.at + 1))
+                {
                     return false;
                 }
             } else if !allowed(byte) {
@@ -653,7 +678,7 @@ impl<'a> Checker<'a> {
                     _ => self.digits(|byte| matches!(byte, b'0' | b'1')),
                 };
                 self.at += usize::from(self.byte(self.at) == b'n');
-            }
+            },
             (b'0', b'0'..=b'9') => {
                 self.t.odd = true;
                 let mut octal = true;
@@ -664,7 +689,7 @@ impl<'a> Checker<'a> {
                 if !octal {
                     self.fraction(&mut good);
                 }
-            }
+            },
             _ => {
                 if first != b'.' {
                     good = self.digits(|byte| byte.is_ascii_digit());
@@ -675,7 +700,7 @@ impl<'a> Checker<'a> {
                 } else {
                     self.fraction(&mut good);
                 }
-            }
+            },
         }
         let after = self.byte(self.at);
         if !good || is_part(after) || after == b'\\' {
@@ -709,13 +734,13 @@ impl<'a> Checker<'a> {
                         Some(octal) => self.t.odd |= octal,
                         None => return self.bad(),
                     }
-                }
+                },
                 Some(&byte) => {
                     self.at += 1;
                     if byte == quote {
                         break;
                     }
-                }
+                },
             }
         }
         self.t.tok = Tok::Text;
@@ -728,21 +753,23 @@ impl<'a> Checker<'a> {
             b'u' => {
                 self.unicode_escape()?;
                 return Some(false);
-            }
+            },
             b'x' => {
-                if !self.byte(self.at + 1).is_ascii_hexdigit() || !self.byte(self.at + 2).is_ascii_hexdigit() {
+                if !self.byte(self.at + 1).is_ascii_hexdigit()
+                    || !self.byte(self.at + 2).is_ascii_hexdigit()
+                {
                     return None;
                 }
                 self.at += 3;
                 return Some(false);
-            }
-            b'0' if !self.byte(self.at + 1).is_ascii_digit() => {}
+            },
+            b'0' if !self.byte(self.at + 1).is_ascii_digit() => {},
             b'0'..=b'9' => {
                 self.at += 1;
                 return Some(true);
-            }
+            },
             b'\r' if self.byte(self.at + 1) == b'\n' => self.at += 1,
-            _ => {}
+            _ => {},
         }
         if self.at >= self.text.len() {
             return None;
@@ -759,7 +786,7 @@ impl<'a> Checker<'a> {
                     self.at += 1;
                     self.next();
                     return Some(());
-                }
+                },
                 b'\\' => {
                     self.at += 1;
                     let start = self.at;
@@ -770,7 +797,7 @@ impl<'a> Checker<'a> {
                         }
                         self.at = start + 1;
                     }
-                }
+                },
                 b'$' if self.byte(self.at + 1) == b'{' => {
                     self.at += 2;
                     self.next();
@@ -778,7 +805,7 @@ impl<'a> Checker<'a> {
                     if self.t.tok != Tok::BraceClose {
                         return None;
                     }
-                }
+                },
                 _ => self.at += 1,
             }
         }
@@ -796,11 +823,11 @@ impl<'a> Checker<'a> {
                     if matches!(self.byte(self.at), b'\n' | b'\r') {
                         return None;
                     }
-                }
+                },
                 b'[' => class = true,
                 b']' => class = false,
                 b'/' if !class => break,
-                _ => {}
+                _ => {},
             }
             self.at += 1;
         }
@@ -858,7 +885,10 @@ impl<'a> Checker<'a> {
     }
 
     fn semicolon(&mut self) -> R {
-        if self.eat(Tok::Semicolon) || self.t.line || matches!(self.t.tok, Tok::BraceClose | Tok::Eof) {
+        if self.eat(Tok::Semicolon)
+            || self.t.line
+            || matches!(self.t.tok, Tok::BraceClose | Tok::Eof)
+        {
             return Some(());
         }
         None
@@ -905,7 +935,7 @@ impl<'a> Checker<'a> {
                     Kind::Parameter | Kind::Catch => {
                         self.twice = true;
                         kind == Kind::Catch
-                    }
+                    },
                 };
                 if clash {
                     return None;
@@ -916,7 +946,12 @@ impl<'a> Checker<'a> {
             }
         }
         self.last[id as usize] = self.declared.len() as u32;
-        self.declared.push(Declared { id, kind, scope: self.scope, before });
+        self.declared.push(Declared {
+            id,
+            kind,
+            scope: self.scope,
+            before,
+        });
         Some(())
     }
 
@@ -924,7 +959,9 @@ impl<'a> Checker<'a> {
     fn close(&mut self, from: usize, block: bool) -> R {
         self.hoisted.clear();
         while self.declared.len() > from {
-            let Some(old) = self.declared.pop() else { break };
+            let Some(old) = self.declared.pop() else {
+                break;
+            };
             self.last[old.id as usize] = old.before;
             if block && old.kind == Kind::Var {
                 self.hoisted.push(old.id);
@@ -978,7 +1015,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.expect(Tok::BracketClose)
-            }
+            },
             Tok::BraceOpen => {
                 self.next();
                 while self.t.tok != Tok::BraceClose {
@@ -1001,7 +1038,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.expect(Tok::BraceClose)
-            }
+            },
             _ => self.binding_name(kind),
         }
     }
@@ -1026,12 +1063,26 @@ impl<'a> Checker<'a> {
                 || (next.line
                     && !matches!(
                         next.tok,
-                        Tok::Dot | Tok::OptionalDot | Tok::ParenOpen | Tok::BracketOpen | Tok::Tick | Tok::Comma
-                            | Tok::Question | Tok::Assign | Tok::PlusMinus | Tok::Star | Tok::Slash
-                            | Tok::SlashAssign | Tok::Power | Tok::Nullish | Tok::Binary(_)
-                            | Tok::OperatorAssign | Tok::LogicalAssign
+                        Tok::Dot
+                            | Tok::OptionalDot
+                            | Tok::ParenOpen
+                            | Tok::BracketOpen
+                            | Tok::Tick
+                            | Tok::Comma
+                            | Tok::Question
+                            | Tok::Assign
+                            | Tok::PlusMinus
+                            | Tok::Star
+                            | Tok::Slash
+                            | Tok::SlashAssign
+                            | Tok::Power
+                            | Tok::Nullish
+                            | Tok::Binary(_)
+                            | Tok::OperatorAssign
+                            | Tok::LogicalAssign
                     )
-                    && !(next.tok == Tok::Name && matches!(next.word, Word::In | Word::Instanceof))))
+                    && !(next.tok == Tok::Name
+                        && matches!(next.word, Word::In | Word::Instanceof))))
             {
                 break;
             }
@@ -1060,24 +1111,28 @@ impl<'a> Checker<'a> {
                 Word::Class => {
                     self.next();
                     return self.class(true);
-                }
+                },
                 Word::Const => {
                     self.next();
                     self.declarations(Kind::Lexical, true, false)?;
                     return self.semicolon();
-                }
+                },
                 Word::Let if self.let_declares() => {
                     self.next();
                     self.declarations(Kind::Lexical, false, false)?;
                     return self.semicolon();
-                }
+                },
                 Word::Async => {
                     let next = self.peek();
-                    if next.tok == Tok::Name && next.word == Word::Function && !next.line && !next.odd {
+                    if next.tok == Tok::Name
+                        && next.word == Word::Function
+                        && !next.line
+                        && !next.odd
+                    {
                         return self.function_declaration(top);
                     }
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
         self.statement()
@@ -1185,8 +1240,8 @@ impl<'a> Checker<'a> {
             Tok::Semicolon => {
                 self.next();
                 return Some(());
-            }
-            Tok::Name if !self.t.odd => {}
+            },
+            Tok::Name if !self.t.odd => {},
             _ => return self.expression_statement(),
         }
         match self.t.word {
@@ -1194,7 +1249,7 @@ impl<'a> Checker<'a> {
                 self.next();
                 self.declarations(Kind::Var, false, false)?;
                 self.semicolon()
-            }
+            },
             Word::If => {
                 self.next();
                 self.condition()?;
@@ -1203,13 +1258,13 @@ impl<'a> Checker<'a> {
                     self.branch()?;
                 }
                 Some(())
-            }
+            },
             Word::For => self.for_statement(),
             Word::While => {
                 self.next();
                 self.condition()?;
                 self.body()
-            }
+            },
             Word::Do => {
                 self.next();
                 self.body()?;
@@ -1219,17 +1274,19 @@ impl<'a> Checker<'a> {
                 self.condition()?;
                 self.eat(Tok::Semicolon);
                 Some(())
-            }
+            },
             Word::Return => {
                 if !self.context.function {
                     return None;
                 }
                 self.next();
-                if !self.t.line && !matches!(self.t.tok, Tok::Semicolon | Tok::BraceClose | Tok::Eof) {
+                if !self.t.line
+                    && !matches!(self.t.tok, Tok::Semicolon | Tok::BraceClose | Tok::Eof)
+                {
                     self.expression(false)?;
                 }
                 self.semicolon()
-            }
+            },
             Word::Break | Word::Continue => {
                 let next = self.t.word == Word::Continue;
                 self.next();
@@ -1239,15 +1296,23 @@ impl<'a> Checker<'a> {
                     }
                     let id = self.t.id;
                     let labels = &self.labels[self.context.labels..];
-                    if !labels.iter().any(|(label, is_loop)| *label == id && (*is_loop || !next)) {
+                    if !labels
+                        .iter()
+                        .any(|(label, is_loop)| *label == id && (*is_loop || !next))
+                    {
                         return None;
                     }
                     self.next();
-                } else if (if next { self.context.loops } else { self.context.breaks }) == 0 {
+                } else if (if next {
+                    self.context.loops
+                } else {
+                    self.context.breaks
+                }) == 0
+                {
                     return None;
                 }
                 self.semicolon()
-            }
+            },
             Word::Throw => {
                 self.next();
                 if self.t.line {
@@ -1255,7 +1320,7 @@ impl<'a> Checker<'a> {
                 }
                 self.expression(false)?;
                 self.semicolon()
-            }
+            },
             Word::Try => self.try_statement(),
             Word::Switch => self.switch(),
             Word::With => {
@@ -1265,26 +1330,32 @@ impl<'a> Checker<'a> {
                 self.next();
                 self.condition()?;
                 self.statement()
-            }
+            },
             Word::Debugger => {
                 self.next();
                 self.semicolon()
-            }
+            },
             // A declaration where only a statement may stand.
             Word::Function | Word::Class | Word::Const => None,
             Word::Let => {
                 let next = self.peek();
                 let declares = next.tok == Tok::BracketOpen
-                    || (!next.line && matches!(next.tok, Tok::Name | Tok::BraceOpen) && self.let_declares());
-                if declares { None } else { self.expression_statement() }
-            }
+                    || (!next.line
+                        && matches!(next.tok, Tok::Name | Tok::BraceOpen)
+                        && self.let_declares());
+                if declares {
+                    None
+                } else {
+                    self.expression_statement()
+                }
+            },
             Word::Async => {
                 let next = self.peek();
                 if next.tok == Tok::Name && next.word == Word::Function && !next.line && !next.odd {
                     return None;
                 }
                 self.expression_statement()
-            }
+            },
             _ => self.expression_statement(),
         }
     }
@@ -1300,7 +1371,10 @@ impl<'a> Checker<'a> {
 
     fn labelled(&mut self, id: u32) -> R {
         self.next();
-        if self.labels[self.context.labels..].iter().any(|(label, _)| *label == id) {
+        if self.labels[self.context.labels..]
+            .iter()
+            .any(|(label, _)| *label == id)
+        {
             return None;
         }
         // The label belongs to a loop if one follows, with or without more labels between.
@@ -1334,7 +1408,11 @@ impl<'a> Checker<'a> {
             good = true;
             let from = self.open();
             if self.eat(Tok::ParenOpen) {
-                let kind = if self.t.tok == Tok::Name { Kind::Catch } else { Kind::Lexical };
+                let kind = if self.t.tok == Tok::Name {
+                    Kind::Catch
+                } else {
+                    Kind::Lexical
+                };
                 self.binding(kind)?;
                 self.expect(Tok::ParenClose)?;
             }
@@ -1451,7 +1529,13 @@ impl<'a> Checker<'a> {
     // Functions and classes.
 
     /// From the `(` of the parameters to after the `}`.
-    fn function(&mut self, role: Role, asynchronous: bool, generator: bool, name: Option<Word>) -> R {
+    fn function(
+        &mut self,
+        role: Role,
+        asynchronous: bool,
+        generator: bool,
+        name: Option<Word>,
+    ) -> R {
         let outer = self.enter(role, asynchronous, generator);
         let from = self.open();
         let before = (self.not_strict, self.twice);
@@ -1626,7 +1710,10 @@ impl<'a> Checker<'a> {
         let mut kept = private.1;
         for at in private.1..self.private_used.len() {
             let id = self.private_used[at];
-            if !self.private_declared[private.0..].iter().any(|(declared, _)| *declared == id) {
+            if !self.private_declared[private.0..]
+                .iter()
+                .any(|(declared, _)| *declared == id)
+            {
                 if self.classes == 0 {
                     return None;
                 }
@@ -1645,7 +1732,13 @@ impl<'a> Checker<'a> {
     fn modifies(&self) -> bool {
         !matches!(
             self.t.tok,
-            Tok::ParenOpen | Tok::Assign | Tok::Semicolon | Tok::BraceClose | Tok::Comma | Tok::Colon | Tok::Eof
+            Tok::ParenOpen
+                | Tok::Assign
+                | Tok::Semicolon
+                | Tok::BraceClose
+                | Tok::Comma
+                | Tok::Colon
+                | Tok::Eof
         )
     }
 
@@ -1661,7 +1754,10 @@ impl<'a> Checker<'a> {
             if self.modifies() {
                 fixed = true;
             } else {
-                name = Some(Property { token, computed: false });
+                name = Some(Property {
+                    token,
+                    computed: false,
+                });
             }
         }
         let (mut role, mut asynchronous, mut generator) = (Role::Method, false, false);
@@ -1669,14 +1765,20 @@ impl<'a> Checker<'a> {
             let token = self.t;
             self.next();
             let ends_line = self.t.line && token.word == Word::Async;
-            if self.modifies() && !ends_line && !(self.t.tok == Tok::Star && token.word != Word::Async) {
+            if self.modifies()
+                && !ends_line
+                && !(self.t.tok == Tok::Star && token.word != Word::Async)
+            {
                 match token.word {
                     Word::Get => role = Role::Getter,
                     Word::Set => role = Role::Setter,
                     _ => asynchronous = true,
                 }
             } else {
-                name = Some(Property { token, computed: false });
+                name = Some(Property {
+                    token,
+                    computed: false,
+                });
             }
         }
         if name.is_none() {
@@ -1721,7 +1823,11 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 *constructor = true;
-                role = if derived { Role::DerivedConstructor } else { Role::Constructor };
+                role = if derived {
+                    Role::DerivedConstructor
+                } else {
+                    Role::Constructor
+                };
             }
             return self.function(role, asynchronous, generator, None);
         }
@@ -1747,7 +1853,8 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        self.private_declared.push((id, half | ((class & 31) as u8) << 3));
+        self.private_declared
+            .push((id, half | ((class & 31) as u8) << 3));
         Some(())
     }
 
@@ -1781,13 +1888,13 @@ impl<'a> Checker<'a> {
         let token = self.t;
         let mut computed = false;
         match token.tok {
-            Tok::Name => {}
-            Tok::Private if private => {}
+            Tok::Name => {},
+            Tok::Private if private => {},
             Tok::Number | Tok::Text => {
                 if token.odd && self.context.strict {
                     return None;
                 }
-            }
+            },
             Tok::BracketOpen => {
                 computed = true;
                 self.next();
@@ -1795,7 +1902,7 @@ impl<'a> Checker<'a> {
                 if self.t.tok != Tok::BracketClose {
                     return None;
                 }
-            }
+            },
             _ => return None,
         }
         self.next();
@@ -1835,7 +1942,7 @@ impl<'a> Checker<'a> {
                 self.next();
                 self.value(no_in)?;
                 Some(DEFAULT)
-            }
+            },
             Tok::OperatorAssign | Tok::LogicalAssign | Tok::SlashAssign => {
                 if e & SIMPLE == 0 {
                     return None;
@@ -1843,7 +1950,7 @@ impl<'a> Checker<'a> {
                 self.next();
                 self.value(no_in)?;
                 Some(OTHER)
-            }
+            },
             _ => Some(e),
         }
     }
@@ -1862,7 +1969,13 @@ impl<'a> Checker<'a> {
         }
         let ends = matches!(
             self.t.tok,
-            Tok::ParenClose | Tok::BracketClose | Tok::BraceClose | Tok::Comma | Tok::Semicolon | Tok::Colon | Tok::Eof
+            Tok::ParenClose
+                | Tok::BracketClose
+                | Tok::BraceClose
+                | Tok::Comma
+                | Tok::Semicolon
+                | Tok::Colon
+                | Tok::Eof
         ) || self.is(Word::In)
             || self.is(Word::Of);
         if !ends {
@@ -1951,18 +2064,18 @@ impl<'a> Checker<'a> {
                 self.next();
                 self.operand(no_in)?;
                 return Some(UNARY);
-            }
+            },
             Tok::Step => {
                 self.next();
                 let e = self.operand(no_in)?;
                 return (e & SIMPLE != 0).then_some(OTHER);
-            }
+            },
             Tok::Name if !self.t.odd => match self.t.word {
                 Word::Typeof | Word::Void => {
                     self.next();
                     self.operand(no_in)?;
                     return Some(UNARY);
-                }
+                },
                 Word::Delete => {
                     self.next();
                     let e = self.operand(no_in)?;
@@ -1971,7 +2084,7 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                     return Some(UNARY);
-                }
+                },
                 Word::Await if self.context.asynchronous => {
                     if self.context.parameters {
                         return None;
@@ -1979,10 +2092,10 @@ impl<'a> Checker<'a> {
                     self.next();
                     self.operand(no_in)?;
                     return Some(UNARY);
-                }
-                _ => {}
+                },
+                _ => {},
             },
-            _ => {}
+            _ => {},
         }
         let e = self.left_side_or_arrow(no_in)?;
         if self.t.tok == Tok::Step && !self.t.line {
@@ -2017,14 +2130,18 @@ impl<'a> Checker<'a> {
     fn left_side_or_arrow(&mut self, no_in: bool) -> R<E> {
         let start = self.t;
         let arrow = self.arrow_at == start.start;
-        let mut e = if self.is(Word::New) { self.new_expression()? } else { self.primary(no_in)? };
+        let mut e = if self.is(Word::New) {
+            self.new_expression()?
+        } else {
+            self.primary(no_in)?
+        };
         if e & ARROW != 0 {
             return Some(e);
         }
         let mut chain = false;
         loop {
             match self.t.tok {
-                Tok::Dot | Tok::OptionalDot | Tok::BracketOpen | Tok::ParenOpen | Tok::Tick => {}
+                Tok::Dot | Tok::OptionalDot | Tok::BracketOpen | Tok::ParenOpen | Tok::Tick => {},
                 _ => return Some(e),
             }
             if e & INIT != 0 {
@@ -2035,7 +2152,9 @@ impl<'a> Checker<'a> {
                     let asynchronous = e & ASYNC != 0 && !self.t.line && arrow && !start.odd;
                     let arguments = (self.t, self.at);
                     let good = self.arguments();
-                    if asynchronous && (good.is_none() || (self.t.tok == Tok::Arrow && !self.t.line)) {
+                    if asynchronous
+                        && (good.is_none() || (self.t.tok == Tok::Arrow && !self.t.line))
+                    {
                         // `async (a) => b`: read what looked like arguments again as parameters.
                         (self.t, self.at) = arguments;
                         return self.arrow(true, no_in);
@@ -2044,18 +2163,21 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                     e = OTHER;
-                }
+                },
                 Tok::Tick => {
                     if chain {
                         return None;
                     }
                     self.template(true)?;
                     e = OTHER;
-                }
+                },
                 _ => {
                     if self.t.tok == Tok::OptionalDot {
                         chain = true;
-                        if matches!(self.peek().tok, Tok::ParenOpen | Tok::BracketOpen | Tok::Tick) {
+                        if matches!(
+                            self.peek().tok,
+                            Tok::ParenOpen | Tok::BracketOpen | Tok::Tick
+                        ) {
                             self.next();
                             if self.t.tok == Tok::Tick {
                                 return None;
@@ -2066,7 +2188,7 @@ impl<'a> Checker<'a> {
                     }
                     self.property()?;
                     e = if chain { OTHER } else { SIMPLE | TARGET };
-                }
+                },
             }
         }
     }
@@ -2079,7 +2201,7 @@ impl<'a> Checker<'a> {
         }
         self.next();
         match self.t.tok {
-            Tok::Name => {}
+            Tok::Name => {},
             Tok::Private => self.private_use()?,
             _ => return None,
         }
@@ -2128,7 +2250,7 @@ impl<'a> Checker<'a> {
                 Tok::Tick => self.template(true)?,
                 Tok::ParenOpen => {
                     return (self.arguments()? == 0).then_some(OTHER);
-                }
+                },
                 Tok::OptionalDot => return None,
                 _ => return Some(OTHER),
             }
@@ -2138,25 +2260,25 @@ impl<'a> Checker<'a> {
     fn primary(&mut self, no_in: bool) -> R<E> {
         let can_be_arrow = self.arrow_at == self.t.start;
         match self.t.tok {
-            Tok::Name => {}
+            Tok::Name => {},
             Tok::Number | Tok::Text => {
                 if self.t.odd && self.context.strict {
                     return None;
                 }
                 self.next();
                 return Some(OTHER);
-            }
+            },
             Tok::ParenOpen => return self.parentheses(can_be_arrow, no_in),
             Tok::BraceOpen => return self.object(),
             Tok::BracketOpen => return self.array(),
             Tok::Tick => {
                 self.template(false)?;
                 return Some(OTHER);
-            }
+            },
             Tok::Slash | Tok::SlashAssign => {
                 self.regexp()?;
                 return Some(OTHER);
-            }
+            },
             _ => return None,
         }
         if !self.t.odd {
@@ -2165,16 +2287,16 @@ impl<'a> Checker<'a> {
                     self.next();
                     self.function_value(false)?;
                     return Some(OTHER);
-                }
+                },
                 Word::Class => {
                     self.next();
                     self.class(false)?;
                     return Some(OTHER);
-                }
+                },
                 Word::This | Word::Null | Word::True | Word::False => {
                     self.next();
                     return Some(OTHER);
-                }
+                },
                 Word::Super => {
                     self.next();
                     let good = match self.t.tok {
@@ -2184,7 +2306,7 @@ impl<'a> Checker<'a> {
                         _ => false,
                     };
                     return good.then_some(OTHER);
-                }
+                },
                 Word::Import => {
                     self.next();
                     self.expect(Tok::ParenOpen)?;
@@ -2195,7 +2317,7 @@ impl<'a> Checker<'a> {
                     }
                     self.expect(Tok::ParenClose)?;
                     return Some(OTHER);
-                }
+                },
                 Word::Async => {
                     let next = self.peek();
                     if next.tok == Tok::Name && !next.line {
@@ -2215,8 +2337,8 @@ impl<'a> Checker<'a> {
                             (self.t, self.at) = before;
                         }
                     }
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
         if !self.is_identifier() {
@@ -2225,7 +2347,9 @@ impl<'a> Checker<'a> {
         if can_be_arrow {
             let next = self.byte(self.at);
             // Most names are not followed by an arrow; do not read a token to find out.
-            if matches!(next, b'=' | b' ' | b'\t' | b'/' | b'\n' | b'\r') && self.peek().tok == Tok::Arrow {
+            if matches!(next, b'=' | b' ' | b'\t' | b'/' | b'\n' | b'\r')
+                && self.peek().tok == Tok::Arrow
+            {
                 return self.arrow(false, no_in);
             }
         }
@@ -2280,7 +2404,11 @@ impl<'a> Checker<'a> {
         if e & INIT != 0 {
             return None;
         }
-        Some(if e & SIMPLE != 0 { SIMPLE | TARGET } else { OTHER })
+        Some(if e & SIMPLE != 0 {
+            SIMPLE | TARGET
+        } else {
+            OTHER
+        })
     }
 
     fn in_parentheses(&mut self) -> R<E> {
@@ -2357,15 +2485,21 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                     self.used(token.id);
-                    let forbidden = self.context.strict && matches!(token.word, Word::Eval | Word::Arguments);
+                    let forbidden =
+                        self.context.strict && matches!(token.word, Word::Eval | Word::Arguments);
                     let target = if forbidden { 0 } else { TARGET };
                     if self.eat(Tok::Assign) {
                         self.value(false)?;
                         return Some(target | INIT);
                     }
                     return Some(target);
-                }
-                Tok::Colon | Tok::ParenOpen => name = Some(Property { token, computed: false }),
+                },
+                Tok::Colon | Tok::ParenOpen => {
+                    name = Some(Property {
+                        token,
+                        computed: false,
+                    })
+                },
                 _ if token.odd => return None,
                 _ => match token.word {
                     Word::Get => role = Role::Getter,
@@ -2384,7 +2518,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 self.property_name(false)?
-            }
+            },
         };
         if self.t.tok == Tok::ParenOpen {
             self.function(role, asynchronous, generator, None)?;
@@ -2409,7 +2543,13 @@ impl<'a> Checker<'a> {
             }
             *proto = true;
         }
-        Some(if e & (TARGET | DEFAULT) != 0 { TARGET } else { 0 } | init)
+        Some(
+            if e & (TARGET | DEFAULT) != 0 {
+                TARGET
+            } else {
+                0
+            } | init,
+        )
     }
 }
 
@@ -2424,27 +2564,112 @@ mod tests {
     #[test]
     fn scripts_are_accepted() {
         for text in [
-            "", "a", "a\nb", "a;b", "var a=1,b;let c;const d=2", "if(a)b;else c", "a?b:c?d:e", "(a,b)", "a=b=c",
-            "()=>1", "(a,)=>1", "(...a)=>1", "a=>b=>c", "(a,b=1,{c,d:[e]={}},...f)=>{}", "async a=>await a",
-            "async(a)=>{await a}", "async()", "async(a,b)", "async function a(){for await(b of c);}", "({a=1})=>a",
-            "({a=1}={})", "[a,b.c,...d]=e", "({a,b:c.d,...e}=f)", "[a=1]=b", "(a)=1", "(a.b)=1", "a/b/c", "a=/b/g",
-            "`a${b}c${`d${e}`}`", "a`\\u`", "function a(){return}", "function*a(){yield;yield a;yield*b}",
+            "",
+            "a",
+            "a\nb",
+            "a;b",
+            "var a=1,b;let c;const d=2",
+            "if(a)b;else c",
+            "a?b:c?d:e",
+            "(a,b)",
+            "a=b=c",
+            "()=>1",
+            "(a,)=>1",
+            "(...a)=>1",
+            "a=>b=>c",
+            "(a,b=1,{c,d:[e]={}},...f)=>{}",
+            "async a=>await a",
+            "async(a)=>{await a}",
+            "async()",
+            "async(a,b)",
+            "async function a(){for await(b of c);}",
+            "({a=1})=>a",
+            "({a=1}={})",
+            "[a,b.c,...d]=e",
+            "({a,b:c.d,...e}=f)",
+            "[a=1]=b",
+            "(a)=1",
+            "(a.b)=1",
+            "a/b/c",
+            "a=/b/g",
+            "`a${b}c${`d${e}`}`",
+            "a`\\u`",
+            "function a(){return}",
+            "function*a(){yield;yield a;yield*b}",
             "class a extends b{constructor(){super();super.c}static d=1;#e;get f(){return this.#e}static{}}",
             "class a{'constructor'(){}static async*b(){}get(){}set(){}static(){}async(){}}",
-            "class a{#b;c(){return #b in this}}", "a:for(;;){continue a;break a}", "a:b:while(1)continue a",
-            "for(var a in b);", "for(let a of b);", "for(const[a,b]of c);", "for(a.b in c);", "for([a]of b);",
-            "for(let a=0,b=1;a<b;a++);", "for(var a=1 in b);", "try{}catch{}", "try{}catch(a){var a}finally{}",
-            "switch(a){case 1:case 2:break;default:}", "do a;while(b)c", "a\n++b", "a++\nb", "new a", "new a.b(c).d",
-            "new new a(b)(c)", "a?.b?.[c]?.(d)", "a?.5:1", "a??b", "(a||b)??c", "a**b**c", "(-a)**b", "typeof a in b",
-            "var yield,let,static,async,of,get,set,await", "let\na", "var{a,b:c,...d}=e", "function a(b,b){}",
-            "{function a(){}function a(){}}", "a={get b(){},set b(c){},async d(){},*e(){},async*f(){},[g]:1,'h':2,3:4}",
-            "a={get:1,set,async,await:2,if:3,new(){}}", "a.if.class", "'use strict';a", "0x1f;0b1;0o7;1_000;.5;5.;1e3;1n;017",
-            "import('a')", "<!-- a\nb\n--> c", "if(a)function b(){}", "var a;var a;function a(){}", "\\u0061=1",
-            "function a(){new.target;()=>new.target}", "a={__proto__:1,'b':2}", "({__proto__:a,__proto__:b}=c)",
-            "async\n(a)", "x=async function(){}", "for(async of=>1;;);", "for(let in a);", "let=1;let.a", "let of=1", "for(let of of a);",
-            "a=b\n/c/d", "a={}/1", "(function(){})()", "!function(){}()", "a=function b(){}", "return_", "a=yield=>1",
-            "a=>{}\nb", "\"\\0\"", "a\u{2028}b", "x={a:1}.b", "a<b>c", "if(a);else;", "var a=b=>c,d",
-            "(a={b:1})", "((a))=1", "[(a)]=1", "delete a", "delete a.b", "a=b?(c,d):e=>f", "a?(b):c=>d",
+            "class a{#b;c(){return #b in this}}",
+            "a:for(;;){continue a;break a}",
+            "a:b:while(1)continue a",
+            "for(var a in b);",
+            "for(let a of b);",
+            "for(const[a,b]of c);",
+            "for(a.b in c);",
+            "for([a]of b);",
+            "for(let a=0,b=1;a<b;a++);",
+            "for(var a=1 in b);",
+            "try{}catch{}",
+            "try{}catch(a){var a}finally{}",
+            "switch(a){case 1:case 2:break;default:}",
+            "do a;while(b)c",
+            "a\n++b",
+            "a++\nb",
+            "new a",
+            "new a.b(c).d",
+            "new new a(b)(c)",
+            "a?.b?.[c]?.(d)",
+            "a?.5:1",
+            "a??b",
+            "(a||b)??c",
+            "a**b**c",
+            "(-a)**b",
+            "typeof a in b",
+            "var yield,let,static,async,of,get,set,await",
+            "let\na",
+            "var{a,b:c,...d}=e",
+            "function a(b,b){}",
+            "{function a(){}function a(){}}",
+            "a={get b(){},set b(c){},async d(){},*e(){},async*f(){},[g]:1,'h':2,3:4}",
+            "a={get:1,set,async,await:2,if:3,new(){}}",
+            "a.if.class",
+            "'use strict';a",
+            "0x1f;0b1;0o7;1_000;.5;5.;1e3;1n;017",
+            "import('a')",
+            "<!-- a\nb\n--> c",
+            "if(a)function b(){}",
+            "var a;var a;function a(){}",
+            "\\u0061=1",
+            "function a(){new.target;()=>new.target}",
+            "a={__proto__:1,'b':2}",
+            "({__proto__:a,__proto__:b}=c)",
+            "async\n(a)",
+            "x=async function(){}",
+            "for(async of=>1;;);",
+            "for(let in a);",
+            "let=1;let.a",
+            "let of=1",
+            "for(let of of a);",
+            "a=b\n/c/d",
+            "a={}/1",
+            "(function(){})()",
+            "!function(){}()",
+            "a=function b(){}",
+            "return_",
+            "a=yield=>1",
+            "a=>{}\nb",
+            "\"\\0\"",
+            "a\u{2028}b",
+            "x={a:1}.b",
+            "a<b>c",
+            "if(a);else;",
+            "var a=b=>c,d",
+            "(a={b:1})",
+            "((a))=1",
+            "[(a)]=1",
+            "delete a",
+            "delete a.b",
+            "a=b?(c,d):e=>f",
+            "a?(b):c=>d",
         ] {
             assert!(good(text), "{text}");
         }
@@ -2453,27 +2678,142 @@ mod tests {
     #[test]
     fn errors_are_found() {
         for text in [
-            "(", ")", "a b", "{", "}", "a=", "1=2", "a+b=c", "({a=1})", "({a=1}).b", "[{a=1}]", "f({a=1})", "()", "(a,)",
-            "(...a)", "()+1", "a+()=>1", "a||b=>c", "(a)\n=>b", "({a})=1", "([a])=1", "({a:1})=1", "[...a,b]=c",
-            "(a,a)=>1", "(a.b)=>1", "((a))=>1", "let a;let a", "let a;var a", "var a;let a", "let a;{var a}",
-            "{var a}let a", "function a(b){let b}", "try{}catch(a){let a}", "try{}catch([a]){var a}", "const a",
-            "let[a]", "let let", "return", "break", "continue", "a:break b", "a:{continue a}", "a:a:1",
-            "function a(){break}", "while(1)function a(){}", "if(a)let b", "if(a)class b{}", "for(let a,b of c);",
-            "for(a=1 of b);", "for(let a=1 of b);", "for(let of a);", "for(async of a);", "for(;;", "try{}",
-            "switch(a){default:default:}", "throw\na", "a\n?.`b`", "a?.b=1", "new a?.b", "a??b||c", "a&&b??c",
-            "-a**b", "a++++", "++a++", "a++b", "'a", "'a\nb'", "`a", "/a", "/a/gg", "/a/x", "0x", "1__0", "1_", "3a",
-            "08n", "'\\x1'", "'\\u{110000}'", "`\\1`", "'use strict';017", "'use strict';'\\1'", "'use strict';with(a);",
-            "'use strict';eval=1", "'use strict';var public", "'use strict';delete a", "'use strict';function a(b,b){}",
-            "function a(b,b){'use strict'}", "function eval(){'use strict'}", "function a(b=1){'use strict'}",
-            "function a(b,b=1){}", "'use strict';if(a)function b(){}", "'use strict';{function a(){}function a(){}}",
-            "super.a", "super()", "function a(){super.b}", "class a{constructor(){super()}}", "new.target",
-            "class a{constructor(){}constructor(){}}", "class a{get constructor(){}}", "class a{static prototype(){}}",
-            "class a{b(){this.#c}}", "class a{#b;#b}", "a.#b", "class a{#constructor}", "class{}", "class a{b=arguments}",
-            "function*a(){yield=1}", "function*a(b=yield){}", "async function a(){await=1}", "async(a=await b)=>1",
-            "function*a(){function yield(){}var yield}", "a={get b(c){}}", "a={set b(){}}", "a={b c}", "a={if}",
-            "a={__proto__:1,'__proto__':2}", "a={get b:1}", "import a from 'b'", "export default a", "enum a", "var if",
-            "a={}}", "@", "a?b", "a?b:", "do a while(b)", "async function*a(){for await(b in c);}", "/*", "v\\u0061r a",
-            "class a extends b,c{}", "x=>{}()", "x=>{}||1", "`${a", "`${a b}`", "a=>{}=1", "for(var a of b,c);",
+            "(",
+            ")",
+            "a b",
+            "{",
+            "}",
+            "a=",
+            "1=2",
+            "a+b=c",
+            "({a=1})",
+            "({a=1}).b",
+            "[{a=1}]",
+            "f({a=1})",
+            "()",
+            "(a,)",
+            "(...a)",
+            "()+1",
+            "a+()=>1",
+            "a||b=>c",
+            "(a)\n=>b",
+            "({a})=1",
+            "([a])=1",
+            "({a:1})=1",
+            "[...a,b]=c",
+            "(a,a)=>1",
+            "(a.b)=>1",
+            "((a))=>1",
+            "let a;let a",
+            "let a;var a",
+            "var a;let a",
+            "let a;{var a}",
+            "{var a}let a",
+            "function a(b){let b}",
+            "try{}catch(a){let a}",
+            "try{}catch([a]){var a}",
+            "const a",
+            "let[a]",
+            "let let",
+            "return",
+            "break",
+            "continue",
+            "a:break b",
+            "a:{continue a}",
+            "a:a:1",
+            "function a(){break}",
+            "while(1)function a(){}",
+            "if(a)let b",
+            "if(a)class b{}",
+            "for(let a,b of c);",
+            "for(a=1 of b);",
+            "for(let a=1 of b);",
+            "for(let of a);",
+            "for(async of a);",
+            "for(;;",
+            "try{}",
+            "switch(a){default:default:}",
+            "throw\na",
+            "a\n?.`b`",
+            "a?.b=1",
+            "new a?.b",
+            "a??b||c",
+            "a&&b??c",
+            "-a**b",
+            "a++++",
+            "++a++",
+            "a++b",
+            "'a",
+            "'a\nb'",
+            "`a",
+            "/a",
+            "/a/gg",
+            "/a/x",
+            "0x",
+            "1__0",
+            "1_",
+            "3a",
+            "08n",
+            "'\\x1'",
+            "'\\u{110000}'",
+            "`\\1`",
+            "'use strict';017",
+            "'use strict';'\\1'",
+            "'use strict';with(a);",
+            "'use strict';eval=1",
+            "'use strict';var public",
+            "'use strict';delete a",
+            "'use strict';function a(b,b){}",
+            "function a(b,b){'use strict'}",
+            "function eval(){'use strict'}",
+            "function a(b=1){'use strict'}",
+            "function a(b,b=1){}",
+            "'use strict';if(a)function b(){}",
+            "'use strict';{function a(){}function a(){}}",
+            "super.a",
+            "super()",
+            "function a(){super.b}",
+            "class a{constructor(){super()}}",
+            "new.target",
+            "class a{constructor(){}constructor(){}}",
+            "class a{get constructor(){}}",
+            "class a{static prototype(){}}",
+            "class a{b(){this.#c}}",
+            "class a{#b;#b}",
+            "a.#b",
+            "class a{#constructor}",
+            "class{}",
+            "class a{b=arguments}",
+            "function*a(){yield=1}",
+            "function*a(b=yield){}",
+            "async function a(){await=1}",
+            "async(a=await b)=>1",
+            "function*a(){function yield(){}var yield}",
+            "a={get b(c){}}",
+            "a={set b(){}}",
+            "a={b c}",
+            "a={if}",
+            "a={__proto__:1,'__proto__':2}",
+            "a={get b:1}",
+            "import a from 'b'",
+            "export default a",
+            "enum a",
+            "var if",
+            "a={}}",
+            "@",
+            "a?b",
+            "a?b:",
+            "do a while(b)",
+            "async function*a(){for await(b in c);}",
+            "/*",
+            "v\\u0061r a",
+            "class a extends b,c{}",
+            "x=>{}()",
+            "x=>{}||1",
+            "`${a",
+            "`${a b}`",
+            "a=>{}=1",
+            "for(var a of b,c);",
         ] {
             assert!(!good(text), "{text}");
         }

@@ -15,7 +15,7 @@
 - **The benchmark is frozen:** the scripts of the 108 sites that take over a second on Boa. One command runs it (section 1). A first visit to all of them takes 324.9 s of processor time, so the goal is 3.2 s.
 - **Now: 1.9 times on a first and a later visit, 2.5 times on hot loops.** So 53 and 41 times are missing. Two steps are done (section 5).
 - **Half of all the time was one linear search for names.** With it gone, half is the parser, and 46% of what is left is spent on functions that nobody calls.
-- **Next: check a function and parse it only when it is called** (section 8). @@SHORTCHECK@@
+- **Next: check a function and parse it only when it is called** (section 8). The check is written as an experiment: it goes through all scripts of the 108 sites in 7.4 s, where the parser took 243 s, and refused each of them that the parser refused. It does not see every early error of Test262 yet.
 - **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what is left, about 50 s) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
 
 ## 1. The benchmark
@@ -282,7 +282,7 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | --- | --- | --- | --- | --- |
 | 1 | The scope search, the copies of the tree, the lexer, one loop for operators | first, later | **done: 1.90 times** | section 5 |
 | 2 | `JSON.parse`, regular expressions, the search in a text | hot loops | **done: 2.1 to 2.8 times** | section 5 |
-| 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | @@STEP3@@ | section 8. The largest piece that is left on a first visit |
+| 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | 1.6 to 1.8 times | section 8. The largest piece that is left on a first visit: functions that nobody calls are about 46% of it, which is 1.85 times at most, and the check and the second reading of the called ones take some back. Not measured yet |
 | 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. Measure again after step 3. The profile-guided part makes the release build a two-step one, which is a question for whoever owns the release workflow |
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3 |
 | 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
@@ -335,7 +335,12 @@ A picture of the beginning saves 3.6%. Even a picture for each script, if script
 
 *What is left of it: a picture with holes.* A script mostly keeps the time that it read and does not decide by it. If a start-up takes the same path whatever the clock and the random numbers say, only those values differ in the picture, and they can be filled in again. [`path.py`](../measurements/boa-speed/path.py) ran each site with another clock and other random numbers and compared the order of the instructions:
 
-@@PATH@@
+| Compared | Time in scripts with the same path | Time before the first other path | Sites with one path |
+| --- | ---: | ---: | ---: |
+| The same clock and random numbers twice | 100.0% | 100.0% | 108 (100.0% of the time) |
+| Another clock and other random numbers | 98.3% | 85.3% | 84 (72.0% of the time) |
+
+So for the clock and the random numbers the idea is open: 84 of 108 sites take one path whatever these say, and 85.3% of the time comes before the first script that takes another. This run did not change what a site stored, the size of the window or the answers of servers, and it says nothing yet about how to find the holes in a picture.
 
 **B. Run first, check beside it** (first visit, on the clock). A skimmer finds where function bodies end without a grammar, at about the speed of memory, and the script starts at once. The full syntax check of the skipped bodies runs on other threads, and nothing that the outside can see (a request, a paint, a message) leaves before it is done. *Most:* the parse of everything that is not called goes from the time that a user waits for: with step 4, up to the 4 to 6 times. *What could break:* a syntax error in a skipped body must stop the script before it did anything, so the engine must be able to go back to before the script; and a skimmer can take a division for a regular expression. 
 
@@ -364,19 +369,39 @@ It is not dead by the rule that was set before (a few percent for 10,000 functio
 
 **What was missing was the price of the check.** The older document put it at the least a third of a parse (a lexer alone) and more likely half, and expected 5,000 to 8,000 lines in the parser. So it was written, as an experiment outside Boa: `check.rs`, about 2,400 lines without its tests, the whole grammar of a script and its early errors, with no tree and no copies of names.
 
-@@CHECK@@
+**It costs 3% of a parse.** Three runs over every script of the 108 sites, one thread, processor of the build machine, 22 December 2026:
+
+| | Scripts | Million bytes | Milliseconds |
+| --- | ---: | ---: | ---: |
+| `check.rs` | 7,266 | 618.8 | 7,361, 7,026 and 7,426 |
+| Boa's parser with scope analysis (`a15823b0`) | 7,266 | 618.8 | 243,241, 237,067 and 245,505 |
+
+The parser in this comparison is the one before step 1, because the tool is built with it. Parsing takes about half as long since then, so the check is about 6% of a parse today.
+
+**It finds what the parser finds.**
+
+| | Both accept | Only the check refuses | Only the parser refuses | Both refuse |
+| --- | ---: | ---: | ---: | ---: |
+| The scripts as recorded | 7,202 | 3 | 0 | 61 |
+| 20 copies of each, one token removed, doubled or replaced | 17,809 | 208 | 1 | 110,322 |
+
+- The three are Hindi letters in names, which the check did not know yet. The parser would decide there, so no page breaks.
+- The 208 changed copies that only the check refuses are wrong scripts that Boa accepts, as far as they were looked at: a comma is missing in a pattern (`let {a b} = c`). The one that only the parser refuses is right, and Boa is wrong: `(async => 1)`.
+- **Test262** (`test/language` and `test/annexB/language`, without modules): the check gives the right answer for 42,849 of 45,053 cases, Boa's parser for 44,841. 527 of its wrong answers are early errors that it does not see, and they have six causes: the pattern of a regular expression, which it left out on purpose; `delete` of a private member, or of a variable in more than one pair of parentheses; a private name in what a class extends; a function with a label as the body of a loop, an `if` or a `with`; which letters outside ASCII a name can have; and U+2028 in a regular expression. All six have to be closed before the check may decide anything. The rest is right code that it refuses, most of it new syntax (`using`, `import.defer`, decorators), where the parser decides.
+
+**One check for the whole script.** It is cheap enough to run once, before the parser starts, and to leave a table: where each function with braces starts and ends, whether it is strict, whether it holds `this`, `super`, `new.target` or a direct `eval`, and which names it takes from outside. The parser jumps from the `{` to the `}` with it. The table stays with the script, so a function inside a function that is called late is not checked a second time.
 
 **What stays to be shown, the cheapest first:**
 
-1. *Variables.* A skipped function must say which variables of the functions around it it uses, because those cannot live in registers. The checker gives every name in the body, which is never too few and mostly too many. *Experiment:* let the scope analysis treat those names as captured, skip nothing, and time the running part. If it gets slower by more than a tenth, the checker has to resolve names itself (it already knows the declarations).
-2. *A function that is called is read twice:* once by the checker and once by the parser; one that is nested in others, once more for each that is called around it. *Experiment:* in the prototype. A function that is called on the spot, `(function () { ... })()`, is parsed at once and never checked first.
+1. *Variables.* A skipped function must say which variables of the functions around it it uses, because those cannot live in registers. `check.rs` gives every name in the body, which is never too few and mostly too many. *Experiment:* let the scope analysis treat those names as captured, skip nothing, and time the running part. If it gets slower by more than a tenth, the checker has to resolve names itself (it already knows the declarations).
+2. *A function that is called is read twice:* once by the checker and once by the parser. With one table for the script, one that is nested in others is not checked again for each that is called around it, only jumped over. *Experiment:* in the prototype. A function that is called on the spot, `(function () { ... })()`, is parsed at once and never checked first.
 3. *The whole gain:* the prototype in the fork on the frozen list.
 
 **What could break, and what guards it:**
 
 - *An early error that the checker does not see* would come at the first call and not before the script starts. Guard: Test262, and the parser itself: when it parses a skipped body and finds an error, that is a fault of ours, and a debug build stops there.
 - *A right script that is refused* breaks a page. Guard: when the checker refuses a body, the parser reads it and decides. The checker can then only cost time.
-- *`eval` in a skipped body* can read every variable around it. The body counts as using all of them, and the scope that holds the name of a function expression is one of them (#623 is that fault without any skipping).
+- *`eval` in a skipped body* can read every variable around it. The body counts as using all of them, and the scope that holds the name of a function expression is one of them (#623 is that fault without any skipping). The `eval` counts wherever it is in the body: also in a method of an object or a class, in the value of a class field and in a static block. The tests of step 3 have to hold each of these.
 - *Positions* in messages of errors and `toString` must be those of the whole script.
 - *Memory:* the source is kept anyway; a function that is not called costs its place in it and no tree.
 

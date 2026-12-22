@@ -127,10 +127,49 @@ fn is_name(unit: u16) -> bool {
 }
 
 const KEYWORDS: &[&str] = &[
-    "arguments", "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger",
-    "default", "delete", "do", "else", "extends", "false", "finally", "for", "function", "get", "if",
-    "in", "instanceof", "let", "new", "null", "of", "return", "set", "static", "super", "switch", "this",
-    "throw", "true", "try", "typeof", "undefined", "var", "void", "while", "with", "yield",
+    "arguments",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "get",
+    "if",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "null",
+    "of",
+    "return",
+    "set",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
 ];
 
 /// A sum of the text in which each name counts as the number of its first appearance. It reads tokens
@@ -161,7 +200,8 @@ fn renamed(text: &[u16], keywords: &HashSet<Vec<u16>>) -> u64 {
             let property = before == u16::from(b'.')
                 || (text.get(at) == Some(&u16::from(b':'))
                     && (before == u16::from(b'{') || before == u16::from(b',')));
-            if property || (unit < 128 && (unit as u8).is_ascii_digit()) || keywords.contains(name) {
+            if property || (unit < 128 && (unit as u8).is_ascii_digit()) || keywords.contains(name)
+            {
                 name.hash(&mut hasher);
             } else {
                 let next = names.len() as u32;
@@ -198,16 +238,27 @@ fn read_script(path: &Path, keywords: &HashSet<Vec<u16>>) -> Option<Script> {
             let text = &units[start..end];
             let mut hasher = DefaultHasher::new();
             text.hash(&mut hasher);
-            Function { start, end, exact: hasher.finish(), renamed: renamed(text, keywords) }
+            Function {
+                start,
+                end,
+                exact: hasher.finish(),
+                renamed: renamed(text, keywords),
+            }
         })
         .collect();
-    Some(Script { length: units.len(), functions })
+    Some(Script {
+        length: units.len(),
+        functions,
+    })
 }
 
 /// The position of the site and the path of every script.
 fn list(recording: &Path) -> Vec<(String, PathBuf)> {
     let mut files: Vec<(String, PathBuf)> = Vec::new();
-    for site in std::fs::read_dir(recording.join("scripts")).expect("a recording").flatten() {
+    for site in std::fs::read_dir(recording.join("scripts"))
+        .expect("a recording")
+        .flatten()
+    {
         let position = site.file_name().to_string_lossy().into_owned();
         for file in std::fs::read_dir(site.path()).expect("a site").flatten() {
             let name = file.file_name().to_string_lossy().into_owned();
@@ -222,8 +273,10 @@ fn list(recording: &Path) -> Vec<(String, PathBuf)> {
 
 /// position -> its scripts
 fn read(recording: &Path) -> HashMap<String, Vec<Script>> {
-    let keywords: HashSet<Vec<u16>> =
-        KEYWORDS.iter().map(|word| word.encode_utf16().collect()).collect();
+    let keywords: HashSet<Vec<u16>> = KEYWORDS
+        .iter()
+        .map(|word| word.encode_utf16().collect())
+        .collect();
     let files = list(recording);
     let next = AtomicUsize::new(0);
     let result: Mutex<HashMap<String, Vec<Script>>> = Mutex::default();
@@ -233,7 +286,12 @@ fn read(recording: &Path) -> HashMap<String, Vec<Script>> {
             let work = || {
                 while let Some((position, path)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
                     if let Some(script) = read_script(path, &keywords) {
-                        result.lock().unwrap().entry(position.clone()).or_default().push(script);
+                        result
+                            .lock()
+                            .unwrap()
+                            .entry(position.clone())
+                            .or_default()
+                            .push(script);
                     }
                 }
             };
@@ -263,29 +321,44 @@ fn largest(script: &Script, partner: impl Fn(&Function) -> bool) -> Vec<&Functio
 
 /// Code units of `script` in the largest functions for which `partner` holds.
 fn covered(script: &Script, partner: impl Fn(&Function) -> bool) -> usize {
-    largest(script, partner).iter().map(|function| function.end - function.start).sum()
+    largest(script, partner)
+        .iter()
+        .map(|function| function.end - function.start)
+        .sum()
 }
 
 type Key = fn(&Function) -> u64;
-const KEYS: [(&str, Key); 2] =
-    [("the exact text", |f| f.exact), ("the text with the names numbered", |f| f.renamed)];
+const KEYS: [(&str, Key); 2] = [
+    ("the exact text", |f| f.exact),
+    ("the text with the names numbered", |f| f.renamed),
+];
 
 /// A library made from every second site, and how much of the other heavy sites is in it.
 fn library(sites: &HashMap<String, Vec<Script>>, heavy: &HashSet<String>) {
     let mut positions: Vec<&String> = sites.keys().collect();
     positions.sort();
-    let (known, visited): (Vec<_>, Vec<_>) = positions.iter().enumerate().partition(|(at, _)| at % 2 == 0);
+    let (known, visited): (Vec<_>, Vec<_>) = positions
+        .iter()
+        .enumerate()
+        .partition(|(at, _)| at % 2 == 0);
     let visited: Vec<&Script> = visited
         .into_iter()
         .filter(|(_, position)| heavy.contains(**position))
         .flat_map(|(_, position)| &sites[*position])
         .collect();
     let whole: usize = visited.iter().map(|script| script.length).sum();
-    println!("## a library from {} sites, on {:.1} million code units of the others", known.len(), whole as f64 / 1e6);
+    println!(
+        "## a library from {} sites, on {:.1} million code units of the others",
+        known.len(),
+        whole as f64 / 1e6
+    );
     for (name, key) in KEYS {
         let mut on: HashMap<u64, HashSet<&str>> = HashMap::new();
         for (_, position) in &known {
-            for function in sites[**position].iter().flat_map(|script| &script.functions) {
+            for function in sites[**position]
+                .iter()
+                .flat_map(|script| &script.functions)
+            {
                 on.entry(key(function)).or_default().insert(position);
             }
         }
@@ -297,8 +370,13 @@ fn library(sites: &HashMap<String, Vec<Script>>, heavy: &HashSet<String>) {
                 shared
                     .entry(key(function))
                     .or_insert_with(|| {
-                        let inside = |f: &&Function| f.start >= function.start && f.end <= function.end;
-                        (0, length, script.functions.iter().filter(inside).map(key).collect())
+                        let inside =
+                            |f: &&Function| f.start >= function.start && f.end <= function.end;
+                        (
+                            0,
+                            length,
+                            script.functions.iter().filter(inside).map(key).collect(),
+                        )
                     })
                     .0 += length;
             }
@@ -313,16 +391,25 @@ fn library(sites: &HashMap<String, Vec<Script>>, heavy: &HashSet<String>) {
                 sum += entry.0;
                 more
             });
-            println!("{name}: {} functions are {:.0}% of what those sites share", count.count(), part * 100.0);
+            println!(
+                "{name}: {} functions are {:.0}% of what those sites share",
+                count.count(),
+                part * 100.0
+            );
         }
         for size in [100, 1_000, 10_000, 100_000, usize::MAX] {
             let chosen = &ranked[..size.min(ranked.len())];
             let hashes: HashSet<u64> = chosen.iter().flat_map(|entry| &entry.2).copied().collect();
             let text: usize = chosen.iter().map(|entry| entry.1).sum();
-            let found: usize = visited.iter().map(|script| covered(script, |f| hashes.contains(&key(f)))).sum();
+            let found: usize = visited
+                .iter()
+                .map(|script| covered(script, |f| hashes.contains(&key(f))))
+                .sum();
             println!(
                 "{name}: {} functions, {:.1} million code units to ship: {:.1}% of the other sites",
-                chosen.len(), text as f64 / 1e6, found as f64 / whole as f64 * 100.0
+                chosen.len(),
+                text as f64 / 1e6,
+                found as f64 / whole as f64 * 100.0
             );
             if size >= ranked.len() {
                 break;
@@ -341,7 +428,11 @@ fn is_brace(text: &str, position: Position) -> bool {
         }
         let line_end = matches!(character, '\n' | '\u{2028}' | '\u{2029}')
             || (character == '\r' && characters.peek() != Some(&'\n'));
-        (line, column) = if line_end { (line + 1, 1) } else { (line, column + 1) };
+        (line, column) = if line_end {
+            (line + 1, 1)
+        } else {
+            (line, column + 1)
+        };
     }
     false
 }
@@ -390,8 +481,15 @@ fn skim_all(recording: &Path, heavy: &HashSet<String>) {
             if source.get(end - 1) != Some(&u16::from(b'}')) {
                 continue;
             }
-            let found = ends.get(&(end as u32 - 1)).is_some_and(|open| *open as usize >= start);
-            if !found && spans.arrow_bodies.get(&(start, end)).is_some_and(|body| !is_brace(&text, *body)) {
+            let found = ends
+                .get(&(end as u32 - 1))
+                .is_some_and(|open| *open as usize >= start);
+            if !found
+                && spans
+                    .arrow_bodies
+                    .get(&(start, end))
+                    .is_some_and(|body| !is_brace(&text, *body))
+            {
                 templates += 1;
                 continue;
             }
@@ -405,12 +503,24 @@ fn skim_all(recording: &Path, heavy: &HashSet<String>) {
         if let Some(first) = wrong.first() {
             println!(
                 "{}: {} functions missed, the first at {first}, {}",
-                path.display(), wrong.len(), if pairs.is_none() { "the braces do not add up" } else { "no error" }
+                path.display(),
+                wrong.len(),
+                if pairs.is_none() {
+                    "the braces do not add up"
+                } else {
+                    "no error"
+                }
             );
         }
     }
-    println!("{scripts} scripts, {refused} of them given up; {functions} functions that end in a brace, {missed} missed; {templates} arrow functions that end in a template");
-    println!("{:.1} million bytes in {:.0} ms", bytes as f64 / 1e6, time.as_secs_f64() * 1000.0);
+    println!(
+        "{scripts} scripts, {refused} of them given up; {functions} functions that end in a brace, {missed} missed; {templates} arrow functions that end in a template"
+    );
+    println!(
+        "{:.1} million bytes in {:.0} ms",
+        bytes as f64 / 1e6,
+        time.as_secs_f64() * 1000.0
+    );
 }
 
 /// Whether Boa's parser takes the text, and how long it needed.
@@ -423,25 +533,45 @@ fn accepts(text: &str) -> (Result<(), String>, std::time::Duration) {
             .map(drop)
             .map_err(|error| error.to_string())
     }));
-    (parsed.unwrap_or_else(|_| Err("Boa panics".into())), started.elapsed())
+    (
+        parsed.unwrap_or_else(|_| Err("Boa panics".into())),
+        started.elapsed(),
+    )
 }
 
 /// `check.rs` and the parser on the scripts of Test262 in this folder.
 fn test262(folder: &Path, counts: &mut [[usize; 2]; 2]) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(folder).expect("a folder").map(|entry| entry.expect("an entry").path()).collect();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(folder)
+        .expect("a folder")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
     entries.sort();
     for path in entries {
         if path.is_dir() {
             test262(&path, counts);
             continue;
         }
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let Some(head) = text.split("/*---").nth(1).and_then(|rest| rest.split("---*/").next()) else { continue };
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(head) = text
+            .split("/*---")
+            .nth(1)
+            .and_then(|rest| rest.split("---*/").next())
+        else {
+            continue;
+        };
         if !name.ends_with(".js") || name.contains("_FIXTURE") {
             continue;
         }
-        let flags = head.lines().find(|line| line.starts_with("flags:")).unwrap_or_default();
+        let flags = head
+            .lines()
+            .find(|line| line.starts_with("flags:"))
+            .unwrap_or_default();
         if flags.contains("module") {
             continue;
         }
@@ -452,14 +582,26 @@ fn test262(folder: &Path, counts: &mut [[usize; 2]; 2]) {
             if (strict && single) || (!strict && flags.contains("onlyStrict")) {
                 continue;
             }
-            let text = if strict { format!("'use strict';\n{text}") } else { text.clone() };
+            let text = if strict {
+                format!("'use strict';\n{text}")
+            } else {
+                text.clone()
+            };
             let checker = check::Checker::new(text.as_bytes()).script().is_err() == refused;
             let parser = accepts(&text).0.is_err() == refused;
             counts[usize::from(checker)][usize::from(parser)] += 1;
             if !checker {
-                println!("{}{}: {}, the parser is {}", path.display(), if strict { " strict" } else { "" },
-                    if refused { "an early error that the checker does not see" } else { "refused, and it is right" },
-                    if parser { "right" } else { "wrong too" });
+                println!(
+                    "{}{}: {}, the parser is {}",
+                    path.display(),
+                    if strict { " strict" } else { "" },
+                    if refused {
+                        "an early error that the checker does not see"
+                    } else {
+                        "refused, and it is right"
+                    },
+                    if parser { "right" } else { "wrong too" }
+                );
             }
         }
     }
@@ -490,11 +632,20 @@ fn check_all(recording: &Path, heavy: &HashSet<String>, changes: usize) {
         if matches!(place, 1 | 2) && shown < 400 {
             shown += 1;
             let at = answer.err().unwrap_or(0);
-            let near = |at: usize| String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(50)..(at + 30).min(text.len())]).replace('\n', " ");
+            let near = |at: usize| {
+                String::from_utf8_lossy(
+                    &text.as_bytes()[at.saturating_sub(50)..(at + 30).min(text.len())],
+                )
+                .replace('\n', " ")
+            };
             println!(
                 "{} {what}: {}",
                 path.display(),
-                if place == 1 { format!("only the checker refuses, at {at}: {}", near(at)) } else { format!("only the parser refuses: {}", parsed.unwrap_err()) }
+                if place == 1 {
+                    format!("only the checker refuses, at {at}: {}", near(at))
+                } else {
+                    format!("only the parser refuses: {}", parsed.unwrap_err())
+                }
             );
         }
         (took, parser_took, checker.uses)
@@ -533,16 +684,28 @@ fn check_all(recording: &Path, heavy: &HashSet<String>, changes: usize) {
                 1 => format!("{before}{} {}{after}", token(one), token(one)),
                 _ => format!("{before}{} {after}", token(other)),
             };
-            let what = format!("changed at {}: {}", starts[one], changed[before.len()..].chars().take(30).collect::<String>().replace('\n', " "));
+            let what = format!(
+                "changed at {}: {}",
+                starts[one],
+                changed[before.len()..]
+                    .chars()
+                    .take(30)
+                    .collect::<String>()
+                    .replace('\n', " ")
+            );
             hold(&path, &changed, true, &what);
         }
     }
     for (what, [both, parser, checker, neither]) in ["as recorded", "changed"].iter().zip(answers) {
-        println!("{what}: both take {both}, only the parser takes {parser}, only the checker takes {checker}, neither takes {neither}");
+        println!(
+            "{what}: both take {both}, only the parser takes {parser}, only the checker takes {checker}, neither takes {neither}"
+        );
     }
     println!(
         "{scripts} scripts, {:.1} million bytes: the checker {:.0} ms, the parser with scope analysis {:.0} ms; {names} names of functions",
-        bytes as f64 / 1e6, time.as_secs_f64() * 1000.0, parser_time.as_secs_f64() * 1000.0
+        bytes as f64 / 1e6,
+        time.as_secs_f64() * 1000.0,
+        parser_time.as_secs_f64() * 1000.0
     );
 }
 
@@ -563,9 +726,16 @@ fn main() {
         .map(str::to_owned)
         .collect();
     if let Some(at) = args.iter().position(|arg| arg == "--check") {
-        let changes = args.get(at + 1).map_or(0, |count| count.parse().expect("a number"));
+        let changes = args
+            .get(at + 1)
+            .map_or(0, |count| count.parse().expect("a number"));
         let work = move || check_all(&recording, &heavy, changes);
-        std::thread::Builder::new().stack_size(1 << 30).spawn(work).expect("a thread").join().expect("no panic");
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(work)
+            .expect("a thread")
+            .join()
+            .expect("no panic");
         return;
     }
     if let Some(at) = args.iter().position(|arg| arg == "--test262") {
@@ -574,15 +744,27 @@ fn main() {
             let mut counts = [[0; 2]; 2];
             test262(&folder, &mut counts);
             let [[none, parser], [checker, both]] = counts;
-            println!("both right {both}, only the checker {checker}, only the parser {parser}, neither {none}");
+            println!(
+                "both right {both}, only the checker {checker}, only the parser {parser}, neither {none}"
+            );
         };
-        std::thread::Builder::new().stack_size(1 << 30).spawn(work).expect("a thread").join().expect("no panic");
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(work)
+            .expect("a thread")
+            .join()
+            .expect("no panic");
         return;
     }
     if args.iter().any(|arg| arg == "--skim") {
         // The parser goes one level deeper for each level of the script.
         let work = move || skim_all(&recording, &heavy);
-        std::thread::Builder::new().stack_size(256 << 20).spawn(work).expect("a thread").join().expect("no panic");
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(work)
+            .expect("a thread")
+            .join()
+            .expect("no panic");
         return;
     }
     let mut sites = read(&recording);
@@ -591,13 +773,24 @@ fn main() {
         library(&sites, &heavy);
         return;
     }
-    let again = args.iter().position(|arg| arg == "--again").map(|at| read(Path::new(&args[at + 1])));
+    let again = args
+        .iter()
+        .position(|arg| arg == "--again")
+        .map(|at| read(Path::new(&args[at + 1])));
 
     let all: HashSet<String> = sites.keys().cloned().collect();
     for (title, chosen) in [("all recorded sites", &all), ("the heavy sites", &heavy)] {
-        let whole: usize =
-            chosen.iter().filter_map(|p| sites.get(p)).flatten().map(|script| script.length).sum();
-        println!("## {title}: {} sites, {:.1} million code units", chosen.len(), whole as f64 / 1e6);
+        let whole: usize = chosen
+            .iter()
+            .filter_map(|p| sites.get(p))
+            .flatten()
+            .map(|script| script.length)
+            .sum();
+        println!(
+            "## {title}: {} sites, {:.1} million code units",
+            chosen.len(),
+            whole as f64 / 1e6
+        );
         for (name, key) in KEYS {
             let mut on: HashMap<u64, HashSet<&str>> = HashMap::new();
             for (position, scripts) in &sites {
@@ -612,22 +805,32 @@ fn main() {
                     .flatten()
                     .map(|script| covered(script, |f| on[&key(f)].len() >= least))
                     .sum();
-                println!("{name}: in functions on {least} or more sites: {:.1}%", sum as f64 / whole as f64 * 100.0);
+                println!(
+                    "{name}: in functions on {least} or more sites: {:.1}%",
+                    sum as f64 / whole as f64 * 100.0
+                );
             }
             if let Some(again) = &again {
                 let (mut sum, mut base) = (0, 0);
                 for position in chosen {
-                    let (Some(scripts), Some(then)) = (sites.get(position), again.get(position)) else {
+                    let (Some(scripts), Some(then)) = (sites.get(position), again.get(position))
+                    else {
                         continue;
                     };
-                    let known: HashSet<u64> =
-                        then.iter().flat_map(|script| &script.functions).map(key).collect();
+                    let known: HashSet<u64> = then
+                        .iter()
+                        .flat_map(|script| &script.functions)
+                        .map(key)
+                        .collect();
                     for script in scripts {
                         base += script.length;
                         sum += covered(script, |f| known.contains(&key(f)));
                     }
                 }
-                println!("{name}: in functions the site also had in the other recording: {:.1}%", sum as f64 / base as f64 * 100.0);
+                println!(
+                    "{name}: in functions the site also had in the other recording: {:.1}%",
+                    sum as f64 / base as f64 * 100.0
+                );
             }
         }
     }

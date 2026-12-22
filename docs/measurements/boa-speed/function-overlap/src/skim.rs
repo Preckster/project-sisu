@@ -47,11 +47,11 @@ pub fn braces(text: &[u8]) -> Option<Vec<(u32, u32)>> {
             b'/' if text.get(at) == Some(&b'/') => {
                 at = line_end(text, at);
                 continue;
-            }
+            },
             b'<' if text[at..].starts_with(b"!--") => {
                 at = line_end(text, at);
                 continue;
-            }
+            },
             b'/' if text.get(at) == Some(&b'*') => {
                 at += 1;
                 while !text.get(at..)?.starts_with(b"*/") {
@@ -59,8 +59,8 @@ pub fn braces(text: &[u8]) -> Option<Vec<(u32, u32)>> {
                 }
                 at += 2;
                 continue;
-            }
-            _ => {}
+            },
+            _ => {},
         }
         control = false;
         dot = false;
@@ -71,13 +71,13 @@ pub fn braces(text: &[u8]) -> Option<Vec<(u32, u32)>> {
                 }
                 at += 1;
                 (regexp, object) = (false, false);
-            }
+            },
             b'`' => {
                 at = template(text, at, &mut open)?;
                 // After `${` an expression starts.
                 let inside = text[at - 1] == b'{';
                 (regexp, object) = (inside, inside);
-            }
+            },
             b'/' if regexp => {
                 let mut class = false;
                 loop {
@@ -87,55 +87,58 @@ pub fn braces(text: &[u8]) -> Option<Vec<(u32, u32)>> {
                         b']' => class = false,
                         b'/' if !class => break,
                         b'\n' => return None,
-                        _ => {}
+                        _ => {},
                     }
                     at += 1;
                 }
                 at += 1;
                 (regexp, object) = (false, false);
-            }
+            },
             b'(' => {
                 open.push(Open::Paren(was_control));
                 (regexp, object) = (true, true);
-            }
+            },
             b'[' => {
                 open.push(Open::Bracket);
                 (regexp, object) = (true, true);
-            }
+            },
             b'{' => {
                 open.push(Open::Brace(u32::try_from(start).ok()?, object));
                 (regexp, object) = (true, false);
-            }
+            },
             b')' => {
                 let Some(Open::Paren(control)) = open.pop() else {
                     return None;
                 };
                 (regexp, object) = (control, false);
-            }
+            },
             b']' => {
                 if open.pop() != Some(Open::Bracket) {
                     return None;
                 }
                 (regexp, object) = (false, false);
-            }
+            },
             b'}' => match open.pop()? {
                 Open::Brace(from, literal) => {
                     pairs.push((from, u32::try_from(start).ok()?));
                     (regexp, object) = (!literal, false);
-                }
+                },
                 Open::Substitution => {
                     at = template(text, at, &mut open)?;
                     let inside = text[at - 1] == b'{';
                     (regexp, object) = (inside, inside);
-                }
+                },
                 _ => return None,
             },
             b'0'..=b'9' => {
-                while text.get(at).is_some_and(|byte| is_name(*byte) || *byte == b'.') {
+                while text
+                    .get(at)
+                    .is_some_and(|byte| is_name(*byte) || *byte == b'.')
+                {
                     at += 1;
                 }
                 (regexp, object) = (false, false);
-            }
+            },
             _ if is_name(byte) => {
                 while text.get(at).is_some_and(|byte| is_name(*byte)) {
                     at += 1;
@@ -144,15 +147,16 @@ pub fn braces(text: &[u8]) -> Option<Vec<(u32, u32)>> {
                 if !was_dot {
                     match &text[start..at] {
                         b"if" | b"while" | b"for" | b"with" => control = true,
-                        b"return" | b"typeof" | b"instanceof" | b"in" | b"of" | b"new" | b"delete" | b"void"
-                        | b"throw" | b"case" | b"yield" | b"await" | b"default" | b"extends" => {
+                        b"return" | b"typeof" | b"instanceof" | b"in" | b"of" | b"new"
+                        | b"delete" | b"void" | b"throw" | b"case" | b"yield" | b"await"
+                        | b"default" | b"extends" => {
                             (regexp, object) = (true, true);
-                        }
+                        },
                         b"do" | b"else" => regexp = true,
-                        _ => {}
+                        _ => {},
                     }
                 }
-            }
+            },
             b'.' => {
                 // `...` starts an expression, `.` a name, and `.5` is a number.
                 if text[at..].starts_with(b"..") {
@@ -164,12 +168,12 @@ pub fn braces(text: &[u8]) -> Option<Vec<(u32, u32)>> {
                     dot = true;
                     (regexp, object) = (false, false);
                 }
-            }
+            },
             b'+' | b'-' if text.get(at) == Some(&byte) => {
                 // `a++ / b`; nothing sensible has a regular expression after `++`.
                 at += 1;
                 (regexp, object) = (false, true);
-            }
+            },
             b';' => (regexp, object) = (true, false),
             // A block after `=>`, and mostly after the `:` of a label or a `case`. An object after the `:` of
             // a property or of `?:`, which are far more common.
@@ -181,7 +185,10 @@ pub fn braces(text: &[u8]) -> Option<Vec<(u32, u32)>> {
 }
 
 fn line_end(text: &[u8], at: usize) -> usize {
-    text[at..].iter().position(|byte| matches!(byte, b'\n' | b'\r')).map_or(text.len(), |length| at + length)
+    text[at..]
+        .iter()
+        .position(|byte| matches!(byte, b'\n' | b'\r'))
+        .map_or(text.len(), |length| at + length)
 }
 
 /// From inside a template to after its end or after its next `${`.
@@ -193,7 +200,7 @@ fn template(text: &[u8], mut at: usize, open: &mut Vec<Open>) -> Option<usize> {
             b'$' if text.get(at + 1) == Some(&b'{') => {
                 open.push(Open::Substitution);
                 return Some(at + 2);
-            }
+            },
             _ => at += 1,
         }
     }
@@ -215,7 +222,11 @@ mod tests {
             ("a[0]/2/{}.b;'\\'}'", 1),
             ("<!-- }\n{}", 1),
         ] {
-            assert_eq!(braces(text.as_bytes()).map(|pairs| pairs.len()), Some(count), "{text}");
+            assert_eq!(
+                braces(text.as_bytes()).map(|pairs| pairs.len()),
+                Some(count),
+                "{text}"
+            );
         }
         assert_eq!(braces(b"{"), None);
         assert_eq!(braces(b"(}"), None);
