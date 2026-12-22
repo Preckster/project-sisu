@@ -299,7 +299,7 @@ impl Lockdown for MediaLockdown {
             std::process::id(),
             match rule {
                 Rule::MountNamespace => "a mount namespace",
-                Rule::Landlock => "Landlock",
+                Rule::Landlock { .. } => "Landlock",
             }
         );
         let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
@@ -322,7 +322,10 @@ fn only_media(kind: ChildKind) -> io::Result<()> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Rule {
     MountNamespace,
-    Landlock,
+    /// With the number of threads that the user had before the rule.
+    Landlock {
+        threads_of_the_user: u64,
+    },
 }
 
 /// The first half of the lockdown, without the system call filter: for the tests only, to show
@@ -362,6 +365,8 @@ impl MediaLockdown {
                  connection to the sound server from reaching another socket"
             )));
         }
+        // Counted now: Landlock takes the list of processes away.
+        let threads_of_the_user = threads_of_this_user()?;
         restrict_with_landlock(&list).map_err(|error| {
             context(
                 error,
@@ -369,7 +374,9 @@ impl MediaLockdown {
             )
         })?;
         std::env::set_current_dir("/")?;
-        Ok(Rule::Landlock)
+        Ok(Rule::Landlock {
+            threads_of_the_user,
+        })
     }
 
     fn limit_time_and_size(&self, rule: Rule) -> io::Result<()> {
@@ -378,7 +385,9 @@ impl MediaLockdown {
         // counts all of the user's, so those that there are now are added.
         let others = match rule {
             Rule::MountNamespace => 0,
-            Rule::Landlock => threads_of_this_user()?,
+            Rule::Landlock {
+                threads_of_the_user,
+            } => threads_of_the_user,
         };
         limit(libc::RLIMIT_NPROC, self.max_threads.saturating_add(others))
     }

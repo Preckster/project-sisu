@@ -181,6 +181,20 @@ fn start(
     })
 }
 
+/// Whether the kernel has Landlock, asked of the kernel and not of the code under test.
+fn kernel_has_landlock() -> bool {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u64>(),
+            0usize,
+            1u32,
+        )
+    };
+    version > 0
+}
+
 /// The rules over paths that this machine has, each with what the child is to do first.
 fn rules() -> Vec<(PathRule, &'static str)> {
     let mut rules = Vec::new();
@@ -194,7 +208,12 @@ fn rules() -> Vec<(PathRule, &'static str)> {
                 rules.push((rule, name));
             },
             Ok(run) => eprintln!("skipped: {name} is not what held the paths:\n{}", run.log),
-            Err((error, log)) => eprintln!("skipped: no {name} here: {error}\n{log}"),
+            // With Landlock in the kernel there is no reason for a child not to start: either
+            // rule that is asked for can fall back on it.
+            Err((error, log)) => {
+                assert!(!kernel_has_landlock(), "{name}: {error}\n{log}");
+                eprintln!("skipped: no {name} here: {error}\n{log}");
+            },
         }
     }
     if std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_some() {
