@@ -107,7 +107,7 @@ jobs:
       # Reads the workflows as text: every action pinned to a full commit, the build cache saved
       # only by a push to dev, none in the release build, no secret, `actions: write` only for the
       # jobs that delete older caches. The first command breaks the
-      # workflows in memory in seventeen ways and checks that the second would fail each time.
+      # workflows in memory in eighteen ways and checks that the second would fail each time.
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test

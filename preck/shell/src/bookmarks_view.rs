@@ -10,29 +10,25 @@
 //! and what a key or a click does is `bookmarks/page.rs`'s: this file draws, and sends the stop
 //! that was pressed. Sizes and colours are the palette's (`look.rs`).
 
-use iced::advanced::image::Handle;
 use iced::advanced::widget::Id;
 use iced::widget::{
-    Column, Space, button, column, container, image, mouse_area, row, scrollable, text,
+    Column, Space, button, center, column, container, mouse_area, row, scrollable, text,
 };
-use iced::{Element, Fill, Length};
+use iced::{Element, Fill};
 
 use crate::access::{Part, State};
 use crate::bookmarks::describe::{Item, Kind, has_keyboard};
 use crate::bookmarks::page::{Page, Stop};
-use crate::fonts;
-use crate::look::{self, Role};
+use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::strings::bookmarks as words;
+use crate::{fonts, look};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
 pub const MAIN_ID: &str = "bookmarks-main";
 pub const STAR_ID: &str = "star";
 pub const SUGGESTIONS_ID: &str = "suggestions";
-
-/// The side of the star's picture, in logical pixels.
-const STAR_SIDE: f32 = look::STAR_SIDE;
 
 /// The room the address field leaves at its right end for the star.
 pub const STAR_ROOM: f32 = look::STAR_ROOM;
@@ -66,96 +62,23 @@ pub fn wanted(state: &State, items: usize) -> Vec<(Id, Part)> {
     parts
 }
 
-/// What a picture of the star is made from: whether it is filled, its side in physical pixels,
-/// and its colour.
-pub type StarKey = (bool, u32, [u8; 3]);
-
-pub fn star_key(paint: Paint, kept: bool, scale: f32) -> StarKey {
-    let side = (STAR_SIDE * scale.max(1.0)).round() as u32;
-    let colour = paint.colour(Role::Shape);
-    let channel = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
-    (
-        kept,
-        side,
-        [channel(colour.r), channel(colour.g), channel(colour.b)],
-    )
-}
-
-/// The corners of a five-pointed star on the unit square, alternately outer and inner.
-fn star_corners() -> [(f32, f32); 10] {
-    let mut corners = [(0.0, 0.0); 10];
-    for (index, corner) in corners.iter_mut().enumerate() {
-        let radius = if index % 2 == 0 { 0.48 } else { 0.20 };
-        let angle = std::f32::consts::PI * (index as f32) / 5.0 - std::f32::consts::FRAC_PI_2;
-        *corner = (0.5 + radius * angle.cos(), 0.54 + radius * angle.sin());
-    }
-    corners
-}
-
-fn inside(point: (f32, f32), corners: &[(f32, f32); 10]) -> bool {
-    let mut inside = false;
-    for index in 0..corners.len() {
-        let (a, b) = (corners[index], corners[(index + 1) % corners.len()]);
-        if (a.1 > point.1) != (b.1 > point.1) &&
-            point.0 < (b.0 - a.0) * (point.1 - a.1) / (b.1 - a.1) + a.0
-        {
-            inside = !inside;
-        }
-    }
-    inside
-}
-
-fn near_edge(point: (f32, f32), corners: &[(f32, f32); 10], width: f32) -> bool {
-    (0..corners.len()).any(|index| {
-        let (from, to) = (corners[index], corners[(index + 1) % corners.len()]);
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let length = dx * dx + dy * dy;
-        let along = (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / length).clamp(0.0, 1.0);
-        let (x, y) = (from.0 + along * dx, from.1 + along * dy);
-        ((point.0 - x).powi(2) + (point.1 - y).powi(2)).sqrt() <= width / 2.0
-    })
-}
-
-/// The star as a picture: an outline, or filled when the page is kept. The words are never left
-/// to the picture: the button's name changes too (rule BK1).
-pub fn star_handle((kept, side, colour): StarKey) -> Handle {
-    let corners = star_corners();
-    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
-    for row in 0..side {
-        for column in 0..side {
-            let mut covered = 0u32;
-            for sub_row in 0..4u32 {
-                for sub_column in 0..4u32 {
-                    let x = (column as f32 + (sub_column as f32 + 0.5) / 4.0) / side as f32;
-                    let y = (row as f32 + (sub_row as f32 + 0.5) / 4.0) / side as f32;
-                    let drawn = if kept {
-                        inside((x, y), &corners)
-                    } else {
-                        near_edge((x, y), &corners, 0.11)
-                    };
-                    covered += u32::from(drawn);
-                }
-            }
-            rgba.extend_from_slice(&[colour[0], colour[1], colour[2], (covered * 255 / 16) as u8]);
-        }
-    }
-    Handle::from_rgba(side, side, rgba)
-}
-
-/// The star, laid over the right end of the address field. A page that cannot be kept has a star
-/// that does nothing.
+/// The star, laid over the right end of the address field: an outline, or filled when the page
+/// is kept (the words are never left to the picture: the button's name changes too, rule BK1).
+/// A page that cannot be kept has a star that does nothing.
 pub fn star<'a, M: Clone + 'a>(
     paint: Paint,
-    handle: Handle,
+    kept: bool,
+    scale: f32,
     available: bool,
     focused: bool,
     press: M,
 ) -> Element<'a, M> {
-    let picture = image(handle)
-        .width(Length::Fixed(STAR_SIDE))
-        .height(Length::Fixed(STAR_SIDE));
-    let face = button(picture)
-        .padding(look::GAP / 2.0)
+    let picture = Picture::new(Icon::Bookmark, look::ICON_STAR, scale).filled(kept);
+    // As large as the button that closes a tab: the least that WCAG 2.2 asks (criterion 2.5.8).
+    let face = button(center(picture))
+        .width(look::SMALL_TARGET)
+        .height(look::SMALL_TARGET)
+        .padding(0)
         .style(paint.small_button())
         .on_press_maybe(available.then_some(press));
     container(
