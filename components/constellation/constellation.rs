@@ -1890,7 +1890,12 @@ where
                     return warn!("Attempt to add channel name from an unexpected origin.");
                 };
                 self.broadcast_channels
-                    .new_broadcast_channel_name_in_router(router_id, channel_name, origin, is_private);
+                    .new_broadcast_channel_name_in_router(
+                        router_id,
+                        channel_name,
+                        origin,
+                        is_private,
+                    );
             },
             ScriptToConstellationMessage::RemoveBroadcastChannelNameInRouter(
                 router_id,
@@ -1903,7 +1908,12 @@ where
                     return warn!("Attempt to remove channel name from an unexpected origin.");
                 };
                 self.broadcast_channels
-                    .remove_broadcast_channel_name_in_router(router_id, channel_name, origin, is_private);
+                    .remove_broadcast_channel_name_in_router(
+                        router_id,
+                        channel_name,
+                        origin,
+                        is_private,
+                    );
             },
             ScriptToConstellationMessage::RemoveBroadcastChannelRouter(router_id, origin) => {
                 if self

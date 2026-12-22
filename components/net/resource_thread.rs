@@ -303,10 +303,12 @@ impl ResourceChannelManager {
                             // The channel serves both kinds of page. A token is a random
                             // number that only the store which gave it knows.
                             for is_private in [false, true] {
-                                self.resource_manager.filemanager(is_private).invalidate_token(
-                                    &FileTokenCheck::Required(revocation_request.token),
-                                    &revocation_request.blob_id,
-                                );
+                                self.resource_manager
+                                    .filemanager(is_private)
+                                    .invalidate_token(
+                                        &FileTokenCheck::Required(revocation_request.token),
+                                        &revocation_request.blob_id,
+                                    );
                             }
                         } else if id == refresh_id {
                             let CoreResourceMsg::RefreshTokenForFile(refresh_request) = msg else {
@@ -817,10 +819,7 @@ impl CoreResourceManager {
         CoreResourceManager {
             devtools_sender,
             sw_managers: Default::default(),
-            filemanager: FileManager::new(
-                embedder_proxy.clone(),
-                blob_token_communicator.clone(),
-            ),
+            filemanager: FileManager::new(embedder_proxy.clone(), blob_token_communicator.clone()),
             private_filemanager: FileManager::new(embedder_proxy.clone(), blob_token_communicator),
             request_interceptor: RequestInterceptor::new(embedder_proxy.clone()),
             embedder_proxy,

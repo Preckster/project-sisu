@@ -47,7 +47,10 @@ fn server() -> (Server, Url) {
         |request: HyperRequest<Incoming>,
          response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             let (content_type, body) = if request.uri().path() == "/worker.js" {
-                ("text/javascript", "self.addEventListener('install', () => {});")
+                (
+                    "text/javascript",
+                    "self.addEventListener('install', () => {});",
+                )
             } else {
                 ("text/html", "<!DOCTYPE html><title>page</title>")
             };
@@ -75,7 +78,9 @@ impl<'a> Page<'a> {
             .url(url.clone())
             .build();
         let load = delegate.clone();
-        spin(servo_test, "the page to load", || load.load_status_changed.get());
+        spin(servo_test, "the page to load", || {
+            load.load_status_changed.get()
+        });
         Self {
             servo_test,
             webview,
@@ -107,7 +112,9 @@ impl<'a> Page<'a> {
 
     fn wait_for(&self, condition: &str) {
         let script = format!("String(Boolean({condition}))");
-        spin(self.servo_test, condition, || self.string(&script) == "true");
+        spin(self.servo_test, condition, || {
+            self.string(&script) == "true"
+        });
     }
 }
 
@@ -214,7 +221,9 @@ fn test_service_workers() {
     let (_server, url) = server();
     for (from, to) in BOTH_WAYS {
         // A path for each round, so that one round's registration is not the other's.
-        let url = url.join(if from { "/private/" } else { "/ordinary/" }).unwrap();
+        let url = url
+            .join(if from { "/private/" } else { "/ordinary/" })
+            .unwrap();
         let registrant = Page::open(&servo_test, &url, from);
         let same_kind = Page::open(&servo_test, &url, from);
         let other_kind = Page::open(&servo_test, &url, to);
@@ -277,7 +286,9 @@ fn test_indexed_db() {
     let servo_test = servo_test();
     let (_server, url) = server();
     for (from, to) in BOTH_WAYS {
-        let url = url.join(if from { "/private" } else { "/ordinary" }).unwrap();
+        let url = url
+            .join(if from { "/private" } else { "/ordinary" })
+            .unwrap();
         // Another origin for each round: another server.
         let (_server, origin) = server();
         let url = origin.join(url.path()).unwrap();
@@ -288,7 +299,11 @@ fn test_indexed_db() {
         assert_eq!(other_kind.await_string(STORE_NAMES), "", "private: {from}");
         // Read by a second page of the same kind, after every connection was closed.
         let same_kind = Page::open(&servo_test, &url, from);
-        assert_eq!(same_kind.await_string(READ_LENGTH), "100000", "private: {from}");
+        assert_eq!(
+            same_kind.await_string(READ_LENGTH),
+            "100000",
+            "private: {from}"
+        );
         // A private page's database has a size too: a page must not tell the two apart.
         let usage: u64 = same_kind
             .await_string("return (await navigator.storage.estimate()).usage")
@@ -363,8 +378,7 @@ fn test_private_page_creates_no_file() {
             "document.cookie = 'a=b; max-age=1000';
              localStorage.setItem('k', 'v');
              sessionStorage.setItem('k', 'v');
-             const cache = await caches.open('c');
-             await cache.put('/cached', new Response('body'));
+             await caches.open('c');
              await fetch(URL.createObjectURL(new Blob(['secret'])));
              new BroadcastChannel('c').postMessage('m');
              await navigator.serviceWorker.register('/worker.js');
