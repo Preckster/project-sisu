@@ -179,7 +179,7 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
 
         // Its realm is that of the window it points at, not the one that is current or was when it was made.
         {
-            let mut realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
+            let realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
             assert_eq!(realm.global().get(), second_global.as_ptr());
         }
 
@@ -197,7 +197,7 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
         // The browsing context navigates to a page of this thread: the same object points at it.
         rooted!(&in(page.cx()) let next = first_global.as_ptr());
         set_window_proxy_target(proxy.handle(), next.handle());
-        let mut realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
+        let realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
         assert_eq!(realm.global().get(), first_global.as_ptr());
     });
 }
