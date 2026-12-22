@@ -471,6 +471,7 @@ jobs:
 
       - name: Self-check of the browser window (preck-shell --check)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
@@ -480,6 +481,7 @@ jobs:
       # with the others below.
       - name: A picture of the page of settings (preck-shell about:settings)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --profile "$env:RUNNER_TEMP\settings-picture-profile" about:settings --screenshot "$env:RUNNER_TEMP\preck-shell-check-settings.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell about:settings failed' }
@@ -491,6 +493,7 @@ jobs:
       # toolbar, issue #291), and are not a check of their own.
       - name: Pictures of a page for a failed load and of the line (preck-shell --screenshot)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           # Port 25 is one that browsers do not connect to: the engine refuses the address by
           # itself, with no network involved, so the window's page "This address cannot be
@@ -516,6 +519,7 @@ jobs:
       # Issue #78: opening the window's own pages asks the engine for nothing (docs/shell.md).
       - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check-start-pages --screenshot "$env:RUNNER_TEMP\preck-shell-start-pages.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-start-pages failed' }
@@ -527,6 +531,7 @@ jobs:
       # three, in the order they were left. The two pictures are kept with the others.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           $profile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
           target\debug\preck-shell.exe --check-tabs --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs.png"
@@ -541,6 +546,7 @@ jobs:
       # list", and Back leaves the page. The file must have the bytes the server sent.
       - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           $profile = Join-Path $env:RUNNER_TEMP 'preck-downloads-profile'
           $files = Join-Path $env:RUNNER_TEMP 'preck-downloads-files'
@@ -564,6 +570,7 @@ jobs:
       # the engine starts with no window on this system.
       - name: The location is told to a page (preck-shell --check-location)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check-location
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-location failed' }
@@ -580,6 +587,7 @@ jobs:
       # made and understood. What Windows answers when the service is on cannot be seen here.
       - name: The system's location service is a choice (preck-shell --check-system-location)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check-system-location
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-system-location failed' }
@@ -592,6 +600,7 @@ jobs:
       # nothing meanwhile, and Back shows the page, which is then told the place.
       - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
         run: |
           $profile = Join-Path $env:RUNNER_TEMP 'preck-place-profile'
           target\debug\preck-shell.exe --check-place --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-place.png"
