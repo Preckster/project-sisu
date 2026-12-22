@@ -242,6 +242,8 @@ fn test_service_workers() {
 
         assert_eq!(same_kind.await_string(find), "found", "private: {from}");
         assert_eq!(other_kind.await_string(find), "none", "private: {from}");
+        // Asking started the manager of the other kind. It did not take this one's place.
+        assert_eq!(registrant.await_string(find), "found", "private: {from}");
     }
 }
 

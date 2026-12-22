@@ -682,7 +682,7 @@ impl ResourceChannelManager {
             CoreResourceMsg::NetworkMediator(mediator_chan, origin) => {
                 self.resource_manager
                     .sw_managers
-                    .insert(origin, mediator_chan);
+                    .insert((origin, is_private), mediator_chan);
             },
             CoreResourceMsg::ListCookies(sender) => {
                 let mut cookie_jar = http_state.cookie_jar.write();
@@ -792,7 +792,9 @@ type DevtoolsMessage = ();
 
 pub struct CoreResourceManager {
     devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
-    sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
+    /// The service worker manager of each origin and kind of page. A manager exits when its sender
+    /// here is dropped, so a private one must not take the place of an ordinary one.
+    sw_managers: HashMap<(ImmutableOrigin, bool), GenericSender<CustomResponseMediator>>,
     /// The blobs and chosen files of ordinary pages.
     filemanager: FileManager,
     /// The blobs and chosen files of private pages. Each kind of page reaches only its own.
