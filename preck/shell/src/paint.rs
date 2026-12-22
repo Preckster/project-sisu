@@ -234,6 +234,16 @@ impl Paint {
         }
     }
 
+    /// What the icon before an entry's words is in: the quieter colour, or while the entry is
+    /// greyed, and in high contrast, the colour that its words have.
+    pub fn quiet(self, enabled: bool) -> impl Fn(&Theme) -> container::Style {
+        let colour = self.muted().filter(|_| enabled);
+        move |_| container::Style {
+            text_color: colour,
+            ..container::Style::default()
+        }
+    }
+
     /// The box inside the menu that holds the line about an update.
     pub fn inset(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
@@ -442,6 +452,11 @@ mod tests {
         assert_eq!(high.muted(), None);
         let light = paint(Variant::Light);
         assert_eq!(light.muted(), Some(light.colour(Role::Placeholder)));
+        // An entry's icon is as quiet as its key, and a greyed one is as grey as the words.
+        let quiet = |paint: Paint, enabled| paint.quiet(enabled)(&paint.theme()).text_color;
+        assert_eq!(quiet(light, true), light.muted());
+        assert_eq!(quiet(light, false), None);
+        assert_eq!(quiet(high, true), None);
         // The software renderer smears a shadow over the menu (see `Paint::menu`).
         assert_eq!(light.menu()(&light.theme()).shadow, Shadow::default());
     }

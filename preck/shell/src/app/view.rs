@@ -200,6 +200,7 @@ impl App {
             state.menu.is_some(),
             state.menu_dot,
             focus == Focus::MenuButton,
+            self.pixel_scale(),
             Message::MenuButton,
         ));
         let toolbar: Element<'_, Message> = container(toolbar)
@@ -419,6 +420,7 @@ impl App {
                         _ => None,
                     },
                     width,
+                    self.pixel_scale(),
                     Message::MenuPressed,
                     Message::InMenu,
                 ))
