@@ -680,6 +680,29 @@ impl Script {
         }
     }
 
+    /// The step that the script is in, for the line that a check prints when a step starts and
+    /// for the message of its time limit (`limit.rs`): what is waited for, and which of them
+    /// where there are several. `None` when there is nothing more to wait for.
+    pub fn step(&self) -> Option<String> {
+        let waited = self.waiting_for();
+        let (waited, number) = match self.stage {
+            Stage::Done => return None,
+            // Past the last one: the next look moves on.
+            Stage::Tour { index, .. } if index >= tour().len() => return None,
+            Stage::Edit { index, .. } if index >= edits("").len() => return None,
+            Stage::Tabbing { pressed } => (waited, pressed),
+            Stage::Tour { index, .. } | Stage::Edit { index, .. } => (waited, index + 1),
+            Stage::TourShot { index } => ("a screenshot", index + 1),
+            Stage::DownloadsShot { step } => ("a screenshot", step + 1),
+            Stage::Report { step } |
+            Stage::Tabs { step, .. } |
+            Stage::Downloads { step, .. } |
+            Stage::Place { step, .. } => (waited, step + 1),
+            _ => return Some(format!("waiting for {waited}")),
+        };
+        Some(format!("waiting for {waited} (number {number})"))
+    }
+
     /// The screenshot was saved (or could not be). Says what to do next, if the script has
     /// something to say: the end, or, at a stop of the tour, nothing, and the next poll goes on.
     pub fn screenshot_taken(&mut self, result: Result<String, String>) -> Option<Action> {

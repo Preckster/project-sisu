@@ -62,6 +62,7 @@ fn the_lockdown_runs_before_the_child_receives_its_channels() {
         log: log_path.clone(),
         reply,
         end_before_started: false,
+        descriptors: None,
     };
 
     let mut process = launcher_with_lockdown(&log_path, false)
@@ -88,6 +89,7 @@ fn the_child_is_the_program_that_the_embedder_names() {
         log: log_path,
         reply,
         end_before_started: false,
+        descriptors: None,
     };
 
     let mut process = Launcher::new()
@@ -115,6 +117,7 @@ fn a_child_that_is_not_locked_down_skips_the_hooks() {
         log: log_path.clone(),
         reply,
         end_before_started: false,
+        descriptors: None,
     };
 
     let mut process = launcher_with_lockdown(&log_path, false)
@@ -140,6 +143,7 @@ fn a_lockdown_that_fails_in_the_child_stops_the_payload() {
         log: log_path.clone(),
         reply,
         end_before_started: false,
+        descriptors: None,
     };
 
     let started = Instant::now();
@@ -179,6 +183,7 @@ fn a_lockdown_that_is_asked_for_and_not_there_is_an_error_and_starts_nothing() {
         log: log_path.clone(),
         reply,
         end_before_started: false,
+        descriptors: None,
     };
 
     let error = failure(
@@ -211,6 +216,7 @@ fn a_program_that_does_not_exist_is_an_error() {
         log: directory.path().join("log"),
         reply,
         end_before_started: false,
+        descriptors: None,
     };
 
     let error = failure(
@@ -241,6 +247,7 @@ fn a_child_that_ends_without_connecting_is_an_error() {
         log: directory.path().join("log"),
         reply,
         end_before_started: false,
+        descriptors: None,
     };
 
     let started = Instant::now();
@@ -268,6 +275,7 @@ fn a_child_that_ends_before_it_has_started_is_an_error() {
         log: log_path,
         reply,
         end_before_started: true,
+        descriptors: None,
     };
 
     let started = Instant::now();

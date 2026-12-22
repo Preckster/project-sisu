@@ -27,6 +27,12 @@ GStreamer reads a plugin's library at the first use of one of its elements, and 
 
 The tests in `allowed_plugins.rs` walk the registry after the start and fail on an address scheme that leaves the computer or on a network element. [`etc/ci/check_media_network.py`](../../etc/ci/check_media_network.py) runs the browser with an HLS address and fails if anything but the engine fetches.
 
+## What is shipped
+
+The builds for Windows and macOS carry only plugins that are on the list: they are named in [`components/servo/gstreamer_plugin_lists/`](../../components/servo/gstreamer_plugin_lists/), and a test in `allowed_plugins.rs` fails if one of them would be removed at the start. The Windows libraries that go with them are listed in [`python/servo/gstreamer.py`](../../python/servo/gstreamer.py); that list is kept by hand, and no test compares it with what the plugins need. Linux uses the system's GStreamer, so there the list only decides what stays loaded.
+
+Android's own plugins, `androidmedia` and `opensles`, are not on the list. Android builds do not use GStreamer today (they have no media back end). Before they do, these two have to be read and added, or the start would remove them.
+
 ## What no longer works
 
 - **HLS (`.m3u8`) and DASH (`.mpd`) addresses do not play directly.** `canPlayType` answers `""` for the HLS types. Sites that give a video element an HLS address and count on the browser to play it are affected: typically live streams, and some news and broadcast sites that have no other source for a browser that says it plays HLS, as Safari does. A site that plays HLS or DASH with a script needs Media Source Extensions, which the browser does not have, so it did not work before either. Which particular sites are touched has not been surveyed.
