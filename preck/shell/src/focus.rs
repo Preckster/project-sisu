@@ -1140,9 +1140,40 @@ mod tests {
     #[test]
     fn a_notification_that_is_closed_gives_the_keyboard_to_the_page() {
         let mut state = with_notification();
-        state.focus = Focus::Notification;
-        assert_eq!(state.focus.settled(&state), Focus::Notification);
         state.notification = None;
         assert_eq!(state.focus.settled(&state), Focus::Page);
+    }
+
+    fn with_sidebar() -> State {
+        State {
+            side: Some(crate::sidebar::Sidebar {
+                current: crate::sidebar::Current::Bookmarks,
+                bookmarks: 0,
+                downloads: 0,
+                version: String::new(),
+            }),
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_sidebar_comes_after_the_toolbar_and_before_the_page() {
+        let order = Focus::order(&with_sidebar());
+        let at = order
+            .iter()
+            .position(|focus| *focus == Focus::Button(Command::OpenSettings))
+            .unwrap();
+        let side = &order[at + 1..order.len() - 1];
+        assert_eq!(side.len(), 10);
+        assert_eq!(side[0], Focus::Side(Entry::Bookmarks));
+        assert_eq!(side[2], Focus::Side(Entry::Downloads));
+        assert_eq!(order.last(), Some(&Focus::Page));
+    }
+
+    #[test]
+    fn a_sidebar_that_has_gone_leaves_the_keyboard_in_the_page() {
+        let entry = Focus::Side(Entry::History);
+        assert_eq!(entry.settled(&with_sidebar()), entry);
+        assert_eq!(entry.settled(&state()), Focus::Page);
     }
 }

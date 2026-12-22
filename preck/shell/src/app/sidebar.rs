@@ -13,7 +13,7 @@
 
 use super::focus_keys::focus_task;
 use super::*;
-use crate::sidebar::{Current, Entry, Sidebar};
+use crate::sidebar::{Current, Entry, Sidebar, entry_from_page};
 
 impl App {
     /// The sidebar, if the tab shows one of the four pages that have it.
@@ -75,42 +75,35 @@ impl App {
         }
     }
 
-    /// Whether the page has stops of its own that Tab goes round, and whether the one that has
-    /// the keyboard is the last (`backwards`: the first) of them.
-    fn at_end_of_page(&self, backwards: bool) -> bool {
-        fn at_end<S: PartialEq>(stops: &[S], focus: &S, backwards: bool) -> bool {
-            let end = if backwards {
-                stops.first()
-            } else {
-                stops.last()
-            };
-            end == Some(focus)
-        }
-        match self.tabs.active().content {
-            // A question holds the keyboard (rule EO6).
-            Content::Settings => self.settings.as_ref().is_some_and(|page| {
-                page.question.is_none() && at_end(&page.stops(), &page.focus, backwards)
-            }),
-            Content::Bookmarks => at_end(&self.bookmarks.stops(), &self.bookmarks.focus, backwards),
-            Content::History => at_end(&self.history.stops(), &self.history.focus, backwards),
-            Content::Web | Content::Start(_) | Content::Report | Content::Downloads => false,
-        }
-    }
-
     /// Tab, or Shift+Tab, on a page with a sidebar: from the last stop of the page (or back from
     /// the first) it goes to the sidebar. `None` for every other place, where the page's own
     /// round or the window's goes on.
     pub(super) fn tab_to_sidebar(&mut self, backwards: bool) -> Option<Task<Message>> {
-        if self.focus != Focus::Page || !self.at_end_of_page(backwards) {
+        if self.focus != Focus::Page {
             return None;
         }
-        let entries = self.sidebar()?.entries();
-        let entry = if backwards {
-            entries.last()
-        } else {
-            entries.first()
-        };
-        Some(self.set_focus(Focus::Side(*entry?)))
+        let side = self.sidebar()?;
+        let entry = match self.tabs.active().content {
+            // A question holds the keyboard (rule EO6).
+            Content::Settings => {
+                let page = self.settings.as_ref().filter(|page| page.question.is_none())?;
+                entry_from_page(&side, &page.stops(), &page.focus, backwards)
+            },
+            Content::Bookmarks => entry_from_page(
+                &side,
+                &self.bookmarks.stops(),
+                &self.bookmarks.focus,
+                backwards,
+            ),
+            Content::History => entry_from_page(
+                &side,
+                &self.history.stops(),
+                &self.history.focus,
+                backwards,
+            ),
+            Content::Web | Content::Start(_) | Content::Report | Content::Downloads => None,
+        }?;
+        Some(self.set_focus(Focus::Side(entry)))
     }
 
     /// The keyboard came from the sidebar into the page by Tab: it starts at the page's first

@@ -135,6 +135,31 @@ impl Sidebar {
     }
 }
 
+/// The entry that Tab goes to from a page that has stops of its own: the first, when the stop
+/// with the keyboard is the page's last, or (`backwards`, Shift+Tab) the last entry, when it is
+/// the page's first. `None` from every other stop, where the page's own round goes on.
+pub fn entry_from_page<S: PartialEq>(
+    sidebar: &Sidebar,
+    stops: &[S],
+    focus: &S,
+    backwards: bool,
+) -> Option<Entry> {
+    let end = if backwards {
+        stops.first()
+    } else {
+        stops.last()
+    };
+    if end != Some(focus) {
+        return None;
+    }
+    let entries = sidebar.entries();
+    if backwards {
+        entries.last().copied()
+    } else {
+        entries.first().copied()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +201,23 @@ mod tests {
             shown.trailing(Entry::Category(Cat::About)).as_deref(),
             Some("1.4.3")
         );
+    }
+
+    #[test]
+    fn tab_leaves_a_page_for_the_sidebar_only_at_the_ends_of_its_round() {
+        let shown = sidebar(Current::History);
+        let stops = [1, 2, 3];
+        assert_eq!(
+            entry_from_page(&shown, &stops, &3, false),
+            Some(Entry::Bookmarks)
+        );
+        assert_eq!(
+            entry_from_page(&shown, &stops, &1, true),
+            Some(Entry::Category(Cat::About))
+        );
+        assert_eq!(entry_from_page(&shown, &stops, &2, false), None);
+        assert_eq!(entry_from_page(&shown, &stops, &1, false), None);
+        assert_eq!(entry_from_page(&shown, &stops, &3, true), None);
     }
 
     #[test]

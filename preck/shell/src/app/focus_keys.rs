@@ -299,7 +299,7 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Line(_) |
         Focus::Blocked |
         Focus::Notification |
-X
+        Focus::Downloads |
         Focus::Download(_) |
         Focus::Side(_) |
         Focus::Question(_) |

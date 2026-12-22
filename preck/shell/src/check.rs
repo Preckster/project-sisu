@@ -330,6 +330,7 @@ fn describe(focus: Focus) -> String {
         Focus::Find => "the field of the find bar".to_owned(),
         Focus::Downloads => "the downloads button".to_owned(),
         Focus::Download(_) => "a button of the downloads panel".to_owned(),
+        Focus::Side(_) => "an entry of the sidebar".to_owned(),
     }
 }
 
