@@ -18,9 +18,7 @@ use std::time::{Duration, Instant};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
-use preck_media::{
-    FromMedia, Refusals, RemoteBackend, Timeouts, ToMedia, TypeTable, serve,
-};
+use preck_media::{FromMedia, Refusals, RemoteBackend, Timeouts, ToMedia, TypeTable, serve};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_media::{Backend, MediaInstanceError, SupportsMediaType};
 use servo_media_dummy::DummyBackend;
@@ -74,7 +72,12 @@ impl Buffer for Pixels {
 /// A frame whose every byte is `value`.
 pub fn frame(width: i32, height: i32, value: u8) -> VideoFrame {
     let bytes = width as usize * height as usize * 4;
-    VideoFrame::new(width, height, Arc::new(Pixels(Arc::new(vec![value; bytes])))).unwrap()
+    VideoFrame::new(
+        width,
+        height,
+        Arc::new(Pixels(Arc::new(vec![value; bytes]))),
+    )
+    .unwrap()
 }
 
 /// One pretended player, as the test sees it.
@@ -427,11 +430,10 @@ struct Screen(#[ignore_malloc_size_of = "a test"] Arc<Mutex<Vec<(i32, i32, u8)>>
 
 impl VideoFrameRenderer for Screen {
     fn render(&mut self, frame: VideoFrame) {
-        self.0.lock().unwrap().push((
-            frame.get_width(),
-            frame.get_height(),
-            frame.get_data()[0],
-        ));
+        self.0
+            .lock()
+            .unwrap()
+            .push((frame.get_width(), frame.get_height(), frame.get_data()[0]));
     }
 }
 

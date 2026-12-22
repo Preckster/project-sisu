@@ -182,8 +182,7 @@ impl Connection {
             Event::StateChanged(state) => PlayerEvent::StateChanged(state),
             Event::SeekData(offset) => {
                 if std::mem::replace(&mut proxy.local().seeking, true) {
-                    self.refusals
-                        .refuse(Some(proxy.number), Reason::NoSuchSeek);
+                    self.refusals.refuse(Some(proxy.number), Reason::NoSuchSeek);
                     self.refused(proxy);
                     return;
                 }

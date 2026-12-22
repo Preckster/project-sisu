@@ -71,9 +71,7 @@ fn a_clip_plays_from_start_to_end() {
     });
     assert_eq!(element.player.lock().unwrap().seekable(), [0.0..10.0]);
     element.player.lock().unwrap().end_of_stream().unwrap();
-    element.wait_for("the end", |event| {
-        matches!(event, PlayerEvent::EndOfStream)
-    });
+    element.wait_for("the end", |event| matches!(event, PlayerEvent::EndOfStream));
     element.player.lock().unwrap().pause().unwrap();
     assert!(element.player.lock().unwrap().can_resume());
     element.player.lock().unwrap().stop().unwrap();
@@ -128,9 +126,7 @@ fn bytes_arrive_whole_and_in_order_while_the_player_is_full() {
     assert!(handle.received.lock().unwrap().is_empty());
     assert!(!handle.ended.load(Ordering::SeqCst));
     handle.full.store(false, Ordering::SeqCst);
-    element.wait_for("the end", |event| {
-        matches!(event, PlayerEvent::EndOfStream)
-    });
+    element.wait_for("the end", |event| matches!(event, PlayerEvent::EndOfStream));
     assert!(*handle.received.lock().unwrap() == sent);
     assert_eq!(refusals.count(), 0);
 }
@@ -158,7 +154,12 @@ fn a_seek_asks_for_data_and_drops_what_came_before() {
         _ => unreachable!(),
     };
     // Still from the old place: the element has not begun the new fetch.
-    element.player.lock().unwrap().push_data(vec![2; 9]).unwrap();
+    element
+        .player
+        .lock()
+        .unwrap()
+        .push_data(vec![2; 9])
+        .unwrap();
     element.player.lock().unwrap().end_of_stream().unwrap();
     handle.full.store(false, Ordering::SeqCst);
     lock.unlock(true);

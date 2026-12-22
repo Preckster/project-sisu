@@ -61,7 +61,10 @@ struct Pool {
 
 impl Pool {
     fn in_flight_count(&self) -> usize {
-        self.in_flight.iter().filter(|in_flight| **in_flight).count()
+        self.in_flight
+            .iter()
+            .filter(|in_flight| **in_flight)
+            .count()
     }
 
     /// Copies a frame into a block that the content process does not hold. A frame that waits is
@@ -202,7 +205,10 @@ impl VideoFrameRenderer for Renderer {
         };
         let data = frame.get_data();
         if data.len() as u64 != bytes {
-            log::warn!("preck-media: a frame of {width}x{height} has {} bytes", data.len());
+            log::warn!(
+                "preck-media: a frame of {width}x{height} has {} bytes",
+                data.len()
+            );
             return;
         }
         let mut pool = shared.pool.lock().unwrap();
@@ -441,7 +447,8 @@ impl Server<'_> {
             Err(error) => log::warn!("preck-media: an event of a player was lost: {error:?}"),
         });
         let Ok(callback) = callback else {
-            self.out.error(number, "the player's channel could not be made");
+            self.out
+                .error(number, "the player's channel could not be made");
             return;
         };
         let renderer = video.then(|| {
@@ -478,7 +485,8 @@ impl Server<'_> {
     fn refuse(&mut self, number: Option<u32>, reason: Reason) {
         self.refusals.refuse(number, reason);
         if let Some(number) = number {
-            self.out.error(number, "the media process refused a message");
+            self.out
+                .error(number, "the media process refused a message");
         }
     }
 }

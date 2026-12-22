@@ -11,8 +11,6 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::thread;
-use std::time::Duration;
 
 use common::*;
 use ipc_channel::ipc::{IpcReceiver, IpcSender, IpcSharedMemory};
@@ -71,7 +69,7 @@ impl Content {
     /// Sends a message that must be refused: counted once, and the player told.
     fn refused(&self, message: ToMedia, player: u32) {
         let before = self.refusals.count();
-        let what = format!("{message:?}");
+        let what = describe(&message);
         self.send(message);
         let heard = self.heard();
         assert_eq!(self.refusals.count(), before + 1, "{what}");
@@ -86,11 +84,19 @@ impl Content {
 
     fn accepted(&self, message: ToMedia) -> Vec<FromMedia> {
         let before = self.refusals.count();
-        let what = format!("{message:?}");
+        let what = describe(&message);
         self.send(message);
         let heard = self.heard();
         assert_eq!(self.refusals.count(), before, "{what}");
         heard
+    }
+}
+
+/// A message, without the bytes that it carries.
+fn describe(message: &ToMedia) -> String {
+    match message {
+        ToMedia::PushData { player, data } => format!("PushData {player}, {} bytes", data.len()),
+        other => format!("{other:?}"),
     }
 }
 
@@ -203,7 +209,10 @@ fn a_push_larger_than_the_limit() {
         },
         1,
     );
-    assert_eq!(content.world.player(0).received.lock().unwrap().len(), MAX_PUSH);
+    assert_eq!(
+        content.world.player(0).received.lock().unwrap().len(),
+        MAX_PUSH
+    );
 }
 
 #[test]
@@ -226,10 +235,25 @@ fn more_pushes_than_are_answered() {
     while taken < MAX_PUSHES_IN_FLIGHT {
         taken += usize::from(matches!(content.receive(), FromMedia::Taken { player: 1 }));
     }
-    assert_eq!(
-        handle.received.lock().unwrap().len(),
-        MAX_PUSHES_IN_FLIGHT
-    );
+    assert_eq!(handle.received.lock().unwrap().len(), MAX_PUSHES_IN_FLIGHT);
+}
+
+#[test]
+fn the_end_of_the_stream_comes_after_the_bytes_that_wait() {
+    let content = Content::new();
+    content.create(1);
+    content.heard();
+    let handle = content.world.player(0);
+    handle.full.store(true, Ordering::SeqCst);
+    content.accepted(ToMedia::PushData {
+        player: 1,
+        data: bytes(3),
+    });
+    content.accepted(ToMedia::EndOfStream { player: 1 });
+    assert!(!handle.ended.load(Ordering::SeqCst));
+    handle.full.store(false, Ordering::SeqCst);
+    until("the end", || handle.ended.load(Ordering::SeqCst));
+    assert_eq!(handle.received.lock().unwrap().len(), 3);
 }
 
 #[test]
@@ -276,7 +300,13 @@ fn a_value_that_nothing_can_mean() {
 fn a_seek_answered_when_none_waits() {
     let content = Content::new();
     content.create(1);
-    content.refused(ToMedia::SeekAck { player: 1, ok: true }, 1);
+    content.refused(
+        ToMedia::SeekAck {
+            player: 1,
+            ok: true,
+        },
+        1,
+    );
     content.send(ToMedia::Seek {
         player: 1,
         time: 2.0,
@@ -305,7 +335,13 @@ fn a_seek_answered_when_none_waits() {
         player: 1,
         ok: false,
     });
-    content.refused(ToMedia::SeekAck { player: 1, ok: true }, 1);
+    content.refused(
+        ToMedia::SeekAck {
+            player: 1,
+            ok: true,
+        },
+        1,
+    );
     let handle = content.world.player(0);
     until("the unlock", || handle.unlocked.lock().unwrap().is_some());
     assert_eq!(*handle.unlocked.lock().unwrap(), Some(false));
@@ -423,5 +459,4 @@ fn a_new_size_makes_new_blocks() {
     handle.draw(frame(16, 8, 2));
     let (_, width, block) = a_frame(content.receive());
     assert_eq!((width, block.len()), (16, 512));
-    thread::sleep(Duration::from_millis(1));
 }

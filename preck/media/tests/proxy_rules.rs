@@ -9,7 +9,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender, IpcSharedMemory};
@@ -42,7 +42,11 @@ impl Media {
 
     /// The next message of the content process that is not a ping. Pings are answered.
     fn receive(&self) -> ToMedia {
+        // One limit for the whole wait: the pings never stop, so each message by itself would
+        // always come in time.
+        let start = Instant::now();
         loop {
+            assert!(start.elapsed() < PATIENCE, "only pings came");
             match self.from_content.try_recv_timeout(PATIENCE).unwrap() {
                 ToMedia::Ping => self.send(FromMedia::Pong),
                 message => return message,
@@ -68,7 +72,16 @@ impl Media {
         let (element, player) = self.element();
         let before = self.backend.refusals().count();
         let message = message(player);
-        let what = format!("{message:.200?}");
+        let what = match &message {
+            FromMedia::FrameReady {
+                slot,
+                width,
+                height,
+                block,
+                ..
+            } => format!("slot {slot}, {width}x{height}, {} bytes", block.len()),
+            other => format!("{other:?}"),
+        };
         self.send(message);
         assert!(
             matches!(self.receive(), ToMedia::Stop { player: of } if of == player),
