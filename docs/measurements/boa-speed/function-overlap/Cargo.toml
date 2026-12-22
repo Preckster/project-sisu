@@ -16,6 +16,12 @@ publish = false
 
 [workspace]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 boa_ast = { git = "https://github.com/Preckster/boa", rev = "a15823b0cb586748bb4b6c2ddf7de6658af05286" }
 boa_interner = { git = "https://github.com/Preckster/boa", rev = "a15823b0cb586748bb4b6c2ddf7de6658af05286" }

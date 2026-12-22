@@ -33,7 +33,9 @@ import tempfile
 import bench
 
 
-def paths(folder: str, seed: int, out: str, position: str, site: str, steps: dict[str, dict[str, str]]):
+def paths(
+    folder: str, seed: int, out: str, position: str, site: str, steps: dict[str, dict[str, str]]
+) -> list[tuple[str, float, str]] | None:
     """Per script in order: its name, its processor time and its path; None if the site did not finish."""
     arguments = bench.short_arguments(steps) + bench.site_arguments(out, position, site)
     after = arguments.index("--after")

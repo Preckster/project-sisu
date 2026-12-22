@@ -39,7 +39,9 @@ SETS = {
 }
 
 
-def measure(out: str, position: str, site: str, steps: dict[str, dict[str, str]], mark: str):
+def measure(
+    out: str, position: str, site: str, steps: dict[str, dict[str, str]], mark: str
+) -> list[tuple[float, set[str]]] | None:
     """Per script in order: processor time and the reads it made; None if the site did not finish."""
     arguments = bench.short_arguments(steps) + bench.site_arguments(out, position, site)
     after = arguments.index("--after")
@@ -75,7 +77,9 @@ def main() -> None:
         results = [rows for future in futures if (rows := future.result())]
     total = sum(cpu for rows in results for cpu, _ in rows)
     print(f"{len(results)} sites, {total:,.0f} ms of processor time in the counted scripts\n")
-    print("| What is read | Time before the first such script | Time in scripts without such a read | Sites without one |")
+    print(
+        "| What is read | Time before the first such script | Time in scripts without such a read | Sites without one |"
+    )
     print("| --- | ---: | ---: | ---: |")
     for title, kinds in SETS.items():
         first = without = clean = 0
