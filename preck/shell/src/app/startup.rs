@@ -130,8 +130,10 @@ impl App {
                 .saturating_sub(look::CHROME_HEIGHT)
                 .max(1),
         );
+        limit::step("starting the engine");
         match Engine::with_blocker(wake, size, 1.0, start, hook) {
             Ok(engine) => {
+                limit::step("opening the window");
                 app.engine = Some(engine);
                 app.apply_zoom();
                 app.apply_source();

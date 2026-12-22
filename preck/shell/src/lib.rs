@@ -30,6 +30,7 @@
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`history`] is the pages that were visited, the file in the profile and the history page as a
 //!   machine that takes keys.
+//! * [`limit`] is the time limit of a check of the window, and the printing of its steps.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`icons`] is the icons of the window's controls, and the one place where they are drawn.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
@@ -101,6 +102,7 @@ pub mod focus;
 pub mod history;
 pub mod icons;
 pub mod licences;
+pub mod limit;
 pub mod loading;
 pub mod look;
 pub mod menu;

@@ -1081,6 +1081,11 @@ impl Servo {
         let js_engine_setup = if !opts.multiprocess {
             Some(script::init())
         } else {
+            // The first process answers into channels for every content process, and each costs
+            // it descriptors: the 1,024 that it inherits are too few (#511). Content processes
+            // raise their own limit in `script::init`.
+            #[cfg(feature = "multiprocess")]
+            preck_process::raise_own_limit();
             None
         };
 

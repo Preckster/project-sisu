@@ -10,6 +10,10 @@ use crate::generic_channel::GenericReceiver;
 use crate::time::ProfilerChan;
 
 #[derive(Debug, Serialize, Deserialize, MallocSizeOf)]
+#[serde(bound(
+    serialize = "T: Serialize + Send + 'static",
+    deserialize = "T: Serialize + serde::de::DeserializeOwned + Send + 'static"
+))]
 pub struct GenericCallback<T>(servo_base::generic_channel::GenericCallback<T>)
 where
     T: Serialize + Send + 'static;

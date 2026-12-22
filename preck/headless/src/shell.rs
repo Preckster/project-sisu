@@ -149,6 +149,10 @@ pub struct ShellOptions {
     /// under the pieces of the Windows lockdown that are turned on (issue #270). It needs
     /// `multiprocess`. Off by default.
     pub sandbox: bool,
+    /// Start servoshell with this soft limit on open descriptors (Linux), as a desktop gives a
+    /// program (1,024), instead of the limit that this program has. The hard limit is not
+    /// changed. For the check that the first process raises its own limit (#511).
+    pub descriptor_limit: Option<u64>,
     /// Variables added to servoshell's environment, after those that this program sets itself.
     /// Empty by default.
     pub environment: Vec<(String, String)>,
@@ -165,6 +169,7 @@ impl Default for ShellOptions {
             start_timeout: Duration::from_secs(60),
             multiprocess: true,
             sandbox: false,
+            descriptor_limit: None,
             environment: Vec::new(),
         }
     }
@@ -253,7 +258,7 @@ impl Shell {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log));
-        stop_with_parent(&mut command);
+        stop_with_parent(&mut command, options.descriptor_limit);
         let child = command
             .spawn()
             .context(format!("cannot start {}", program.display()))?;
@@ -905,15 +910,29 @@ fn parse_listening(table: &str, port: u16) -> Vec<SocketAddr> {
 /// port open. Linux only; elsewhere the engine is stopped by [`Shell`]'s drop and by the
 /// shutdown request only.
 #[cfg(target_os = "linux")]
-fn stop_with_parent(command: &mut Command) {
+fn stop_with_parent(command: &mut Command, descriptor_limit: Option<u64>) {
     use std::os::unix::process::CommandExt;
 
-    // SAFETY: the closure runs in the child between fork and exec and only calls `prctl`, which
-    // is async-signal-safe. SIGKILL is used because servoshell ignores SIGTERM.
+    // SAFETY: the closure runs in the child between fork and exec and only calls `prctl`,
+    // `getrlimit` and `setrlimit`, which are async-signal-safe. SIGKILL is used because
+    // servoshell ignores SIGTERM.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
                 return Err(std::io::Error::last_os_error());
+            }
+            if let Some(soft) = descriptor_limit {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = soft.min(limit.rlim_max);
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
             }
             Ok(())
         });
@@ -921,7 +940,25 @@ fn stop_with_parent(command: &mut Command) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn stop_with_parent(_command: &mut Command) {}
+fn stop_with_parent(_command: &mut Command, _descriptor_limit: Option<u64>) {}
+
+/// The soft and hard limit on open descriptors of the process `pid` (the "Max open files" line
+/// of `/proc/<pid>/limits`; `None` for "unlimited").
+#[cfg(target_os = "linux")]
+pub fn open_files_limit(pid: u32) -> Result<(Option<u64>, Option<u64>)> {
+    let text = fs::read_to_string(format!("/proc/{pid}/limits"))
+        .context(format!("cannot read the limits of process {pid}"))?;
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("Max open files"))
+        .ok_or_else(|| Error::new(format!("no \"Max open files\" line for process {pid}")))?;
+    let mut numbers = line["Max open files".len()..]
+        .split_whitespace()
+        .map(|word| word.parse::<u64>().ok());
+    let soft = numbers.next().flatten();
+    let hard = numbers.next().flatten();
+    Ok((soft, hard))
+}
 
 /// Finds the servoshell program.
 pub fn find_servoshell(given: Option<&Path>) -> Result<PathBuf> {

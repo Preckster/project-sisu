@@ -16,6 +16,10 @@ pub enum ChildKind {
     Content,
     /// A service worker manager or a shared worker manager, in a process of its own.
     Worker,
+    /// The audio and video decoder of one content process (issue #460,
+    /// `docs/design/process-broker.md`, section 8). It has a lockdown of its own, on Linux only,
+    /// and is not started on another system.
+    Media,
 }
 
 impl ChildKind {
@@ -24,6 +28,7 @@ impl ChildKind {
         match self {
             ChildKind::Content => "content process",
             ChildKind::Worker => "worker process",
+            ChildKind::Media => "media process",
         }
     }
 }

@@ -93,7 +93,7 @@ use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
     appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
-    licences, look, menu_view, notice_view, notification_view, question_view, report_view,
+    licences, limit, look, menu_view, notice_view, notification_view, question_view, report_view,
     settings_view, site_view, start_view, strings, tab_view,
 };
 

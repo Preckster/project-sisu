@@ -28,13 +28,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use preck_broker::profilers::{MOST_HELD_NAMESPACE_REQUESTS, namespace_gate_at};
-use preck_broker::{NamespaceRate, ProcessRecord};
+use preck_broker::{AnswerBounds, NamespaceRate, ProcessRecord};
 use servo_base::generic_channel::{GenericSender, channel, use_ipc};
 use servo_base::id::{PipelineNamespaceId, PipelineNamespaceRequest};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
+
+/// How many senders that the first process answers into the process may hold in this test: the
+/// engine's bound is [`preck_broker::MOST_ANSWER_CHANNELS`].
+const MOST_ANSWER_CHANNELS: usize = 256;
 
 fn descriptors() -> usize {
     std::fs::read_dir("/proc/self/fd")
@@ -97,7 +101,10 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     });
     assert!(use_ipc(), "the channels are between processes");
 
-    let record = ProcessRecord::quiet("test");
+    let record = ProcessRecord::quiet_with_answer_bounds(
+        "test",
+        AnswerBounds::with_channels(MOST_ANSWER_CHANNELS),
+    );
     record.hold_url(&ServoUrl::parse("http://www.own.example/page.html").expect("an address"));
     let rate = NamespaceRate {
         most: 2,
@@ -141,7 +148,7 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
             }
         })
     };
-    let burst = 500;
+    let burst = 2000;
     for _ in 0..burst {
         gated
             .send(PipelineNamespaceRequest(reply.clone()))
@@ -156,9 +163,15 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     counter.join().expect("the thread that counts");
     let peak = peak.load(Ordering::Relaxed);
     // No more than the ones held, and the one that the gate has in hand: it reads one request at
-    // a time, and the way back of that one is a descriptor until it is dropped.
+    // a time. Each is a sender that the first process answers into since F31: the process's own,
+    // the way in (held by the request) and the way out (in the process's router), three
+    // descriptors of the first process. A request that the gate refuses leaves its way out open
+    // until the process's router has seen the way in close, and the router may be behind the gate
+    // by as many as the process may have open (`MOST_ANSWER_CHANNELS`, which no request is read
+    // beyond). The burst is longer than all that together, so a gate that kept what it read would
+    // show.
     assert!(
-        peak <= before + MOST_HELD_NAMESPACE_REQUESTS + 1,
+        peak <= before + 3 * (MOST_HELD_NAMESPACE_REQUESTS + 1 + MOST_ANSWER_CHANNELS) + 16,
         "{burst} requests held for the rate: the first process had {before} descriptors, and \
          at most {peak} while they went through"
     );
