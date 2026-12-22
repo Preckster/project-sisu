@@ -34,7 +34,12 @@ impl App {
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
-        let outside = state.question.is_some().then_some(Message::OutsideQuestion);
+        // The same for the menu, which a press anywhere else closes (rule MN11).
+        let outside = if state.menu.is_some() {
+            Some(Message::CloseMenu)
+        } else {
+            state.question.is_some().then_some(Message::OutsideQuestion)
+        };
         let tab_row = watch(
             tab_view::tab_row(
                 paint,
@@ -188,41 +193,14 @@ impl App {
             )),
             None => toolbar,
         };
-        // The three buttons to the window's own pages, at the right end, on every page (issue
-        // #472, W1 of the research plan): without them the pages could be reached only by a key.
-        let pages = access::PAGE_BUTTONS
-            .into_iter()
-            .fold(row![].spacing(look::GAP), |pages, command| {
-                pages.push(watch(
-                    command_button(
-                        paint,
-                        command,
-                        state.enabled(command),
-                        focus == Focus::Button(command),
-                    ),
-                    outside.clone(),
-                ))
-            })
-            .align_y(iced::Center);
-        // In a window narrower than the toolbar needs, the three buttons would take the whole
-        // width of the address field (and, in a narrower one, go past the edge). They then stand
-        // in a row of their own under the toolbar, at the right, with their labels (review of
-        // W1): the field keeps its width, and no button is cut off. The toolbar is a column of
-        // two rows in either case (the second empty in a wide window), so that crossing the
-        // width does not make Iced forget the address field's state.
-        let (toolbar, second): (iced::widget::Row<'_, Message>, Element<'_, Message>) =
-            if !crate::toolbar::is_one_row(self.window_width) {
-                (
-                    toolbar,
-                    container(pages)
-                        .width(Fill)
-                        .align_x(iced::alignment::Horizontal::Right)
-                        .into(),
-                )
-            } else {
-                (toolbar.push(pages), Space::new().into())
-            };
-        let toolbar: Element<'_, Message> = column![toolbar, second].into();
+        // The menu button, the last of the toolbar, at every width (rule MN1). It is not watched
+        // with the rest: its own press closes the menu.
+        let toolbar = toolbar.push(menu_view::menu_button(
+            paint,
+            state.menu_dot,
+            focus == Focus::MenuButton,
+            Message::MenuButton,
+        ));
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
             .width(Fill)
@@ -420,6 +398,32 @@ impl App {
                 .padding(look::GAP)
                 .align_right(Fill)
                 .align_bottom(Fill),
+            );
+        }
+        if let Some(menu) = &state.menu {
+            // The menu hangs from its button at the right, below the toolbar, over the page and
+            // whatever hangs over that (rule MN12). A click outside it closes it and does nothing
+            // else.
+            page = page.push(
+                mouse_area(container(Space::new()).width(Fill).height(Fill))
+                    .on_press(Message::CloseMenu),
+            );
+            let width = look::MENU_WIDTH.min(self.window_width - 4.0 * look::GAP);
+            page = page.push(
+                container(menu_view::menu(
+                    paint,
+                    menu,
+                    match focus {
+                        Focus::Menu(stop) => stop,
+                        _ => None,
+                    },
+                    width,
+                    Message::MenuPressed,
+                    Message::InMenu,
+                ))
+                .padding(iced::Padding::ZERO.right(look::GAP))
+                .align_right(Fill)
+                .align_top(Fill),
             );
         }
         let page = ring(
