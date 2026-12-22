@@ -434,12 +434,12 @@ fn recording_server() -> (Server, Url, std::sync::Arc<std::sync::Mutex<Vec<Strin
                     ),
                 )
             } else {
-                (
-                    "text/html",
-                    "<!DOCTYPE html><title>page</title>".to_owned(),
-                )
+                ("text/html", "<!DOCTYPE html><title>page</title>".to_owned())
             };
-            record.lock().unwrap().push(format!("{path} cookie={cookie}"));
+            record
+                .lock()
+                .unwrap()
+                .push(format!("{path} cookie={cookie}"));
             response
                 .headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -496,11 +496,18 @@ fn test_service_worker_messages() {
     );
 }
 
-/// A page that holds a frame of another server, and asks it to store and to read.
+/// A page that holds a frame of another server, and asks it to store and to read. The frame is
+/// inside a frame of the page's own, so that the kind is handed down twice.
 const ADD_FRAME: &str = "
-    window.frame = document.createElement('iframe');
+    const outer = document.createElement('iframe');
+    outer.srcdoc = '<p></p>';
+    await new Promise(resolve => { outer.onload = resolve; document.body.append(outer); });
+    window.frame = outer.contentDocument.createElement('iframe');
     frame.src = url;
-    await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+    await new Promise(resolve => {
+        frame.onload = resolve;
+        outer.contentDocument.body.append(frame);
+    });
     window.ask = (page, value) => new Promise(resolve => {
         const timer = setInterval(() => frame.contentWindow.postMessage(value, '*'), 20);
         const hear = event => {
@@ -520,8 +527,7 @@ const ADD_FRAME: &str = "
 /// message first, unless that is `null`.
 fn frame_server() -> (Server, Url) {
     let (server, url) = make_server(
-        |_: HyperRequest<Incoming>,
-         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+        |_: HyperRequest<Incoming>, response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             response
                 .headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
@@ -537,7 +543,11 @@ fn frame_server() -> (Server, Url) {
             );
         },
     );
-    (server, url.url().into_url())
+    // Another host than the page's `localhost`: a frame of the same host would run in the
+    // page's own process, whatever kind the constellation gave it.
+    let mut url = url.url().into_url();
+    url.set_host(Some("127.0.0.1")).unwrap();
+    (server, url)
 }
 
 /// A frame has the kind of the page that holds it, also when history brings it back.
