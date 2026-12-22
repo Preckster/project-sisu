@@ -374,6 +374,13 @@ fn site_of(url: &Url) -> Option<Site> {
     ))
 }
 
+/// The kept icon, if the page is still on the site that it was given for.
+fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
+    let site = url.and_then(site_of);
+    kept.filter(|(_, of)| site.as_ref() == Some(of))
+        .map(|(icon, _)| icon.clone())
+}
+
 /// The engine's picture as the window keeps it.
 fn site_icon(image: &Image) -> Option<SiteIcon> {
     let rgba: Vec<u8> = match image.format {
@@ -776,13 +783,10 @@ impl View {
     /// The icon, while the tab is on the site that it was given for: a move through the
     /// history can change the site without a new document being announced.
     fn icon(&self) -> Option<SiteIcon> {
-        let site = self.shared.url.borrow().as_ref().and_then(site_of);
-        self.shared
-            .icon
-            .borrow()
-            .as_ref()
-            .filter(|(_, of)| site.as_ref() == Some(of))
-            .map(|(icon, _)| icon.clone())
+        icon_on(
+            self.shared.icon.borrow().as_ref(),
+            self.shared.url.borrow().as_ref(),
+        )
     }
 
     /// Whether the page that finished loading has the title of one of the engine's pages for a
@@ -1528,4 +1532,27 @@ pub struct Step {
     pub replaced: Option<bool>,
     /// What happened to each request of the round, in order.
     pub outcomes: Vec<Outcome>,
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn an_icon_stands_only_on_the_site_that_it_was_given_for() {
+        let url = |address: &str| Url::parse(address).expect("an address");
+        let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
+        let site = site_of(&url("https://example.org/one")).expect("a site");
+        let kept = (icon.clone(), site);
+        let on = |address: &str| icon_on(Some(&kept), Some(&url(address)));
+        assert_eq!(on("https://example.org:443/two"), Some(icon));
+        for other in [
+            "http://example.org/one",
+            "https://example.com/one",
+            "https://example.org:8443/one",
+        ] {
+            assert_eq!(on(other), None, "{other}");
+        }
+        assert_eq!(icon_on(Some(&kept), None), None);
+    }
 }
