@@ -113,19 +113,50 @@ Callgrind's profile of the ten heaviest sites (positions 53, 119, 129, 131, 135,
 | Kind of work | Share |
 | --- | ---: |
 | **Finding a name in a scope**: the search (22.8%), reading the strings that it compares (14.5%), comparing them (11.8%) | **about 49%** |
-| Lexer | 11.8% |
+| Lexer | 8.0% |
+| The parser's own code | 4.2% |
 | Allocation: `malloc`, `free` and what they call | about 11% |
 | Interpreter, built-ins, objects and properties | 13.4% |
 | Garbage collection's own code | 4.2% |
 | Interning | 1.0% |
 | Walks over the tree for early errors | 1.0% |
-| The parser's own code | 0.4% |
 
 "About": the C library on the machine has no names for its inner functions. The one that compares memory was told by its callers (the scope search calls it), and the ones that allocate by theirs.
 
 **Half of the time is one linear search.** A scope kept its names in a list, and every use of a name compared strings through that list, then through the list of the scope outside it, and so on. The outer function of a bundle has thousands of names, and most uses of a name in the bundle pass through it. The scope analysis does this once for each use and the compiler once more. The older document put the cost at "scope analysis, 18.7%"; the compiler's half of it was hidden in "compile, 30.3%". It is not a cost that an interpreter has to have.
 
 **The tree is copied.** `var_scoped_declarations` returned copies of the declarations, and a copy of `var a = function () { ... }` is a copy of the whole function. Each function was so copied once for every function around it, in the scope analysis and again in the compiler. An expression in parentheses was copied too, so `(function () { ... })()` copied the whole bundle once. On one site 12% of the instructions were copies of expressions, and freeing them comes on top.
+
+### The same ten sites after step 1
+
+22 December 2026, with the four topics of section 5 and the browser's allocator: 214,231 million instructions. The total is not to be held against the 524,560 above, because the allocator is another one; the comparison is in section 5.
+
+| Phase | Before | After | Share after |
+| --- | ---: | ---: | ---: |
+| Lexer, parser, early errors | 99,597 | 61,990 | 28.9% |
+| Scope analysis | 110,455 | 6,356 | 3.0% |
+| Optimiser | 3,948 | 3,985 | 1.9% |
+| Compile to bytecode | 182,989 | 23,753 | 11.1% |
+| Everything else: running, start-up of built-ins, promise jobs | 127,571 | 118,147 | **55.1%** |
+| Garbage collection, in any phase | 26,296 | 23,144 | 10.8% |
+
+| Kind of work, after | Share |
+| --- | ---: |
+| Interpreter, built-ins, objects and properties | 32.9% |
+| Lexer | 14.3% |
+| Garbage collection's own code | 10.5% |
+| Allocation | 8.3% |
+| The parser's own code | 6.3% |
+| Dropping values and strings | 5.2% |
+| Compiler to bytecode | 3.8% |
+| Scope analysis | 3.5% |
+| Walks over the tree for early errors | 2.4% |
+| Interning | 2.2% |
+
+**More than half is now running, and it sits on a few sites.** Positions 135 and 175 are 44% of these instructions, and only 20% and 22% of theirs is parse and compile. On positions 53, 119 and 129 it is 89% to 96%. So there are two kinds of heavy site, and no single step helps both: functions that are not parsed help the second kind, and a cheaper call helps the first.
+
+- **What the first kind spends:** position 175 makes five million function environments, each with a second object for its place in the chain, and collects garbage 170 times. Pushing the environment of a function, with the collections that it sets off, is 34% of that site and 16% of position 135.
+- **The collector starts too often.** It runs when 1 MiB is in use, and sets the next limit at 1.4 times what was left. Each run looks at everything that is alive.
 
 ### The sites that Boa does not finish
 

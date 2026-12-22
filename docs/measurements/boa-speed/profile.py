@@ -30,8 +30,9 @@ KINDS = [
     ("scope analysis", r"boa_ast::scope"),
     ("early errors: walks over the finished tree", r"boa_ast::operations"),
     ("tree, other walks", r"boa_ast"),
-    ("lexer", r"boa_parser::(lexer|source)|buffered_lexer|icu_collections::codepointinvlist"),
-    ("parser", r"boa_parser"),
+    # The names of the parser's functions hold `boa_parser::source` too, as the type that they read from.
+    ("parser", r"boa_parser::(parser::(?!cursor::buffered_lexer)|error)"),
+    ("lexer", r"boa_parser|icu_collections::codepointinvlist"),
     ("compiler to bytecode", r"boa_engine::bytecompiler|BytecodeEmitter"),
     ("strings", r"boa_string"),
     ("interpreter", r"boa_engine::vm"),
