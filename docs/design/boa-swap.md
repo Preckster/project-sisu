@@ -481,6 +481,8 @@ Each milestone ends with a check that can be run. Numbers called *proposed* are 
 
 **Depends on.** Milestone 4.
 
+**Issues.** The work is broken into 16 issues in [`boa-swap/milestone-5.md`](boa-swap/milestone-5.md), which also says where this section does not hold as written: the `.worker` variants of the four directories are left out of the 90 % (they must still not crash), the percentage is of subtests compared by name between two builds of one commit, and the same-origin half of the `WindowProxy` comes forward from 6e.
+
 ### Milestone 6: the difficult files
 
 Five parts. They depend on milestone 5 and not on each other, so they can be worked side by side. For each, the check is the named directories of the web platform tests at 90% (*proposed*) of the baseline, and no "not yet ported" mark left in the named files.
