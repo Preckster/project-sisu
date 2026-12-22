@@ -98,7 +98,7 @@ Give the run a limit on memory: site 45 took 6.9 GB before the system ended it (
 
 ## 3. The causes, worst first
 
-Each has a small page in [`site-looks/pages/`](site-looks/pages/) where one could be made. All of these pages were opened in both browsers: Firefox shows what the page says, ours shows the fault.
+Each has a small page in [`site-looks/pages/`](site-looks/pages/) where one could be made. Each was opened in both browsers: Firefox shows what the page says, ours shows the fault.
 
 | | Cause | Sites | Test page | How it was found |
 | --- | --- | --- | --- | --- |
