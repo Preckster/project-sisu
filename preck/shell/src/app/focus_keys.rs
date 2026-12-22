@@ -52,11 +52,11 @@ impl App {
 
     /// Does what a key press asks, if it is one the window knows.
     pub(super) fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
-        // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
         // The keys of the open menu.
         if let Some(task) = self.menu_key(shortcut) {
             return task;
         }
+        // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
         if let Some(task) = self.find_key(shortcut) {
             return task;
         }

@@ -298,14 +298,21 @@ pub fn menu<'a, M: Clone + 'a>(
             );
         }
     }
+    // The bar of a menu that scrolls stands in the menu's padding at the right, which is given
+    // to the body for that, so that it lies over no key and no ring.
+    let bar = scrollable::Scrollbar::new()
+        .width(look::MENU_PADDING - 2.0 * look::EDGE_WIDTH)
+        .scroller_width(look::MENU_PADDING - 2.0 * look::EDGE_WIDTH)
+        .margin(look::EDGE_WIDTH);
     mouse_area(
         container(
-            scrollable(body)
+            scrollable(body.padding(iced::Padding::ZERO.right(look::MENU_PADDING)))
+                .direction(scrollable::Direction::Vertical(bar))
                 .id(Id::new(SCROLL_ID))
                 .height(Length::Shrink),
         )
         .id(Id::new(MENU_ID))
-        .padding(look::MENU_PADDING)
+        .padding(iced::Padding::new(look::MENU_PADDING).right(0.0))
         .width(Length::Fixed(width))
         .style(paint.menu()),
     )

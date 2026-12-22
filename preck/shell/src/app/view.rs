@@ -34,12 +34,12 @@ impl App {
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
-        // The same for the menu, which a press anywhere else closes (rule MN11).
-        let outside = if state.menu.is_some() {
-            Some(Message::CloseMenu)
-        } else {
-            state.question.is_some().then_some(Message::OutsideQuestion)
-        };
+        // The same for the menu, which a press anywhere else closes (rule MN11). The line, the
+        // find bar and the labels beside the site button only close the menu.
+        let close_menu = state.menu.is_some().then_some(Message::CloseMenu);
+        let outside = close_menu
+            .clone()
+            .or_else(|| state.question.is_some().then_some(Message::OutsideQuestion));
         let tab_row = watch(
             tab_view::tab_row(
                 paint,
@@ -108,20 +108,26 @@ impl App {
                 .spacing(look::GAP)
                 .align_y(iced::Center);
                 if let Some(question) = &state.question {
-                    group = group.push(question_view::label(
-                        paint,
-                        question.label,
-                        false,
-                        question_view::QUESTION_LABEL_ID,
-                        Message::QuestionLabel,
+                    group = group.push(watch(
+                        question_view::label(
+                            paint,
+                            question.label,
+                            false,
+                            question_view::QUESTION_LABEL_ID,
+                            Message::QuestionLabel,
+                        ),
+                        close_menu.clone(),
                     ));
                 } else if let Some(blocked) = &state.blocked {
-                    group = group.push(question_view::label(
-                        paint,
-                        blocked,
-                        focus == Focus::Blocked,
-                        question_view::BLOCKED_ID,
-                        Message::BlockedLabel,
+                    group = group.push(watch(
+                        question_view::label(
+                            paint,
+                            blocked,
+                            focus == Focus::Blocked,
+                            question_view::BLOCKED_ID,
+                            Message::BlockedLabel,
+                        ),
+                        close_menu.clone(),
                     ));
                 }
                 Element::from(group)
@@ -193,15 +199,19 @@ impl App {
             )),
             None => toolbar,
         };
-        // The menu button, the last of the toolbar, at every width (rule MN1). It is not watched
-        // with the rest: its own press closes the menu.
-        let toolbar = toolbar.push(menu_view::menu_button(
-            paint,
-            state.menu.is_some(),
-            state.menu_dot,
-            focus == Focus::MenuButton,
-            self.pixel_scale(),
-            Message::MenuButton,
+        // The menu button, the last of the toolbar, at every width (rule MN1). While the menu is
+        // open it is not watched: its own press closes the menu. A press on it closes a question
+        // (rule PK9).
+        let toolbar = toolbar.push(watch(
+            menu_view::menu_button(
+                paint,
+                state.menu.is_some(),
+                state.menu_dot,
+                focus == Focus::MenuButton,
+                self.pixel_scale(),
+                Message::MenuButton,
+            ),
+            outside.filter(|message| !matches!(message, Message::CloseMenu)),
         ));
         let toolbar: Element<'_, Message> = container(toolbar)
             .id(widget::Id::new(TOOLBAR_ID))
@@ -454,20 +464,23 @@ impl App {
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
-            layout = layout.push(notice_view::line(
-                paint,
-                shown,
-                match focus {
-                    Focus::Line(index) => Some(index),
-                    _ => None,
-                },
-                Message::LinePressed,
+            layout = layout.push(watch(
+                notice_view::line(
+                    paint,
+                    shown,
+                    match focus {
+                        Focus::Line(index) => Some(index),
+                        _ => None,
+                    },
+                    Message::LinePressed,
+                ),
+                close_menu.clone(),
             ));
         }
         // The find bar is the next row, under the line and over the page, and covers nothing
         // (rule FP2).
         if let Some(bar) = find_bar {
-            layout = layout.push(bar);
+            layout = layout.push(watch(bar, close_menu));
         }
         let below = layout
             .push(page)

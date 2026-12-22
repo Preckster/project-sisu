@@ -224,6 +224,12 @@ impl Paint {
     pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         let tool = self.tool_button(look::BUTTON_RADIUS);
         move |theme, status| {
+            // The key beside the words is in the quieter colour, which a pressed face is too
+            // dark for (4.4 to 1 in Fjord light): a pressed row keeps the face of the pointer.
+            let status = match status {
+                button::Status::Pressed if self.muted().is_some() => button::Status::Hovered,
+                status => status,
+            };
             let mut style = tool(theme, status);
             style.border = Border {
                 color: self.colour(Role::Ring),
@@ -435,6 +441,28 @@ mod tests {
             high.category(true)(&theme, at_rest).background,
             Some(Background::Color(high.colour(Role::Button)))
         );
+    }
+
+    #[test]
+    fn the_key_of_a_menu_row_can_be_read_on_every_face_of_the_row() {
+        // Not a pair of palette.toml: in high contrast the key has no colour of its own.
+        for scheme in Scheme::ALL {
+            for variant in Variant::ALL {
+                let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+                let Some(key) = paint.muted() else {
+                    continue;
+                };
+                let theme = paint.theme();
+                for status in [button::Status::Hovered, button::Status::Pressed] {
+                    let style = paint.menu_row(false)(&theme, status);
+                    let Some(Background::Color(face)) = style.background else {
+                        panic!("a row under the pointer has a face");
+                    };
+                    let found = key.relative_contrast(face);
+                    assert!(found >= 4.5, "{scheme:?} {variant:?} {status:?}: {found}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -474,14 +474,14 @@ pub enum Part {
     /// The card that shows a notification, and its button that closes it.
     Notification,
     NotificationClose,
-    /// The downloads button, and its panel with one of its buttons by its number among the
-    /// panel's stops; the page of downloads with one of its buttons by its number among the
-    /// page's stops.
     /// The menu button, the open menu, its line about an update and a control of it.
     MenuButton,
     Menu,
     MenuLine,
     MenuStop(crate::menu::Stop),
+    /// The downloads button, and its panel with one of its buttons by its number among the
+    /// panel's stops; the page of downloads with one of its buttons by its number among the
+    /// page's stops.
     Downloads,
     DownloadsPanel,
     DownloadsPanelStop(usize),
