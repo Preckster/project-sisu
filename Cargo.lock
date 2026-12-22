@@ -8201,6 +8201,7 @@ dependencies = [
  "image",
  "preck-blocker",
  "psl",
+ "resvg",
  "rfd",
  "rustls",
  "serde",

@@ -80,6 +80,11 @@ preck-blocker = { workspace = true }
 # `docs/design/ux/site-button.md`, section 2). The blocker's matching library holds the same
 # crate, so the lock file gains no new package.
 psl = { workspace = true }
+# Draws the icons of the window's controls from their SVG files (`src/icons.rs`, issue #537).
+# The engine already draws with it, so the lock file gains no new package. Iced's `svg` feature
+# is not used: it would bring a second, older copy. Not optional, so that the tests without the
+# window draw the icons too.
+resvg = { workspace = true }
 # The system's file window, for the button that chooses the file of bookmarks to import (issue
 # #472, W2; `src/app/bookmarks_page.rs`). The same version, and the same features, as servoshell
 # uses for the engine's file questions, so the lock file gains no new package.
