@@ -156,10 +156,9 @@ pub fn tab_row<'a, M: Clone + 'a>(
     handlers: &Handlers<M>,
 ) -> Element<'a, M> {
     let width = geometry.tab_width();
-    let list = row(
-        (0..tabs.labels.len()).map(|index| tab(paint, tabs, index, width, &handlers.close))
-    )
-    .spacing(0);
+    let list =
+        row((0..tabs.labels.len()).map(|index| tab(paint, tabs, index, width, &handlers.close)))
+            .spacing(0);
     let moved = handlers.moved;
     let scrolled = handlers.scrolled;
     let strip = scrollable(list)
