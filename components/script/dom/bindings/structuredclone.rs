@@ -860,15 +860,18 @@ pub(crate) fn read(
 
 /// Writes a structured clone. Returns a `DataClone` error if that fails.
 ///
-/// **A stub on Boa.** The serialiser of 4.4 of the plan is milestone 6d's; what this file has for SpiderMonkey is
-/// built on its callbacks and its reader and writer, which Boa has no counterpart of.
+/// **A stub on Boa,** which returns a `NotSupported` error (decision D6 of `docs/design/boa-swap/milestone-5.md`). The
+/// serialiser of 4.4 of the plan is milestone 6d's; what this file has for SpiderMonkey is built on its callbacks and
+/// its reader and writer, which Boa has no counterpart of.
 #[cfg(feature = "boa")]
 pub(crate) fn write(
     _cx: &mut JSContext,
     _message: HandleValue,
     _transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
 ) -> Fallible<StructuredSerializedData> {
-    js::boa_stub!("writing a structured clone", "6d")
+    Err(Error::NotSupported(Some(
+        js::boa_stub_message!("writing a structured clone", "6d").to_owned(),
+    )))
 }
 
 /// Read structured serialized data, possibly containing transferred objects.
@@ -882,5 +885,7 @@ pub(crate) fn read(
     _data: StructuredSerializedData,
     _rval: MutableHandleValue,
 ) -> Fallible<Vec<DomRoot<MessagePort>>> {
-    js::boa_stub!("reading a structured clone", "6d")
+    Err(Error::NotSupported(Some(
+        js::boa_stub_message!("reading a structured clone", "6d").to_owned(),
+    )))
 }

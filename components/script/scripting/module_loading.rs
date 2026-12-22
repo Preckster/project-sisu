@@ -215,8 +215,8 @@ fn load_state_from_handle_value<'a>(reference_private: Handle<'a, JSVal>) -> Opt
     unsafe { (reference_private.get().to_private() as *const LoadState).as_ref() }
 }
 
-/// On Boa, loading the modules that a module requests is a stub: module loading is milestone 6c's, and a page with
-/// no script has no module to load.
+/// On Boa, loading the modules that a module requests is a stub: module loading is milestone 6c's. No script reaches
+/// it, because no module script has a record before then (`ModuleTree::not_supported`).
 #[cfg(not(feature = "spidermonkey"))]
 pub(crate) fn load_requested_modules(
     _cx: &mut CurrentRealm,

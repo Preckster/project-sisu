@@ -926,6 +926,14 @@ jobs:
             bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/scripts-$mode.png" build-check-scripts.html
             bash "$check" same "$RUNNER_TEMP/scripts-expected.png" "$RUNNER_TEMP/scripts-$mode.png"
           done
+          # The stubs that script can reach throw, and the page goes on (issue 631).
+          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
+            build-check-stubs-expected.html
+          for mode in plain ban; do
+            bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/stubs-$mode.png" \
+              http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true
+            bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-$mode.png"
+          done
           bash "$check" plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
           bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
           echo "The page loads on Boa took $((SECONDS - started)) s"

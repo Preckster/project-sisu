@@ -415,6 +415,11 @@ impl ServiceWorkerContainerMethods<crate::DomTypeHolder> for ServiceWorkerContai
             );
             return promise;
         }
+        #[cfg(feature = "boa")]
+        if let Err(error) = crate::dom::workerglobalscope::check_that_workers_start() {
+            promise.reject_error(realm, error);
+            return promise;
+        }
 
         let result_handler = self.get_or_setup_callback(&promise);
 

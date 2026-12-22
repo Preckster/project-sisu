@@ -66,6 +66,8 @@ use crate::dom::serviceworker::serviceworkerregistration::ServiceWorkerRegistrat
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::worker::TrustedWorkerAddress;
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::workerglobalscope::add_interrupt_callback;
 use crate::dom::workerglobalscope::{
     WorkerDebuggerGlobalScope, WorkerDevtoolsControlMsg, WorkerGlobalScope,
 };
@@ -654,15 +656,6 @@ fn add_interrupt_callback(cx: &mut JSContext) {
     unsafe {
         JS_AddInterruptCallback(cx.raw_cx(), Some(interrupt_callback));
     }
-}
-
-/// Boa's counterpart (`interrupt`, a change to Boa that is not made before milestone 7, section 5 of
-/// `docs/design/boa-swap/milestone-4.md`).
-///
-/// **A stub marked `7`.** No script runs in a service worker on Boa before then.
-#[cfg(not(feature = "spidermonkey"))]
-fn add_interrupt_callback(_cx: &mut JSContext) {
-    js::boa_stub!("interrupting the script of a service worker", "7")
 }
 
 #[cfg(feature = "spidermonkey")]

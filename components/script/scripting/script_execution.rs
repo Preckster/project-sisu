@@ -11,13 +11,11 @@ use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use js::context::JSContext;
 #[cfg(feature = "spidermonkey")]
 use js::gc::Handle;
+use js::jsapi::ExceptionStackBehavior;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::Heap;
 #[cfg(feature = "spidermonkey")]
-use js::jsapi::{
-    ExceptionStackBehavior, HadFrontendErrors, JSObject, JSScript, ModuleErrorBehaviour,
-    SetScriptPrivate,
-};
+use js::jsapi::{HadFrontendErrors, JSObject, JSScript, ModuleErrorBehaviour, SetScriptPrivate};
 use js::jsval::UndefinedValue;
 #[cfg(feature = "spidermonkey")]
 use js::jsval::{JSVal, PrivateValue};
@@ -38,9 +36,7 @@ use js::rust::wrappers2::{
 use js::rust::{CompileOptionsWrapper, HandleValue, transform_str_to_source_text};
 #[cfg(feature = "spidermonkey")]
 use script_bindings::cformat;
-use script_bindings::js::JS_IsExceptionPending;
-#[cfg(feature = "spidermonkey")]
-use script_bindings::js::JS_SetPendingException;
+use script_bindings::js::{JS_IsExceptionPending, JS_SetPendingException};
 use script_bindings::settings_stack::run_a_script;
 use script_bindings::trace::RootedTraceableBox;
 use servo_url::ServoUrl;
@@ -497,7 +493,7 @@ impl GlobalScope {
     }
 }
 
-/// On Boa a classic script is compiled by the stand-in; a module script is a stub, 6c's.
+/// On Boa a classic script is compiled by the stand-in; a module script is a stub, 6c's, that only reports its error.
 #[cfg(feature = "boa")]
 impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#creating-a-classic-script>
@@ -526,13 +522,32 @@ impl GlobalScope {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#run-a-module-script>
+    ///
+    /// The error to rethrow is reported. Running a record is a stub, 6c's, that no script reaches, because no module
+    /// script has a record before then (`ModuleTree::not_supported`).
     pub(crate) fn run_a_module_script(
         &self,
-        _cx: &mut JSContext,
-        _module_tree: RootedTraceableBox<Rc<ModuleTree>>,
+        cx: &mut JSContext,
+        module_tree: RootedTraceableBox<Rc<ModuleTree>>,
         _rethrow_errors: bool,
     ) {
-        js::boa_stub!("running a module script", "6c")
+        // Step 2.
+        if !self.can_run_script() {
+            return;
+        }
+
+        let mut realm = enter_auto_realm(cx, self);
+        let cx = &mut realm.current_realm();
+
+        // Step 4. Prepare to run script given settings.
+        run_a_script::<DomTypeHolder, _, _>(cx, self, |cx| {
+            // Step 6.
+            let Some(exception) = module_tree.rethrow_error() else {
+                js::boa_stub!("running a module script", "6c")
+            };
+            JS_SetPendingException(cx, exception.handle(), ExceptionStackBehavior::Capture);
+            report_pending_exception(cx);
+        });
     }
 }
 
