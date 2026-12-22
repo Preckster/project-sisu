@@ -124,6 +124,7 @@ def changed_files() -> list[str]:
 def run_decide() -> int:
     event = os.environ["GITHUB_EVENT_NAME"]
     changed = changed_files() if event == "pull_request" else []
+    raise SystemExit("TRIAL: the first job fails on purpose")
     build, reason = decide(event, os.environ.get("BASE_REF", ""), os.environ.get("HEAD_REF", ""), changed)
     for path in changed:
         print(f"changed: {path}")
