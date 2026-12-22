@@ -61,7 +61,7 @@ pub enum Refusal {
 /// A proxy that speaks HTTP. Every connection through it is a `CONNECT` tunnel.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProxyAddress {
-    /// `http://host:port/`
+    /// The proxy's own address: the scheme `http`, a host and a port.
     pub uri: Destination,
     /// The `Proxy-Authorization` value. Marked sensitive, so it is not printed.
     pub authorization: Option<HeaderValue>,
