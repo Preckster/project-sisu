@@ -28,7 +28,7 @@ the file and the step, when one is broken:
 5. `actions: write` (which deletes caches) and `write-all` are given only to a job `...-cache-prune` of the two build
    workflows, whose `if:` is a plain `&&` that holds the two tests of rule 2.
 
-`--self-test` changes the workflows in memory in seventeen ways and fails unless the check fails each time.
+`--self-test` changes the workflows in memory in eighteen ways and fails unless the check fails each time.
 """
 
 import os
@@ -69,9 +69,10 @@ def steps_of(text: str) -> list[tuple[str, str]]:
 
 
 def check_permissions(name: str, text: str) -> list[str]:
-    """Rule 5. The text is cut at each line that is indented by two spaces and ends in a colon: a job's id."""
+    """Rule 5. The text is cut at each line that is indented by two spaces and ends in a colon, with or without a
+    comment after it: a job's id."""
     problems = []
-    parts = re.split(r"^  ([\w-]+):[ \t]*$", text, flags=re.M)
+    parts = re.split(r"^  ([\w-]+):[ \t]*(?:#.*)?$", text, flags=re.M)
     for job, body in zip(["", *parts[1::2]], parts[0::2]):
         code = "\n".join(line.split("#")[0] for line in body.split("\n"))
         if not re.search(r"\bactions:\s*['\"]?write|\bwrite-all\b", code):
@@ -163,7 +164,7 @@ def read(root: str) -> dict[str, str]:
 
 
 def self_test(files: dict[str, str]) -> list[str]:
-    """Break the workflows in seventeen ways, in memory; each must be found. Returns what was not."""
+    """Break the workflows in eighteen ways, in memory; each must be found. Returns what was not."""
     linux, windows, release = files["build-linux.yml"], files["build-windows.yml"], files["release-build.yml"]
     save = re.search(r"uses: actions/cache/save@\S+", linux)
     restore = re.search(r"uses: actions/cache/restore@\S+", linux)
@@ -200,6 +201,11 @@ def self_test(files: dict[str, str]) -> list[str]:
             "release-build.yml": release
             + "\n  x-cache-prune:\n    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}\n"
             + "    permissions:\n      actions: write\n"
+        },
+        "`actions: write` for a job with a comment after its id, behind a job that deletes caches": {
+            "build-linux.yml": linux.replace(
+                "\n  linux:\n", "\n  x: # a comment\n    permissions:\n      actions: write\n\n  linux:\n", 1
+            )
         },
         "`write-all` in the release build": {
             "release-build.yml": release.replace("jobs:", "permissions: write-all\n\njobs:", 1)
@@ -268,7 +274,7 @@ def main() -> int:
         if missed:
             print("\n".join(missed))
             return 1
-        print("self-test: all seventeen mutations were found")
+        print("self-test: all eighteen mutations were found")
         return 0
     problems = check_all(files)
     if problems:
