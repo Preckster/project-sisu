@@ -58,9 +58,23 @@ pub enum Image {
 pub struct VectorImage {
     pub id: VectorImageId,
     pub svg_id: Option<Uuid>,
+    /// The size that is used when the image has to have one. If the image does not specify
+    /// its size, this is a guess: see [`Self::natural_size`].
     pub metadata: ImageMetadata,
+    pub natural_size: VectorImageNaturalSize,
     pub cors_status: CorsStatus,
     pub load_time: Option<CrossProcessInstant>,
+}
+
+/// The natural dimensions of a vector image in CSS pixels. Any of them can be missing, for
+/// example the width and the height of an SVG image that only has a `viewBox`.
+///
+/// <https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS>
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct VectorImageNaturalSize {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub ratio: Option<f32>,
 }
 
 impl Image {
