@@ -28,6 +28,7 @@ use crate::page_tree::{FORBIDDEN, PageFacts};
 use crate::report_page::{Screen, Stop as ReportStop};
 use crate::start_page::{self, StartPage};
 use crate::tab::REPORT_ADDRESS;
+use crate::title_bar::WindowButton;
 
 mod downloads;
 mod location;

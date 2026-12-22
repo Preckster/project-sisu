@@ -7,6 +7,7 @@
 //! What the window does as its own title bar (`title_bar.rs`): its three buttons, the dragging,
 //! resizing and system menu, and what Windows is told of the row (`frame.rs`).
 
+use iced::Length;
 use iced::mouse::Interaction;
 use iced::widget::{Space, column, mouse_area, row, stack};
 use iced::window::Direction;

@@ -467,7 +467,7 @@ impl App {
                     .align_y(iced::Center),
                 )
             },
-            None => tab_row,
+            None => tab_row.into(),
         };
         let strip = container(band)
             .padding([look::STRIP_PADDING, look::GAP])
