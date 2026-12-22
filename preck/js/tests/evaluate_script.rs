@@ -20,8 +20,9 @@ use std::sync::{Mutex, OnceLock, mpsc};
 
 use js::context::JSContext;
 use js::dom::testing;
-use js::jsapi::OnNewGlobalHookOption;
+use js::jsapi::{GetNonCCWObjectGlobal, OnNewGlobalHookOption};
 use js::jsval::{JSVal, UndefinedValue};
+use js::realm::AutoRealm;
 use js::rooted;
 use js::rust::wrappers2::{JS_ClearPendingException, JS_IsExceptionPending, JS_NewGlobalObject};
 use js::rust::{
@@ -130,6 +131,62 @@ fn a_script_runs_in_the_realm_of_the_global_that_it_is_given() {
         // The realm that was current before is current again after: a script in the first still runs.
         let again = run(cx, first.handle(), "only_in_the_first + 1").expect("the script runs");
         assert_eq!(again.to_int32(), 8);
+    });
+}
+
+/// The realm of a function is the one that made it, also when it is asked from another realm
+/// (the fork's topic `function-realm`). A revoked proxy has none, and an object that is no
+/// function does not say: for those it is the current one.
+#[test]
+fn the_realm_of_a_function_is_the_one_that_made_it() {
+    with_runtime(|cx| {
+        let options = RealmOptions::default();
+        // SAFETY: each global is rooted at once.
+        rooted!(&in(cx) let first = unsafe {
+            JS_NewGlobalObject(
+                cx,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook,
+                &*options,
+            )
+        });
+        // SAFETY: as above.
+        rooted!(&in(cx) let second = unsafe {
+            JS_NewGlobalObject(
+                cx,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook,
+                &*options,
+            )
+        });
+        for (code, is_of_the_second) in [
+            ("(function () {})", true),
+            ("(function () {}).bind(null)", true),
+            ("new Proxy(function () {}, {})", true),
+            (
+                "const r = Proxy.revocable(function () {}, {}); r.revoke(); r.proxy",
+                false,
+            ),
+            ("({})", false),
+        ] {
+            rooted!(&in(cx) let mut made = UndefinedValue());
+            let options = CompileOptionsWrapper::new(cx, CString::new("test").expect("no nul"), 1);
+            evaluate_script(cx, second.handle(), code, made.handle_mut(), options)
+                .expect("the script runs");
+            rooted!(&in(cx) let object = made.to_object());
+            // Asked from the first realm.
+            let _realm = AutoRealm::new_from_handle(cx, first.handle());
+            // SAFETY: the object is rooted, and the context is not in use.
+            let global = unsafe { GetNonCCWObjectGlobal(object.get()) };
+            let expected = if is_of_the_second {
+                second.get()
+            } else {
+                first.get()
+            };
+            assert_eq!(global, expected, "{code}");
+        }
     });
 }
 

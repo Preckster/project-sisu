@@ -18,9 +18,9 @@
 //! a list until the next collection after them, which is what a pointer to a string of
 //! SpiderMonkey is worth (see [`string_to_raw`]).
 //!
-//! One thing that the box of the first slice also held is not in the object: its realm. Boa cannot
-//! say which realm an object belongs to, so [`realm_of`] finds it as `stand-in-slice-1.md`, row 7,
-//! says.
+//! One thing that the box of the first slice also held is not in the object: its realm. Boa says
+//! the realm of a function and of no other object, so [`realm_of`] finds it as
+//! `stand-in-slice-1.md`, row 7, says.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -274,9 +274,10 @@ pub(crate) fn register_realm(ctx: &mut Context, global: &JsObject, realm: &Realm
 
 /// The realm to enter for `object`, which `AutoRealm::new` is asked to enter. In order: the realm
 /// of a wrapper, which records its world's; the realm that an object made with `JS_NewObject`
-/// was made in; the realm of a global object that this thread made or started with; the current
-/// realm, for any other object (a plain object, a function that script made). Boa cannot say
-/// better (`stand-in-slice-1.md`, row 7).
+/// was made in; the realm of a function, which Boa says (`GetFunctionRealm`: it follows bound
+/// functions and proxies); the realm of a global object that this thread made or started with;
+/// the current realm, for any other object (a plain object, a revoked proxy of a function). Boa
+/// cannot say better (`stand-in-slice-1.md`, row 7).
 pub(crate) fn realm_of(ctx: &mut Context, object: &JsObject) -> Realm {
     #[cfg(target_pointer_width = "64")]
     if let Some(realm) = super::dom::wrapper_realm(object) {
@@ -284,6 +285,12 @@ pub(crate) fn realm_of(ctx: &mut Context, object: &JsObject) -> Realm {
     }
     if let Some(data) = object.downcast_ref::<ClassData>() {
         return data.realm.clone();
+    }
+    if object.is_callable() {
+        // A revoked proxy is the one function without a realm: the current one.
+        return object
+            .get_function_realm(ctx)
+            .unwrap_or_else(|_| ctx.realm().clone());
     }
     let found = realm_map(ctx)
         .and_then(|(map, get, _)| get.call(&map, &[JsValue::from(object.clone())], ctx).ok());
