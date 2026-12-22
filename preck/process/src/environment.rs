@@ -81,6 +81,7 @@ const DEVELOPER_BUILDS: &[&str] = &[
     "RUST_LIB_BACKTRACE",
     "RUST_LOG",
     "RUST_LOG_STYLE",
+    "RUST_MIN_STACK",
     // Servo's test of the multi-process mode (`components/servo/tests/multiprocess.rs`) names
     // the directory in which its content processes write down who they are.
     "SERVO_TEST_CONTENT_PROCESS_LIST",
