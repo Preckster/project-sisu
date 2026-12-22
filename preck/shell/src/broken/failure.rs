@@ -9,7 +9,7 @@
 //!
 //! When the tab's own document cannot be shown, the window shows a page of its own in its place:
 //! a heading that names the trouble, what happened, what to try, and the buttons. There are
-//! eleven kinds. The engine cannot tell most of them apart yet (section 16 of the document), so
+//! twelve kinds. The engine cannot tell most of them apart yet (section 16 of the document), so
 //! [`kind_from_engine`] makes the page "unknown" of what it does say, which claims nothing (NV3),
 //! and the pages "name", "offline", "connect", "cut" and "empty" are here, tested, and wait for
 //! the engine to say which of them it was.
@@ -17,7 +17,7 @@
 use super::report::engine_words;
 use crate::strings::broken as words;
 
-/// The eleven pages of section 5.2.
+/// The twelve pages of section 5.2.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     /// The name of the host could not be looked up. Waits for the engine (NP7).
@@ -28,6 +28,8 @@ pub enum Kind {
     Connect,
     /// The connection broke off while the page arrived. Waits for the engine.
     Cut,
+    /// The connection was cut off while encryption was being set up, on both tries.
+    Handshake,
     /// The site answers every request by pointing elsewhere.
     Redirect,
     /// The site's answer cannot be read.
@@ -45,11 +47,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Name,
         Kind::Offline,
         Kind::Connect,
         Kind::Cut,
+        Kind::Handshake,
         Kind::Redirect,
         Kind::Unreadable,
         Kind::Empty,
@@ -64,7 +67,8 @@ impl Kind {
     pub fn is_reported_by_engine(self) -> bool {
         matches!(
             self,
-            Kind::Redirect |
+            Kind::Handshake |
+                Kind::Redirect |
                 Kind::Unreadable |
                 Kind::Port |
                 Kind::File |
@@ -81,6 +85,7 @@ impl Kind {
             Kind::Name |
             Kind::Connect |
             Kind::Cut |
+            Kind::Handshake |
             Kind::Redirect |
             Kind::Unreadable |
             Kind::Empty |
@@ -97,6 +102,7 @@ impl Kind {
             Kind::Offline => words::FAIL_OFFLINE_H,
             Kind::Connect => words::FAIL_CONNECT_H,
             Kind::Cut => words::FAIL_CUT_H,
+            Kind::Handshake => words::FAIL_HANDSHAKE_H,
             Kind::Redirect => words::FAIL_REDIRECT_H,
             Kind::Unreadable => words::FAIL_UNREADABLE_H,
             Kind::Empty => words::FAIL_EMPTY_H,
@@ -113,6 +119,7 @@ impl Kind {
             Kind::Offline => words::FAIL_OFFLINE_B,
             Kind::Connect => words::FAIL_CONNECT_B,
             Kind::Cut => words::FAIL_CUT_B,
+            Kind::Handshake => words::FAIL_HANDSHAKE_B,
             Kind::Redirect => words::FAIL_REDIRECT_B,
             Kind::Unreadable => words::FAIL_UNREADABLE_B,
             Kind::Empty => words::FAIL_EMPTY_B,
@@ -129,6 +136,7 @@ impl Kind {
             Kind::Offline => words::FAIL_OFFLINE_T,
             Kind::Connect => words::FAIL_CONNECT_T,
             Kind::Cut => words::FAIL_CUT_T,
+            Kind::Handshake => words::FAIL_HANDSHAKE_T,
             Kind::Redirect => words::FAIL_REDIRECT_T,
             Kind::Unreadable => words::FAIL_UNREADABLE_T,
             Kind::Empty => words::FAIL_EMPTY_T,
@@ -303,6 +311,7 @@ pub enum EngineError {
     BlobUrlStoreError,
     HttpError,
     DecompressionError,
+    HandshakeCutOff,
 }
 
 /// What an engine error becomes (section 5.4).
@@ -319,7 +328,7 @@ pub enum Becomes {
 
 impl EngineError {
     /// Every error, in the order of the engine's file.
-    pub const ALL: [EngineError; 32] = [
+    pub const ALL: [EngineError; 33] = [
         EngineError::LoadCancelled,
         EngineError::SslValidation,
         EngineError::Crash,
@@ -352,6 +361,7 @@ impl EngineError {
         EngineError::BlobUrlStoreError,
         EngineError::HttpError,
         EngineError::DecompressionError,
+        EngineError::HandshakeCutOff,
     ];
 
     /// The name of the member in the engine's file.
@@ -391,6 +401,7 @@ impl EngineError {
             EngineError::BlobUrlStoreError => "BlobURLStoreError",
             EngineError::HttpError => "HttpError",
             EngineError::DecompressionError => "DecompressionError",
+            EngineError::HandshakeCutOff => "HandshakeCutOff",
         }
     }
 }
@@ -412,6 +423,7 @@ pub fn kind_from_engine(error: EngineError, scheme: &str) -> Becomes {
         EngineError::PartialResponseToNonRangeRequestError |
         EngineError::DecompressionError => Becomes::Page(Kind::Unreadable),
         EngineError::InvalidPort => Becomes::Page(Kind::Port),
+        EngineError::HandshakeCutOff => Becomes::Page(Kind::Handshake),
         EngineError::ResourceLoadError if scheme == "file" => Becomes::Page(Kind::File),
         // Twelve of these belong to a part of a page and not to the tab's own document, and
         // `RedirectError` and `LocalDirectoryError` look as if they had a page and have none.
@@ -428,7 +440,7 @@ pub fn kind_from_engine(error: EngineError, scheme: &str) -> Becomes {
 /// `BlobURLStoreError`, `WebsocketConnectionFailure`, `SslValidation`, `Crash`) are not here:
 /// their page shows the text they carry, and for the first three it is the page's reason with
 /// nothing before it. A test reads the engine's file and fails if this list and the file differ.
-pub const ENGINE_TEXTS: [&str; 25] = [
+pub const ENGINE_TEXTS: [&str; 26] = [
     "Unsupported scheme",
     "CORS check failed",
     "Cross-origin response",
@@ -454,18 +466,23 @@ pub const ENGINE_TEXTS: [&str; 25] = [
     "Refusing to provide partial response from earlier ranged request to API that did not make a range request",
     "Failed to parse substituted protocol handler url",
     "Decompression error",
+    "Connection cut off while encryption was being set up",
 ];
 
 /// What the engine gives as the reason of a `MimeType` error: the one place that makes one
 /// (`components/net/fetch/methods.rs`), with a text of its own.
 const MIME_TYPE_TEXT: &str = "Blocked by MIME type";
 
+/// The engine's text for `HandshakeCutOff`, the last of [`ENGINE_TEXTS`].
+const CUT_OFF_TEXT: &str = ENGINE_TEXTS[ENGINE_TEXTS.len() - 1];
+
 /// NP7, section 5.4, from what the engine's page says and no more: the page kind for the reason
 /// that the engine's page for a load that failed gives, for an address with `scheme`.
 ///
 /// The engine says the kind only for these: too many redirects, an answer that cannot be read
 /// (`nosniff`, a wrong type of file, a partial answer, a decompression that failed), a port that
-/// browsers do not connect to, and, for a `file:` address, any text that the engine makes up for
+/// browsers do not connect to, a connection cut off twice while encryption was being set up,
+/// and, for a `file:` address, any text that the engine makes up for
 /// itself (`ResourceLoadError`). It reports a name that was not found, a refused connection, a
 /// wait that ran out and a connection that broke off all as one `HttpError` text with no kind,
 /// so each of those is [`Kind::Unknown`]: a page that guessed would say something that may not be
@@ -479,6 +496,7 @@ pub fn kind_from_words(reason: &str, scheme: &str) -> Kind {
         "Refusing to provide partial response from earlier ranged request to API that did not make a range request" |
         "Decompression error" => Kind::Unreadable,
         "Request attempted on bad port" => Kind::Port,
+        CUT_OFF_TEXT => Kind::Handshake,
         _ if scheme.eq_ignore_ascii_case("file") && !ENGINE_TEXTS.contains(&reason) => Kind::File,
         _ => Kind::Unknown,
     }
@@ -506,9 +524,9 @@ mod tests {
     /// The table of section 5.2: the heading, what happened, what to try and the buttons of
     /// each kind, for `example.org`, the number 404 and the port 25.
     #[test]
-    fn the_eleven_pages_of_section_5_2() {
+    fn the_twelve_pages_of_section_5_2() {
         use Button::{Report, TryAgain};
-        let table: [(Kind, &str, &str, &str, &[Button]); 11] = [
+        let table: [(Kind, &str, &str, &str, &[Button]); 12] = [
             (
                 Kind::Name,
                 "example.org could not be found",
@@ -534,6 +552,13 @@ mod tests {
                 Kind::Cut,
                 "The connection to example.org broke off",
                 "The connection ended before the page had arrived.",
+                "Try again. If it keeps happening here and not in another browser, report the site.",
+                &[TryAgain, Report],
+            ),
+            (
+                Kind::Handshake,
+                "The connection to example.org was cut off",
+                "The connection was cut off while encryption was being set up.",
                 "Try again. If it keeps happening here and not in another browser, report the site.",
                 &[TryAgain, Report],
             ),
@@ -612,13 +637,13 @@ mod tests {
                 assert_eq!(page.buttons[0], Button::TryAgain);
                 assert_eq!(page.focus(), Some(Button::TryAgain));
             }
-            // Three pages are not about a site; eight are (NP4).
+            // Three pages are not about a site; nine are (NP4).
         }
         let with_report = Kind::ALL
             .into_iter()
             .filter(|kind| kind.buttons().contains(&Button::Report))
             .count();
-        assert_eq!(with_report, 8);
+        assert_eq!(with_report, 9);
         assert!(!Kind::Offline.buttons().contains(&Button::Report));
         assert!(!Kind::Port.buttons().contains(&Button::Report));
         assert!(!Kind::File.buttons().contains(&Button::Report));
@@ -785,6 +810,7 @@ mod tests {
             (BlobUrlStoreError, Becomes::Page(Kind::Unknown)),
             (HttpError, Becomes::Page(Kind::Unknown)),
             (DecompressionError, Becomes::Page(Kind::Unreadable)),
+            (HandshakeCutOff, Becomes::Page(Kind::Handshake)),
         ];
         assert_eq!(table.map(|row| row.0), EngineError::ALL);
         for (error, becomes) in table {
@@ -863,6 +889,11 @@ mod tests {
             (partial, "https", Kind::Unreadable),
             ("Decompression error", "http", Kind::Unreadable),
             ("Request attempted on bad port", "http", Kind::Port),
+            (
+                "Connection cut off while encryption was being set up",
+                "https",
+                Kind::Handshake,
+            ),
             ("Opening file failed", "file", Kind::File),
             ("Unable to access directory: denied", "file", Kind::File),
             // The one error of a name that was not found, a refusal and the rest: no kind.
@@ -882,6 +913,7 @@ mod tests {
             "Blocked by nosniff",
             "Decompression error",
             "Request attempted on bad port",
+            CUT_OFF_TEXT,
         ];
         for text in ENGINE_TEXTS {
             if known.contains(&text) || text.starts_with("Refusing") {
