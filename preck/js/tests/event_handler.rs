@@ -229,12 +229,12 @@ fn a_body_that_closes_the_function_is_a_syntax_error_and_runs_nothing() {
             for scopes in [&[][..], &["element"][..]] {
                 let error = compile(cx, global, scopes, body, 4).expect_err(body);
                 assert!(error.is_some(), "no place for {body}");
-                let report = pending(cx);
-                assert!(
-                    report.message.starts_with("SyntaxError"),
-                    "{}",
-                    report.message
-                );
+                rooted!(&in(cx) let mut thrown = UndefinedValue());
+                error_info_from_exception_stack(cx, thrown.handle_mut())
+                    .expect("an exception is pending");
+                // SAFETY: the name ends with a NUL, and the global is rooted by the caller.
+                assert!(unsafe { JS_SetProperty(cx, global, c"thrown".as_ptr(), thrown.handle()) });
+                assert!(holds(cx, "thrown instanceof SyntaxError"), "{body}");
             }
         }
         assert!(holds(cx, "runs === 0 && typeof handler === 'undefined'"));
