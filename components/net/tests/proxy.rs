@@ -364,10 +364,14 @@ fn context(config: ProxyConfig) -> FetchContext {
 
 fn get(config: ProxyConfig, url: &str) -> Response {
     let url = ServoUrl::parse(url).unwrap();
-    let request = RequestBuilder::new(None, UrlWithBlobClaim::from_url_without_having_claimed_blob(url), Referrer::NoReferrer)
-        .origin(mock_origin())
-        .policy_container(Default::default())
-        .build();
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .build();
     fetch_with_context(request, &mut context(config))
 }
 
@@ -381,14 +385,18 @@ fn open_websocket(config: ProxyConfig, url: &str) -> Response {
         "https"
     };
     as_http.as_mut_url().set_scheme(scheme).unwrap();
-    let request = RequestBuilder::new(None, UrlWithBlobClaim::from_url_without_having_claimed_blob(as_http), Referrer::NoReferrer)
-        .origin(mock_origin())
-        .policy_container(Default::default())
-        .mode(RequestMode::WebSocket {
-            protocols: vec![],
-            original_url: url,
-        })
-        .build();
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(as_http),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .mode(RequestMode::WebSocket {
+        protocols: vec![],
+        original_url: url,
+    })
+    .build();
 
     let mut context = context(config);
     // Kept until the fetch is over: without it the page would seem to have closed the socket.
