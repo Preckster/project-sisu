@@ -205,25 +205,16 @@ impl Paint {
         }
     }
 
-    /// The menu: a card on the window's colour with a wide soft shadow, which high contrast
-    /// does without.
+    /// The menu: a card on the window's colour. The design gives it a wide soft shadow, which is
+    /// left out: the software renderer (`iced_tiny_skia` 0.14.1) draws a shadow without the clip
+    /// of the part it draws again, so that each redraw of a part laid the shadow over the whole
+    /// menu once more.
     pub fn menu(self) -> impl Fn(&Theme) -> container::Style {
-        move |_| {
-            let mut style = container::Style {
-                text_color: Some(self.colour(Role::Text)),
-                background: Some(Background::Color(self.colour(Role::Background))),
-                border: self.edge(Role::Edge, look::CARD_RADIUS),
-                ..container::Style::default()
-            };
-            if !self.colours.high_contrast() {
-                let [red, green, blue, opaque] = look::SHADOW;
-                style.shadow = Shadow {
-                    color: Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0),
-                    offset: Vector::new(0.0, look::MENU_SHADOW_OFFSET),
-                    blur_radius: look::MENU_SHADOW_BLUR,
-                };
-            }
-            style
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            border: self.edge(Role::Edge, look::CARD_RADIUS),
+            ..container::Style::default()
         }
     }
 
@@ -449,10 +440,10 @@ mod tests {
         }
         let high = paint(Variant::HighContrast);
         assert_eq!(high.muted(), None);
-        assert_eq!(high.menu()(&high.theme()).shadow, Shadow::default());
         let light = paint(Variant::Light);
         assert_eq!(light.muted(), Some(light.colour(Role::Placeholder)));
-        assert!(light.menu()(&light.theme()).shadow.blur_radius > 0.0);
+        // The software renderer smears a shadow over the menu (see `Paint::menu`).
+        assert_eq!(light.menu()(&light.theme()).shadow, Shadow::default());
     }
 
     #[test]

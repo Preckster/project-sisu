@@ -55,9 +55,11 @@ fn icon<'a, M: 'a>(glyph: Glyph) -> Element<'a, M> {
     }
 }
 
-/// The menu button, the last of the toolbar (rule MN1), with its dot (rule MN9).
+/// The menu button, the last of the toolbar (rule MN1), with its dot (rule MN9). It has no
+/// tooltip while the menu is open, which the tip would lie over.
 pub fn menu_button<'a, M: Clone + 'a>(
     paint: Paint,
+    open: bool,
     dot: bool,
     focused: bool,
     press: M,
@@ -67,9 +69,14 @@ pub fn menu_button<'a, M: Clone + 'a>(
         .padding([0.0, look::BUTTON_SIDE])
         .style(paint.tool_button(look::BUTTON_RADIUS))
         .on_press(press);
-    let tip = container(text(words::MENU).size(look::SMALL_TEXT))
-        .padding(look::GAP)
-        .style(paint.panel());
+    let tip: Element<'a, M> = if open {
+        Space::new().into()
+    } else {
+        container(text(words::MENU).size(look::SMALL_TEXT))
+            .padding(look::GAP)
+            .style(paint.panel())
+            .into()
+    };
     let mut stack = Stack::new().push(tooltip(face, tip, tooltip::Position::Bottom));
     if dot {
         let side = look::MENU_DOT + 2.0 * look::MENU_DOT_RING;
@@ -173,7 +180,13 @@ pub fn menu<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let mut body = column![].width(Fill);
     if let Some((line, its_button)) = &menu.line {
-        let mut said = column![text(line.clone()).size(look::TEXT)].spacing(look::GAP);
+        // The button has the room of the ring round it: the words are moved in by the same, so
+        // that the two begin on one line.
+        let room = look::RING_WIDTH + look::RING_GAP;
+        let mut said = column![
+            container(text(line.clone()).size(look::TEXT)).padding(iced::Padding::ZERO.left(room))
+        ]
+        .spacing(look::GAP);
         if let Some(kind) = its_button {
             said = said.push(ringed(
                 paint,
@@ -191,7 +204,7 @@ pub fn menu<'a, M: Clone + 'a>(
                 container(said)
                     .id(Id::new(LINE_ID))
                     .width(Fill)
-                    .padding([look::MENU_LINE_PADDING, look::MENU_ROW_SIDE])
+                    .padding([look::MENU_LINE_PADDING, look::MENU_ROW_SIDE - room])
                     .style(paint.inset()),
             )
             .padding(iced::Padding::ZERO.bottom(look::MENU_PADDING)),

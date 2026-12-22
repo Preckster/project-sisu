@@ -57,8 +57,10 @@ impl App {
         self.downloads_open = false;
         self.suggestions = None;
         self.menu.on = Some(self.tabs.active().id);
-        let first = self.open_menu_data().and_then(|menu| menu.first());
-        self.set_focus(Focus::Menu(first.filter(|_| from_keyboard)))
+        let here = self
+            .open_menu_data()
+            .and_then(|menu| menu.opened(from_keyboard));
+        self.set_focus(Focus::Menu(here))
     }
 
     /// Closes the menu, with the keyboard back on its button.
@@ -76,17 +78,10 @@ impl App {
     }
 
     /// Before a command runs, whatever sent it: a command of another part of the window closes
-    /// the menu. The zoom leaves it open (rule MN6), and the keys that move the keyboard or
-    /// press what has it are the menu's own.
+    /// the menu ([`crate::menu::stays_open`]).
     pub(super) fn menu_gives_way(&mut self, command: Command) {
-        match command {
-            Command::ZoomIn |
-            Command::ZoomOut |
-            Command::ZoomReset |
-            Command::NextControl |
-            Command::PreviousControl |
-            Command::PressFocused => {},
-            _ => self.leave_menu(),
+        if !crate::menu::stays_open(command) {
+            self.leave_menu();
         }
     }
 

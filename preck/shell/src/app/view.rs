@@ -197,6 +197,7 @@ impl App {
         // with the rest: its own press closes the menu.
         let toolbar = toolbar.push(menu_view::menu_button(
             paint,
+            state.menu.is_some(),
             state.menu_dot,
             focus == Focus::MenuButton,
             Message::MenuButton,
@@ -408,7 +409,7 @@ impl App {
                 mouse_area(container(Space::new()).width(Fill).height(Fill))
                     .on_press(Message::CloseMenu),
             );
-            let width = look::MENU_WIDTH.min(self.window_width - 4.0 * look::GAP);
+            let width = crate::menu::width(look::MENU_WIDTH, self.window_width, 2.0 * look::GAP);
             page = page.push(
                 container(menu_view::menu(
                     paint,

@@ -11,7 +11,6 @@
 //! so that what is drawn and what is said cannot differ. Nothing here knows about Iced.
 
 use crate::commands::Command;
-use crate::strings;
 use crate::strings::menu as words;
 
 /// How many days a package waits before the button carries a dot (rule MN9). The number is the
@@ -314,6 +313,12 @@ impl Menu {
         self.entries().first().copied()
     }
 
+    /// Where the keyboard is when the menu has just opened (rule MN11): on the first entry
+    /// that can be used if it was opened from the keyboard, and on none if with the pointer.
+    pub fn opened(&self, from_keyboard: bool) -> Option<Stop> {
+        self.first().filter(|_| from_keyboard)
+    }
+
     /// Where a key takes the keyboard from `here`, which is `None` when it is on no control of
     /// the menu (it was opened with the pointer).
     pub fn step(&self, here: Option<Stop>, to: Move) -> Option<Stop> {
@@ -362,8 +367,26 @@ impl Menu {
     }
 }
 
-/// The name of the menu button and of the menu.
-pub const NAME: &str = strings::menu::MENU;
+/// Whether a command leaves the menu open (rules MN6 and MN11): the three of the zoom row, and
+/// the ones that move the keyboard or press what has it, which in the menu are the menu's own.
+/// Every other command closes it.
+pub fn stays_open(command: Command) -> bool {
+    matches!(
+        command,
+        Command::ZoomIn |
+            Command::ZoomOut |
+            Command::ZoomReset |
+            Command::NextControl |
+            Command::PreviousControl |
+            Command::PressFocused
+    )
+}
+
+/// How wide the menu is in a window `window` wide with `margin` to leave at each side (rule
+/// MN12): as wide as the design draws it, and never wider than the window.
+pub fn width(wanted: f32, window: f32, margin: f32) -> f32 {
+    wanted.min(window - 2.0 * margin).max(0.0)
+}
 
 #[cfg(test)]
 mod tests;

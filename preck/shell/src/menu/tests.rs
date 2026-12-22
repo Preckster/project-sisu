@@ -168,6 +168,45 @@ fn mn6_the_zoom_row_is_three_buttons_and_shows_the_zoom_of_the_page() {
 }
 
 #[test]
+fn mn6_and_mn11_the_zoom_leaves_the_menu_open_and_another_command_closes_it() {
+    for command in ZOOM_ROW.iter().filter_map(|stop| stop.command()) {
+        assert!(stays_open(command), "{command:?}");
+    }
+    for command in [
+        Command::NextControl,
+        Command::PreviousControl,
+        Command::PressFocused,
+    ] {
+        assert!(stays_open(command), "{command:?}");
+    }
+    for command in Command::ALL {
+        // Choosing an entry closes the menu, and so does the same command by its key.
+        if web()
+            .items()
+            .any(|item| Stop::Entry(item.entry).command() == Some(command))
+        {
+            assert!(!stays_open(command), "{command:?}");
+        }
+    }
+    assert!(!stays_open(Command::SwitchPane));
+    assert!(!stays_open(Command::FocusAddress));
+}
+
+#[test]
+fn mn11_the_keyboard_is_on_the_first_entry_only_when_it_opened_the_menu() {
+    assert_eq!(web().opened(true), Some(Stop::Entry(Entry::NewTab)));
+    assert_eq!(web().opened(false), None);
+}
+
+#[test]
+fn mn12_the_menu_is_as_wide_as_drawn_and_never_wider_than_the_window() {
+    assert_eq!(width(330.0, 1000.0, 12.0), 330.0);
+    assert_eq!(width(330.0, 600.0, 12.0), 330.0);
+    assert_eq!(width(330.0, 300.0, 12.0), 276.0);
+    assert_eq!(width(330.0, 10.0, 12.0), 0.0);
+}
+
+#[test]
 fn mn8_the_line_is_above_the_entries_with_the_button_of_its_case() {
     assert_eq!(web().line, None);
     let waiting = update(UpdateKind::Waiting, 0);
