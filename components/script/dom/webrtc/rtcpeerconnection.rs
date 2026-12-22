@@ -754,6 +754,12 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         // Step 1. If any of the steps enumerated below fails for a reason not specified here, throw
         // an UnknownError with the message attribute set to an appropriate description.
 
+        if !ServoMedia::get().supports_webrtc() {
+            return Err(Error::NotSupported(Some(
+                "WebRTC is not available in this build".to_owned(),
+            )));
+        }
+
         // Step 2. Let connection be a newly created RTCPeerConnection object.
         let connection = RTCPeerConnection::new(cx, window, proto);
 
