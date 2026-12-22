@@ -37,6 +37,8 @@ pub(super) enum ChromeMessage {
     /// An edge of the window was pressed. Windows resizes by itself.
     Resize(Direction),
     Maximised(bool),
+    /// Only Windows says this.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Hover(Option<WindowButton>),
 }
 
