@@ -139,6 +139,8 @@ pub mod download_view;
 #[cfg(feature = "window")]
 pub mod engine;
 #[cfg(feature = "window")]
+pub mod fonts;
+#[cfg(feature = "window")]
 pub mod history_view;
 #[cfg(feature = "window")]
 pub mod keys;

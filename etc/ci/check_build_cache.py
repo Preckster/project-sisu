@@ -42,7 +42,12 @@ SHA256 = re.compile(r"^\s*SCCACHE_SHA256:\s*([0-9a-f]{64})\s*$", re.M)
 
 
 def steps_of(text: str) -> list[tuple[str, str]]:
-    """The steps of a workflow: the name of each (or its first line) and its text."""
+    """The steps of a workflow: the name of each (or its first line) and its text.
+
+    The steps of every job are in the one list: a line of a job itself (its name, its matrix, its
+    `needs`) is not a step and is passed over, so that a workflow of several jobs (the parts and the
+    check that waits for them) is read as a whole.
+    """
     steps: list[list[str]] = []
     for line in text.split("\n"):
         if re.match(r"^      - ", line):
@@ -50,8 +55,6 @@ def steps_of(text: str) -> list[tuple[str, str]]:
         elif steps and (line.startswith("        ") or not line.strip()):
             steps[-1].append(line)
         elif steps and not line.startswith(" "):
-            break
-        elif steps and re.match(r"^    \S", line):
             break
     result = []
     for lines in steps:
@@ -141,7 +144,11 @@ def self_test(files: dict[str, str]) -> list[str]:
     checkout = re.search(r"uses: actions/checkout@\S+", release)
     if not (save and restore and checkout):
         return ["the self-test needs a save, a restore and a checkout in the workflows"]
-    save_condition = re.search(r"if: \$\{\{ [^\n]*github\.ref == 'refs/heads/dev'[^\n]*\}\}", linux)
+    # The `if:` of the step that saves (other steps of the job, which hand on what a part added, have the
+    # same test, so the condition is found by the `uses:` line that follows it).
+    save_condition = re.search(
+        r"if: \$\{\{ [^\n]*github\.ref == 'refs/heads/dev'[^\n]*\}\}(?=\n\s+uses: actions/cache/save@)", linux
+    )
     if not save_condition:
         return ["the self-test cannot find the condition of the save in build-linux.yml"]
     mutations = {

@@ -15,27 +15,21 @@
 //! control of the window.
 
 use iced::advanced::widget::Id;
-use iced::font::Weight;
 use iced::widget::{button, column, container, mouse_area, row, text};
-use iced::{Element, Fill, Font, Length, alignment};
+use iced::{Element, Fill, Length, alignment};
 
 use crate::access::{Part, State};
-use crate::look;
 use crate::notification::Shown;
 use crate::paint::Paint;
 use crate::strings::permission as words;
+use crate::{fonts, look};
 
 /// The ids that the survey finds the places of the card and of its button by.
 pub const CARD_ID: &str = "notification";
 pub const CLOSE_ID: &str = "notification-close";
 
 /// How wide the card is, in logical pixels.
-const WIDTH: f32 = 380.0;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+const WIDTH: f32 = look::PANEL_WIDTH;
 
 /// The parts whose place is asked for, each with the id it has in Iced.
 pub fn wanted(state: &State) -> Vec<(Id, Part)> {
@@ -61,7 +55,7 @@ pub fn card<'a, M: Clone + 'a>(
         text(shown.from_line()).size(look::SMALL_TEXT).width(Fill),
         text(shown.title.clone())
             .size(look::TEXT)
-            .font(BOLD)
+            .font(fonts::BOLD)
             .width(Fill),
     ]
     .spacing(look::GAP)
@@ -76,6 +70,7 @@ pub fn card<'a, M: Clone + 'a>(
         container(
             button(text(words::N_CLOSE).size(look::TEXT))
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(close),
         )

@@ -49,6 +49,8 @@ Step g of the plan: the 8 interfaces with `[Global]` and the 6 namespaces of the
 
 Checked by `tests/generator_tests/page_world.rs` (two windows, a node, an isolated world, the principals) and `globals.rs`. What is left: frames of different origins share `PAGE_WORLD` too, and meet only at `WindowProxy` and `Location`, which is milestone 6e's.
 
+**Found when the glue first ran (issue 18 of milestone 4, [`milestone-4-glue.md`](milestone-4-glue.md)).** `Window.document` was not defined on a window's global because `unforgeable_issue` made every unforgeable member of an interface with cross-origin members wait for 6e, the global's own `Wrap` included; it is defined now, and `window`, `self`, `location` and `top` remain 6e.
+
 ### Known limits for milestone 6e: the `WindowProxy` as a plain object (issue 6 of milestone 4)
 
 A page without script needs a `WindowProxy` for each browsing context and nothing that a proxy does, so on Boa it is an ordinary object, and everything that makes it a proxy is stubbed for 6e (`host-objects`):

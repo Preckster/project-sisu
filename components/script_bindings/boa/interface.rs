@@ -26,6 +26,7 @@
 //! SpiderMonkey; Boa gives a native function its own), the global object (`create_global_object`,
 //! `select_compartment`: [`create_global_object`] makes a realm instead), and the named properties object of a global (6e).
 
+use std::cell::Cell;
 use std::ptr::NonNull;
 
 use js::context::JSContext;
@@ -133,7 +134,36 @@ pub fn define_exposed_interfaces<'a>(
 pub fn define_all_exposed_interfaces<D: crate::DomTypes>(cx: &mut JSContext, global: HandleObject) {
     use crate::interfaces::DomHelpers;
 
+    let observer = DEFINITION_OBSERVER.with(Cell::get);
+    if let Some(observer) = observer {
+        observer(DefinitionPhase::Starting);
+    }
     define_exposed_interfaces(cx, global, <D as DomHelpers<D>>::interface_map().values());
+    if let Some(observer) = observer {
+        observer(DefinitionPhase::Finished);
+    }
+}
+
+/// Which end of [`define_all_exposed_interfaces`] an observer is told about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefinitionPhase {
+    /// Nothing of the realm's interfaces is defined yet.
+    Starting,
+    /// Every interface of the realm is defined.
+    Finished,
+}
+
+thread_local! {
+    static DEFINITION_OBSERVER: Cell<Option<fn(DefinitionPhase)>> = const { Cell::new(None) };
+}
+
+/// Sets the function that the thread calls at the start and at the end of [`define_all_exposed_interfaces`] (the
+/// definition of a realm's interfaces when the generated `Wrap` of its global makes the realm), or none. For the
+/// measurement of that definition inside a real page load
+/// (`docs/design/boa-swap/measure/define_interfaces_real.rs`); nothing else sets one, and a thread without one pays
+/// a read of a thread-local per realm.
+pub fn observe_definition_of_all_interfaces(observer: Option<fn(DefinitionPhase)>) {
+    DEFINITION_OBSERVER.with(|cell| cell.set(observer));
 }
 
 /// Whether an interface with exposure set `globals` is exposed in the global of the current realm. SpiderMonkey
