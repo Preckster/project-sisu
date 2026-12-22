@@ -618,7 +618,7 @@ impl Lockdown for WindowsLockdown {
         // In an AppContainer that has a profile, Windows points this variable at the
         // container's folder, and does not make the process if it is not in the block
         // (error 203). No other child is given it (issue #570).
-        if self.token.is_app_container() &&
+        if self.has(Piece::Profile) &&
             let Some(folder) = std::env::var_os("LOCALAPPDATA")
         {
             command.env("LOCALAPPDATA", folder);
@@ -1539,6 +1539,8 @@ mod tests {
         for (description, given) in [
             ("appcontainer,profile", true),
             ("lpac,profile", true),
+            ("appcontainer", false),
+            ("lpac", false),
             ("lockdown", false),
             ("low", false),
         ] {

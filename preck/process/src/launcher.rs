@@ -162,7 +162,7 @@ impl Launcher {
         let mut command = Command::new(&program);
         command.arg(CONTENT_PROCESS_ARGUMENT).arg(meeting.token());
         // Only what is on the list, and before the lockdown adds what it has to say.
-        set_child_environment(&mut command);
+        set_child_environment(&mut command, confinement);
         if let Some(lockdown) = lockdown {
             lockdown.prepare(kind, &mut command).map_err(|error| {
                 StartError::new(

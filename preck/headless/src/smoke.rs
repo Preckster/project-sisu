@@ -218,6 +218,8 @@ fn check_environment(server: &Server, page: &str, options: &LoadOptions) -> Chec
         // A zone with an offset of its own, and a language that no runner has by default.
         ("TZ", "Asia/Kathmandu"),
         ("LC_ALL", "de_DE.UTF-8"),
+        // For a content process that plays sound itself, which a locked down one cannot.
+        ("PULSE_SERVER", "preck-smoke-sound"),
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .to_vec();
@@ -273,6 +275,13 @@ fn check_environment(server: &Server, page: &str, options: &LoadOptions) -> Chec
                     .problems
                     .push(format!("content process {pid} was not given {expected}"));
             }
+        }
+        let sound = variables.contains(&"PULSE_SERVER=preck-smoke-sound");
+        if sound == options.shell.sandbox {
+            result.problems.push(format!(
+                "content process {pid} was {} PULSE_SERVER",
+                if sound { "given" } else { "not given" }
+            ));
         }
         // Only the names are printed: the values could be secrets of the machine that runs this.
         for variable in variables {

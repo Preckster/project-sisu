@@ -382,7 +382,7 @@ fn start_alone(
 ) -> io::Result<ChildProcess> {
     let mut command = Command::new(program);
     command.args(arguments);
-    set_child_environment(&mut command);
+    set_child_environment(&mut command, Confinement::LockedDown);
     lockdown.prepare(ChildKind::Content, &mut command)?;
     let mut child = lockdown.start(
         ChildKind::Content,

@@ -480,6 +480,7 @@ mod tests {
                 .iter()
                 .map(|(name, value)| (OsString::from(name), OsString::from(value))),
             false,
+            crate::Confinement::LockedDown,
         );
         let block = environment(&command).expect("a block");
         let text = String::from_utf16(&block).expect("the block is text");

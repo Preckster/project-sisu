@@ -15,6 +15,8 @@
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
+use crate::Confinement;
+
 /// What every child is given, on every system: the time zone.
 const EVERY_SYSTEM: &[&str] = &["TZ"];
 
@@ -41,11 +43,6 @@ const THIS_SYSTEM: &[&str] = &[
     "TZDIR",
     // Where the program's libraries are, on an installation that has to say it.
     "LD_LIBRARY_PATH",
-    // Sound of a content process that is not locked down.
-    "PIPEWIRE_REMOTE",
-    "PIPEWIRE_RUNTIME_DIR",
-    "PULSE_SERVER",
-    "XDG_RUNTIME_DIR",
 ];
 
 /// What a child is given on Windows.
@@ -56,6 +53,18 @@ const THIS_SYSTEM: &[&str] = &[
     "SystemRoot",
     "windir",
 ];
+
+/// Where the sound server is. Only a child that is not locked down is given these: a locked down
+/// one cannot reach the server.
+#[cfg(not(windows))]
+const SOUND: &[&str] = &[
+    "PIPEWIRE_REMOTE",
+    "PIPEWIRE_RUNTIME_DIR",
+    "PULSE_SERVER",
+    "XDG_RUNTIME_DIR",
+];
+#[cfg(windows)]
+const SOUND: &[&str] = &[];
 
 /// Where GStreamer finds its plug-ins and keeps the list of them, on an installation that has to
 /// say it. For audio and video, in a content process that is not locked down and in the media
@@ -96,13 +105,18 @@ const DEVELOPER_BUILDS: &[&str] = &[
 ];
 
 /// Give the child that `command` describes the variables of this process that are on the list,
-/// and no others. What is set on `command` afterwards (by a
+/// and no others; which those are depends on `confinement`. What is set on `command` afterwards (by a
 /// [`Lockdown::prepare`](crate::Lockdown::prepare)) is added to them.
 ///
 /// [`Launcher::spawn`](crate::Launcher::spawn) calls this, so a child that it starts needs
 /// nothing more. It is public for code that starts a child through a lockdown's hooks alone.
-pub fn set_child_environment(command: &mut Command) {
-    set_from(command, std::env::vars_os(), cfg!(debug_assertions));
+pub fn set_child_environment(command: &mut Command, confinement: Confinement) {
+    set_from(
+        command,
+        std::env::vars_os(),
+        cfg!(debug_assertions),
+        confinement,
+    );
 }
 
 /// [`set_child_environment`], with the variables to choose from as an argument.
@@ -110,22 +124,27 @@ pub(crate) fn set_from(
     command: &mut Command,
     variables: impl IntoIterator<Item = (OsString, OsString)>,
     developer_build: bool,
+    confinement: Confinement,
 ) {
     command.env_clear();
     command.envs(
         variables
             .into_iter()
-            .filter(|(name, _)| is_allowed(name, developer_build)),
+            .filter(|(name, _)| is_allowed(name, developer_build, confinement)),
     );
 }
 
-fn is_allowed(name: &OsStr, developer_build: bool) -> bool {
+fn is_allowed(name: &OsStr, developer_build: bool, confinement: Confinement) -> bool {
+    let sound = match confinement {
+        Confinement::Open => SOUND,
+        Confinement::LockedDown => &[],
+    };
     let developer: &[&str] = if developer_build {
         DEVELOPER_BUILDS
     } else {
         &[]
     };
-    [EVERY_SYSTEM, THIS_SYSTEM, MEDIA, developer]
+    [EVERY_SYSTEM, THIS_SYSTEM, sound, MEDIA, developer]
         .into_iter()
         .flatten()
         .any(|allowed| {
@@ -144,9 +163,14 @@ mod tests {
     use std::process::Command;
 
     use super::set_from;
+    use crate::Confinement;
 
     /// The names that a child gets from `names`, sorted.
     fn given(names: &[&str], developer_build: bool) -> Vec<String> {
+        given_to(names, developer_build, Confinement::Open)
+    }
+
+    fn given_to(names: &[&str], developer_build: bool, confinement: Confinement) -> Vec<String> {
         let mut command = Command::new("never-started");
         set_from(
             &mut command,
@@ -154,6 +178,7 @@ mod tests {
                 .iter()
                 .map(|name| (OsString::from(name), OsString::from("value"))),
             developer_build,
+            confinement,
         );
         let mut given: Vec<String> = command
             .get_envs()
@@ -201,6 +226,24 @@ mod tests {
         assert_eq!(given(&needed, false), needed);
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn a_locked_down_content_process_gets_no_sound_variables() {
+        let sound = [
+            "PIPEWIRE_REMOTE",
+            "PIPEWIRE_RUNTIME_DIR",
+            "PULSE_SERVER",
+            "XDG_RUNTIME_DIR",
+        ];
+        for developer_build in [false, true] {
+            assert_eq!(given_to(&sound, developer_build, Confinement::Open), sound);
+            assert_eq!(
+                given_to(&sound, developer_build, Confinement::LockedDown),
+                Vec::<String>::new()
+            );
+        }
+    }
+
     /// The variables above are those that are set on the command. This one starts a program, to
     /// show that it gets no other of this process's variables either.
     #[cfg(target_os = "linux")]
@@ -218,6 +261,7 @@ mod tests {
                 (OsString::from("PATH"), OsString::from("/bin")),
             ],
             false,
+            Confinement::Open,
         );
         let output = command.output().expect("env runs");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "TZ=UTC\n");
