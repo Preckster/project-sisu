@@ -15,6 +15,10 @@
 #                                   servoshell --multiprocess --sandbox --headless --exit --output OUT.png PAGE
 #   check-page.sh same  A.png B.png                 the two files are the same bytes
 #
+# Since issue 540 the folder also has build-check-slots.html, which has a <details> with content and a shadow tree
+# with a slotted node: the nodes that layout reads through a slot (a Boa build once read them through a cast that is
+# undefined behaviour).
+#
 # `plain` and `ban` fail when servoshell does not end with status 0 in 120 seconds, when it logs a panic (a stub of
 # the Boa build that was reached panics: D3 of the milestone), when it writes no PNG, and `ban` also when no content
 # process said that it was locked down with new machine code banned. servoshell's log goes to OUT.png.log and is
@@ -68,6 +72,7 @@ render() {
 case "${1:-}" in
 plain | ban)
     [[ "${#}" -eq 3 || "${#}" -eq 4 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png [PAGE]"
+    [[ -z "${4:-}" || -f "${here}/${4}" ]] || fail "no page ${4} in ${here}"
     render "${@}"
     ;;
 same)
