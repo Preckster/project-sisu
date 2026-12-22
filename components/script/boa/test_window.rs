@@ -44,7 +44,6 @@ use fonts::SystemFontServiceProxySender;
 use js::context::JSContext;
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::rooted;
-use js::rust::wrappers2::JS_SetProperty;
 use js::rust::{CompileOptionsWrapper, evaluate_script};
 use layout_api::LayoutFactory;
 use media::WindowGLContext;
@@ -79,6 +78,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::utils::set_dictionary_property;
 use crate::dom::dissimilaroriginwindow::DissimilarOriginWindow;
 use crate::dom::document::Document;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
@@ -273,10 +273,8 @@ impl RealWindow<'_> {
         rooted!(&in(cx) let global = window.reflector().get_jsobject().get());
         rooted!(&in(cx) let value = ObjectValue(proxy.reflector().get_jsobject().get()));
         let name = CString::new(name).expect("no nul");
-        // SAFETY: the context is in the window's realm, the handles are rooted and `name` ends with a nul.
-        #[expect(unsafe_code)]
-        let defined = unsafe { JS_SetProperty(cx, global.handle(), name.as_ptr(), value.handle()) };
-        assert!(defined);
+        set_dictionary_property(cx, global.handle(), &name, value.handle())
+            .expect("the property is set");
         RemoteWindow(proxy)
     }
 
