@@ -245,3 +245,14 @@ pub fn around<'a, M: Clone + 'a>(
             .into()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sidebar_stands_above_the_page_only_in_a_narrow_window() {
+        assert!(is_narrow(600.0));
+        assert!(!is_narrow(1000.0));
+    }
+}
