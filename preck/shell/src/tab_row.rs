@@ -51,6 +51,12 @@ impl Row {
         self.cell() * self.count as f32
     }
 
+    /// How much of the room the tabs take: all of them, until they fill it. The button that
+    /// opens a tab stands after this (rule TB1).
+    pub fn seen_width(&self) -> f32 {
+        self.content_width().min(self.room)
+    }
+
     /// Whether the tabs are wider than the room, so that the row scrolls.
     pub fn scrolls(&self) -> bool {
         self.content_width() > self.room + 0.5
@@ -96,6 +102,19 @@ impl Row {
         };
         wanted.clamp(0.0, self.farthest())
     }
+}
+
+/// Which tab has its button that closes it: the one that is shown, the one that the pointer is
+/// on, and the one that has the keyboard.
+pub fn has_close(index: usize, shown: usize, pointed: Option<usize>, keyboard: Option<usize>) -> bool {
+    index == shown || pointed == Some(index) || keyboard == Some(index)
+}
+
+/// Whether the thin line stands before the tab with this number: only between two tabs that are
+/// flat on the band, so none beside the tab that is shown or the one the pointer is on.
+pub fn line_before(index: usize, shown: usize, pointed: Option<usize>) -> bool {
+    let flat = |at: usize| at != shown && pointed != Some(at);
+    index > 0 && flat(index - 1) && flat(index)
 }
 
 /// A tab that is pressed and perhaps dragged: where it started, where it is now, and whether the
@@ -210,6 +229,29 @@ mod tests {
         assert_eq!(row_of(10, 1000.0).tab_width(), 96.0);
         assert_eq!(row_of(50, 1000.0).tab_width(), 96.0);
         assert_eq!(row_of(0, 1000.0).tab_width(), 220.0);
+    }
+
+    #[test]
+    fn the_button_that_opens_a_tab_follows_the_last_until_the_row_is_full() {
+        assert_eq!(row_of(2, 1000.0).seen_width(), 456.0);
+        assert_eq!(row_of(20, 1000.0).seen_width(), 1000.0);
+    }
+
+    #[test]
+    fn the_close_button_is_on_the_shown_the_pointed_and_the_keyboard_tab() {
+        let has: Vec<bool> = (0..4).map(|at| has_close(at, 0, Some(2), Some(3))).collect();
+        assert_eq!(has, [true, false, true, true]);
+        assert!(!has_close(1, 0, None, None));
+    }
+
+    #[test]
+    fn the_line_stands_only_between_two_flat_tabs() {
+        let lines = |shown, pointed| -> Vec<bool> {
+            (0..5).map(|at| line_before(at, shown, pointed)).collect()
+        };
+        assert_eq!(lines(0, None), [false, false, true, true, true]);
+        assert_eq!(lines(2, None), [false, true, false, false, true]);
+        assert_eq!(lines(0, Some(3)), [false, false, true, false, false]);
     }
 
     #[test]

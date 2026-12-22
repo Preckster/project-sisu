@@ -43,6 +43,7 @@ use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::site_icon::SiteIcon;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_state::Seen;
@@ -363,6 +364,45 @@ impl Shared {
 /// goes to the blocker, if there is one (issue #248, BQ1).
 struct Delegate(Rc<Shared>, Option<Hook>);
 
+/// What says which site an address is of, for its icon: the scheme, the host and the port.
+type Site = (String, Option<String>, Option<u16>);
+
+fn site_of(url: &Url) -> Option<Site> {
+    Some((
+        url.scheme().to_owned(),
+        url.host_str().map(str::to_owned),
+        url.port_or_known_default(),
+    ))
+}
+
+/// The engine's picture as the window keeps it.
+fn site_icon(image: &Image) -> Option<SiteIcon> {
+    let rgba: Vec<u8> = match image.format {
+        PixelFormat::RGBA8 => image.unmultiply_data(),
+        PixelFormat::BGRA8 => {
+            let mut pixels = image.unmultiply_data();
+            pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+            pixels
+        },
+        PixelFormat::RGB8 => image
+            .data()
+            .chunks_exact(3)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect(),
+        PixelFormat::K8 => image
+            .data()
+            .iter()
+            .flat_map(|&grey| [grey, grey, grey, 255])
+            .collect(),
+        PixelFormat::KA8 => image
+            .data()
+            .chunks_exact(2)
+            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
+            .collect(),
+    };
+    SiteIcon::new(image.width, image.height, &rgba)
+}
+
 impl WebViewDelegate for Delegate {
     fn notify_accessibility_tree_update(&self, _webview: WebView, update: TreeUpdate) {
         self.0.tree_updates.borrow_mut().push(update);
@@ -382,8 +422,19 @@ impl WebViewDelegate for Delegate {
         read_failure(&self.0, &webview);
     }
 
+    /// The engine has the icon of the tab's own page (never a frame's). It asks the page's own
+    /// site for it, with or without this window.
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let icon = webview.favicon().and_then(|image| site_icon(&image));
+        let site = self.0.url.borrow().as_ref().and_then(site_of);
+        *self.0.icon.borrow_mut() = icon.zip(site);
+        self.0.changed();
+    }
+
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Started {
+            // The icon of the old document goes with it.
+            *self.0.icon.borrow_mut() = None;
             // The engine's page for a failure belongs to the document that it replaced.
             self.0.document.set(self.0.document.get() + 1);
             *self.0.failure.borrow_mut() = None;
@@ -717,7 +768,20 @@ impl View {
             crashed: self.shared.crashed.borrow().clone(),
             failure: self.shared.failure.borrow().clone(),
             reading_failure: self.reading_failure(),
+            icon: self.icon(),
         }
+    }
+
+    /// The icon, while the tab is on the site that it was given for: a move through the
+    /// history can change the site without a new document being announced.
+    fn icon(&self) -> Option<SiteIcon> {
+        let site = self.shared.url.borrow().as_ref().and_then(site_of);
+        self.shared
+            .icon
+            .borrow()
+            .as_ref()
+            .filter(|(_, of)| site.as_ref() == Some(of))
+            .map(|(icon, _)| icon.clone())
     }
 
     /// Whether the page that finished loading has the title of one of the engine's pages for a
