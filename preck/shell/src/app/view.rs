@@ -257,7 +257,7 @@ impl App {
             Focus::Side(entry) => Some(entry),
             _ => None,
         };
-        let narrow = sidebar_view::is_narrow(self.window_width);
+        let narrow = crate::sidebar::is_narrow(self.window_width);
         let content: Element<'_, Message> = match tab.content {
             // A page of ours stands in the place of the engine's page for a load that failed. The
             // engine's own page is not in the window's tree of widgets at all, so no pointer

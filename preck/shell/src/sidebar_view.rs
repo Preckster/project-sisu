@@ -25,11 +25,6 @@ pub fn entry_id(entry: Entry) -> Id {
     Id::from(format!("side-entry-{}", entry.number()))
 }
 
-/// Whether the window is too narrow for the sidebar to stand beside the page.
-pub fn is_narrow(width: f32) -> bool {
-    width < look::SIDE_NARROW_BELOW
-}
-
 /// A row of the sidebar, without its ring: the icon, the words and, in a wide window, the count
 /// at the end. The row of the page that is shown has the face of the band and bold words.
 #[allow(clippy::too_many_arguments)]
@@ -243,16 +238,5 @@ pub fn around<'a, M: Clone + 'a>(
             .width(Fill)
             .height(Fill)
             .into()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_sidebar_stands_above_the_page_only_in_a_narrow_window() {
-        assert!(is_narrow(600.0));
-        assert!(!is_narrow(1000.0));
     }
 }

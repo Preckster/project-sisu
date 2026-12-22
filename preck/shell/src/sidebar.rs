@@ -13,8 +13,14 @@
 //! stop, moved in with Up and Down, rule EO3), so the sidebar there holds only the Library.
 
 use crate::icons::Icon;
+use crate::look;
 use crate::settings::tree::Cat;
 use crate::strings::sidebar as words;
+
+/// Whether the window is too narrow for the sidebar to stand beside the page.
+pub fn is_narrow(width: f32) -> bool {
+    width < look::SIDE_NARROW_BELOW
+}
 
 /// One entry of the sidebar.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -239,5 +245,11 @@ mod tests {
                 "{entry:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_sidebar_stands_above_the_page_only_in_a_narrow_window() {
+        assert!(is_narrow(600.0));
+        assert!(!is_narrow(1000.0));
     }
 }
