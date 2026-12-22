@@ -52,6 +52,7 @@ net = { workspace = true }
 net_traits = { workspace = true }
 paint_api = { workspace = true }
 parking_lot = { workspace = true }
+pixels = { workspace = true }
 preck-broker = { workspace = true, optional = true }
 preck-process = { workspace = true, optional = true }
 profile_traits = { workspace = true }

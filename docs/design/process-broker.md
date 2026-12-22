@@ -744,6 +744,19 @@ The reviewer found that three bounds and counts of round 1 could be taken out wi
 
 With nothing changed, all 19 tests of `webxr.rs` and the 4 of `webxr_main_thread.rs` pass ten times over. Also found by the repeats: `check_38_a_process_has_only_so_many_callbacks` could fail on one run of ten (its marker request could be the first removal that the stand-in read, and the callback that followed was not yet read when the test counted); it now waits for its first removal before it goes on.
 
+### 4.1p Checks 2, 15, 36 and 37, and the spelling of a scheme (#559, the merge of Servo at 8750753)
+
+Each rule that the merge added was taken out alone and the tests of its crate run (a throwaway script, not kept in the repository). All 7 are caught. One survived the first run and its test was extended.
+
+| Piece changed | Caught by |
+| --- | --- |
+| 2: `OpenCache` passes while `dom_serviceworker_enabled` is off | `check_2_no_handle_to_a_cache_is_given_while_the_cache_api_is_off` |
+| 15: `NewClientStorageConnection` passes `constellation::check` | `check_15_a_connection_to_storage_that_goes_round_the_gate_is_refused` |
+| 37: a worker may send `NewClientStorageConnection` | `check_37_a_worker_manager_sends_what_a_worker_sends_and_no_page_message` |
+| an origin whose scheme is `Other` and spells a known scheme is held; the spelling is compared without lowering its case (2 pieces) | `an_origin_whose_scheme_is_misspelt_is_not_held` (`preck/broker/src/record.rs`) |
+| 36: the flip does not compare the length of the data with the size of the image | `check_36_the_flip_refuses_short_data_owned_and_borrowed` and `check_36_an_upload_that_the_preparation_does_not_have_is_refused` (`components/webgl/webgl_thread.rs`) |
+| 36: the flip takes any alignment | `check_36_the_flip_refuses_short_data_owned_and_borrowed`. It survived the first run: the data of the test was so short that the rule on the length refused it first. The test now also gives data that is long enough |
+
 ### 4.2 One arm at a time
 
 A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 14 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:
@@ -849,12 +862,13 @@ What a content process can send to the first process is what it holds the sendin
 | `CreateDatabase`, `DeleteDatabase` | **Yes** | the bottle (3) |
 | `Exit` | **Yes** | refused from a content process (6) |
 
-### 5.5 The Cache API: `CacheStorageThreadMessage` (6), through the gate of `cache-storage`
+### 5.5 The Cache API: `CacheStorageThreadMessage` (5), through the gate of `cache-storage`
 
 | Message | Checked | By |
 | --- | --- | --- |
-| `HasCache`, `OpenCache`, `DeleteCache` | **Yes** | the origin (2) and the bottle (3) |
-| `Keys`, `CacheNames` | **Yes** | the origin (2) |
+| `HasCache`, `DeleteCache` | **Yes** | the origin (2) and the bottle (3) |
+| `OpenCache` | **Yes** | refused while `dom_serviceworker_enabled` is off, which is the default (2, `storage::cache_api_is_on`); then the origin (2) and the bottle (3). Its answer is a handle to the cache, and what is sent on the handle (`CacheOperation`) passes no gate: F43 |
+| `CacheNames` | **Yes** | the origin (2) |
 | `Exit` | **Yes** | refused from a content process (6) |
 
 ### 5.6 The embedder: `EmbedderMsg` (33), through `ScriptToEmbedderChan::new_checked`
@@ -912,7 +926,7 @@ What a content process can send to the first process is what it holds the sendin
 What "yes" means for the rows that say "window only": the process may set what the page may set by the standard (a title, the cursor, the status line, a dialog, a window's size and place) for a window that it holds a page of, and for no other. It does not mean that a page is unable to annoy the person: that is what the window does with the message, and what a content process may do to *its own* window is as much as a page may do in one process. Follow-up F29 lists what is left.
 
 
-### 5.7 The constellation: `ScriptToConstellationMessage` (67) — **all of them go through the process's gate (checks 13 to 17)**
+### 5.7 The constellation: `ScriptToConstellationMessage` (68) — **all of them go through the process's gate (checks 13 to 17)**
 
 A content process's channel to the constellation is a gate of its own since #396 (`admit_script_to_constellation`). Every message passes `constellation::check` on the gate's thread (check 13, for the page that it is sent for, then the arm of the message) and `constellation::named` on the constellation's (check 17, for the pages of other processes that it names). Neither `match` has a wildcard arm: a new message does not compile until it is in this table. What a message names and which check looks at it:
 
@@ -930,6 +944,7 @@ A content process's channel to the constellation is a gate of its own since #396
 | `NavigatedToFragment`, `PushHistoryState`, `ReplaceHistoryState` | an address: of an origin that the page was at (a fragment: the address that it was at, but for its fragment) | 15 |
 | `BroadcastStorageEvent` | an address of a site that the process holds | 15 |
 | `NewBroadcastChannelRouter`, `RemoveBroadcastChannelRouter`, `NewBroadcastChannelNameInRouter`, `RemoveBroadcastChannelNameInRouter`, `ScheduleBroadcast` | an origin (the constellation compares it with the address that it put the page at, as it did before) | 15 |
+| `NewClientStorageConnection` | an origin, and the process's end of a connection to the client-storage thread that does not come past that thread's gate (2, 3) | **refused**, whatever the origin (`constellation::check`), and not for a worker either (`worker_may_send`): F43 |
 | `SetFinalUrl` | the final address of the page | 16 |
 | `GetBrowsingContextInfo`, `GetDocumentOrigin`, `GetDocumentOriginDetails`, `IsCurrentlyFullyActive`, `ForwardKeyboardScroll` | a page | 17 |
 | `GetTopForBrowsingContext`, `GetChildBrowsingContextCount`, `GetChildBrowsingContextId`, `FocusRemoteBrowsingContext`, `FocusAncestorBrowsingContextsForFocusingSteps` | a browsing context | 17 |
@@ -1036,6 +1051,7 @@ These are the follow-ups. The ticket asks that the unchecked messages are filed 
 | F40 | **A sender that a process writes into a message is used as written** (what was left of F9, found while reading for check 36). **Read in slice 5 of #400 and not a gap; no code changed.** A message that is answered carries a sender that the process made, and the first process writes the answer into it. A process can write into a message only a sender that it holds, and every sender that it holds and that ends at a thread of the first process is a gate of its own (`InitialScriptState`: the constellation, the embedder, the namespace request, the font service, the network, the four storage channels, the two profilers, painting, WebGL, GL players, and the senders that the canvas, WebGL and player threads answer with, which a gate interposes), or the sender of its own receiver, or one that the constellation routes (a message port: section 5.7). An answer written into a gate is a message of that gate's channel, which the process could send itself, and which passes that channel's rules as any other; an answer written into a sender of its own arrives at the process. So the answer cannot reach what the process could not reach. What it can do is send an answer of one type into a channel that reads another, which makes that channel's reader fail to read it: the gates read their channel one message at a time and do not end at a message that does not read (check 31, 34). **Not covered by this reading:** the senders of a granted WebXR session (F42), of WebGPU (F35), of Bluetooth and the developer tools (not in the builds of this project, F7), and a process that keeps its end of a reply channel and never reads it (F31). | |
 | F41 | **Done by #400 (check 38), with what is left in F42.** The WebXR registry (found while reading for F40): `InitialScriptState::webxr_registry` was a clone of the first process's `webxr_api::Registry`, whose sender ends at the main thread's registry, and the five requests of `RegistryMsg` were written to it as the process liked. Now a content process's registry is a gate of its own, with the rule of check 38 (rate, the window of the session, features, the test API, one callback for each page that the process holds). | A taken-over process could stop the window by flooding the registry, make a mock WebXR device for the first process, and replace or remove another page's device-change callback. |
 | F42 | **What check 38 does not look at in WebXR.** (a) A session that the registry grants is a channel of its own: `Session` holds the sender of the session's thread in the first process (`SessionMsg`, 14 messages, one of which, `Ping`, is the gate's own probe: `CreateLayer` names a WebGL context by number, `SetLayers`, `DestroyLayer`, `StartRenderLoop`, `Quit`…). The session is made for the process's own request, so it is the process's. **An immersive session needs a device**: an OpenXR runtime (`dom_webxr_openxr_enabled`) or the window's own (`dom_webxr_glwindow_enabled`), or the test API's mock; the smoke test's engine has none, so nothing here is run against a real immersive session. **An inline session needs none**: `Paint` registers `InlineDiscovery` as a fallback in every build, so a content process was granted inline sessions with no device, no preference and no act of the person (found by round 1 of the second review of slice 6; check 38 now bounds them and ends them with the process: 4 at a time, `MOST_SESSIONS`). The only session that the smoke test's engine grants is an inline one, and the test of `webxr_main_thread.rs` runs a real registry with a device of its own that counts how many are alive. A `CreateLayer` with the number of another process's WebGL context is not looked at by the session's thread. To do: a gate for the session's sender, with the contexts that the process holds (check 34's record). (b) **Done in round 1 of the second review of slice 6, for the window and not for the page.** An immersive `RequestSession` is let through by the page's script only after a user's act (`ScriptThread::is_user_interacting`, or `dom_webxr_unsafe_assume_user_intent`). The request names no page, but it names the painter of the window, and the record has the activation of each page by web view, so the gate now asks for an activation (a click or a key, not a command of the window) of a page of that window within `WRITE_WINDOW` (5 seconds, as check 28), unless the first process has `dom_webxr_unsafe_assume_user_intent` (`ProcessRecord::activated_in_painter`). What it cannot tell is which page of the window the act was on: a process that holds two pages in one window can use the act on one of them for a request of the other. (c) `MockDeviceInit` and `SessionInit` carry lists (a mock world's regions, the features) that are bounded by the size of a message and by the 64 features only for the features; a test API of a process that is allowed to make mock devices can make 256 of them with large worlds. (d) The mock device's own sender (`MockDeviceMsg`, answered to `SimulateDeviceConnection`) goes to the process that made the device and is not checked: only with the test API on. | A taken-over process that is given a session can name another process's WebGL context in it. |
+| F43 | **Two ways to storage that go round the gates** (found by the review of Servo for #559). (a) The answer to `OpenCache` is a handle to one cache, and what is sent on it is read on the router thread that all processes share, past no gate. (b) `NewClientStorageConnection` has the constellation hand an end of the process's to the client-storage thread. Both are refused today: (a) while `dom_serviceworker_enabled` is off, (b) always. Before service workers are switched on, the handle needs a gate of its own; before anything sends (b), the connection does. | With service workers on, a taken-over process could send operations on a cache that it was given faster than any gate allows; with (b) passed on, it could use the client storage of an origin past checks 2 and 3. |
 
 ### 6.1 How #400 ends
 

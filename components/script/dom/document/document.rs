@@ -120,14 +120,13 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::NodeFilterBinding::NodeFilter;
 use crate::dom::bindings::codegen::Bindings::PerformanceBinding::PerformanceMethods;
 use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::PermissionName;
-use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
-    SetHTMLOptions, SetHTMLUnsafeOptions,
-};
+use crate::dom::bindings::codegen::Bindings::SanitizerBinding::SetHTMLOptions;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::codegen::Bindings::XPathEvaluatorBinding::XPathEvaluatorMethods;
 use crate::dom::bindings::codegen::Bindings::XPathNSResolverBinding::XPathNSResolver;
 use crate::dom::bindings::codegen::UnionTypes::{
-    BooleanOrImportNodeOptions, NodeOrString, StringOrElementCreationOptions, TrustedHTMLOrString,
+    BooleanOrImportNodeOptions, NodeOrString, ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
+    StringOrElementCreationOptions, TrustedHTMLOrString,
 };
 use crate::dom::bindings::domname::{
     self, is_valid_attribute_local_name, is_valid_element_local_name, namespace_from_domstring,
@@ -140,7 +139,7 @@ use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{
     Dom, DomRoot, LayoutDom, MutNullableDom, ToLayout, ToLayoutOptional, UnrootedDom,
 };
-use crate::dom::bindings::str::{DOMString, USVString};
+use crate::dom::bindings::str::{BorrowedDOMString, DOMString, USVString};
 use crate::dom::bindings::trace::{HashMapTracedValues, NoTrace};
 use crate::dom::bindings::weakref::DOMTracker;
 use crate::dom::bindings::xmlname::matches_name_production;
@@ -485,7 +484,7 @@ pub(crate) struct Document {
     name_map: TreeOrderedIndexMap,
     tag_map: DomRefCell<HashMapTracedValues<LocalName, Dom<HTMLCollection>, FxBuildHasher>>,
     tagns_map: DomRefCell<HashMapTracedValues<QualName, Dom<HTMLCollection>, FxBuildHasher>>,
-    classes_map: DomRefCell<HashMapTracedValues<Vec<Atom>, Dom<HTMLCollection>>>,
+    classes_map: DomRefCell<HashMapTracedValues<Vec<Atom>, Dom<HTMLCollection>, FxBuildHasher>>,
     images: MutNullableDom<HTMLCollection>,
     embeds: MutNullableDom<HTMLCollection>,
     links: MutNullableDom<HTMLCollection>,
@@ -1209,7 +1208,6 @@ impl Document {
 
         // Set the document's activity level, reflow if necessary, and suspend or resume timers.
         self.activity.set(activity);
-        let media = ServoMedia::get();
         let pipeline_id = self.window().pipeline_id();
         let client_context_id =
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
@@ -1218,7 +1216,10 @@ impl Document {
             if !self.window_detached() {
                 self.window().suspend(cx);
             }
-            media.suspend(&client_context_id);
+
+            if let Some(media) = ServoMedia::try_get() {
+                media.suspend(&client_context_id);
+            }
             return;
         }
 
@@ -1230,7 +1231,9 @@ impl Document {
         self.notify_embedder_favicon();
         self.dirty_all_nodes(cx.no_gc());
         self.window().resume(cx);
-        media.resume(&client_context_id);
+        if let Some(media) = ServoMedia::try_get() {
+            media.resume(&client_context_id);
+        }
 
         if self.ready_state.get() != DocumentReadyState::Complete {
             return;
@@ -4492,7 +4495,7 @@ impl Document {
             activity: Cell::new(activity),
             tag_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             tagns_map: DomRefCell::new(HashMapTracedValues::new_fx()),
-            classes_map: DomRefCell::new(HashMapTracedValues::new()),
+            classes_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             images: Default::default(),
             embeds: Default::default(),
             links: Default::default(),
@@ -5952,7 +5955,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         cx: &mut JSContext,
         window: &Window,
         s: TrustedHTMLOrString,
-        options: &SetHTMLUnsafeOptions,
+        options: ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
     ) -> Fallible<DomRoot<Self>> {
         // Step 1. Let compliantHTML be the result of invoking the
         // Get Trusted Type compliant string algorithm with TrustedHTML, the current global object,
@@ -6002,10 +6005,13 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
         // Step 5. Let sanitizer be the result of calling get a sanitizer instance from options with
         // options and false.
-        let sanitizer = Sanitizer::get_sanitizer_instance_from_options(cx, window, options, false)?;
+        let sanitizer =
+            Sanitizer::get_sanitizer_instance_from_options(cx, window, &options, false)?;
 
         // Step 6. Call sanitize on document with sanitizer and false.
-        sanitizer.sanitize(cx, document.upcast(), false)?;
+        if let Some(sanitizer) = sanitizer {
+            sanitizer.sanitize(cx, document.upcast(), false)?;
+        }
 
         // Step 7. Return document.
         document.update_the_current_document_readiness(cx, DocumentReadyState::Complete);
@@ -6057,7 +6063,8 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
         // Step 4. Let sanitizer be the result of calling get a sanitizer instance from options with
         // options and true.
-        let sanitizer = Sanitizer::get_sanitizer_instance_from_options(cx, window, options, true)?;
+        let sanitizer = Sanitizer::get_sanitizer_instance_from_options(cx, window, options, true)?
+            .expect("This always returns a sanitizer with the safe flag");
 
         // Step 5. Call sanitize on document with sanitizer and true.
         sanitizer.sanitize(cx, document.upcast(), true)?;
@@ -7030,7 +7037,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn QuerySelector(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<Option<DomRoot<Element>>> {
         self.upcast::<Node>().query_selector(cx.no_gc(), selectors)
     }
@@ -7039,7 +7046,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn QuerySelectorAll(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<DomRoot<NodeList>> {
         self.upcast::<Node>().query_selector_all(cx, selectors)
     }

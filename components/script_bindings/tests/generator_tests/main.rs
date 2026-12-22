@@ -41,6 +41,8 @@ mod dom;
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "dom_boa.rs"]
 mod dom;
+// The strings that a method borrows (`borrowed_strings` of `Bindings.conf`), on both engines.
+mod borrowed_strings;
 mod helpers;
 mod methods;
 // The memory files on Boa (issue 6): the handles, the cells, the reflector and what `#[dom_struct]` writes, with

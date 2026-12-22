@@ -19,7 +19,7 @@ use paint_api::PaintMessage;
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{ProcessRecord, paint};
 use servo_base::Epoch;
-use servo_base::generic_channel::channel;
+use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PainterId, PipelineId, PipelineNamespace,
     PipelineNamespaceId, WebViewId,
@@ -449,6 +449,49 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
     ] {
         assert_eq!(says(&world, same), Ok(()), "{name} for its own site");
         assert!(says(&world, foreign).is_err(), "{name} for another site");
+    }
+}
+
+/// Checks 2 and 3 of the client-storage channel are not on a connection that the constellation
+/// hands to that thread (`NewClientStorageConnection`), so `constellation::check` refuses it: for
+/// another site and for the process's own. It names no other page.
+#[test]
+fn check_15_a_connection_to_storage_that_goes_round_the_gate_is_refused() {
+    let world = world();
+    for of in [own(), other()] {
+        // The end of the process: it learns that the connection is closed when the first
+        // process drops what it holds of it.
+        struct Dropped(std::sync::mpsc::Sender<()>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let (sender, dropped) = std::sync::mpsc::channel();
+        let guard = Dropped(sender);
+        let client = GenericCallback::new(move |_| {
+            let _ = &guard;
+        })
+        .expect("a callback");
+        let message = M::NewClientStorageConnection(origin(&of), client);
+        assert!(constellation::named(&message).is_empty());
+        let before = world.record.refused();
+        let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+        assert!(passed.is_none(), "a connection for {of}");
+        assert_eq!(world.record.refused(), before + 1);
+        let refusals = world.record.refusals();
+        let refusal = refusals.last().expect("a refusal");
+        assert_eq!(refusal.message, "NewClientStorageConnection");
+        assert!(
+            refusal.reason.contains("does not go through its gate"),
+            "{}",
+            refusal.reason
+        );
+        assert_eq!(
+            dropped.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(()),
+            "the process's end is closed"
+        );
     }
 }
 
