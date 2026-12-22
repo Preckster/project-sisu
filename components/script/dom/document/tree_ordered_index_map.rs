@@ -53,14 +53,14 @@ struct TreeOrderedIndexMapEntry {
 
 impl TreeOrderedIndexMapEntry {
     fn new(element: &Element) -> Self {
-        let dom = Dom::from_ref(element);
         #[cfg(not(feature = "spidermonkey"))]
         let mut layout_elements = LayoutRow::default();
+        // No local of the handle's type: crown refuses one.
         #[cfg(not(feature = "spidermonkey"))]
-        layout_elements.push(&dom);
+        layout_elements.push(&Dom::from_ref(element));
         Self {
             element: MutNullableDom::new(Some(element)),
-            elements: vec![dom],
+            elements: vec![Dom::from_ref(element)],
             #[cfg(not(feature = "spidermonkey"))]
             layout_elements,
             count: 1,
@@ -69,10 +69,10 @@ impl TreeOrderedIndexMapEntry {
 
     /// Adds `element` to the end of the resolved row.
     fn push_element(&mut self, element: &Element) {
-        let dom = Dom::from_ref(element);
+        self.elements.push(Dom::from_ref(element));
         #[cfg(not(feature = "spidermonkey"))]
-        self.layout_elements.push(&dom);
-        self.elements.push(dom);
+        self.layout_elements
+            .push(&self.elements[self.elements.len() - 1]);
     }
 
     /// Empties the resolved row: the entry needs resolution again.
