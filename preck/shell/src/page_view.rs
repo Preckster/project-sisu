@@ -19,6 +19,8 @@ use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::{Color, Element, Event, Length, Point, Rectangle, Size, mouse, window};
 
+use crate::look;
+
 /// What happened over the page. Points are in logical pixels from the page's top left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PageEvent {
@@ -123,7 +125,10 @@ where
                 bounds,
                 ..Quad::default()
             },
-            Color::WHITE,
+            {
+                let [red, green, blue, _] = look::PAGE_BLANK;
+                Color::from_rgb8(red, green, blue)
+            },
         );
 
         if let Some(frame) = self.frame {

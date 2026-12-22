@@ -21,8 +21,8 @@ pub(super) const FIELD_ID: &str = "find-field";
 /// The id of the row, for the place the tree reports.
 const BAR_ID: &str = "find-bar";
 /// How wide the field and the count are drawn.
-const FIELD_WIDTH: f32 = 320.0;
-const COUNT_WIDTH: f32 = 96.0;
+const FIELD_WIDTH: f32 = look::FIND_FIELD_WIDTH;
+const COUNT_WIDTH: f32 = look::FIND_COUNT_WIDTH;
 
 /// What the window keeps of the find bar.
 #[derive(Default)]

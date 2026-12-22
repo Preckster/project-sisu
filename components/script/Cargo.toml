@@ -34,6 +34,9 @@ boa = [
     "script_webcrypto/boa",
     "script_webgpu?/boa",
 ]
+# Boa's collector collects at every allocation in the test threads that `script::test::real_window` starts
+# (`preck-js/gc-stress`, docs/design/boa-swap/gc-stress.md). Does nothing on SpiderMonkey.
+gc-stress = ["preck-js/gc-stress"]
 bluetooth = ['servo-bluetooth-traits', 'script_bindings/bluetooth']
 # Allow brotli to be used in stream/compressionstream
 brotli-compression-stream = ["dep:brotli"]

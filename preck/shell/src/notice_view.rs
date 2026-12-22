@@ -15,19 +15,13 @@
 //! animation: it appears and goes in one step (NM3).
 
 use iced::advanced::widget;
-use iced::font::Weight;
 use iced::widget::{Space, button, column, container, row, text};
-use iced::{Element, Fill, Font};
+use iced::{Element, Fill};
 
 use crate::access::{Part, State};
 use crate::notice::{Row, Screen};
 use crate::paint::Paint;
-use crate::{loading, look};
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, loading, look};
 
 const LINE_ID: &str = "line";
 const OURS_ID: &str = "ours";
@@ -82,8 +76,12 @@ pub fn page<M: Clone + 'static>(
     focus: Option<usize>,
     press: fn(usize) -> M,
 ) -> Element<'static, M> {
-    let mut body = column![text(screen.heading.clone()).size(look::HEADING).font(BOLD)]
-        .spacing(look::GAP * 2.0);
+    let mut body = column![
+        text(screen.heading.clone())
+            .size(look::HEADING)
+            .font(fonts::BOLD)
+    ]
+    .spacing(look::GAP * 2.0);
     let mut sentences = column![].spacing(look::GAP);
     for sentence in &screen.sentences {
         sentences = sentences.push(text(sentence.clone()).size(look::TEXT));
@@ -96,6 +94,7 @@ pub fn page<M: Clone + 'static>(
                 container(
                     button(text(action.words()).size(look::TEXT))
                         .height(look::TARGET)
+                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                         .style(paint.button())
                         .on_press(press(index)),
                 )
@@ -170,6 +169,7 @@ pub fn line<M: Clone + 'static>(
             container(
                 button(text(shown_button.words()).size(look::TEXT))
                     .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                     .style(paint.button())
                     .on_press(press(index)),
             )

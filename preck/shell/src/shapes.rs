@@ -138,7 +138,7 @@ pub fn rgba(shape: Shape, size: u32, colour: [u8; 3]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::look::{Colours, Role, System, Variant};
+    use crate::look::{Colours, Role, Scheme, System, Variant};
 
     /// The side of the button's picture in logical pixels, and the scalings that section 11.2
     /// asks for.
@@ -160,7 +160,7 @@ mod tests {
     /// The test of section 11.2: draw the shape in the palette's colour on the palette's field,
     /// and reduce the picture to two values, drawn or not drawn.
     fn two_values(shape: Shape, size: u32, variant: Variant) -> Vec<bool> {
-        let colours = Colours::new(variant, &System::default());
+        let colours = Colours::new(Scheme::Fjord, variant, &System::default());
         let (shape_colour, field) = (colours.get(Role::Shape), colours.get(Role::Field));
         let (light, dark) = (luminance(shape_colour), luminance(field));
         coverage(shape, size)
