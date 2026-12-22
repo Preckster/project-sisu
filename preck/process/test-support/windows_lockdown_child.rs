@@ -94,7 +94,7 @@ mod windows {
             Some(CONTENT_PROCESS_ARGUMENT) if arguments.len() == 2 => {
                 started_by_the_launcher(arguments[1].clone())
             },
-            Some("--alone") if arguments.len() == 8 => alone(&arguments[1..]),
+            Some("--alone") if arguments.len() == 9 => alone(&arguments[1..]),
             // A child that uses a handle that is not one, in one way, and tries nothing else
             // (issue #270).
             Some("--a-handle-that-is-not-one") if arguments.len() == 3 => {
@@ -127,7 +127,7 @@ mod windows {
                 eprintln!(
                     "usage: preck-process-windows-lockdown-child {CONTENT_PROCESS_ARGUMENT} \
                      <token> | --alone <handle> <first process> <bystander> <sibling> <port> \
-                     <file> <library> | --a-handle-that-is-not-one <handle> <use>"
+                     <file> <library> <home> | --a-handle-that-is-not-one <handle> <use>"
                 );
                 exit(2);
             },
@@ -162,6 +162,7 @@ mod windows {
             port: number(&arguments[4]) as u16,
             file_of_the_user: arguments[5].clone(),
             library_with_a_low_label: arguments[6].clone(),
+            home: arguments[7].clone(),
         };
 
         let mut write = |name: String, outcome: String| {
@@ -629,7 +630,7 @@ mod windows {
         };
         let pid = std::process::id();
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()));
-        let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+        let home = PathBuf::from(&targets.home);
 
         // Other processes.
         tried("open the first process to duplicate handles", &|| {
