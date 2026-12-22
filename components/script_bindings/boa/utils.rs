@@ -439,14 +439,16 @@ where
     MaybeUnreflectedDom::from_rc(object).reflect_in_with_proto(cx, global, given_proto)
 }
 
-/// The same as [`wrap_dom_object`], for an iterator (`IterableIterator`, issue 21): its prototype object is not made
-/// with the interface objects of the global (an iterator interface has no interface object, and no global defines
-/// it), so the first iterator that is wrapped in a realm makes it, with `make_prototype` (the generated
-/// `GetProtoObject` of the iterator interface), as SpiderMonkey's `Wrap` asks `GetProtoObject` for the prototype.
+/// The same as [`wrap_dom_object`], for an interface whose prototype object no global defines: an iterator
+/// (`IterableIterator`, issue 21) and an interface with no interface object (`[LegacyNoInterfaceObject]`:
+/// `ServoParser`, `PromiseNativeHandler` and the WebGL extensions are such). The global defines the prototype of
+/// an interface with an interface object when the realm is made, and these have none to define, so the first
+/// object that is wrapped in a realm makes it, with `make_prototype` (the generated `GetProtoObject` of the
+/// interface), as SpiderMonkey's `Wrap` asks `GetProtoObject` for the prototype.
 ///
 /// # Safety
 /// As for [`wrap_dom_object`].
-pub unsafe fn wrap_iterator_object<T>(
+pub unsafe fn wrap_dom_object_with_prototype<T>(
     cx: &mut JSContext,
     global: HandleObject,
     given_proto: Option<HandleObject>,
@@ -456,13 +458,38 @@ pub unsafe fn wrap_iterator_object<T>(
 where
     T: DomObject + HasPrototype + PrototypeInitializer,
 {
-    {
-        // In the realm of the global, which is where the wrapper is made and where the prototype must be.
-        let realm = &mut AutoRealm::new_from_handle(cx, global);
-        rooted!(&in(realm) let mut prototype = std::ptr::null_mut::<JSObject>());
-        make_prototype(realm, global, prototype.handle_mut());
-    }
+    make_prototype_in_realm_of(cx, global, make_prototype);
     reflect_dom_object_with_proto(cx, object, global, given_proto)
+}
+
+/// [`wrap_dom_object_with_prototype`] for an interface whose objects are reference-counted (`weakReferenceable`).
+///
+/// # Safety
+/// As for [`wrap_dom_object`]; `object` must be the only owner.
+pub unsafe fn wrap_dom_rc_with_prototype<T>(
+    cx: &mut JSContext,
+    global: HandleObject,
+    given_proto: Option<HandleObject>,
+    object: Rc<T>,
+    make_prototype: fn(&mut JSContext, HandleObject, MutableHandleObject),
+) -> DomRoot<T>
+where
+    T: DomObject + HasPrototype + PrototypeInitializer,
+{
+    make_prototype_in_realm_of(cx, global, make_prototype);
+    MaybeUnreflectedDom::from_rc(object).reflect_in_with_proto(cx, global, given_proto)
+}
+
+/// Makes the prototype object of an interface in the realm of `global`, which is where the wrapper is made and
+/// where the prototype must be. It does nothing if the realm has it.
+fn make_prototype_in_realm_of(
+    cx: &mut JSContext,
+    global: HandleObject,
+    make_prototype: fn(&mut JSContext, HandleObject, MutableHandleObject),
+) {
+    let realm = &mut AutoRealm::new_from_handle(cx, global);
+    rooted!(&in(realm) let mut prototype = std::ptr::null_mut::<JSObject>());
+    make_prototype(realm, global, prototype.handle_mut());
 }
 
 /// What the generated `Wrap` of a concrete interface does: makes the wrapper of the page world in the realm of

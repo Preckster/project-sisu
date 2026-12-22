@@ -629,10 +629,16 @@ fn check_38_a_process_has_only_so_many_callbacks() {
         .count();
     assert_eq!(set, MOST_CALLBACKS);
     assert_eq!(mine.record.refused(), 3);
-    // A callback that was removed leaves room.
+    // A callback that was removed leaves room. The marker of the `flush` above was already a
+    // removal of this page, so the stand-in has seen it once and this is the second: wait for
+    // the count to go up by one, and not for a count that the marker alone has (a gate that
+    // is quick has made it two before the first look, and `== 1` then never comes true).
+    let removals = main.count(&Seen::Remove(mine.page));
     mine.registry.remove_device_change_callbacks(mine.page);
-    // Read before the next request, so that the marker below is a second removal.
-    wait_until("the removal", || main.count(&Seen::Remove(mine.page)) == 1);
+    // Read before the next request, so that the marker below is a third removal.
+    wait_until("the removal", || {
+        main.count(&Seen::Remove(mine.page)) == removals + 1
+    });
     mine.set_callback(page(3, MOST_CALLBACKS as u32 + 3));
     flush(&mut mine, &main);
     assert_eq!(

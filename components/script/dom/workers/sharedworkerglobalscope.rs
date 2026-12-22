@@ -144,7 +144,7 @@ pub(crate) struct SharedWorkerGlobalScope {
     webview_id: WebViewId,
     task_queue: TaskQueue<SharedWorkerScriptMsg>,
     own_sender: Sender<SharedWorkerScriptMsg>,
-    #[no_trace]
+    #[cfg_attr(feature = "spidermonkey", no_trace)]
     events: Sender<(WorkerId, SharedWorkerEvent)>,
     #[ignore_malloc_size_of = "ImageCache"]
     #[no_trace]

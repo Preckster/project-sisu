@@ -746,3 +746,111 @@ fn a_thread_that_ends_with_an_object_alive_frees_it_in_order() {
     .expect("the thread ends in order");
     assert_eq!(FREED_AT_THE_END_OF_A_THREAD.load(Ordering::SeqCst), 1);
 }
+
+/// The debug assertion of the plan's 4.1 and risk R10: a handle is cloned and dropped only on the
+/// thread that owns its heap, because its count is not atomic. A handle cannot be sent (the
+/// compiler refuses, see `assertions` in `handle.rs`), so the tests smuggle one, which is what
+/// code that went round the compiler would do. Debug builds only, which tests are.
+#[cfg(debug_assertions)]
+mod on_the_thread_of_the_heap {
+    use std::any::Any;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::thread;
+
+    use super::*;
+
+    /// A handle that is sent to another thread against the compiler's advice.
+    struct Smuggled(Dom<Node>);
+
+    // SAFETY: it is not safe, and that is what the tests are about. They run one thread at a
+    // time (each joins the other), so nothing races; and the handle is given back to its own
+    // thread before the test ends.
+    unsafe impl Send for Smuggled {}
+
+    fn message_of(panic: &(dyn Any + Send)) -> String {
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_default()
+    }
+
+    /// Runs `what` on a thread that has a heap of its own, and gives back the message of the
+    /// panic that `what` ended in, with the handle.
+    fn on_another_thread(
+        smuggled: Smuggled,
+        what: impl FnOnce(&mut Option<Smuggled>) + Send + 'static,
+    ) -> (String, Option<Smuggled>) {
+        thread::spawn(move || {
+            js::dom::start_thread();
+            let mut handle = Some(smuggled);
+            let result = catch_unwind(AssertUnwindSafe(|| what(&mut handle)));
+            let message = result.err().map(|panic| message_of(&*panic));
+            (message.unwrap_or_default(), handle)
+        })
+        .join()
+        .expect("the other thread ends in order")
+    }
+
+    #[test]
+    fn a_handle_cloned_on_another_thread_is_refused() {
+        on_a_thread_of_its_own(|| {
+            let (message, handle) = on_another_thread(Smuggled(document("shared")), |handle| {
+                let _ = handle.as_ref().expect("the handle").0.clone();
+            });
+            assert!(
+                message.contains("cloned on a thread that does not own the heap"),
+                "message: {message:?}"
+            );
+            // The handle is back on its own thread, with the count it had.
+            drop(handle);
+            force_collect();
+            assert!(freed("shared"));
+        });
+    }
+
+    #[test]
+    fn a_handle_made_from_a_reference_on_another_thread_is_refused() {
+        on_a_thread_of_its_own(|| {
+            let (message, handle) = on_another_thread(Smuggled(document("shared")), |handle| {
+                let node: &Node = &handle.as_ref().expect("the handle").0;
+                let _ = Dom::from_ref(node);
+            });
+            assert!(
+                message.contains("made from a reference on a thread that does not own the heap"),
+                "message: {message:?}"
+            );
+            drop(handle);
+            force_collect();
+            assert!(freed("shared"));
+        });
+    }
+
+    #[test]
+    fn a_handle_dropped_on_another_thread_is_refused() {
+        on_a_thread_of_its_own(|| {
+            let (message, handle) = on_another_thread(Smuggled(document("shared")), |handle| {
+                // The handle is taken out, so that it is dropped here and not given back.
+                drop(handle.take());
+            });
+            assert!(
+                message.contains("dropped on a thread that does not own the heap"),
+                "message: {message:?}"
+            );
+            assert!(handle.is_none());
+        });
+    }
+
+    #[test]
+    fn handles_on_their_own_thread_are_never_refused() {
+        on_a_thread_of_its_own(|| {
+            let element = element("span");
+            let node: Dom<Node> = Dom::upcast(element.clone());
+            let again = Dom::from_ref(&*node);
+            let root = again.as_rooted();
+            drop((element, node, again, root));
+            force_collect();
+            assert!(freed("span"));
+        });
+    }
+}

@@ -92,7 +92,7 @@ use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, download_view, history, history_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
     licences, look, notice_view, notification_view, question_view, report_view, settings_view,
     site_view, start_view, strings, tab_view,
 };
@@ -599,8 +599,6 @@ struct App {
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
-    /// The picture of the button's shape, kept while what it is made from stays the same.
-    shape: Option<(site_view::ShapeKey, Handle)>,
     /// The panel was closed because the page changed under it (rule SP3), and the status says
     /// so until the next key or click.
     panel_closed_by_page: bool,
@@ -670,8 +668,6 @@ struct App {
     /// The suggestions that the address field makes for what is typed (bookmarks and history),
     /// and the row that is highlighted, while they are shown.
     suggestions: Option<(Vec<Suggested>, Option<usize>)>,
-    /// The picture of the star, kept while what it is made from stays the same.
-    star_picture: Option<(bookmarks_view::StarKey, Handle)>,
     /// What the tabs that are not shown keep, by their numbers.
     parked: HashMap<TabId, Parked>,
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
@@ -739,6 +735,9 @@ pub fn run(options: Options) -> iced::Result {
         .title(App::title)
         .subscription(App::subscription)
         .theme(|app: &App| app.paint.theme())
+        .font(fonts::REGULAR_BYTES)
+        .font(fonts::BOLD_BYTES)
+        .default_font(fonts::REGULAR)
         .scale_factor(|app: &App| app.text_scale)
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),
@@ -779,8 +778,6 @@ impl App {
         self.remember_tabs();
         // The connection of a page of ours is the one of a page that could not be loaded.
         self.site.set_failed(self.ours().is_some());
-        self.refresh_shape();
-        self.refresh_star();
         self.refresh_bookmarks();
         self.refresh_history();
         // What the page answered to the find bar, and the zoom that each page has (`app/find.rs`,

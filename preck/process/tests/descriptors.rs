@@ -26,7 +26,7 @@
 //!   (F37 (b) of `docs/design/process-broker.md`; the cure is a user for each content process,
 //!   which is a question for the lockdown). The test says so, so that a change is noticed.
 //!
-//! In a file of its own: it sets variables that the children inherit.
+//! In a file of its own: it sets the variable that the launcher reads the child's limit from.
 
 #![cfg(target_os = "linux")]
 
@@ -67,17 +67,13 @@ fn number(said: &str, name: &str) -> usize {
 /// Start a child that does `mode` to the descriptors, and what it said of them. `Err` if the child
 /// could not even say that it had started.
 fn try_child(mode: &str) -> Result<(preck_process::ChildProcess, String), StartError> {
-    // SAFETY: the only test of this file, so nothing else reads the environment at the same time.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::set_var("PRECK_TEST_CHILD_DESCRIPTORS", mode);
-    }
     let directory = tempfile::tempdir().expect("a directory");
     let (reply, replies) = ipc::channel::<String>().expect("a channel");
     let probe = Probe {
         log: directory.path().join("log"),
         reply,
         end_before_started: false,
+        descriptors: Some(mode.to_owned()),
     };
     let process = Launcher::new().program(Some(PathBuf::from(CHILD))).spawn(
         ChildKind::Content,
@@ -111,7 +107,7 @@ fn child(mode: &str) -> (preck_process::ChildProcess, String) {
 #[test]
 fn check_37_a_child_can_put_in_flight_no_more_than_its_limit_and_the_first_process_can_still_send()
 {
-    // SAFETY: as above.
+    // SAFETY: the only test of this file, so nothing else reads the environment at the same time.
     #[allow(unsafe_code)]
     unsafe {
         std::env::set_var(CHILD_DESCRIPTORS_VARIABLE, LIMIT.to_string());

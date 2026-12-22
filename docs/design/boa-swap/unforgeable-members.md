@@ -69,3 +69,7 @@ Every run of every mode ended with no DOM object and no wrapper alive and a clea
 - All of them run under `gc-stress` with no object alive at the end.
 
 **Checked by breaking it.** With the call that copies the holder's properties to a new wrapper taken out of `wrapper_in`, 9 of the 9 tests fail. With `UNFORGEABLE_ATTRIBUTE` made configurable, 7 of 9 fail. With the generator writing `Attributes::ATTRIBUTE` for the unforgeable table, 2 of the 7 tests of `UnforgeableTests` in `test_boa.py` fail.
+
+## 4. The global, since issue 18 of milestone 4
+
+`unforgeable_issue` no longer makes the `[LegacyUnforgeable]` members of a **global** wait for 6e: a window's own `Wrap` defines them on the global (`define_global_properties`), with no holder to copy from, so `Window`'s `document` is written; the `[CrossOriginReadable]` ones (`window`, `location`, `top`) still wait through `attribute_issue`. The first real `Window` of a test found it ([`milestone-4-glue.md`](milestone-4-glue.md), section 3).

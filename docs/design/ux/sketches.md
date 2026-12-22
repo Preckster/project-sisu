@@ -6,6 +6,8 @@
 
 # Sketches of the whole window
 
+> **Replaced on 21 December 2026** by [the design of the main window](main-window.md), which wins where the two differ. The sketches below, and the page that can be pressed, are kept as a record and are not to be built from.
+
 - **Status:** rough sketches for the owner and the team to look at. They are not a visual design and not a specification, and they decide nothing
 - **Date:** 20 December 2026
 - **Issue:** [#480](https://github.com/Preckster/project-sisu/issues/480); the nine open points it found are settled by [#485](https://github.com/Preckster/project-sisu/issues/485)

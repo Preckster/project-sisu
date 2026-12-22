@@ -12,9 +12,6 @@ use std::fmt::Write as _;
 
 use ipc_channel::ipc::{self, IpcSender};
 
-/// The variable that says what the child is to do: `flood` or `send`. Without it, nothing.
-pub const MODE_VARIABLE: &str = "PRECK_TEST_CHILD_DESCRIPTORS";
-
 /// The soft and hard limit on open descriptors that this process runs under, as Linux says.
 fn limits() -> String {
     let text = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
@@ -74,12 +71,13 @@ fn send_one() -> String {
     format!("one={result}")
 }
 
-/// What the child says of its descriptors, when the variable asks for something.
-pub fn report() -> Option<String> {
-    let mode = std::env::var(MODE_VARIABLE).ok()?;
+/// What the child says of its descriptors, when its payload asks for something: `flood` or
+/// `send`.
+pub fn report(mode: Option<&str>) -> Option<String> {
+    let mode = mode?;
     let mut text = String::new();
     let _ = write!(text, " {}", limits());
-    match mode.as_str() {
+    match mode {
         "flood" => {
             let _ = write!(text, " {}", flood());
         },
