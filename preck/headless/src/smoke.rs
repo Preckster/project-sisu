@@ -108,6 +108,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_opaque_answers_of_another_site(&server, &options.load));
         report(check_pages_say_what_they_hold(&server, &options.load));
     }
+    #[cfg(target_os = "linux")]
+    if options.load.shell.multiprocess {
+        report(check_environment(&server, &pages[0], &options.load));
+    }
     #[cfg(windows)]
     if options.load.shell.sandbox {
         report(check_windows_pieces(&server, &pages[0], &options.load));
@@ -185,6 +189,108 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
                  open, socket and exec are refused ...\": it was not locked down (the processes \
                  that did: {locked_down:?})"
             ));
+        }
+    }
+    result
+}
+
+/// A content process is given the variables on a written list and no others (issue #570,
+/// `docs/design/process-split.md`). The engine is started with a made-up secret in the proxy
+/// variables and in one of a name that nobody knows, and `/proc/<pid>/environ` of each content
+/// process, which is what it was started with, must hold neither the names nor the secret. It
+/// must hold the time zone and the language that the engine was given, and the page must see
+/// them.
+#[cfg(target_os = "linux")]
+fn check_environment(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    const SECRET: &str = "preck-smoke-made-up-secret";
+    let mut result = CheckResult {
+        name: "environment: a content process gets the listed variables and no secrets".to_owned(),
+        problems: Vec::new(),
+    };
+    // Nothing listens on port 9, and the test's own server is exempted from the proxy.
+    let proxy = format!("http://someone:{SECRET}@127.0.0.1:9");
+    let mut options = options.clone();
+    options.shell.environment = [
+        ("http_proxy", proxy.as_str()),
+        ("HTTPS_PROXY", proxy.as_str()),
+        ("no_proxy", "127.0.0.1"),
+        ("PRECK_SMOKE_UNKNOWN", SECRET),
+        // A zone with an offset of its own, and a language that no runner has by default.
+        ("TZ", "Asia/Kathmandu"),
+        ("LC_ALL", "de_DE.UTF-8"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .to_vec();
+
+    let mut run = match Run::start(&options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let seen = run.client.execute(
+            "return navigator.language + ' ' + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()",
+        )?;
+        let mut environments = Vec::new();
+        for pid in run.content_processes()? {
+            let path = format!("/proc/{pid}/environ");
+            let block = fs::read(&path).context(format!("cannot read {path}"))?;
+            environments.push((pid, String::from_utf8_lossy(&block).into_owned()));
+        }
+        Ok((seen, environments))
+    });
+    run.finish();
+    let (seen, environments) = match found {
+        Ok(found) => found,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not look at the content processes: {error}"));
+            return result;
+        },
+    };
+
+    if seen.as_str() != Some("de-DE -345") {
+        result.problems.push(format!(
+            "the page does not see the language and the time zone that the engine was given: \
+             expected \"de-DE -345\", got {seen}"
+        ));
+    }
+    if environments.is_empty() {
+        result
+            .problems
+            .push("the page ran in the servoshell process: there is no content process".to_owned());
+    }
+    for (pid, block) in environments {
+        let variables: Vec<&str> = block.split('\0').filter(|line| !line.is_empty()).collect();
+        for expected in ["TZ=Asia/Kathmandu", "LC_ALL=de_DE.UTF-8"] {
+            if !variables.contains(&expected) {
+                result
+                    .problems
+                    .push(format!("content process {pid} was not given {expected}"));
+            }
+        }
+        // Only the names are printed: the values could be secrets of the machine that runs this.
+        for variable in variables {
+            let name = variable.split('=').next().unwrap_or_default();
+            if variable.contains(SECRET) ||
+                [
+                    "http_proxy",
+                    "HTTPS_PROXY",
+                    "no_proxy",
+                    "PRECK_SMOKE_UNKNOWN",
+                    "HOME",
+                ]
+                .contains(&name)
+            {
+                result
+                    .problems
+                    .push(format!("content process {pid} was given {name}"));
+            }
         }
     }
     result

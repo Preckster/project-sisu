@@ -25,7 +25,7 @@
 //!   log lines still reach the log of a run that collects them.
 
 use std::any::Any;
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{
     AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
@@ -158,8 +158,9 @@ impl AsHandle for MadeProcess {
 
 /// Make the process that `command` describes, suspended, with what `creation` says.
 ///
-/// Of `command`, its program (taken as the path that it is, with no search), its arguments, its
-/// changes to the environment and its directory are used. What it says about standard input,
+/// Of `command`, its program (taken as the path that it is, with no search), its arguments, the
+/// variables set on it and its directory are used. The new process gets those variables and none
+/// of this process's own (issue #570). What it says about standard input,
 /// output and error is not: see the module's documentation.
 pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<MadeProcess> {
     let program = wide(command.get_program())?;
@@ -395,17 +396,16 @@ fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-/// The environment of the new process, as one block: that of this process with the changes
-/// that `command` asks for, each variable as `name=value` and a zero, sorted by name without
-/// regard to case as Windows asks, and one more zero at the end.
+/// The environment of the new process, as one block: the variables that are set on `command`,
+/// each as `name=value` and a zero, sorted by name without regard to case as Windows asks, and
+/// one more zero at the end. Nothing is taken from this process's environment: `Command` does
+/// not say whether it was to be cleared, so a child that is made here gets what was put on the
+/// command and nothing by default.
 fn environment(command: &Command) -> io::Result<Vec<u16>> {
-    let mut variables: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    for (name, value) in command.get_envs() {
-        variables.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
-        if let Some(value) = value {
-            variables.push((name.to_owned(), value.to_owned()));
-        }
-    }
+    let mut variables: Vec<(&OsStr, &OsStr)> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect();
     variables.sort_by_key(|(name, _)| name.to_ascii_uppercase());
 
     let mut block = Vec::new();
@@ -459,5 +459,49 @@ fn inheritable_copy_of_standard(which: u32) -> Option<OwnedHandle> {
             return None;
         }
         Some(OwnedHandle::from_raw_handle(copy))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::process::Command;
+
+    use super::environment;
+    use crate::environment::set_from;
+
+    /// The block that Windows would be given for the first process's variables in `variables`,
+    /// one `name=value` each.
+    fn block_for(variables: &[(&str, &str)]) -> Vec<String> {
+        let mut command = Command::new("never-started");
+        set_from(
+            &mut command,
+            variables
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+            false,
+        );
+        let block = environment(&command).expect("a block");
+        let text = String::from_utf16(&block).expect("the block is text");
+        assert!(text.ends_with("\0\0"), "{text:?}");
+        text.split('\0')
+            .filter(|variable| !variable.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Issue #570. The whole block is compared, so a variable of this test's own process that
+    /// came into it (as each did before) fails the test as much as a secret does.
+    #[test]
+    fn the_block_holds_the_listed_variables_and_nothing_else() {
+        let block = block_for(&[
+            ("windir", r"C:\Windows"),
+            ("http_proxy", "http://someone:made-up-secret@127.0.0.1:9"),
+            ("HTTPS_PROXY", "http://someone:made-up-secret@127.0.0.1:9"),
+            ("PRECK_A_NAME_NOBODY_KNOWS", "made-up-secret"),
+            ("USERPROFILE", r"C:\Users\someone"),
+            ("SystemRoot", r"C:\Windows"),
+        ]);
+        assert_eq!(block, [r"SystemRoot=C:\Windows", r"windir=C:\Windows"]);
     }
 }
