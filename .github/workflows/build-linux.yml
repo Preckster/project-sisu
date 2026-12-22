@@ -648,6 +648,15 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-measure --no-default-features --features boa
 
+      # The protocol between a content process and its media process (issue #460, section 8.4 of
+      # docs/design/process-broker.md). Its tests run both ends with a pretended player; they need
+      # no media library. About a minute on top of what preck-broker builds.
+      - name: Unit tests of preck-media (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-media
+
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       - name: Unit tests of preck-process (cargo test)

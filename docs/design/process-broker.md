@@ -1149,6 +1149,33 @@ In the media process: the player's `appsink` gives a buffer in BGRA8 (the `video
 
 **Not in the first step** (these stay on the dummy backend, and give an error at once as section 8.1): `AudioContext` and its render thread and sink, `decodeAudioData` (the second step: `AudioDecoder` in the media process, bytes in and `f32` blocks out in shared memory), WebRTC, `getUserMedia`, `MediaStream` sources, and the media device list.
 
+#### The sound
+
+Designed with step 2 (#460); nothing of it is built yet. It takes the place of the sentence above that the media process sends sound to the sound server: the media process has no socket (decided on #460 after the review of the lockdown).
+
+| Question | Answer |
+| --- | --- |
+| What is sent | **One stream for each media process**, of one fixed format: 48,000 samples a second, two channels, 32-bit floating point, little-endian, interleaved. There is no header and no format message, so nothing that the media process says is read as a format, a rate, a channel count or a length. |
+| Who mixes | The media process mixes its own players (their volume, mute and rate are applied there). The system's sound server mixes the streams of several tabs, as it mixes programs. |
+| How it travels | Through a **pipe** that the first process makes when it starts the media process, which gets the writing end. Not through `ipc-channel`: its receiver allocates what the sender says that a message holds. Not through shared memory: its sender can shrink it under the reader. The pipe is not a gate: nothing on it is a message. |
+| Who keeps the clock | The first process takes bytes from the pipe as fast as the sound device asks for them. The media process counts what the pipe has taken and uses that count as the clock of its pipelines, so `currentTime` (`PositionChanged`) follows the device. |
+| When the device goes, or there is none | The first process goes on taking bytes at 48,000 samples a second and discards them, so a video plays on without sound. A device that comes back is given what is current. |
+| How much is buffered | The pipe's buffer (64 KiB, 170 ms), at most one period in the first process (960 samples of each channel, 20 ms), and what the device holds. A pause or a change of volume is heard that much later. |
+| What the first process checks | It reads into a buffer of a fixed size, only when the device asks, and never blocks: what has not arrived is silence. A sample that is not a finite number is 0, and each is held within -1 and 1. A media process that writes without end waits in its own `write`; the first process holds no more. A closed pipe ends the stream. |
+
+Built with the sound in step 2b: the clock in the media process, the pipe in the start of the process (a row for check 19, section 8.5), and a test that a flood neither blocks the first process nor grows its memory.
+
+#### What step 2a built (#460)
+
+The crate `preck-media` (`preck/media/`): the messages, `RemoteBackend` and `RemotePlayer`, the server (`serve`, which drives the players of any `Backend`), and the checks of each end (`rules.rs`). Its tests run the two ends over the real channel with a pretended player. Nothing starts a media process and no engine code uses the crate. Where it settles what the tables above leave open:
+
+- **More messages.** `Create` says whether the element shows frames. `Taken` answers each `PushData`, and at most 8 of one player are unanswered: the content process keeps the rest and sends them later. `push_data` never says that the player is full, because the element drops what is refused; `EnoughData` stops the element, as now. `Ping` and `Pong`: a content process whose media process has not answered in 5 s, or whose channel has ended, gives every player an `Error`. `Buffered` carries the buffered and the seekable ranges.
+- **The proxy's own answers.** `paused()`, `muted()`, `volume()`, `playback_rate()` and `can_resume()` are what script itself last asked for; the media process does not send them. What script says is queued and sent by a thread of its own, so the page's thread never waits.
+- **The content process copies a frame once** and sends `FrameDone` at once, because the renderer of a media element takes a `Vec`. Handing the block to painting without a copy needs a change in the script crate, in step 2b. There is a second copy in the media process for the same reason (`VideoFrame` holds a `Vec`).
+- **A block can be shrunk by its sender.** A media process that is taken over can end its own content process that way. Sealing the block's size needs a change in our fork of `ipc-channel`, with the one for `MFD_NOEXEC_SEAL`.
+- **The size of a whole message** is not bounded before it is read, as on every channel of the engine. A refusal is logged as `preck-media: refused …` and counted.
+- **The table of `canPlayType`** is given to `RemoteBackend`; asking the media process for it is step 2b.
+
 ### 8.5 What the broker adds
 
 The first process already knows which processes exist and what each holds (the record of section 2). New, as **check 19**, with the same shape as the others (a table with no wildcard arm, a test for each row, and the end-to-end case in `asks.rs`):
