@@ -207,6 +207,31 @@ fn a_counted_file_gives_the_same_lines() {
     assert_eq!(lines.last().unwrap(), &["PRINT", "2"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn the_last_field_is_the_processor_time_of_the_file() {
+    let dir = scratch(
+        "cpu",
+        &[
+            ("1.js", "for (var i = 0; i < 300000; i++) {}"),
+            ("2.js", "var x = 1;"),
+        ],
+    );
+    let first = dir.join("1.js").display().to_string();
+    let second = dir.join("2.js").display().to_string();
+    let lines = run(&[&first, &second]);
+    let processor = |name: &str| -> f64 {
+        let line = lines
+            .iter()
+            .find(|line| line[0] == "RESULT" && line[1] == name)
+            .unwrap();
+        assert_eq!(line.len(), 7);
+        line[6].parse().unwrap()
+    };
+    // Of the file alone, not of the process so far.
+    assert!(processor("2.js") < processor("1.js"));
+}
+
 #[test]
 fn promise_jobs_are_run_after_the_file_that_made_them() {
     let dir = scratch(

@@ -7,8 +7,10 @@
 //! How much of the functions of one site are also functions of another site (issue #561, "Inventions").
 //!
 //! ```text
-//! function-overlap RECORDING FROZEN_TSV [--again OTHER_RECORDING]
+//! function-overlap RECORDING FROZEN_TSV [--again OTHER_RECORDING] [--skip 066,067]
 //! ```
+//!
+//! `--skip` leaves sites out (see `overlap.py`: twelve entries of the list are one site).
 //!
 //! A bundle is rarely the same file on two sites, but it holds the same libraries. This parses every
 //! recorded script with Boa and compares the *functions*, in two ways: by their exact text, and by their
@@ -231,9 +233,20 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let recording = PathBuf::from(&args[0]);
     let frozen = std::fs::read_to_string(&args[1]).expect("frozen.tsv");
-    let heavy: HashSet<String> =
-        frozen.lines().skip(1).filter_map(|line| line.split('\t').next()).map(str::to_owned).collect();
-    let sites = read(&recording);
+    let skip: HashSet<&str> = args
+        .iter()
+        .position(|arg| arg == "--skip")
+        .map(|at| args[at + 1].split(',').collect())
+        .unwrap_or_default();
+    let heavy: HashSet<String> = frozen
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split('\t').next())
+        .filter(|position| !skip.contains(position))
+        .map(str::to_owned)
+        .collect();
+    let mut sites = read(&recording);
+    sites.retain(|position, _| !skip.contains(position.as_str()));
     let again = args.iter().position(|arg| arg == "--again").map(|at| read(Path::new(&args[at + 1])));
 
     type Key = fn(&Function) -> u64;

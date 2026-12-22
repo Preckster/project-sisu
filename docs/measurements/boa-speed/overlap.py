@@ -8,7 +8,11 @@
 
 """How much of the recorded scripts is the same text as somewhere else (issue #561, "Inventions").
 
-Usage: overlap.py OUT_DIR [--again OTHER_OUT_DIR] [--libraries]
+Usage: overlap.py OUT_DIR [--again OTHER_OUT_DIR] [--libraries] [--skip 066,067]
+
+`--skip` leaves sites out. The list has twelve of Google's country domains (001, 066 to 070, 073, 074 and
+112 to 115), which are one site with one set of scripts: with 11 of them left out the sharing is that of
+different sites.
 
 Reads the recording (`scripts/<position>/<NNN>.js`) and prints, for all recorded sites and for the heavy
 ones of `frozen.tsv`, weighted by bytes:
@@ -89,15 +93,20 @@ def main() -> None:
     want_libraries = "--libraries" in args
     args = [argument for argument in args if argument != "--libraries"]
     again = None
+    skip: set[str] = set()
+    if "--skip" in args:
+        index = args.index("--skip")
+        skip = set(args[index + 1].split(","))
+        del args[index : index + 2]
     if "--again" in args:
         index = args.index("--again")
         again = read(args[index + 1])
         del args[index : index + 2]
     if len(args) != 1:
         sys.exit(__doc__)
-    sites = read(args[0])
+    sites = {position: files for position, files in read(args[0]).items() if position not in skip}
     with open(f"{HERE}/frozen.tsv", newline="", encoding="utf-8") as handle:
-        heavy = {row["position"] for row in csv.DictReader(handle, delimiter="\t")}
+        heavy = {row["position"] for row in csv.DictReader(handle, delimiter="\t")} - skip
     on: dict[str, set[str]] = collections.defaultdict(set)
     for position, files in sites.items():
         for checksum, _, _ in files:

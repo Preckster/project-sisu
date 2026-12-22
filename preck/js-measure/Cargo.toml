@@ -34,5 +34,9 @@ boa_engine = { workspace = true, optional = true }
 # `--no-jit` would compare an engine with itself.
 preck-js = { workspace = true, optional = true, features = ["jit"] }
 
+[target.'cfg(unix)'.dependencies]
+# The processor time of the process, without `unsafe`.
+nix = { workspace = true, features = ["time"] }
+
 [lints]
 workspace = true

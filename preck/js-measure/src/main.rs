@@ -37,7 +37,7 @@
 //!
 //! ```text
 //! ENGINE  <engine>  <jit|nojit|nojit-flag-ignored>
-//! RESULT  <file>  <ok|threw|aborted>  <milliseconds>  <parse milliseconds or ->  <error, 100 characters>
+//! RESULT  <file>  <ok|threw|aborted>  <milliseconds>  <parse milliseconds or ->  <error, 100 characters>  <processor milliseconds or ->
 //! PRINT   <line>
 //! ```
 //!
@@ -117,6 +117,20 @@ pub struct Config {
 #[inline(never)]
 fn counted_step(step: impl FnOnce() -> Outcome) -> Outcome {
     step()
+}
+
+/// The processor time that all threads of this process have used so far. Unlike the clock, it does not
+/// run on while another program has the processor.
+#[cfg(unix)]
+fn processor_time() -> Option<Duration> {
+    nix::time::clock_gettime(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
+        .ok()
+        .map(Duration::from)
+}
+
+#[cfg(not(unix))]
+fn processor_time() -> Option<Duration> {
+    None
 }
 
 fn read_text(path: &str) -> String {
@@ -230,15 +244,24 @@ fn main() {
                 1
             };
             engine.set_limit_divisor(divisor);
+            let cpu_before = processor_time();
             let outcome = if counted.iter().any(|count| count == name) {
                 counted_step(|| engine.eval(name, text, want_value))
             } else {
                 engine.eval(name, text, want_value)
             };
-            let parse = outcome.parse.map_or_else(
-                || "-".to_owned(),
-                |d| format!("{:.3}", d.as_secs_f64() * 1000.0),
+            let milliseconds = |time: Option<Duration>| {
+                time.map_or_else(
+                    || "-".to_owned(),
+                    |d| format!("{:.3}", d.as_secs_f64() * 1000.0),
+                )
+            };
+            let cpu = milliseconds(
+                processor_time()
+                    .zip(cpu_before)
+                    .map(|(after, before)| after.saturating_sub(before)),
             );
+            let parse = milliseconds(outcome.parse);
             let error = if want_value || outcome.kind == Kind::Ok {
                 String::new()
             } else {
@@ -246,7 +269,7 @@ fn main() {
             };
             let _ = writeln!(
                 out,
-                "RESULT\t{name}\t{}\t{:.3}\t{parse}\t{error}",
+                "RESULT\t{name}\t{}\t{:.3}\t{parse}\t{error}\t{cpu}",
                 outcome.kind.name(),
                 outcome.total.as_secs_f64() * 1000.0
             );
