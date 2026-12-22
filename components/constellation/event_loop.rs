@@ -668,7 +668,7 @@ pub struct NewScriptEventLoopProcessInfo {
 /// second review of #511, item 5). The wiring of [`EventLoop`] has a test of its own: an event
 /// loop of a process whose script port and hang monitor's port are never read.
 #[cfg(all(test, feature = "multiprocess"))]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Once, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -684,7 +684,10 @@ mod tests {
 
     /// Channels between processes, as in the engine with several processes: with crossbeam
     /// channels there is no socket to fill, and a plain send would never wait.
-    fn ipc() {
+    ///
+    /// The options of a program are set once, and the first channel that is made reads them:
+    /// every test of this crate that makes a channel calls this before it does.
+    pub(crate) fn ipc() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
             opts::initialize_options(Opts {
