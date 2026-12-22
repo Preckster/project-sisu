@@ -81,10 +81,14 @@ find_field_width = 320.0
 find_count_width = 96.0
 downloads_button_width = 128.0
 downloads_line_height = 3.0
-# The marks: the side of the site button's shape and of the star, the room that the star and the
+# The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
+# opens one, the star in the address field, and the site button's shape.
+icon_close = 12.0
+icon_new_tab = 16.0
+icon_star = 16.0
+icon_site = 15.0
+# The room that the star and the
 # zoom take at the end of the address field, and where the suggestions under the field begin.
-shape_side = 20.0
-star_side = 18.0
 star_room = 30.0
 zoom_room = 64.0
 suggestions_left = 170.0
@@ -137,8 +141,6 @@ selection = "accent@25"
 check = "accent"
 check_mark = "on_accent"
 ring = "accent"
-# The outline of the site button's shapes (docs/design/ux/site-button.md, rule SB6).
-shape = "text"
 success = "success"
 warning = "warning"
 danger = "danger"
@@ -285,7 +287,6 @@ selection = "#FFFFFF4D"
 check = "#1AEBFF"
 check_mark = "#000000"
 ring = "#FFFFFF"
-shape = "#FFFFFF"
 success = "#FFFFFF"
 warning = "#FFFFFF"
 danger = "#FFFFFF"
@@ -317,7 +318,6 @@ selection = "WindowText@30"
 check = "Highlight"
 check_mark = "HighlightText"
 ring = "WindowText"
-shape = "WindowText"
 success = "WindowText"
 warning = "WindowText"
 danger = "WindowText"
@@ -358,7 +358,6 @@ outline_on_field = ["outline", "field"]
 ring_on_background = ["ring", "background"]
 ring_on_panel = ["ring", "panel"]
 ring_on_strip = ["ring", "strip"]
-shape_on_field = ["shape", "field"]
 
 # The border of the design is about 1.5 to 1, and is exempt: it is used for dividing lines,
 # cards, fields and buttons that carry their own words or icon, none of which is recognised by

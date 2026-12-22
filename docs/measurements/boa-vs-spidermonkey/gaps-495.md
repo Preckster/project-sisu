@@ -14,18 +14,22 @@ The 32 sites of the report's list were recorded again on 21 December 2026 (`reco
 
 Then Boa was changed (four topics of the fork, pull request [Preckster/boa#20](https://github.com/Preckster/boa/pull/20)) and the same 32 sites were run on Boa again, with the same scripts, on the same day.
 
+On 22 December 2026 sites 99 and 169 were recorded once more, for issue [#518](https://github.com/Preckster/project-sisu/issues/518) (topic `sloppy-caller` of the fork, pull request [Preckster/boa#28](https://github.com/Preckster/boa/pull/28)), and run in the same way on Boa with that topic: every script and `after` step of the two sites that is `ok` on both SpiderMonkey configurations is `ok` on Boa. The last column of [the steps](#each-step) and of the causes counts that run for the three steps that were left. A script's number is that of its own recording, so the script that reads `arguments.callee.caller` is 99 / 111 in the new one, and the new scripts at 169 / 034 and 035 cannot be shown to be the old ones. The new scripts are not kept in the repository.
+
+`caller` of a function that is not strict is `null` on Boa also while the function is running, where SpiderMonkey has the calling function. The script of site 99 runs to the end, but what it does with the value (call it again from a timer) would still fail on Boa.
+
 ## By cause
 
 | Cause | Steps before | Steps after | What happened |
 | --- | ---: | ---: | --- |
 | The limit on recursive calls ends the script with an error that script cannot catch (`RuntimeLimitError: reached the maximum number of recursive calls on this execution`) | 13 | 0 | The scripts catch the error: a promise polyfill whose microtask goes through the page's `queueMicrotask`, which goes through the polyfill again, recurses until the engine stops it and takes the error with its own `try`. SpiderMonkey throws a `RangeError` there, which `catch` takes; Boa ended the script. Fixed: topic `recursion-range-error`, both limits (calls and stack size) throw `RangeError: Maximum call stack size exceeded`. |
 | `TypeError: cannot convert 'null' or 'undefined' to object` | 3 | 0 | An arrow function nested in an arrow function read the wrong `this` (025/006: topic `arrow-this`, or `recursion-range-error`, which was in the same run; not told apart), and a virtual machine in an interpreter loop took another path from its first call because `a + (a = 5)` and `a + I[++a]` evaluated the left operand late (095/006 and 095/007: topic `binary-operand-order`). |
-| `TypeError: not a callable function` | 2 | 1 | 095/010 is the same operand order as above and runs now. 169/035 stays: it is in the page of 169/019, which stopped at `Intl`; `Intl` runs now (#516) and this step has not been run again. |
+| `TypeError: not a callable function` | 2 | 0 | 095/010 is the same operand order as above and runs now. 169/035 is in the page of 169/019, which stopped at `Intl`; `Intl` runs now (#516), and the step ran in the recording of 22 December. |
 | `RangeError: bad length for array` | 1 | 0 | The inline cache of the instruction that sets a property by name cached `a.length = n` and then skipped the truncation of the elements, so `a[n] = x` at the same place later left the array too short (175/032). Fixed: topic `array-length-cache`. |
 | `ReferenceError: Intl is not defined` | 6 | 0 | Fixed by issue [#516](https://github.com/Preckster/project-sisu/issues/516) (pull request #521): Boa's `Intl` is on, on the ICU4X line that SpiderMonkey pins (decision record 0003, section 10). The six scripts were deleted after the recording, so these rows say "ok" because the calls that each of them makes (`getCanonicalLocales`, `ListFormat`, `DateTimeFormat`, `NumberFormat`, `PluralRules`, the name `Intl`) run to the end on Boa with SpiderMonkey's answers in `preck/js-check/tests/intl.rs`, not because the scripts were run again. |
-| A name that the page's own loader defines is not defined | 1 | 1 | 169/034: in the page of 169/019, which stopped at `Intl`; its cause is thought to be that, and was not verified; `Intl` runs now (#516) and this step has not been run again. |
-| `TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them` | 1 | 1 | A function that is not strict reads `arguments.callee.caller`; Boa's accessor on `Function.prototype` throws. Not fixed here: issue [#518](https://github.com/Preckster/project-sisu/issues/518). |
-| **Total** | **27** | **3** | Of the 24 that run now, 13 are the recursion limit, 5 are the other three topics and 6 are `Intl`. |
+| A name that the page's own loader defines is not defined | 1 | 0 | 169/034: in the page of 169/019, which stopped at `Intl`; its cause is thought to be that, and was not verified on the old script; `Intl` runs now (#516), and the step ran in the recording of 22 December. |
+| `TypeError: 'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them` | 1 | 0 | A function that is not strict reads `arguments.callee.caller`; Boa's accessor on `Function.prototype` threw. Fixed: issue [#518](https://github.com/Preckster/project-sisu/issues/518), topic `sloppy-caller`, the read gives `null`. |
+| **Total** | **27** | **0** | 13 are the recursion limit, 5 are the three other topics of pull request #20, 6 are `Intl`, 1 is `caller` and 2 are the steps of site 169 that followed an `Intl` script. |
 
 ## Each step
 
@@ -41,15 +45,15 @@ Positions are those of `docs/measurements/compatibility-target-sites.csv`; the n
 | 87 / 019, 021, 023, `after` | aborted | ok | recursion limit |
 | 95 / 006, 007 | threw | ok | null or undefined to object |
 | 95 / 010 | threw | ok | not a callable function |
-| 99 / 114 | threw | threw | `caller` |
+| 99 / 114 | threw | ok | `caller` (99 / 111 in the recording of 22 December) |
 | 101 / 059, 060, 066, `after` | aborted | ok | recursion limit |
 | 102 / 018 | threw | ok | `Intl` |
 | 120 / 061 | threw | ok | `Intl` |
 | 136 / 016 | aborted | ok | recursion limit |
 | 150 / 021 | threw | ok | `Intl` |
 | 169 / 019 | threw | ok | `Intl` |
-| 169 / 034 | threw | threw | a name that the page's loader defines |
-| 169 / 035 | threw | threw | not a callable function |
+| 169 / 034 | threw | ok | a name that the page's loader defines |
+| 169 / 035 | threw | ok | not a callable function |
 | 175 / 032 | threw | ok | bad length for array |
 
 What the six `Intl` scripts call: `Intl.getCanonicalLocales` and `Intl.ListFormat` (36), `Intl.DateTimeFormat` (49 and 150), `Intl.NumberFormat` (120), `Intl.PluralRules` (169); 102 only names `Intl`.

@@ -31,6 +31,9 @@
 //!   the launcher serves the requests from the moment the child exists, on the control pipe
 //!   that the child inherits.
 //!
+//! A child's environment holds the variables on a written list and nothing else (issue #570,
+//! [`set_child_environment`]).
+//!
 //! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
 //!
 //! 1. the launcher calls [`Lockdown::prepare`], starts the child with [`Lockdown::start`], then
@@ -47,6 +50,7 @@
 mod child;
 #[cfg(any(windows, test))]
 mod command_line;
+mod environment;
 mod error;
 mod first_channel;
 mod kind;
@@ -75,6 +79,7 @@ mod windows_lockdown;
 use serde::{Deserialize, Serialize};
 
 pub use crate::child::{Bootstrap, enter, enter_with};
+pub use crate::environment::set_child_environment;
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};

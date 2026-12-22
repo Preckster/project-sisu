@@ -299,6 +299,9 @@ pub enum Met {
     NoAnswer,
     /// A certificate that cannot be checked.
     BadCertificate,
+    /// The connection was cut off while encryption was being set up, on both tries. It ends
+    /// where no answer ends, and the page that asks says what happened.
+    CutOff,
 }
 
 /// How long the try with encryption is given before a host counts as not answering (NH2). Ten
@@ -374,7 +377,7 @@ pub fn navigate(navigation: &Navigation) -> std::result::Result<Decision, NotBar
             match navigation.met {
                 Met::Answer => Ends::LoadedWithEncryption,
                 Met::BadCertificate => Ends::CertificateWarning,
-                Met::NoAnswer => Ends::CouldNotBeLoaded,
+                Met::NoAnswer | Met::CutOff => Ends::CouldNotBeLoaded,
             },
             true,
         );
@@ -411,10 +414,10 @@ pub fn navigate(navigation: &Navigation) -> std::result::Result<Decision, NotBar
 /// long the answer holds; the buttons are "Go back" (with focus), "Try again" and the button that
 /// names the address it will open; under them, when to report.
 pub fn ask_page(host: &str, why: Why, met: Met, window: WindowKind) -> Warning {
-    let met_sentence = if met == Met::BadCertificate {
-        words::HTTP_B_CERT
-    } else {
-        words::HTTP_B_NONE
+    let met_sentence = match met {
+        Met::BadCertificate => words::HTTP_B_CERT,
+        Met::CutOff => words::HTTP_B_CUT,
+        Met::Answer | Met::NoAnswer => words::HTTP_B_NONE,
     };
     let why_sentence = match why {
         Why::Typed => words::HTTP_WHY_TYPED,
@@ -935,7 +938,7 @@ mod tests {
         for asked in [Asked::Bare, Asked::Https, Asked::Http] {
             for host in hosts {
                 for https_only in [false, true] {
-                    for met in [Met::Answer, Met::NoAnswer, Met::BadCertificate] {
+                    for met in [Met::Answer, Met::NoAnswer, Met::BadCertificate, Met::CutOff] {
                         for agreed in sets {
                             for always in [false, true] {
                                 for window in [WindowKind::Ordinary, WindowKind::Private] {
@@ -984,17 +987,19 @@ mod tests {
                                             (Met::BadCertificate, Asked::Http, true) => {
                                                 Ends::CertificateWarning
                                             },
-                                            (Met::NoAnswer, _, true) => Ends::CouldNotBeLoaded,
+                                            (Met::NoAnswer | Met::CutOff, _, true) => {
+                                                Ends::CouldNotBeLoaded
+                                            },
                                             (Met::BadCertificate, Asked::Http, false) => {
                                                 Ends::Ask(Why::Setting)
                                             },
-                                            (Met::NoAnswer, Asked::Bare, false) => {
+                                            (Met::NoAnswer | Met::CutOff, Asked::Bare, false) => {
                                                 Ends::Ask(Why::Typed)
                                             },
-                                            (Met::NoAnswer, Asked::Http, false) => {
+                                            (Met::NoAnswer | Met::CutOff, Asked::Http, false) => {
                                                 Ends::Ask(Why::Setting)
                                             },
-                                            (Met::NoAnswer, Asked::Https, false) => {
+                                            (Met::NoAnswer | Met::CutOff, Asked::Https, false) => {
                                                 Ends::CouldNotBeLoaded
                                             },
                                         };

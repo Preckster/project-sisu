@@ -14,6 +14,7 @@ use std::{io, thread};
 use ipc_channel::TryRecvError;
 use ipc_channel::ipc::{IpcReceiver, IpcSender};
 
+use crate::environment::set_child_environment;
 use crate::error::StartError;
 use crate::first_channel::{Accepted, Meeting};
 use crate::kind::{ChildKind, Confinement};
@@ -181,11 +182,8 @@ impl Launcher {
         };
         let mut command = Command::new(&program);
         command.arg(CONTENT_PROCESS_ARGUMENT).arg(meeting.token());
-        for name in ["RUST_BACKTRACE", "RUST_LOG"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        // Only what is on the list, and before the lockdown adds what it has to say.
+        set_child_environment(&mut command, confinement);
         if let Some(lockdown) = lockdown {
             lockdown.prepare(kind, &mut command).map_err(|error| {
                 StartError::new(
