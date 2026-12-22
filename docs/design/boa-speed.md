@@ -75,7 +75,14 @@ Boa at the fork's commit `a15823b0`, the release profile that the browser is bui
 - The middle site takes 2.3 s on Boa, the heaviest 11.6 s. Google's twelve entries are 6% of the sum.
 - The older document has 442 s for its 8,161 steps on 188 sites, with the C library's allocator. The two are not comparable, and the goal is counted from this table.
 
-@@COUNTS@@
+Instructions executed, in millions, all 108 sites, one counted run:
+
+| Measure | Boa | SpiderMonkey, no compilers | SpiderMonkey | Boa executes more by | 100 times fewer is |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | **2,021,121** | 354,016 | 190,975 | 5.7 and 10.6 | 20,211 |
+| Hot loops | **86,129** | 12,817 | 2,691 | 6.7 and 32 | 861 |
+
+A later visit was not counted: Boa keeps nothing between two processes, so it executes what a first visit does. Callgrind collects only inside the function that runs a step, so what SpiderMonkey compiles on other threads is probably missing from its last column; that was not checked.
 
 The hot loops one by one, milliseconds (median of five):
 
