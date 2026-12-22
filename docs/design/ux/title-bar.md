@@ -6,7 +6,7 @@
 
 # Tabs in the title bar on Windows: what Iced can do, and what to do
 
-- **Status:** a trial and its finding; no code of the browser changes
+- **Status:** built by issue [#546](https://github.com/Preckster/project-sisu/issues/546) ([section 9](#9-what-was-built-issue-546)); sections 1 to 8 are the trial of 11 December 2026, as it was written. The hand trial of [section 6](#6-what-a-person-must-try-by-hand) is a condition of the first release
 - **Date:** 11 December 2026
 - **Issue:** [#80](https://github.com/Preckster/project-sisu/issues/80), follow-up 9 of [the UX direction](../ux-direction.md) (section 10)
 - **Builds on:** [the UX direction](../ux-direction.md), section 8 item 11 (keep the system's title bar for now, and keep the row where tabs will go as its own part of the layout) and the owner's decision 1 (familiar and quiet); [the accessibility route](../accessibility-route.md)
@@ -164,3 +164,18 @@ The driver needs a desktop that somebody is logged in to, because it moves the r
 1. Microsoft Learn, "Title bar customization", https://learn.microsoft.com/en-us/windows/apps/develop/title-bar; the UX direction's source [65], on which its statement that Windows lets an application draw in the title bar while the system keeps the three buttons rests.
 2. Microsoft Learn, "Support snap layouts for desktop apps on Windows 11", https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu; the UX direction's source [66]. Read again on 11 December 2026. It says that the system shows snap layouts when the mouse rests on a window's maximise button, that a customised title bar can prevent it, and that a Win32 program with its own title bar must answer `WM_NCHITTEST` with `HTMAXBUTTON` over that button. It also asks for a minimum window width of at most 500 effective pixels, so that a window fits the zones.
 3. Microsoft Learn, "WM_NCHITTEST message", https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest, for the codes `HTCAPTION`, `HTMINBUTTON`, `HTMAXBUTTON`, `HTCLOSE` and the edge codes.
+
+## 9. What was built (issue #546)
+
+The owner chose this layout on 21 December 2026. It may be merged when the Windows checks pass; the hand trial of [section 6](#6-what-a-person-must-try-by-hand), which [section 5](#5-what-to-do) asked for before a merge, is a condition of the first release instead. **Nobody has tried it on Windows 11 by hand yet.**
+
+- **The row is the title bar** (rule TB1 of [tabs](tabs.md)). The window has no system title bar, and draws Minimise, Maximise and Close itself, 32 pixels square, at the right end of the row. `--system-title-bar` brings the system's title bar back.
+- **On Windows** this is the `full` recipe: `preck/shell/src/frame.rs` subclasses the window, answers `WM_NCHITTEST` (the empty part of the row is `HTCAPTION`, the buttons `HTMINBUTTON`, `HTMAXBUTTON` and `HTCLOSE`, the edges the edge codes, a tab and the button that opens one `HTCLIENT`), asks for the shadow with `DwmExtendFrameIntoClientArea`, and shows the system menu on a right click. It holds all of the `unsafe` code of the title bar. What is at each point is `title_bar.rs`, which the unit tests read on every system.
+- **On Linux** the same row is drawn, and Iced's own means do the rest (the `iced` mode of section 2): a press on the empty part drags, a double click maximises, a right press asks for the system menu, and thin strips at the edges resize. There is no snap layout, and what a window manager does with these requests is its own.
+- **To a screen reader** the window describes a title bar with a menu bar "System Menu Bar" that holds "System", and the buttons "Minimize", "Maximize" ("Restore" while maximised) and "Close", as Windows names its own (section 3.2). "System" opens the system menu.
+- **By key** the three buttons come after the button that opens a tab in the order of Tab, with the ring. Alt+Space shows the system menu as before.
+- **In high contrast** the window draws a border round itself, unless it is maximised.
+- **The check** is `etc/ci/check-title-bar.ps1`, run by the Windows check ([checks](../../checks.md)): it finds the three buttons by name, asks Windows what is at the parts of the row, and drags, maximises, restores, minimises and closes the window with the mouse.
+
+Not built: the row does not look different while the window is not in front (section 6, item 9), and the button that maximises keeps its square while the window is maximised.
+

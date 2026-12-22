@@ -12,8 +12,9 @@
 # address field holds the page's address, `about:blank`; issue #118). Where the caret and the
 # selection of the field are is not in this file, because it depends on where the keyboard has
 # been: the step checks that with `expect-caret` and `expect-selection`.
-# What Windows adds to every window itself (the title bar, the system menu and the three
-# buttons) is not listed: the check leaves out elements that name no UI framework.
+# The window draws its own title bar and describes it: `TitleBar`, the system menu and the
+# three buttons (issue #546). What Windows adds to a window itself is not listed: the check
+# leaves out elements that name no UI framework.
 #
 # Change this file in the same pull request as a change to a control's name, type or starting
 # value (preck/shell/src/strings.rs, access.rs), and say why in the description. The same names
@@ -22,6 +23,12 @@ Window "Preck"
   Tab "Tabs"
     TabItem "New tab"
     Button "Open a new tab"
+  TitleBar ""
+    MenuBar "System Menu Bar"
+      MenuItem "System"
+    Button "Minimize"
+    Button "Maximize"
+    Button "Close"
   ToolBar "Navigation"
     Button "Back"
     Button "Forward"
