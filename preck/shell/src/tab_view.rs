@@ -182,7 +182,6 @@ pub fn tab_row<'a, M: Clone + 'a>(
             )))
             .width(look::TARGET)
             .height(look::TARGET)
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
             .padding(0)
             .style(paint.tool_button(look::BUTTON_RADIUS))
             .on_press(handlers.open.clone()),

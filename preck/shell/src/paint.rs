@@ -338,6 +338,24 @@ mod tests {
     }
 
     #[test]
+    fn the_open_category_of_settings_has_the_face_of_the_band() {
+        let light = paint(Variant::Light);
+        let theme = light.theme();
+        let at_rest = button::Status::Active;
+        assert_eq!(
+            light.category(true)(&theme, at_rest).background,
+            Some(Background::Color(light.colour(Role::Strip)))
+        );
+        assert_eq!(light.category(false)(&theme, at_rest).background, None);
+        // In high contrast every button keeps its own face and line.
+        let high = paint(Variant::HighContrast);
+        assert_eq!(
+            high.category(true)(&theme, at_rest).background,
+            Some(Background::Color(high.colour(Role::Button)))
+        );
+    }
+
+    #[test]
     fn the_shown_tab_is_raised_and_in_high_contrast_has_the_bar() {
         let light = paint(Variant::Light);
         let theme = light.theme();
