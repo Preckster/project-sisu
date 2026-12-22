@@ -13,8 +13,6 @@
 name: Release build
 
 on:
-  push:
-    branches: [mattias/621-release-smoke]
   release:
     types: [published]
   workflow_dispatch:
@@ -40,7 +38,6 @@ concurrency:
 jobs:
   windows:
     name: Windows zip of the browser window
-    if: false # trial run only
     runs-on: windows-2022
     timeout-minutes: 150
     env:
