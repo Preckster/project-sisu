@@ -211,8 +211,7 @@ mod tests {
                     }
                 }
                 let klass = factory.metadata("klass").unwrap_or_default();
-                let only_repacks =
-                    name == "rtp" && repacking.contains(&factory.name().as_str());
+                let only_repacks = name == "rtp" && repacking.contains(&factory.name().as_str());
                 if name == "rtp" && !only_repacks {
                     found.push(format!("{name}: {} stays", factory.name()));
                 }
