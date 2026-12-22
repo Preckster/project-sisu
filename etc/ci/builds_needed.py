@@ -77,7 +77,9 @@ QUOTED = re.compile(r"""["']([^"'`\s]*""" + ENDING + r""")["']""", re.I)
 # In JavaScript a backtick quotes a string; in a docstring of Python or Rust it quotes a word of prose.
 TEMPLATE = re.compile(r"""`([^"'`\s]*""" + ENDING + r""")`""", re.I)
 BARE = re.compile(r"""(?<![\w.:-])((?:[\w.*{}-]+[/\\])*docs[/\\][\w./\\*{}-]*""" + ENDING + r""")(?![\w])""", re.I)
-COMMENT = re.compile(r"^\s*(//|#|\*|/\*)")
+# A line that is a comment and nothing else. Not one: a Rust attribute (`#[doc = include_str!(..)]`), a Rust line that
+# assigns through a reference (`*text = ..`), and code after a comment that ends on the same line.
+COMMENT = re.compile(r"^\s*(//|/\*(?!.*\*/\s*\S)|\*(?:\s|$|/\s*$)|#(?!!?\[))")
 POWERSHELL_COMMENT = re.compile(r"<#.*?#>", re.S)
 NAMES_DOCS = re.compile(r"""\bdocs\b["'/\\]""")
 
@@ -273,6 +275,22 @@ def self_test() -> int:
     expect("a template", named("read(`docs/design/proxy.md`)", "preck/a.mjs"), {spec})
     expect("prose in a docstring", named('"""As `docs/design/proxy.md` says."""', "etc/a.py"), set())
     expect("a comment", named('// include_str!("docs/design/proxy.md")\n# "docs/design/proxy.md"'), set())
+    for line in (
+        '#[doc = include_str!("../../../docs/design/proxy.md")]',
+        '#![doc = include_str!("../../../docs/design/proxy.md")]',
+        '#[test_case("../../docs/design/proxy.md")]',
+        '#[cfg(test)] const A: &str = include_str!("../../../docs/design/proxy.md");',
+        '    *text = read("../../docs/design/proxy.md");',
+        '/* why */ include_str!("../../../docs/design/proxy.md");',
+    ):
+        expect(line, named(line), {spec})
+    expect("block comments", named('/* "docs/a/notes.md"\n * "docs/a/notes.md"\n */\n/* "docs/a/notes.md" */'), set())
+    texts = {"x.rs": '#[test_case("docs/a/run.py")]', "docs/a/run.py": f'"{spec}"'}
+    expect(
+        "a program of docs that an attribute names",
+        check([*texts, spec, *READ_BY_TESTS], lambda p: texts.get(p, "")),
+        [f"docs/a/run.py names {spec}"],
+    )
     expect("another proxy.md", named('dir.join("proxy.md")'), set())
     expect("a listed one", named('include_str!("docs/design/ux/commands.md")'), set())
     expect("only named", named("see docs/shell.md", ".github/workflows/build-windows.yml"), set())
