@@ -59,6 +59,12 @@ icons! {
     BlockingOff => "shield-off",
     NotSecure => "triangle-exclamation-point",
     Page => "file",
+    Bookmarks => "bookmark",
+    Settings => "settings",
+    History => "rotate-ccw-clock",
+    Downloads => "download",
+    Failed => "circle-exclamation-point",
+    Camera => "video",
 }
 
 impl From<Shape> for Icon {

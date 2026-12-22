@@ -13,7 +13,8 @@
 //!   sends the child what it is to run, its first channels, only when the lockdown is on it.
 //! * [`enter`] is the other end: the first thing a child does.
 //! * [`Lockdown`] is the hook. Linux has a test lockdown, `LinuxLockdown` (issue #92,
-//!   `docs/design/process-lockdown-linux.md`). Windows has the pieces of its lockdown,
+//!   `docs/design/process-lockdown-linux.md`), and for the media process an allow list,
+//!   `MediaLockdown` (issue #460, `docs/design/process-broker.md`, section 8). Windows has the pieces of its lockdown,
 //!   `WindowsLockdown` (issue #96, `docs/design/process-lockdown-windows.md`), of which
 //!   `--sandbox` uses those that today's engine runs under (issue #270), and a test token,
 //!   `WindowsTestToken` (issue #91, `docs/decisions/0004-windows-transport.md`), which was what
@@ -63,6 +64,11 @@ mod lifetime;
 ))]
 mod linux;
 mod lockdown;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod media_lockdown;
 mod process;
 mod protocol;
 #[cfg(windows)]
@@ -90,6 +96,11 @@ pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
 ))]
 pub use crate::linux::LinuxLockdown;
 pub use crate::lockdown::{Inherited, Lockdown, lockdown_for_this_system};
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
 pub use crate::process::ChildProcess;
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;

@@ -360,6 +360,22 @@ One Windows lockdown adds a variable there too. In an AppContainer that has a pr
 
 **Tests.** `preck-headless smoke` starts the engine with a made-up secret in `http_proxy`, `HTTPS_PROXY` and a variable of an unknown name, and reads `/proc/<pid>/environ` of each content process (Linux). That is the environment the process was started with: a variable that a program sets later, or a value that arrives in a message, never appears there. Unit tests of `preck-process` hold the list, and on Windows the block that `CreateProcessW` is given.
 
+**Why the first process is not made non-dumpable (issue #621).** On Linux, `prctl(PR_SET_DUMPABLE, 0)` in the first process would stop other processes of the user from reading its `environ`, `maps`, `mem`, `fd`, `cwd`, `exe` and `root` under `/proc`, with no lockdown. **The first process does not do this, in any build.** It was measured on Debian 13 (kernel 7.0, Yama `ptrace_scope` 1) with small programs that switch it off the same way, not with the browser:
+
+| Looked at | With the process not dumpable |
+| --- | --- |
+| Another process of the user reads `/proc/<pid>/` | `environ`, `maps`, `mem`, `auxv`, `fd`, `cwd`, `exe` and `root` are refused. `cmdline` and `status` are still read |
+| The desktop's portals (`xdg-desktop-portal` 1.20.3) | **Every call is refused**: `AccessDenied: Portal operation not allowed: Unable to open /proc/<pid>/root` |
+| Sound: PulseAudio 17.0, and PipeWire 1.4.2 through `pipewire-pulse` and its own protocol | No change in what a client was allowed to do. `pipewire-pulse` writes a line that it could not look whether the client is a Flatpak |
+| Core dump | None is written |
+| A debugger | `gdb` and `strace` that start the program work as before. Attaching to the running program was refused both with and without it, by Yama; where Yama allows attaching, this would refuse it |
+| A backtrace that the process prints of itself from a signal handler | No change |
+| The process's own `/proc/self` | `maps`, `smaps`, `statm`, `status`, `exe` and `fd` open as before; `environ`, `auxv`, `mem` and `io` are refused |
+
+The price is the portals. The file dialogues of servoshell and of the window ask the portal first (the crate `rfd`). When the portal refuses, `rfd` runs the program `zenity` instead, so on a system without `zenity` there is no file dialogue, and elsewhere it is not the desktop's own. That was read in `rfd` 0.18.0; no dialogue was opened here. Anything else that the first process will ask a portal for is refused in the same way.
+
+And without a lockdown it would protect little. A content process that has been taken over then opens any file that the user can, the profile among them, and reads `environ` of the user's other processes, where the same proxy variables usually are, because the whole session has them. So the protection is the lockdown's work: a lockdown that is to be a boundary refuses `/proc` of every other process. Ask again if the first process no longer talks to a portal itself.
+
 ## 4. What the sandbox design needs that is missing
 
 The design, from the roadmap: content processes "with almost no permissions"; "a small trusted broker process" that "handles files, network and graphics for them"; on Windows, "AppContainer, restricted tokens, job objects and mitigation policies"; later, one content process per website; while Boa has no compiler, content processes that "forbid creating new machine code". Each gap between that and today:
