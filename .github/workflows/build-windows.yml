@@ -233,7 +233,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo install crown failed' }
 
       # The programs are built without GStreamer (`--media-stack dummy`, issue #269), the way a
-      # published build is: what the download offers is what was tested. `.\mach build` copies
+      # published build is: the download is built the way the tests build. `.\mach build` copies
       # the GStreamer DLLs next to the programs unless it is given this flag, so every
       # `.\mach build` of this job has it.
       - name: Build (.\mach build --media-stack dummy)
@@ -1194,8 +1194,10 @@ jobs:
       # for a push to dev. This part collects the programs, runs them from the collected copy and
       # hands the copy on (to the job `windows-publish`, below) when its own steps have passed; the
       # job `windows-publish` offers it for download only when every part passed, the unit tests
-      # and the window checks too, so that what is offered is what was tested. A pull request
-      # builds the same code and uploads nothing.
+      # and the window checks too. The window checks run on a separate build of preck-shell.exe in
+      # the window part (same commit, same command); the offered copy is only run with `--check`,
+      # beside servoshell's page load and the media probe. A pull request builds the same code and
+      # uploads nothing.
       - name: Collect the programs and what they need to run
         if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
         run: |
@@ -1464,9 +1466,10 @@ jobs:
           path: ${{ runner.temp }}\sccache
           key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
 
-  # Offers the test build for download, after a push to dev and only when every part passed: the
-  # programs were collected and tried by the build part (the unit tests and the window checks are in
-  # other parts), so what is offered is what was tested (docs/checks.md, "The Windows download").
+  # Offers the test build for download, after a push to dev and only when every part passed. The
+  # programs were built, collected and tried (preck-shell.exe with `--check` only) by the build part.
+  # The window checks run on a separate build of the same commit, with the same command, in the
+  # window part (docs/checks.md, "The Windows download").
   windows-publish:
     name: Windows download
     needs: [parts]

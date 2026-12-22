@@ -5,9 +5,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Linux build and test: a debug build of servoshell with Servo's own `mach`,
-# then the smoke test, the script tests and the unit tests. The work is split into four
+# then the smoke test, the script tests and the unit tests. The work is split into five
 # parts that run at the same time (the job `parts`, one run for each row of its matrix), and
-# the job `linux`, which waits for the four and is the check that the rulesets require. See
+# the job `linux`, which waits for the five and is the check that the rulesets require. See
 # docs/checks.md.
 
 name: Linux build and test
@@ -31,12 +31,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Four parts at the same time. Each runs the same set-up, build cache and report steps, and each
+  # Five parts at the same time. Each runs the same set-up, build cache and report steps, and each
   # test step names the part that runs it in its `if:`. A new test step goes in the place its
   # command takes in the alphabetical order (etc/ci/check_checks_doc.py) and names one part.
   # Every part restores the same build cache. None of them saves it: after a push to dev each hands
-  # on what it added, and the job `linux-cache` below puts the four together and saves the one cache
-  # (docs/checks.md, "The build cache").
+  # on what it added (except the Boa part), and the job `linux-cache` below puts what the other four
+  # added together and saves the one cache (docs/checks.md, "The build cache").
   parts:
     name: Linux part ${{ matrix.title }}
     runs-on: ubuntu-24.04
