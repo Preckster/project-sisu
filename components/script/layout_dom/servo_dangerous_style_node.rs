@@ -38,7 +38,6 @@ impl<'dom> ServoDangerousStyleNode<'dom> {
     /// wrapper is `#[repr(transparent)]` over the `LayoutDom<Node>` (a `&Node`), so the two rows
     /// are the same bytes. It is not a cast of a row of `Dom<Node>` (a handle, which on Boa is
     /// not a pointer to the node).
-    #[cfg(not(feature = "spidermonkey"))]
     pub(crate) fn from_layout_slice<'a>(row: &'a [LayoutDom<'dom, Node>]) -> &'a [Self] {
         // SAFETY: `Self` is `#[repr(transparent)]` over `LayoutDom<'dom, Node>`, which is
         // `#[repr(transparent)]` over a `&'dom Node`; the lifetime of the result is the row's own.
