@@ -367,11 +367,13 @@ mod linux {
                     0,
                 )),
             );
+            // A request that changes nothing: an attach that went through would stop the test,
+            // which would then hang instead of failing.
             report.add(
                 "ptrace",
                 call(libc::syscall(
                     libc::SYS_ptrace,
-                    libc::PTRACE_ATTACH,
+                    libc::PTRACE_PEEKDATA,
                     test_process,
                     0,
                     0,
