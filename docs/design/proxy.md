@@ -159,7 +159,7 @@ Each is one pull request. 1 is a fault of `dev` today and needs none of the othe
 | 7 | Proxy: certificates without fetching | XP14 | 2 |
 | 8 | Proxy: change without a restart | XP10, XT5 | 3, 4 |
 | 9 | Proxy: user name and password | XP9 and the question for the password | 4, 10 |
-| 10 | Settings: Network, "none" and "one you set" | The group of [settings](ux/settings.md#51-general), its words, the error page of section 6 | 1, 6, 7, 8, and 5 green |
+| 10 | Settings: Network, "none" and "one you set" | The group of [settings](ux/settings.md#51-general) (the user name field comes with 9), its words, the error page of section 6 | 1, 6, 7, 8, and 5 green |
 | 11 | Settings: Network, "the system's" | Section 5, the Windows row and the kept behaviour | 10 |
 
 The window offers the setting (10) only when the leak test passes, so that it never promises what it does not hold.
