@@ -19,6 +19,7 @@
 //! Not supported: `mask-composite` (layers are always added), `mask-border`, and references to
 //! an SVG `<mask>` element, for which the element is painted without a mask.
 
+use app_units::Au;
 use euclid::Point2D;
 use net_traits::image_cache::Image as CachedImage;
 use paint_api::{ImageUpdate, SerializableImageData};
@@ -44,9 +45,11 @@ use super::background::{TileLayout, get_cyclic, layout_tiles};
 use super::gradient::{self, GradientGeometry, ResolvedGradient};
 use super::{
     BuilderForBoxFragment, DisplayListBuilder, StackingContext, StackingContextFragments,
-    offset_radii, rgba,
+    ToWebRender, offset_radii, rgba,
 };
 use crate::context::{ResolveImageError, ResolvedImage};
+use crate::fragment_tree::{BoxFragment, Fragment};
+use crate::geom::PhysicalRect;
 use crate::replaced::NaturalSizes;
 use crate::style_ext::ComputedValuesExt;
 
@@ -352,11 +355,12 @@ impl DisplayListBuilder<'_> {
 
         let fragment_builder =
             BuilderForBoxFragment::new(fragment, stacking_context.containing_block_origin);
+        let boxes = MaskBoxes::new(&fragment_builder);
         let node = fragment.base.tag.map(|tag| tag.node);
         let mask_style = style.get_svg();
         let mut layers = Vec::new();
         for index in 0..mask_style.mask_image.0.len() {
-            match self.resolve_mask_layer(style, &fragment_builder, node, index) {
+            match self.resolve_mask_layer(style, &boxes, node, index) {
                 Ok(Some(layer)) => layers.push(layer),
                 Ok(None) => {},
                 Err(UnsupportedMask) => return None,
@@ -390,7 +394,7 @@ impl DisplayListBuilder<'_> {
         // different boxes this is only done for their straight edges, when the image is made.
         let clips = &mask_style.mask_clip.0;
         let (clip_rect, radii) = if clips.iter().all(|clip| *clip == clips[0]) {
-            clip_box(&fragment_builder, clips[0])
+            boxes.clip_box(clips[0])
         } else {
             (image_rect, BorderRadius::zero())
         };
@@ -422,7 +426,7 @@ impl DisplayListBuilder<'_> {
     fn resolve_mask_layer(
         &mut self,
         style: &ComputedValues,
-        fragment_builder: &BuilderForBoxFragment,
+        boxes: &MaskBoxes,
         node: Option<OpaqueNode>,
         index: usize,
     ) -> Result<Option<MaskLayer>, UnsupportedMask> {
@@ -447,14 +451,11 @@ impl DisplayListBuilder<'_> {
             Err(_) => return Ok(None),
         };
 
-        let (clip_rect, _) = clip_box(
-            fragment_builder,
-            *get_cyclic(&mask_style.mask_clip.0, index),
-        );
-        let positioning_area = match get_cyclic(&mask_style.mask_origin.0, index) {
-            MaskOrigin::ContentBox => *fragment_builder.content_rect(),
-            MaskOrigin::PaddingBox => *fragment_builder.padding_rect(),
-            MaskOrigin::BorderBox => fragment_builder.border_rect,
+        let (clip_rect, _) = boxes.clip_box(*get_cyclic(&mask_style.mask_clip.0, index));
+        let (positioning_area, _) = match get_cyclic(&mask_style.mask_origin.0, index) {
+            MaskOrigin::ContentBox => boxes.content,
+            MaskOrigin::PaddingBox => boxes.padding,
+            MaskOrigin::BorderBox => boxes.border,
         };
         if clip_rect.is_empty() {
             return Ok(None);
@@ -598,28 +599,75 @@ fn limit_size(size: LayoutSize) -> (u32, u32) {
     (limit(size.width), limit(size.height))
 }
 
-/// The rectangle and the corners of the box that `mask-clip` names.
-fn clip_box(
-    fragment_builder: &BuilderForBoxFragment,
-    clip: MaskClip,
-) -> (LayoutRect, BorderRadius) {
-    let fragment = fragment_builder.fragment;
-    let radii = fragment_builder.border_radius();
-    match clip {
-        MaskClip::ContentBox => (
-            *fragment_builder.content_rect(),
-            offset_radii(
-                radii,
-                -super::ToWebRender::to_webrender(&(fragment.border() + fragment.padding())),
+/// The boxes that `mask-clip` and `mask-origin` can name, each with its corners.
+struct MaskBoxes {
+    border: (LayoutRect, BorderRadius),
+    padding: (LayoutRect, BorderRadius),
+    content: (LayoutRect, BorderRadius),
+}
+
+impl MaskBoxes {
+    fn new(fragment_builder: &BuilderForBoxFragment) -> Self {
+        let fragment = fragment_builder.fragment;
+        if let Some(blocks) = blocks_in_inline_box(fragment) {
+            let blocks = blocks
+                .translate(fragment_builder.containing_block_origin.to_vector())
+                .to_webrender();
+            let blocks = (blocks, BorderRadius::zero());
+            return Self {
+                border: blocks,
+                padding: blocks,
+                content: blocks,
+            };
+        }
+
+        let radii = fragment_builder.border_radius();
+        let border_sides = fragment.border();
+        let border_and_padding_sides = border_sides + fragment.padding();
+        Self {
+            border: (fragment_builder.border_rect, radii),
+            padding: (
+                *fragment_builder.padding_rect(),
+                offset_radii(radii, -border_sides.to_webrender()),
             ),
-        ),
-        MaskClip::PaddingBox => (
-            *fragment_builder.padding_rect(),
-            offset_radii(radii, -super::ToWebRender::to_webrender(&fragment.border())),
-        ),
-        // The other values are not valid for `mask-clip`.
-        _ => (fragment_builder.border_rect, radii),
+            content: (
+                *fragment_builder.content_rect(),
+                offset_radii(radii, -border_and_padding_sides.to_webrender()),
+            ),
+        }
     }
+
+    fn clip_box(&self, clip: MaskClip) -> (LayoutRect, BorderRadius) {
+        match clip {
+            MaskClip::ContentBox => self.content,
+            MaskClip::PaddingBox => self.padding,
+            // The other values are not valid for `mask-clip`.
+            _ => self.border,
+        }
+    }
+}
+
+/// If the given fragment is the part of an inline box that has block-level boxes in it, get the
+/// rectangle around those, in the coordinates of [`BoxFragment::border_rect`]. That part of the
+/// inline box has no size of its own, but its mask applies to the blocks.
+fn blocks_in_inline_box(fragment: &BoxFragment) -> Option<PhysicalRect<Au>> {
+    if !fragment.style().get_box().display.is_inline_flow() {
+        return None;
+    }
+    fragment
+        .children
+        .iter()
+        .filter(|child| !matches!(child, Fragment::Float(_)))
+        .filter_map(|child| {
+            let child = child.retrieve_box_fragment()?;
+            if child.block_level_layout_info.is_some() {
+                Some(child.border_rect())
+            } else {
+                blocks_in_inline_box(&child)
+            }
+        })
+        .reduce(|a, b| a.union(&b))
+        .map(|blocks| blocks.translate(fragment.content_rect().origin.to_vector()))
 }
 
 fn image_url(image: &Image) -> Option<&url::Url> {

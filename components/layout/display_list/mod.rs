@@ -603,6 +603,12 @@ impl DisplayListBuilder<'_> {
                         effects.opacity,
                     ));
                 }
+
+                // The mask is a clip of this stacking context. Without this flag the
+                // element's own `backdrop-filter` would not see what is behind the element.
+                if style.has_mask_image() && !effects.backdrop_filter.0.is_empty() {
+                    stacking_context_flags.insert(StackingContextFlags::WRAPS_BACKDROP_FILTER);
+                }
             },
             // WebRender only needs a stacking context at the root when the root stacking
             // context itself is a blend container.
