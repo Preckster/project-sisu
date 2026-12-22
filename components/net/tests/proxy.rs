@@ -17,6 +17,7 @@ use std::time::Duration;
 use net::connector::{CACertificates, create_http_client, create_tls_config};
 use net::door::{ProxyAddress, ProxyConfig, Refusal, Route};
 use net::fetch::methods::{FetchContext, WebSocketChannel};
+use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::response::Response;
@@ -491,6 +492,31 @@ fn test_a_proxy_that_fails_never_leads_to_a_direct_connection() {
         }
     }
     assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn test_a_refused_request_says_why() {
+    for (config, words) in [
+        (
+            system(&[("all_proxy", "socks5://user:secret@127.0.0.1:1")]),
+            "Nothing was sent, because the proxy that is set is a SOCKS5 proxy, which this \
+             browser cannot use yet.",
+        ),
+        (
+            manual("http://user:secret@127.0.0.1:1", ""),
+            "Nothing was sent, because the proxy setting holds a password, which is not allowed \
+             there.",
+        ),
+    ] {
+        for url in ["http://page.invalid/", "https://page.invalid/"] {
+            let response = get(config.clone(), url);
+            assert_eq!(
+                response.get_network_error(),
+                Some(&NetworkError::HttpError(words.into())),
+                "{url}"
+            );
+        }
+    }
 }
 
 #[test]

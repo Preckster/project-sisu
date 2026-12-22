@@ -14,6 +14,7 @@
 //! that cannot be read, fails the request (XP2, XP3).
 
 use std::ffi::OsString;
+use std::fmt;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -57,6 +58,35 @@ pub enum Refusal {
     /// A password in the address of the preference, where none is allowed (XP9).
     PasswordInPreference,
 }
+
+/// What a person is told when a request is refused.
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let why = match self {
+            Self::Mode => {
+                "the proxy setting says to send nothing, or is not one this browser knows"
+            },
+            Self::NotNamed => "the system names a proxy, but none for this kind of address",
+            Self::Unreadable => "the address of the proxy that is set cannot be read",
+            Self::UnknownScheme => {
+                "the proxy that is set is of a kind that this browser cannot use"
+            },
+            Self::Socks => {
+                "the proxy that is set is a SOCKS5 proxy, which this browser cannot use yet"
+            },
+            Self::TlsToProxy => {
+                "the proxy that is set asks for an encrypted connection to it, which this \
+                 browser cannot use yet"
+            },
+            Self::PasswordInPreference => {
+                "the proxy setting holds a password, which is not allowed there"
+            },
+        };
+        write!(formatter, "Nothing was sent, because {why}.")
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 /// A proxy that speaks HTTP. Every connection through it is a `CONNECT` tunnel.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -205,7 +235,7 @@ impl ProxyConfig {
             ("https: and wss:", &config.secure),
         ] {
             if let Route::Refuse(reason) = route {
-                warn!("Nothing leaves for {schemes}: the proxy cannot be used ({reason:?}).");
+                warn!("For {schemes}: {reason}");
             }
         }
         config
@@ -405,12 +435,9 @@ impl Service<Destination> for Door {
                         .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
                 )
             },
-            Route::Refuse(reason) => {
-                let error = format!("the proxy cannot be used ({reason:?})");
-                Box::pin(std::future::ready(Err(ConnectionError::ProxyError(
-                    error.into(),
-                ))))
-            },
+            Route::Refuse(reason) => Box::pin(std::future::ready(Err(
+                ConnectionError::ProxyError(Box::new(*reason)),
+            ))),
         }
     }
 }
