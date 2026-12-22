@@ -407,7 +407,9 @@ struct FlexItemBoxInlineContentSizesInfo {
     outer_max_main_size: Option<Au>,
     min_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
     max_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
-    min_content_main_size_for_multiline_container: Au,
+    /// The min-content contribution of the item, or its flex base size if the item would have to
+    /// shrink or grow to reach that contribution and cannot.
+    min_content_main_size: Au,
     depends_on_block_constraints: bool,
 }
 
@@ -565,7 +567,7 @@ impl FlexContainer {
             outer_max_main_size,
             min_flex_factors,
             max_flex_factors,
-            min_content_main_size_for_multiline_container,
+            min_content_main_size,
             depends_on_block_constraints,
         } in item_infos.iter()
         {
@@ -580,9 +582,14 @@ impl FlexContainer {
                 ))
             .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
 
-            // > The min-content main size of a single-line flex container is calculated
-            // > identically to the max-content main size, except that the flex items’
-            // > min-content contributions are used instead of their max-content contributions.
+            // The min-content main size of a single-line flex container is the sum of the smallest
+            // sizes of its items. This is not the algorithm above with min-content contributions,
+            // which the specification calls ideal but not web-compatible: there the item that
+            // shrinks least decides for all, so a text beside an icon that cannot shrink would
+            // keep its max-content size. See
+            // <https://drafts.csswg.org/css-flexbox/#intrinsic-main-sizes-compat> and
+            // <https://github.com/w3c/csswg-drafts/issues/8884>.
+            // The flex fraction is only used for items that grow to reach their contribution.
             //
             // > However, for a multi-line container, the min-content main size is simply the
             // > largest min-content contribution of all the non-collapsed flex items in the
@@ -590,15 +597,16 @@ impl FlexContainer {
             // > item’s flex base size if the item is not growable, floored by the item’s flex
             // > base size if the item is not shrinkable, and then further clamped by the item’s
             // > min and max main sizes.
-            if self.config.flex_wrap == FlexWrap::NOWRAP {
+            if self.config.flex_wrap != FlexWrap::NOWRAP {
+                container_min_content_size.max_assign(*min_content_main_size);
+            } else if min_flex_factors.desired_flex_fraction > 0.0 {
                 container_min_content_size += (*outer_flex_base_size +
                     Au::from_f32_px(
                         min_flex_factors.flex_grow_or_shrink_factor * chosen_min_flex_fraction,
                     ))
                 .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
             } else {
-                container_min_content_size
-                    .max_assign(*min_content_main_size_for_multiline_container);
+                container_min_content_size += *min_content_main_size;
             }
 
             container_depends_on_block_constraints |= depends_on_block_constraints;
@@ -1665,22 +1673,22 @@ impl InitialFlexLineLayout<'_> {
                 // https://drafts.csswg.org/css-align/#valdef-justify-content-left
                 AlignFlags::LEFT if inline_axis_is_main_axis => {
                     if line_left_is_inline_start {
-                        AlignFlags::FLEX_START
+                        AlignFlags::START
                     } else {
-                        AlignFlags::FLEX_END
+                        AlignFlags::END
                     }
                 },
                 // https://drafts.csswg.org/css-align/#valdef-justify-content-right
                 AlignFlags::RIGHT if inline_axis_is_main_axis => {
                     if line_left_is_inline_start {
-                        AlignFlags::FLEX_END
+                        AlignFlags::END
                     } else {
-                        AlignFlags::FLEX_START
+                        AlignFlags::START
                     }
                 },
                 // On the block axis these keywords are not parallel with the
                 // left-right axis, so they behave as `start`.
-                AlignFlags::LEFT | AlignFlags::RIGHT => AlignFlags::FLEX_START,
+                AlignFlags::LEFT | AlignFlags::RIGHT => AlignFlags::START,
                 justify_content => justify_content,
             };
             let mut is_safe = justify_content_style.flags() == AlignFlags::SAFE;
@@ -1691,8 +1699,10 @@ impl InitialFlexLineLayout<'_> {
             //    https://www.w3.org/TR/css-align-3/#distribution-values
             if item_count <= 1 || free_space_in_main_axis <= Au::zero() {
                 (resolved_justify_content, is_safe) = match resolved_justify_content {
-                    AlignFlags::STRETCH => (AlignFlags::FLEX_START, true),
-                    AlignFlags::SPACE_BETWEEN => (AlignFlags::FLEX_START, true),
+                    // Not safe: an overflowing item of a reversed container stays at main-start.
+                    // <https://github.com/w3c/csswg-drafts/issues/11937>
+                    AlignFlags::STRETCH => (AlignFlags::FLEX_START, false),
+                    AlignFlags::SPACE_BETWEEN => (AlignFlags::FLEX_START, false),
                     AlignFlags::SPACE_AROUND => (AlignFlags::CENTER, true),
                     AlignFlags::SPACE_EVENLY => (AlignFlags::CENTER, true),
                     _ => (resolved_justify_content, is_safe),
@@ -1708,23 +1718,16 @@ impl InitialFlexLineLayout<'_> {
         };
 
         // Implement "unsafe" alignment. "safe" alignment is handled by the fallback process above.
+        // The position is relative to the main-start side. `flex-start` is always that side, but
+        // `start` is the opposite one in a reversed container.
+        let flex_direction_is_reversed = flex_context.config.flex_direction_is_reversed;
         let main_start_position = match resolved_justify_content {
+            AlignFlags::START if flex_direction_is_reversed => free_space_in_main_axis,
             AlignFlags::START => Au::zero(),
-            AlignFlags::FLEX_START => {
-                if flex_context.config.flex_direction_is_reversed {
-                    free_space_in_main_axis
-                } else {
-                    Au::zero()
-                }
-            },
+            AlignFlags::END if flex_direction_is_reversed => Au::zero(),
             AlignFlags::END => free_space_in_main_axis,
-            AlignFlags::FLEX_END => {
-                if flex_context.config.flex_direction_is_reversed {
-                    Au::zero()
-                } else {
-                    free_space_in_main_axis
-                }
-            },
+            AlignFlags::FLEX_START => Au::zero(),
+            AlignFlags::FLEX_END => free_space_in_main_axis,
             AlignFlags::CENTER => free_space_in_main_axis / 2,
             AlignFlags::STRETCH => Au::zero(),
             AlignFlags::SPACE_BETWEEN => Au::zero(),
@@ -2591,9 +2594,8 @@ impl FlexItemBox {
             outer_flex_base_size,
         );
 
-        // > The min-content main size of a single-line flex container is calculated
-        // > identically to the max-content main size, except that the flex items’
-        // > min-content contributions are used instead of their max-content contributions.
+        // These only matter for the items that grow to reach their min-content contribution,
+        // see `FlexContainer::main_content_sizes`.
         let min_flex_factors = self.desired_flex_factors_for_preferred_width(
             content_contribution_sizes.min_content,
             flex_base_size,
@@ -2606,18 +2608,18 @@ impl FlexItemBox {
         // > item’s flex base size if the item is not growable, floored by the item’s flex
         // > base size if the item is not shrinkable, and then further clamped by the item’s
         // > min and max main sizes.
-        let mut min_content_main_size_for_multiline_container =
-            content_contribution_sizes.min_content;
+        //
+        // A single-line container uses the sum of these sizes.
+        let mut min_content_main_size = content_contribution_sizes.min_content;
         let style_position = &self.style().get_position();
         if style_position.flex_grow.is_zero() {
-            min_content_main_size_for_multiline_container.min_assign(outer_flex_base_size);
+            min_content_main_size.min_assign(outer_flex_base_size);
         }
         if style_position.flex_shrink.is_zero() {
-            min_content_main_size_for_multiline_container.max_assign(outer_flex_base_size);
+            min_content_main_size.max_assign(outer_flex_base_size);
         }
-        min_content_main_size_for_multiline_container =
-            min_content_main_size_for_multiline_container
-                .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
+        min_content_main_size =
+            min_content_main_size.clamp_between_extremums(outer_min_main_size, outer_max_main_size);
 
         FlexItemBoxInlineContentSizesInfo {
             outer_flex_base_size,
@@ -2625,7 +2627,7 @@ impl FlexItemBox {
             outer_max_main_size,
             min_flex_factors,
             max_flex_factors,
-            min_content_main_size_for_multiline_container,
+            min_content_main_size,
             depends_on_block_constraints,
         }
     }
