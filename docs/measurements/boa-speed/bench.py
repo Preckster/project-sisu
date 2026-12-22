@@ -128,12 +128,16 @@ def execute(config: str, arguments: list[str], counted: list[str] | None = None,
             command = ["sh", "-c", f'ulimit -v {MEMORY_LIMIT}; exec "$@"', "sh", *command]
         status, text = "ok", ""
         try:
-            done = subprocess.run([*command, *arguments], capture_output=True, text=True, errors="replace", timeout=limit)
+            done = subprocess.run(
+                [*command, *arguments], capture_output=True, text=True, errors="replace", timeout=limit
+            )
             text = done.stdout
             if done.returncode != 0:
                 status = "failed"
                 last = (done.stderr.strip().splitlines() or ["no message"])[-1]
-                print(f"bench.py: {config} ended with status {done.returncode}: {last[:200]}", file=sys.stderr, flush=True)
+                print(
+                    f"bench.py: {config} ended with status {done.returncode}: {last[:200]}", file=sys.stderr, flush=True
+                )
         except subprocess.TimeoutExpired as error:
             status = "killed"
             text = error.stdout.decode(errors="replace") if isinstance(error.stdout, bytes) else (error.stdout or "")
@@ -261,7 +265,12 @@ def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int,
             steps = [done.steps[name] for name in counted if name in done.steps]
             ms, parse = sum(step.ms for step in steps), sum(step.parse_ms for step in steps)
             cpu = sum(step.cpu_ms for step in steps)
-            whole = int(all(name in done.steps and done.steps[name].outcome == frozen[position][name][frozen_column(config)] for name in counted))
+            whole = int(
+                all(
+                    name in done.steps and done.steps[name].outcome == frozen[position][name][frozen_column(config)]
+                    for name in counted
+                )
+            )
             figures = f"{ms:.3f}\t{parse:.3f}\t{cpu:.3f}\t" if kind == "time" else f"\t\t\t{done.instructions}"
             rows.append(f"{kind}\t{number}\t{config}\t{measure}\t{position}\t{figures}\t{whole}\n")
         return rows
@@ -389,7 +398,11 @@ def report(path: str, baseline: str | None) -> None:
                 cells += [ratio(old_cpu, cpu), ratio(old_count, count)]
             print("| " + " | ".join(cells) + " |")
     print(f"\nAdded up over {len(common.get('first', []))} sites.", end="")
-    print(f" Left out of every row, because one configuration did not finish them: {' '.join(sorted(broken))}." if broken else "")
+    print(
+        f" Left out of every row, because one configuration did not finish them: {' '.join(sorted(broken))}."
+        if broken
+        else ""
+    )
 
 
 def option(args: list[str], flag: str, default: str) -> str:
