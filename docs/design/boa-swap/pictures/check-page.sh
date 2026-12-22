@@ -10,10 +10,14 @@
 # Renders the build-check page without script (build-check-no-script.html, in this folder) with a servoshell, and
 # says whether the render is what the issue asks of it.
 #
-#   check-page.sh plain SERVOSHELL OUT.png   one process:  servoshell --headless --exit --output OUT.png PAGE
-#   check-page.sh ban   SERVOSHELL OUT.png   content process under the test lockdown:
+#   check-page.sh plain SERVOSHELL OUT.png [PAGE]   one process:  servoshell --headless --exit --output OUT.png PAGE
+#   check-page.sh ban   SERVOSHELL OUT.png [PAGE]   content process under the test lockdown:
 #                                            servoshell --multiprocess --sandbox --headless --exit --output OUT.png PAGE
 #   check-page.sh same  A.png B.png          the two files are the same bytes
+#
+# PAGE is the name of a file of this folder (default: build-check-no-script.html). Since issue 540 the folder has a
+# second page, build-check-slots.html, which has a <details> with content and a shadow tree with a slotted node:
+# the nodes that layout reads through a slot (a Boa build once read them through a cast that is undefined behaviour).
 #
 # `plain` and `ban` fail when servoshell does not end with status 0 in 120 seconds, when it logs a panic (a stub of
 # the Boa build that was reached panics: D3 of the milestone), when it writes no PNG, and `ban` also when no content
@@ -68,7 +72,11 @@ render() {
 
 case "${1:-}" in
 plain | ban)
-    [[ "${#}" -eq 3 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png"
+    [[ "${#}" -eq 3 || "${#}" -eq 4 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png [PAGE]"
+    if [[ "${#}" -eq 4 ]]; then
+        page="${here}/${4}"
+        [[ -f "${page}" ]] || fail "no page ${4} in ${here}"
+    fi
     render "${1}" "${2}" "${3}"
     ;;
 same)
