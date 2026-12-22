@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>A click on a link that replaces the page's content</title>
+<style>
+  body { font: 16px sans-serif; }
+</style>
+<p>Click the link in each box. The box gets new text, and none of it may be marked blue.
+<div id="plain"><a href="#1">plain link</a></div>
+<div id="shadow"></div>
+<p id="after">Text after the boxes.
+<script>
+  const news = "<p>New text, first line.<p>New text, second line.<p>New text, third line.";
+  const plain = document.getElementById("plain");
+  plain.firstChild.addEventListener("click", () => setTimeout(() => (plain.innerHTML = news), 50));
+  const root = document.getElementById("shadow").attachShadow({ mode: "open" });
+  root.innerHTML = '<a href="#2">link in a shadow tree</a>';
+  root.firstChild.addEventListener("click", () => setTimeout(() => (root.innerHTML = news), 50));
+</script>

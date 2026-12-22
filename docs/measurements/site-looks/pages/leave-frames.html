@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>A page that is left while its frames from another site are loading</title>
+<style>
+  body { font: 16px sans-serif; }
+  iframe { width: 60px; height: 40px; }
+</style>
+<p id="text"></p>
+<script>
+  // Serve it from 127.0.0.1: `localhost` is then another site for the frames. The page leaves for
+  // itself 30 times, each time a little later, so that some frame's answer arrives in between.
+  const round = Number(new URLSearchParams(location.search).get("round") || 0);
+  const text = document.getElementById("text");
+  if (round === 30) {
+    text.textContent = "Left 30 times without a crash.";
+  } else {
+    text.textContent = "Round " + round;
+    const other = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+    for (let i = 0; i < 12; i++) {
+      const frame = document.createElement("iframe");
+      frame.src = `http://${other}:${location.port}/sprite.svg?${round}-${i}`;
+      document.body.appendChild(frame);
+    }
+    setTimeout(() => location.assign("?round=" + (round + 1)), round * 3);
+  }
+</script>
