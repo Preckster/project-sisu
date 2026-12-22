@@ -273,7 +273,7 @@ impl RealWindow<'_> {
         rooted!(&in(cx) let global = window.reflector().get_jsobject().get());
         rooted!(&in(cx) let value = ObjectValue(proxy.reflector().get_jsobject().get()));
         let name = CString::new(name).expect("no nul");
-        assert!(JS_SetProperty(cx, global.handle(), &name, value.handle()));
+        assert!(JS_SetProperty(cx, global.handle(), name.as_ptr(), value.handle()));
         RemoteWindow(proxy)
     }
 
