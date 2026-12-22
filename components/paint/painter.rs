@@ -1216,6 +1216,11 @@ impl Painter {
                         None,
                     );
                 },
+                ImageUpdate::AddImages(bundle) => {
+                    for (key, descriptor, data) in bundle.iter() {
+                        txn.add_image(key, descriptor, ImageData::new(data.to_vec()), None);
+                    }
+                },
                 ImageUpdate::DeleteImage(key) => {
                     txn.delete_image(key);
                     self.frame_delayer.delete_image(key);

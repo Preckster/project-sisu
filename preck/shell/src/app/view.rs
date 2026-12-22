@@ -47,6 +47,8 @@ impl App {
                     },
                     button_keyboard: focus == Focus::Button(Command::NewTab),
                     scale: self.pixel_scale(),
+                    marks: &self.tab_marks(),
+                    pointed: self.pointed_tab(),
                 },
                 &self.tab_geometry(),
                 &tab_view::Handlers {
@@ -54,6 +56,7 @@ impl App {
                     pressed: Message::TabsPressed,
                     released: Message::PointerReleased,
                     middle: Message::TabsMiddle,
+                    left: Message::TabsLeft,
                     close: Message::CloseTab,
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),

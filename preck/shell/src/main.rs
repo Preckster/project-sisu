@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use preck_shell::cli::{self, Command};
-use preck_shell::licences;
+use preck_shell::{licences, limit};
 
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args().skip(1)) {
@@ -105,6 +105,11 @@ fn main() -> ExitCode {
     } else {
         None
     };
+
+    // A check of the window ends by itself if it hangs, and says where it was (`limit.rs`).
+    if options.is_window_check() {
+        limit::start(limit::CHECK_LIMIT, "starting the window");
+    }
 
     if let Err(error) = preck_shell::app::run(options) {
         eprintln!("preck-shell: the window could not be opened: {error}");

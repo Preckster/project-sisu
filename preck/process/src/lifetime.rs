@@ -39,8 +39,14 @@ pub(crate) fn before_spawn(command: &mut Command) {
     use std::os::unix::process::CommandExt;
 
     let first_process = std::process::id() as libc::pid_t;
-    // SAFETY: the closure runs in the child between `fork` and `exec`. It calls only `prctl` and
-    // `getppid`, which are async-signal-safe, and it allocates nothing.
+    // The most descriptors that the child may have open, and so put in flight (F37): worked out
+    // here, where the first process may allocate and log, and set between `fork` and `exec`.
+    let descriptors = crate::descriptors::limit_for_children().map(|limit| libc::rlimit {
+        rlim_cur: limit,
+        rlim_max: limit,
+    });
+    // SAFETY: the closure runs in the child between `fork` and `exec`. It calls only `prctl`,
+    // `getppid` and `setrlimit`, which are async-signal-safe, and it allocates nothing.
     #[allow(unsafe_code)]
     unsafe {
         command.pre_exec(move || {
@@ -55,6 +61,12 @@ pub(crate) fn before_spawn(command: &mut Command) {
                     io::ErrorKind::BrokenPipe,
                     "the process that starts content processes has ended",
                 ));
+            }
+            // Hard limit as well as soft: a child that has been taken over cannot raise it.
+            if let Some(limit) = &descriptors &&
+                libc::setrlimit(libc::RLIMIT_NOFILE, limit) == -1
+            {
+                return Err(io::Error::last_os_error());
             }
             Ok(())
         });

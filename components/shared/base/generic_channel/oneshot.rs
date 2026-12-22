@@ -6,6 +6,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::panic::Location;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::generic_channel::{
@@ -104,7 +105,9 @@ impl<T: Serialize> Serialize for GenericOneshotSender<T> {
     }
 }
 
-impl<'a, T: Serialize + Deserialize<'a>> Deserialize<'a> for GenericOneshotSender<T> {
+impl<'a, T: Serialize + DeserializeOwned + Send + 'static> Deserialize<'a>
+    for GenericOneshotSender<T>
+{
     fn deserialize<D>(d: D) -> Result<GenericOneshotSender<T>, D::Error>
     where
         D: Deserializer<'a>,

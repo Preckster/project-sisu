@@ -93,8 +93,8 @@ use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
     appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
-    licences, look, notice_view, notification_view, question_view, report_view, settings_view,
-    site_view, start_view, strings, tab_view,
+    licences, limit, look, notice_view, notification_view, question_view, report_view,
+    settings_view, site_view, start_view, strings, tab_view,
 };
 
 mod address;
@@ -502,6 +502,8 @@ enum Message {
     TabsPressed,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
+    /// The pointer left the row of tabs.
+    TabsLeft,
     /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
     /// so in the order of the press): a drag of a tab ends.
     PointerReleased,
@@ -849,6 +851,10 @@ impl App {
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsMiddle => self.tabs_middle(),
+            Message::TabsLeft => {
+                self.tabs_pointer = None;
+                Task::none()
+            },
             Message::PointerReleased => {
                 self.hand.release();
                 Task::none()

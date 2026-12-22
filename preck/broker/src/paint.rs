@@ -311,6 +311,24 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 },
             }
         },
+        PaintMessage::GenerateFontKeys(first, second, reply, painter) => {
+            // The message was read by the router, not inside the scope: the answer is written
+            // by painting, a thread that serves every page, so it goes through the first
+            // process's own sender (F31).
+            let scope = record.answers().scope_of(CHANNEL);
+            match reply.proxied(&scope) {
+                Ok(reply) => {
+                    record.note_passed(CHANNEL);
+                    Some(PaintMessage::GenerateFontKeys(
+                        first, second, reply, painter,
+                    ))
+                },
+                Err(reason) => {
+                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
+                    None
+                },
+            }
+        },
         message => {
             record.note_passed(CHANNEL);
             Some(message)

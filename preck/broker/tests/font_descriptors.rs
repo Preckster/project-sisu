@@ -33,7 +33,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
-use preck_broker::{ProcessRecord, admit_font_service};
+use preck_broker::{AnswerBounds, ProcessRecord, admit_font_service};
 use servo_base::generic_channel::{GenericSender, channel, use_ipc};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 use servo_config::opts::{self, Opts};
@@ -43,13 +43,26 @@ use servo_url::ServoUrl;
 use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
 use webrender_api::{FontKey, IdNamespace};
 
+#[path = "support/descriptor_limit.rs"]
+mod descriptor_limit;
+
+/// How many senders that the first process answers into one of the process's gates may hold in
+/// these tests: a bound that is small enough for a flood to pass it without filling the
+/// descriptors of a test program (the engine's is [`preck_broker::MOST_ANSWER_CHANNELS`]).
+const MOST_ANSWER_CHANNELS: usize = 256;
+
 /// How many requests of a flood. The probes of the review used 3,000.
 const FLOOD: usize = 3000;
 
-/// How many descriptors above the count before the flood the peak may be: the request that the
-/// gate has in hand and its way back, the one that the thread that sends is making, and the
-/// ones that counting uses. A flood kept by the router is `FLOOD` more.
-const MOST_ABOVE: usize = 16;
+/// How many descriptors above the count before the flood the peak may be. The request that the
+/// gate has in hand and its way back, the one that the thread that sends is making, and the ones
+/// that counting uses: 16. And, since the gate replaces the senders of a message with ones that the
+/// first process answers into (F31), **three for each such sender** that the first process still
+/// holds, the process's own, the way in and the way out, **for as many as
+/// [`MOST_ANSWER_CHANNELS`]**: a flood that is passed on to a service that does not read leaves the
+/// requests in the service's socket, each with its sender open in the first process. A flood kept
+/// by the router is `FLOOD` more, which is what this test is for.
+const MOST_ABOVE: usize = 3 * MOST_ANSWER_CHANNELS + 16;
 
 fn descriptors() -> usize {
     std::fs::read_dir("/proc/self/fd")
@@ -129,7 +142,10 @@ impl Peak {
 /// another process.
 fn process() -> (Arc<ProcessRecord>, PainterId, PainterId) {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    let record = ProcessRecord::quiet("test");
+    let record = ProcessRecord::quiet_with_answer_bounds(
+        "test",
+        AnswerBounds::with_channels(MOST_ANSWER_CHANNELS),
+    );
     let own_painter = PainterId::from(IdNamespace(3));
     record.hold_url(&own);
     record.hold_pipeline(
@@ -160,6 +176,8 @@ fn flood_peak(
 
 #[test]
 fn check_32_a_stopped_font_gate_keeps_at_most_a_few_descriptors_of_the_first_process() {
+    // The limit on descriptors that the engine runs under.
+    descriptor_limit::raise();
     // Channels between processes, as in the engine with several processes: a request in such a
     // channel is a descriptor of the process that holds it.
     opts::initialize_options(Opts {
@@ -222,10 +240,6 @@ fn unread_refusals() {
                     return;
                 }
             }
-            let _ = gated.send(SystemFontServiceMessage::GetFontKey(
-                own_painter,
-                last_reply,
-            ));
         }
     });
     assert!(
@@ -234,21 +248,63 @@ fn unread_refusals() {
          {before} descriptors, and at most {peak} while they went through"
     );
 
-    // The gate is not left stopped for good: when the process lets go of the way back, the answers
-    // fail and the rest of the flood is refused, and a request that is allowed is answered.
-    drop(unread);
+    // The gate is not stopped: all of the flood is refused while the process still holds the way
+    // back that it never reads (a request that comes while the process has `MOST_ANSWER_CHANNELS`
+    // senders is refused as unreadable, with nothing owed: this counts it as refused too).
+    let waiting_since = Instant::now();
+    while record.refused() != FLOOD {
+        assert!(
+            waiting_since.elapsed() < Duration::from_secs(20),
+            "the flood is not refused after 20 seconds: {} refused, {} turned away at the bound, \
+             {} answers dropped, {} written, {} senders open, {} unsent",
+            record.refused(),
+            record.answers().turned_away(),
+            record.answers().dropped(),
+            record.answers().written(),
+            record.answers().open_channels(),
+            record.answers().unsent()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     flood.join().expect("the thread that sends");
+    // While the process holds the way back and never reads it, the answers wait in the first
+    // process's queue and each holds the count of its sender: the process stays at its bound
+    // (review of #511, round 2), and a request that comes then is turned away.
+    assert!(
+        record.answers().open_channels() > 0,
+        "the answers that wait hold the count of their senders"
+    );
+    // The process lets go of the way back: the answers that wait fail, and what the first
+    // process held for it is let go of.
+    drop(unread);
+    wait_until("the answers that waited are done with", || {
+        record.answers().unsent() == 0 && record.answers().open_channels() == 0
+    });
+    // And the request after the flood reaches the service, and is answered.
+    gated
+        .send(SystemFontServiceMessage::GetFontKey(
+            own_painter,
+            last_reply,
+        ))
+        .expect("the gate takes it");
+    wait_until("the request after the flood reaches the service", || {
+        *reached.lock().unwrap_or_else(PoisonError::into_inner) == 2
+    });
+    drop(last_answer);
+    let (reply, answers) = channel::<FontKey>().expect("a channel");
+    gated
+        .send(SystemFontServiceMessage::GetFontKey(own_painter, reply))
+        .expect("the gate takes it");
     assert_eq!(
-        last_answer
+        answers
             .try_recv_timeout(Duration::from_secs(20))
-            .unwrap_or_else(|_| panic!("the request after the flood is answered")),
+            .unwrap_or_else(|_| panic!("a request after the flood is answered")),
         FontKey::new(IdNamespace(77), 1)
     );
-    wait_until("the flood is refused", || record.refused() == FLOOD);
     assert_eq!(
         *reached.lock().unwrap_or_else(PoisonError::into_inner),
-        2,
-        "only the two allowed requests reached the service"
+        3,
+        "only the three allowed requests reached the service"
     );
 }
 
@@ -296,8 +352,10 @@ fn stalled_service() {
          descriptors, and at most {peak} while they went through"
     );
 
-    // The gate is not left stopped for good: when the service reads again, every request is
-    // passed on, and the one after them as well.
+    // The gate is not left stopped for good: when the service reads again, every request that was
+    // allowed is passed on, and the one after them as well. A process has at most
+    // `MOST_ANSWER_CHANNELS` requests with a sender waiting for the first process's threads (F31);
+    // a request that comes while it has that many is refused, with its sender dropped.
     let mut passed = 0;
     loop {
         match port.try_recv_timeout(Duration::from_secs(20)) {
@@ -307,7 +365,12 @@ fn stalled_service() {
             Err(_) => panic!("the service was passed {passed} requests and then none"),
         }
     }
-    assert_eq!(passed, FLOOD);
     flood.join().expect("the thread that sends");
+    assert!(passed > 0, "no request was passed on");
+    assert_eq!(
+        passed + record.refused(),
+        FLOOD,
+        "every request was either passed on or refused"
+    );
     drop(answers);
 }

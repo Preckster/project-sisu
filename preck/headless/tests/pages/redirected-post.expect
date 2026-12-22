@@ -1,0 +1,12 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+contains: 307 string: 200, body whole
+contains: 308 string: 200, body whole
+contains: 307 blob: 200, body whole
+contains: 308 blob: 200, body whole
+not-contains: FAILED
+not-contains: NOT whole

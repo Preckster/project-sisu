@@ -31,6 +31,8 @@ pub struct PageState {
     /// been read yet to see whether it is one, so that `failure` may still come. The history
     /// waits for it (rule HI1).
     pub reading_failure: bool,
+    /// The site's own icon, once the engine has handed one over for this page.
+    pub icon: Option<crate::site_icon::SiteIcon>,
 }
 
 /// What the window learns of a failed load from the engine's own page for it, which is all the

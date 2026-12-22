@@ -128,6 +128,27 @@ impl Launcher {
         confinement: Confinement,
         payload: P,
     ) -> Result<ChildProcess, StartError> {
+        // The media process has a lockdown on Linux only, and is not started anywhere else
+        // (`docs/design/process-broker.md`, section 8.3).
+        let has_media = cfg!(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ));
+        if kind == ChildKind::Media && !has_media {
+            return Err(StartError::new(
+                kind,
+                io::ErrorKind::Unsupported,
+                "this system has no media process yet; nothing was started",
+            ));
+        }
+        // Nor is it started without that lockdown: it is there to run code on hostile input.
+        if kind == ChildKind::Media && confinement == Confinement::Open {
+            return Err(StartError::new(
+                kind,
+                io::ErrorKind::InvalidInput,
+                "a media process is not started without its lockdown; nothing was started",
+            ));
+        }
         let lockdown = match (confinement, &self.lockdown) {
             (Confinement::Open, _) => None,
             (Confinement::LockedDown, Some(lockdown)) => Some(lockdown),
