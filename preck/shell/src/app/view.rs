@@ -410,7 +410,9 @@ impl App {
                 mouse_area(container(Space::new()).width(Fill).height(Fill))
                     .on_press(Message::CloseMenu),
             );
-            let width = crate::menu::width(look::MENU_WIDTH, self.window_width, 2.0 * look::GAP);
+            // The page is already in from the window's edge, by the gap and the room of its ring.
+            let margin = look::GAP + look::RING_WIDTH + look::RING_GAP;
+            let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
             page = page.push(
                 container(menu_view::menu(
                     paint,
@@ -424,7 +426,6 @@ impl App {
                     Message::MenuPressed,
                     Message::InMenu,
                 ))
-                .padding(iced::Padding::ZERO.right(look::GAP))
                 .align_right(Fill)
                 .align_top(Fill),
             );
