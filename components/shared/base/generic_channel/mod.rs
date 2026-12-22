@@ -22,8 +22,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 mod answers;
 pub use answers::{
-    ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard, StreamOf,
-    answer_size, forward_ipc_stream, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
+    ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
+    LaterScope, StreamOf, answer_size, forward_ipc_stream, proxy_ipc_sender, proxy_ipc_stream,
+    read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;

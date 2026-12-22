@@ -22,7 +22,7 @@
 
 #![cfg(target_os = "linux")]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -377,32 +377,41 @@ fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_fo
         .clone()
         .expect("the stream is still there");
 
-    // The fetch thread of the network asks for chunks. The socket holds a few thousand of them.
-    let asks = 200_000;
-    let asked = Arc::new(AtomicUsize::new(0));
+    // The fetch thread of the network asks for chunks until the queue is over its bound and one
+    // is dropped. How many the process's socket holds before that differs from machine to
+    // machine, so there is no fixed number, only a cap.
+    let most_asks = 5_000_000;
+    let answers = record.answers();
+    let done = Arc::new(AtomicBool::new(false));
     {
-        let asked = Arc::clone(&asked);
+        let done = Arc::clone(&done);
+        let answers = Arc::clone(answers);
         thread::spawn(move || {
-            for _ in 0..asks {
-                if net_side.send(BodyChunkRequest::Chunk).is_err() {
+            for _ in 0..most_asks {
+                if answers.dropped() > 0 || net_side.send(BodyChunkRequest::Chunk).is_err() {
                     break;
                 }
-                asked.fetch_add(1, Ordering::SeqCst);
             }
+            done.store(true, Ordering::SeqCst);
         });
     }
-    wait_until(
-        "the network to ask for all of them (it is stopped after a few thousand if the process's \
-         stream is written into directly)",
-        || asked.load(Ordering::SeqCst) == asks,
-    );
-    let answers = record.answers();
+    let start = Instant::now();
+    while !done.load(Ordering::SeqCst) {
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the network is stopped: it is if the process's stream is written into directly"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         answers.unsent_bytes() <= UNSENT_BYTES + 2 * ANSWER_OVERHEAD,
         "{} bytes of asks wait for a process that does not read",
         answers.unsent_bytes()
     );
-    assert!(answers.dropped() > 0, "{asks} asks do not fit in the queue");
+    assert!(
+        answers.dropped() > 0,
+        "{most_asks} asks do not fit in the queue"
+    );
 }
 
 /// A POST whose body is streamed and that is redirected with 307 or 308 (`RequestBody::

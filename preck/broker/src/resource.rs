@@ -23,7 +23,7 @@ use net_traits::{
     ResourceFetchTiming, ResourceTimingType,
 };
 use servo_base::generic_channel::{
-    AnswerJob, AnswerScope, GenericCallback, SendError, StreamOf, forward_ipc_stream,
+    AnswerJob, GenericCallback, LaterScope, SendError, StreamOf, forward_ipc_stream,
     proxy_ipc_stream,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
@@ -970,15 +970,16 @@ const BODY_STREAM: StreamOf<BodyChunkRequest> = StreamOf {
 /// the stream that it has is closed, so the request fails; it is never left as the network wrote
 /// it.
 fn follow_body_stream(
-    scope: &Arc<dyn AnswerScope>,
+    scope: &LaterScope,
     request: BodyChunkRequest,
 ) -> Result<BodyChunkRequest, String> {
     let BodyChunkRequest::Extract(from_network) = request else {
         return Ok(request);
     };
+    let scope = scope().ok_or_else(|| "the process has ended".to_owned())?;
     let (to_process, for_process) = ipc_channel::ipc::channel::<BodyChunkRequest>()
         .map_err(|error| format!("the first process could not make a channel: {error}"))?;
-    forward_ipc_stream(scope, from_network, to_process, BODY_STREAM)?;
+    forward_ipc_stream(&scope, from_network, to_process, BODY_STREAM)?;
     Ok(BodyChunkRequest::Extract(for_process))
 }
 
