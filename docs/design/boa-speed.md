@@ -291,6 +291,32 @@ In the order of expected gain for the work. An estimate is an estimate until its
 
 After step 3 the profile is taken again and the rest is put in order again.
 
+**What step 5 can take from calls and from the collector.** Measured on 22 December 2026 on the counted scripts of the 108 sites, with counters in a build of the fork that is not kept.
+
+*Calls.* An environment object holds the variables of a call that an inner function may use. Each comes with a second object for its place in the chain.
+
+| | Number | Share |
+| --- | ---: | ---: |
+| Calls | 29.4 million | 100% |
+| that make an environment object | 7.98 million | 27.2% of the calls |
+| of those, held by a function object or a generator at any time | 0.81 million | 10.1% of the environments |
+
+So nearly three of four calls make none today, and nine of ten that are made are not needed once the call is over. Up to 97% of all calls could do without one on the heap. That is a limit and not an estimate: the engine has to know it before the call, or has to move the variables to the heap when a function object is made.
+
+*The collector.* It takes about 40% of the running time (26.8 s on the clock, of 65.1 s of processor time; the first is a little too high because the machine is shared). Three runs in turns, processor time:
+
+| It starts at | and next at | Running, seconds | Against today | Collections | Sum of the sites' peaks of memory |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 MiB (today) | 1.4 times what is left | 65.1 (62.3 to 68.0) | 1.00 | 1,448 | 19.5 GB |
+| 4 MiB | 1.4 times | 66.0 (63.4 to 66.2) | 1.01 | 943 | +0.1% |
+| 16 MiB | 1.4 times | 62.5 (60.2 to 65.8) | 0.96 | 456 | +1.4% |
+| 1 MiB | 2 times | 56.5 (53.6 to 64.8) | 0.87 | 718 | +1.1% |
+| 16 MiB | 2 times | 54.7 (52.2 to 63.3) | 0.84 | 240 | +2.1% |
+| 16 MiB | 3 times | 51.9 (49.6 to 57.0) | 0.80 | 148 | +4.2% |
+| 64 MiB | 1.4 times | 46.7 (45.1 to 49.9) | 0.72 | 37 | +12.7% |
+
+A later start alone gives little below 64 MiB; how far the limit grows matters more. The largest peak of one site moves by 2% at most. What the table does not show: a page that stays open for hours, and many tabs at once, where 64 MiB of garbage in each counts. The numbers are for one site in one process that ends.
+
 **Where steps 6 and 7 attach.** Issue #614 (not merged when this was written) gives the browser one entry, `compile_script(cx, source, filename, first_line)` in `preck/js/src/boa/rust.rs`, and `execute_script` for its result. Both steps go behind `compile_script`:
 
 - The key of kept code is `source` as it was passed, with the file name and the first line. `compile_script` itself puts `first_line - 1` line ends before the text, so the text that the parser sees is not the key.
@@ -393,7 +419,7 @@ The parser in this comparison is the one before step 1, because the tool is buil
 
 **What stays to be shown, the cheapest first:**
 
-1. *Variables.* A skipped function must say which variables of the functions around it it uses, because those cannot live in registers. `check.rs` gives every name in the body, which is never too few and mostly too many. *Experiment:* let the scope analysis treat those names as captured, skip nothing, and time the running part. If it gets slower by more than a tenth, the checker has to resolve names itself (it already knows the declarations).
+1. *Variables.* A skipped function must say which variables of the functions around it it uses, because those cannot live in registers. `check.rs` gives every name in the body, which is never too few and mostly too many. *Experiment:* let the scope analysis treat those names as captured, skip nothing, and time the running part. If it gets slower by more than a tenth, the checker has to resolve names itself (it already knows the declarations). *Result, 22 December 2026, all 108 sites, five runs in turns:* 70.8 s of running before (62.2 to 87.2) and 72.0 s with it (63.2 to 84.9), 1.018 times; 0.7% more calls make an environment object. Under the limit. The runs differ from each other by more than the result, so the five sites with the most to lose are to be counted in instructions as well.
 2. *A function that is called is read twice:* once by the checker and once by the parser. With one table for the script, one that is nested in others is not checked again for each that is called around it, only jumped over. *Experiment:* in the prototype. A function that is called on the spot, `(function () { ... })()`, is parsed at once and never checked first.
 3. *The whole gain:* the prototype in the fork on the frozen list.
 
