@@ -141,6 +141,14 @@ TOWNS_LINES = [
     "the licence of the list does not apply to the program.",
 ]
 
+# The typeface of preck-shell's window (issue #544), which is in the program and is no package: its
+# copyright notice and the name of its licence stay on that page, as the licence asks.
+INTER_LINES = [
+    '<h3 id="INTER">The Inter typeface</h3>',
+    "Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)",
+    "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007",
+]
+
 # The programs that are published. A program that is added gets a row here.
 PAGES = [
     Page(
@@ -152,14 +160,14 @@ PAGES = [
         # FreeType left the build in issue #108, and libpng, which came with it, too. A page may
         # hold neither again until a crate that carries it is added to the build.
         no_packages=["freetype-sys", "freetype"],
-        lacks=["FreeType", "libpng", "The list of towns", "GeoNames"],
+        lacks=["FreeType", "libpng", "The list of towns", "GeoNames", "The Inter typeface"],
     ),
     Page(
         "preck-shell",
         "preck/shell/Cargo.toml",
         "preck/shell/LICENCES.html",
         packages=["servo", "preck-shell", "iced"],
-        holds=["Libraries that are not Rust crates", "It is built on the ", TOWNS_HEADING, *TOWNS_LINES],
+        holds=["Libraries that are not Rust crates", "It is built on the ", TOWNS_HEADING, *TOWNS_LINES, *INTER_LINES],
         notices=[(name, "Copyright 2019 Héctor Ramón, Iced contributors") for name in ICED_PACKAGES],
         no_packages=["freetype-sys", "freetype"],
         lacks=["FreeType", "libpng"],
@@ -180,6 +188,7 @@ PAGES = [
             "FreeType",
             "The list of towns",
             "GeoNames",
+            "The Inter typeface",
         ],
     ),
 ]

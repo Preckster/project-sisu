@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+mod allowed_plugins;
 pub mod audio_decoder;
 pub mod audio_sink;
 pub mod audio_stream_reader;
@@ -90,19 +91,6 @@ impl GStreamerBackend {
             });
         }
 
-        #[cfg(target_os = "linux")]
-        {
-            // Remove the va plugins that have some issues on certain platforms.
-            // When the driver is fixed we will remove this.
-            let registry = gstreamer::Registry::get();
-            if let Some(plugin) = registry.find_plugin("va") {
-                registry.remove_plugin(&plugin);
-            }
-            if let Some(plugin) = registry.find_plugin("vaapi") {
-                registry.remove_plugin(&plugin);
-            }
-        }
-
         // This is a workaround for a race condition in GStreamer. Real fix is
         // in
         // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/12194
@@ -131,6 +119,10 @@ impl GStreamerBackend {
             }
             errors.push(plugin.as_ref());
         }
+        // GStreamer must not use the network. After the loop, which adds plugins, and not all of
+        // those shipped are allowed. This also leaves out va and vaapi, which have issues on
+        // certain platforms.
+        allowed_plugins::remove_all_others();
 
         if !errors.is_empty() {
             return Err(ErrorLoadingPlugins(errors));
@@ -281,6 +273,11 @@ impl Backend for GStreamerBackend {
             return Some(self.create_videostream());
         }
         media_capture::create_videoinput_stream(set)
+    }
+
+    fn supports_webrtc(&self) -> bool {
+        // `webrtcbin` needs elements that open connections, which are not allowed.
+        gstreamer::ElementFactory::find("webrtcbin").is_some()
     }
 
     fn can_play_type(&self, media_type: &str) -> SupportsMediaType {

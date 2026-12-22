@@ -559,6 +559,54 @@ fn a_page_that_holds_a_lot_ends_with_no_live_object() {
     });
 }
 
+/// Elements that share an `id` are found in tree order. Layout and the selector engine read them from the row
+/// that the id map keeps for that (`TreeOrderedIndexMap::get_all_for_layout`, on Boa a row of its own, which a
+/// debug assertion compares with the map's handles at every read).
+///
+/// The documents are made by `createHTMLDocument`, not the page's own: `about:blank` is in quirks mode, where
+/// ids are matched without regard to case, so the selector engine walks the tree and never reads the id map.
+#[test]
+fn elements_that_share_an_id_are_found_in_tree_order() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const doc = document.implementation.createHTMLDocument('');
+            const other = document.implementation.createHTMLDocument('');
+            if (doc.compatMode !== 'CSS1Compat' || other.compatMode !== 'CSS1Compat') return false;
+            const add = (to, id, before) => {
+                const p = to.createElement('p');
+                p.id = id;
+                return to.body.insertBefore(p, before);
+            };
+            const is = (of, ...want) => {
+                const got = of.querySelectorAll('#x');
+                return got.length === want.length && want.every((e, i) => got[i] === e) &&
+                    of.querySelector('#x') === (want[0] || null);
+            };
+            // One element, then two, then three, the third before the first.
+            const a = add(doc, 'x', null);
+            if (!is(doc, a)) return false;
+            const b = add(doc, 'x', null);
+            if (!is(doc, a, b)) return false;
+            const c = add(doc, 'x', a);
+            if (!is(doc, c, a, b)) return false;
+            // One removed, one whose id changes.
+            b.remove();
+            if (!is(doc, c, a)) return false;
+            a.id = 'y';
+            if (!is(doc, c)) return false;
+            a.id = 'x';
+            if (!is(doc, c, a)) return false;
+            // One moved into another document that has an element of the same id.
+            const d = add(other, 'x', null);
+            if (!is(other, d)) return false;
+            other.body.appendChild(c);
+            return c.ownerDocument === other && is(doc, a) && is(other, d, c);
+            ",
+        );
+    });
+}
+
 /// The same with two pages in one script thread (two webviews, two realms), each with objects of its own: the
 /// shutdown ends both in order, and nothing is alive after it.
 #[test]

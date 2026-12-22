@@ -8,7 +8,7 @@
 
 Usage: python3 etc/ci/check_build_cache.py [--self-test] [root of the checkout]
 
-The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`. Four rules
+The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`. Five rules
 keep that safe, and this script reads the workflows as text (no YAML library, no Rust, no build) and fails, naming
 the file and the step, when one is broken:
 
@@ -25,7 +25,10 @@ the file and the step, when one is broken:
    `persist-credentials: false`. The sccache that the two jobs download is checked against a SHA-256 sum
    (`SCCACHE_SHA256`, 64 hexadecimal digits) before it is unpacked.
 
-`--self-test` changes the workflows in memory in ten ways and fails unless the check fails each time.
+5. `actions: write` (which deletes caches) and `write-all` are given only to a job `...-cache-prune` of the two build
+   workflows, whose `if:` is a plain `&&` that holds the two tests of rule 2.
+
+`--self-test` changes the workflows in memory in eighteen ways and fails unless the check fails each time.
 """
 
 import os
@@ -42,7 +45,12 @@ SHA256 = re.compile(r"^\s*SCCACHE_SHA256:\s*([0-9a-f]{64})\s*$", re.M)
 
 
 def steps_of(text: str) -> list[tuple[str, str]]:
-    """The steps of a workflow: the name of each (or its first line) and its text."""
+    """The steps of a workflow: the name of each (or its first line) and its text.
+
+    The steps of every job are in the one list: a line of a job itself (its name, its matrix, its
+    `needs`) is not a step and is passed over, so that a workflow of several jobs (the parts and the
+    check that waits for them) is read as a whole.
+    """
     steps: list[list[str]] = []
     for line in text.split("\n"):
         if re.match(r"^      - ", line):
@@ -50,8 +58,6 @@ def steps_of(text: str) -> list[tuple[str, str]]:
         elif steps and (line.startswith("        ") or not line.strip()):
             steps[-1].append(line)
         elif steps and not line.startswith(" "):
-            break
-        elif steps and re.match(r"^    \S", line):
             break
     result = []
     for lines in steps:
@@ -62,8 +68,32 @@ def steps_of(text: str) -> list[tuple[str, str]]:
     return result
 
 
-def check_workflow(name: str, text: str) -> list[str]:
+def check_permissions(name: str, text: str) -> list[str]:
+    """Rule 5. The text is cut at each line that is indented by two spaces and ends in a colon, with or without a
+    comment after it: a job's id."""
     problems = []
+    parts = re.split(r"^  ([\w-]+):[ \t]*(?:#.*)?$", text, flags=re.M)
+    for job, body in zip(["", *parts[1::2]], parts[0::2]):
+        code = "\n".join(line.split("#")[0] for line in body.split("\n"))
+        if not re.search(r"\bactions:\s*['\"]?write|\bwrite-all\b", code):
+            continue
+        condition = next((x for x in code.split("\n") if re.match(r"^    if:", x)), "")
+        if not (
+            name in CACHED
+            and job.endswith("-cache-prune")
+            and "github.event_name == 'push'" in condition
+            and "github.ref == 'refs/heads/dev'" in condition
+            and not any(word in condition for word in ("||", "always()", "pull_request"))
+        ):
+            problems.append(
+                f'{name}, job "{job or "(all)"}": `actions: write` is only for a `-cache-prune` job that runs '
+                "for a push to dev"
+            )
+    return problems
+
+
+def check_workflow(name: str, text: str) -> list[str]:
+    problems = check_permissions(name, text)
     cached = name in CACHED
     for step_name, step in steps_of(text):
         where = f'{name}, step "{step_name}"'
@@ -134,17 +164,52 @@ def read(root: str) -> dict[str, str]:
 
 
 def self_test(files: dict[str, str]) -> list[str]:
-    """Break the workflows in ten ways, in memory; each must be found. Returns what was not."""
+    """Break the workflows in eighteen ways, in memory; each must be found. Returns what was not."""
     linux, windows, release = files["build-linux.yml"], files["build-windows.yml"], files["release-build.yml"]
     save = re.search(r"uses: actions/cache/save@\S+", linux)
     restore = re.search(r"uses: actions/cache/restore@\S+", linux)
     checkout = re.search(r"uses: actions/checkout@\S+", release)
     if not (save and restore and checkout):
         return ["the self-test needs a save, a restore and a checkout in the workflows"]
-    save_condition = re.search(r"if: \$\{\{ [^\n]*github\.ref == 'refs/heads/dev'[^\n]*\}\}", linux)
+    # The `if:` of the step that saves (other steps of the job, which hand on what a part added, have the
+    # same test, so the condition is found by the `uses:` line that follows it).
+    save_condition = re.search(
+        r"if: \$\{\{ [^\n]*github\.ref == 'refs/heads/dev'[^\n]*\}\}(?=\n\s+uses: actions/cache/save@)", linux
+    )
     if not save_condition:
         return ["the self-test cannot find the condition of the save in build-linux.yml"]
+    prune_test = "github.ref == 'refs/heads/dev' && needs.linux-cache.result"
     mutations = {
+        "`actions: write` for every job of a build": {
+            "build-linux.yml": linux.replace("  contents: read", "  contents: read\n  actions: write", 1)
+        },
+        "a job that deletes caches with no test of the branch": {
+            "build-linux.yml": linux.replace(prune_test, "needs.linux-cache.result")
+        },
+        "`actions: write` for the job that saves": {
+            "build-linux.yml": linux.replace(
+                "  linux-cache:\n", "  linux-cache:\n    permissions:\n      actions: write\n", 1
+            )
+        },
+        "a job that deletes caches with no test of the event": {
+            "build-linux.yml": linux.replace("github.event_name == 'push' && " + prune_test, prune_test)
+        },
+        "a job that deletes caches also for a pull request": {
+            "build-linux.yml": linux.replace(prune_test, "github.ref == 'refs/heads/dev' || needs.linux-cache.result")
+        },
+        "a job that deletes caches in the release build": {
+            "release-build.yml": release
+            + "\n  x-cache-prune:\n    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}\n"
+            + "    permissions:\n      actions: write\n"
+        },
+        "`actions: write` for a job with a comment after its id, behind a job that deletes caches": {
+            "build-linux.yml": linux.replace(
+                "\n  linux:\n", "\n  x: # a comment\n    permissions:\n      actions: write\n\n  linux:\n", 1
+            )
+        },
+        "`write-all` in the release build": {
+            "release-build.yml": release.replace("jobs:", "permissions: write-all\n\njobs:", 1)
+        },
         "a save that also runs for a pull request": {
             "build-linux.yml": linux.replace(save_condition.group(0), "if: ${{ !cancelled() }}")
         },
@@ -209,7 +274,7 @@ def main() -> int:
         if missed:
             print("\n".join(missed))
             return 1
-        print("self-test: all ten mutations were found")
+        print("self-test: all eighteen mutations were found")
         return 0
     problems = check_all(files)
     if problems:

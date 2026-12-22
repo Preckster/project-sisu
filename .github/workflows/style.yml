@@ -66,7 +66,7 @@ jobs:
         run: python3 etc/ci/check_checks_doc.py
 
       # Reads preck/shell/palette.toml, the one file the window's colours and sizes are built
-      # from: no text under 4.5 to 1, no edge of a control under 3 to 1, in light, dark and
+      # from: no text under 4.5 to 1, no outline or ring under 3 to 1, in every palette and in
       # high contrast. The first command changes the file in memory and checks that the second
       # would fail each time.
       - name: Colours and sizes of the window (etc/ci/check_palette.py)
@@ -105,12 +105,21 @@ jobs:
         run: python3 -m unittest discover -s components/script_bindings/codegen/tests
 
       # Reads the workflows as text: every action pinned to a full commit, the build cache saved
-      # only by a push to dev, none in the release build, no secret. The first command breaks the
-      # workflows in memory in ten ways and checks that the second would fail each time.
+      # only by a push to dev, none in the release build, no secret, `actions: write` only for the
+      # jobs that delete older caches. The first command breaks the
+      # workflows in memory in eighteen ways and checks that the second would fail each time.
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
+          python3 etc/ci/prune_build_caches.py --self-test
+
+      # The build workflows skip their builds for a pull request that changes only documents. A document
+      # that a build or a test reads must not be one of those: this reads the code for names of documents.
+      - name: Documents that a build or a test reads (etc/ci/builds_needed.py)
+        run: |
+          python3 etc/ci/builds_needed.py --self-test
+          python3 etc/ci/builds_needed.py check
 
       - name: Install uv, taplo and cargo-deny
         run: |

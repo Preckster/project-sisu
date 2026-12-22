@@ -86,7 +86,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CertificateErrorOverrideManager, ServoClient, TlsHandshakeInfo, create_tls_config,
+    CertificateErrorOverrideManager, HandshakeCutOff, ServoClient, TlsHandshakeInfo,
+    create_tls_config,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -743,6 +744,13 @@ async fn obtain_response(
         })
         .map_err(move |error| {
             warn!("network error: {error:?}");
+            let mut causes = std::iter::successors(
+                Some(&error as &(dyn std::error::Error + 'static)),
+                |cause| cause.source(),
+            );
+            if causes.any(|cause| cause.is::<HandshakeCutOff>()) {
+                return NetworkError::HandshakeCutOff;
+            }
             NetworkError::from_hyper_error(
                 &error,
                 override_manager.remove_certificate_failing_verification(host.as_str()),

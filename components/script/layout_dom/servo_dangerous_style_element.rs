@@ -59,6 +59,7 @@ use crate::layout_dom::{
 ///
 /// Note: This should only be used for `stylo` or `selectors interaction.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
 pub struct ServoDangerousStyleElement<'dom> {
     pub(crate) element: LayoutDom<'dom, Element>,
 }
@@ -67,6 +68,18 @@ unsafe impl Send for ServoDangerousStyleElement<'_> {}
 unsafe impl Sync for ServoDangerousStyleElement<'_> {}
 
 impl<'dom> ServoDangerousStyleElement<'dom> {
+    /// A row of `LayoutDom<Element>` as the row of the wrappers of them, which the selector
+    /// engine reads. This is the one place that reads one as the other: the wrapper is
+    /// `#[repr(transparent)]` over the `LayoutDom<Element>` (a `&Element`), so the two rows
+    /// are the same bytes. It is not a cast of a row of `Dom<Element>` (a handle, which on
+    /// Boa is not a pointer to the element).
+    pub(crate) fn from_layout_slice<'a>(row: &'a [LayoutDom<'dom, Element>]) -> &'a [Self] {
+        // SAFETY: `Self` is `#[repr(transparent)]` over `LayoutDom<'dom, Element>`, which is
+        // `#[repr(transparent)]` over a `&'dom Element`; the lifetime of the result is the
+        // row's own.
+        unsafe { slice::from_raw_parts(row.as_ptr().cast::<Self>(), row.len()) }
+    }
+
     pub(crate) fn rooted(self) -> DomRoot<Element> {
         DomRoot::from_ref(unsafe { self.element.as_ref() })
     }
@@ -503,18 +516,7 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         let Some(slot_element) = self.element.downcast::<HTMLSlotElement>() else {
             return &[];
         };
-        let assigned_nodes = slot_element.unsafe_get().assigned_nodes();
-
-        // SAFETY:
-        // Self::ConcreteNode (aka ServoDangerousStyleNode) and Slottable are guaranteed to
-        // have the same layout and alignment as ptr::NonNull<T>. Lifetimes are not an issue
-        // because the slottables are being kept alive by the slot element.
-        unsafe {
-            slice::from_raw_parts(
-                assigned_nodes.as_ptr() as *const ServoDangerousStyleNode,
-                assigned_nodes.len(),
-            )
-        }
+        assigned_nodes_for_style(slot_element.unsafe_get())
     }
 
     fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
@@ -945,4 +947,40 @@ impl<'dom> ::selectors::Element for ServoDangerousStyleElement<'dom> {
 
         has_state
     }
+}
+
+/// The nodes assigned to `slot` as the row of `ServoDangerousStyleNode` that Stylo's
+/// `slotted_nodes` returns (SpiderMonkey).
+///
+/// On SpiderMonkey a `Slottable` (a `Dom<Node>`) is a pointer to the `Node`, so the slot's row of
+/// them is read as the row of `ServoDangerousStyleNode` as it is.
+#[cfg(feature = "spidermonkey")]
+fn assigned_nodes_for_style(slot: &HTMLSlotElement) -> &[ServoDangerousStyleNode<'_>] {
+    let assigned_nodes = slot.assigned_nodes();
+
+    // SAFETY:
+    // Self::ConcreteNode (aka ServoDangerousStyleNode) and Slottable are guaranteed to
+    // have the same layout and alignment as ptr::NonNull<T>. Lifetimes are not an issue
+    // because the slottables are being kept alive by the slot element.
+    unsafe {
+        slice::from_raw_parts(
+            assigned_nodes.as_ptr() as *const ServoDangerousStyleNode,
+            assigned_nodes.len(),
+        )
+    }
+}
+
+/// The nodes assigned to `slot` as the row of `ServoDangerousStyleNode` that Stylo's
+/// `slotted_nodes` returns (Boa).
+///
+/// On Boa a `Slottable` is a `Gc` handle to the collector's allocation, 16 bytes before the
+/// `Node`: that row read as `ServoDangerousStyleNode` is a row of `&Node` to the headers
+/// (undefined behaviour, issue 540). The slot keeps a row of references of its own for
+/// layout, which is changed where its `assigned_nodes` is.
+#[cfg(not(feature = "spidermonkey"))]
+fn assigned_nodes_for_style(slot: &HTMLSlotElement) -> &[ServoDangerousStyleNode<'_>] {
+    // SAFETY: layout runs while script does not, and the nodes are kept alive by the slot
+    // element, which holds their handles.
+    let assigned_nodes = unsafe { slot.assigned_nodes_for_layout() };
+    ServoDangerousStyleNode::from_layout_slice(assigned_nodes)
 }
