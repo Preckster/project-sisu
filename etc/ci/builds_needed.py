@@ -278,9 +278,16 @@ def self_test() -> int:
     expect("only named", named("see docs/shell.md", ".github/workflows/build-windows.yml"), set())
     tree = ["x.rs", spec, *READ_BY_TESTS]
     expect("check finds it", check(tree, lambda _: f'"{spec}"'), [f"x.rs names {spec}"])
-    texts = {"x.py": 'run("docs/a/run.py")', "docs/a/run.py": 'open("docs/design/proxy.md")', "docs/a/idle.py": f'"{spec}"'}
-    expect("a program of docs that is run", check([*texts, spec, *READ_BY_TESTS], lambda p: texts.get(p, "")),
-           [f"docs/a/run.py names {spec}"])
+    texts = {
+        "x.py": 'run("docs/a/run.py")',
+        "docs/a/run.py": 'open("docs/design/proxy.md")',
+        "docs/a/idle.py": f'"{spec}"',
+    }
+    expect(
+        "a program of docs that is run",
+        check([*texts, spec, *READ_BY_TESTS], lambda p: texts.get(p, "")),
+        [f"docs/a/run.py names {spec}"],
+    )
     expect("a PowerShell comment", named('<#\n  "docs/design/proxy.md"\n#>', "etc/ci/a.ps1"), set())
     expect("check passes", check(tree, lambda _: ""), [])
     expect("a listed file that is gone", len(check(["x.rs"], lambda _: "")), len(READ_BY_TESTS))
