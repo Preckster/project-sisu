@@ -327,6 +327,7 @@ impl HTMLSlotElement {
     }
 
     /// <https://dom.spec.whatwg.org/#assign-slotables>
+    #[cfg_attr(not(feature = "spidermonkey"), expect(unsafe_code))]
     pub(crate) fn assign_slottables(&self, cx: &JSContext) {
         // Step 1. Let slottables be the result of finding slottables for slot.
         rooted_vec!(let mut slottables);
@@ -368,10 +369,14 @@ impl HTMLSlotElement {
 
         // Step 3. Set slot’s assigned nodes to slottables.
         *self.assigned_nodes.borrow_mut() = slottables.iter().cloned().collect();
+        // SAFETY: `assigned_nodes` (traced), written just above, holds a `Dom` to each of these
+        // nodes. It is written nowhere else, so the two rows are only ever replaced together.
         #[cfg(not(feature = "spidermonkey"))]
-        self.assigned_nodes_for_layout
-            .borrow_mut()
-            .set(slottables.iter().map(|slottable| &slottable.0));
+        unsafe {
+            self.assigned_nodes_for_layout
+                .borrow_mut()
+                .set(slottables.iter().map(|slottable| &slottable.0));
+        }
 
         // Step 4. For each slottable in slottables, set slottable’s assigned slot to slot.
         for slottable in slottables.iter() {

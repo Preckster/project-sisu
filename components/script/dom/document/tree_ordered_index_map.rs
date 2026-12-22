@@ -52,12 +52,17 @@ struct TreeOrderedIndexMapEntry {
 }
 
 impl TreeOrderedIndexMapEntry {
+    #[cfg_attr(not(feature = "spidermonkey"), expect(unsafe_code))]
     fn new(element: &Element) -> Self {
         #[cfg(not(feature = "spidermonkey"))]
         let mut layout_elements = LayoutRow::default();
         // No local of the handle's type: crown refuses one.
+        // SAFETY: the entry built below holds a `Dom` to `element` in `elements`, which is
+        // traced, and `clear_elements` empties both rows together.
         #[cfg(not(feature = "spidermonkey"))]
-        layout_elements.push(&Dom::from_ref(element));
+        unsafe {
+            layout_elements.push(&Dom::from_ref(element))
+        };
         Self {
             element: MutNullableDom::new(Some(element)),
             elements: vec![Dom::from_ref(element)],
@@ -68,11 +73,16 @@ impl TreeOrderedIndexMapEntry {
     }
 
     /// Adds `element` to the end of the resolved row.
+    #[cfg_attr(not(feature = "spidermonkey"), expect(unsafe_code))]
     fn push_element(&mut self, element: &Element) {
         self.elements.push(Dom::from_ref(element));
+        // SAFETY: the handle just pushed to `elements` (traced) keeps the object alive, and
+        // `clear_elements` empties both rows together.
         #[cfg(not(feature = "spidermonkey"))]
-        self.layout_elements
-            .push(&self.elements[self.elements.len() - 1]);
+        unsafe {
+            self.layout_elements
+                .push(&self.elements[self.elements.len() - 1])
+        };
     }
 
     /// Empties the resolved row: the entry needs resolution again.

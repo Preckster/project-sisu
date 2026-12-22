@@ -136,26 +136,40 @@ impl<T: 'static> Default for LayoutRow<T> {
 impl<T: DomObject> LayoutRow<T> {
     /// Takes the references to the objects that `doms` hold, in order, instead of what the row
     /// had. For a row that is rewritten as a whole.
-    pub(crate) fn set<'a>(&mut self, doms: impl IntoIterator<Item = &'a Dom<T>>)
+    ///
+    /// # Safety
+    ///
+    /// The row does not keep the objects alive. For each object of `doms`, the owner of this
+    /// row must hold a traced `Dom<T>` to it for as long as the reference is in the row, and
+    /// must remove the reference (with `clear` or `set`) where it drops that handle.
+    #[expect(unsafe_code)]
+    pub(crate) unsafe fn set<'a>(&mut self, doms: impl IntoIterator<Item = &'a Dom<T>>)
     where
         T: 'a,
     {
         self.row.clear();
         for dom in doms {
-            self.push(dom);
+            // SAFETY: as for the caller, whose obligation is the same for each object.
+            unsafe { self.push(dom) };
         }
     }
 
     /// Adds the reference to the object that `dom` holds, at the end. The owner pushes the
     /// handle itself to its own row at the same place.
-    pub(crate) fn push(&mut self, dom: &Dom<T>) {
+    ///
+    /// # Safety
+    ///
+    /// The row does not keep the object alive. The owner of this row must hold a traced
+    /// `Dom<T>` to the same object for as long as the reference is in the row, and must remove
+    /// the reference (with `clear` or `set`) where it drops that handle.
+    #[expect(unsafe_code)]
+    pub(crate) unsafe fn push(&mut self, dom: &Dom<T>) {
         // `Dom::as_ptr` is the address of the object (on Boa: of the value inside the
         // allocation, past the collector's header), not the handle's own bits.
         //
-        // SAFETY: the object is alive for as long as the owner's `dom` is, which is as long as
-        // this reference is in the row (the owner empties the row where it drops the handle).
-        // The `'static` is the row's: `as_slice` hands the references out for the row's own
-        // borrow only.
+        // SAFETY: as for the caller, the object is alive for as long as this reference is in
+        // the row. The `'static` is the row's: `as_slice` hands the references out for the
+        // row's own borrow only.
         self.row.push(LayoutDom {
             value: unsafe { &*dom.as_ptr() },
         });
