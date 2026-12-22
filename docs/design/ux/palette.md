@@ -34,7 +34,7 @@ The twelve colours of a palette are **background, surface, raised, border, text,
 | --- | --- | --- |
 | background | `background`, `button`, `disabled` | The toolbar and the pages, the tab that is shown, a button |
 | surface | `panel`, `field` | Cards, menus, tooltips, the address field |
-| raised | `strip`, `button_hover` | The band of the tabs, the open category of Settings, a button under the pointer |
+| raised | `strip`, `button_hover` | The band of the tabs, the open category of Settings, a button under the pointer (on the band itself, see TB3 of [the tabs](tabs.md)) |
 | border | `edge`, `button_pressed` | Dividing lines and the line round a card, a field or a button; a button that is pressed |
 | text | `text`, `button_active_text` | Text, and the icons, which take the colour of the text where they stand |
 | muted text | `outline`, `disabled_text`, `placeholder` | The outline of a check box and of a radio circle; what cannot be pressed; the words in an empty field |

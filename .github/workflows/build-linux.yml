@@ -253,18 +253,23 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
 
-      # The build-check page of docs/building.md without its script element, rendered to a PNG by this build, for the
-      # last job of the workflow to compare the Boa build's with (issue 15 of milestone 4,
-      # docs/design/boa-swap/milestone-4.md). The Boa build is made by another part, on another runner.
-      - name: The build-check page without script, rendered on SpiderMonkey (check-page.sh)
+      # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
+      # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
+      # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,
+      # so that what the Boa part expects of it is what SpiderMonkey does.
+      - name: The build-check pages, rendered on SpiderMonkey (check-page.sh)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/build-check"
-          time bash docs/design/boa-swap/pictures/check-page.sh plain target/debug/servoshell \
-            "$RUNNER_TEMP/build-check/spidermonkey.png"
+          check=docs/design/boa-swap/pictures/check-page.sh
+          time bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/build-check/spidermonkey.png"
+          for page in scripts scripts-expected; do
+            bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page.png" "build-check-$page.html"
+          done
+          bash "$check" same "$RUNNER_TEMP/scripts.png" "$RUNNER_TEMP/scripts-expected.png"
           # The page with a <details> and a slot (issue 540): the same, for the Boa build to compare with.
-          bash docs/design/boa-swap/pictures/check-page.sh plain target/debug/servoshell \
+          bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
 
       - name: Hand the SpiderMonkey build's picture to the last job
@@ -659,11 +664,18 @@ jobs:
 
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
+      # The runner's AppArmor refuses a user namespace to an ordinary program, so the first run
+      # tests the media process's lockdown (issue #460) as on such a system, under Landlock. The
+      # second lifts that restriction for its own length and requires the mount namespace too.
       - name: Unit tests of preck-process (cargo test)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-process
+        run: |
+          cargo test --locked -p preck-process
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
+          PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
@@ -890,11 +902,13 @@ jobs:
       # `script` that carry two engines have imports that only one of them uses, and the milestone's later issues
       # are where they are cleaned.
       #
-      # Since issue 15 of the milestone the program is run, on the build-check page without script
+      # Since issue 15 of the milestone the program is run, on the build-check page
       # (docs/design/boa-swap/pictures/; check-page.sh says what each run must show): once in one process, and once
       # with `--multiprocess --sandbox`, in a content process under the test lockdown with new machine code banned
       # (a Boa build has no `js_jit`, which would lift the ban). Each run fails on a panic, which is what a stub
       # that is reached does (D3), and on no PNG; the second also fails if no content process logged the ban.
+      # Since issue #614 the page's script runs, and a page of classic scripts is loaded the same two ways; each
+      # picture must be the one of the page that shows the expected text without a script.
       # The last job of the workflow compares both PNGs with the one that the part "build" made with SpiderMonkey.
       # The step prints the seconds that these runs take.
       - name: Build servoshell on Boa (./mach build --features boa), and the build-check page on it
@@ -912,9 +926,18 @@ jobs:
           started=$SECONDS
           bash "$check" plain target/debug/servoshell "$pictures/boa.png"
           bash "$check" ban target/debug/servoshell "$pictures/boa-banned.png"
+          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
+          bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
+          bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
+          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/scripts-expected.png" \
+            build-check-scripts-expected.html
+          for mode in plain ban; do
+            bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/scripts-$mode.png" build-check-scripts.html
+            bash "$check" same "$RUNNER_TEMP/scripts-expected.png" "$RUNNER_TEMP/scripts-$mode.png"
+          done
           bash "$check" plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
           bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
-          echo "The four page loads on Boa took $((SECONDS - started)) s"
+          echo "The page loads on Boa took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
 
       - name: Hand the Boa build's pictures to the last job
