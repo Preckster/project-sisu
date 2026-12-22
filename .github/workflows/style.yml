@@ -105,12 +105,14 @@ jobs:
         run: python3 -m unittest discover -s components/script_bindings/codegen/tests
 
       # Reads the workflows as text: every action pinned to a full commit, the build cache saved
-      # only by a push to dev, none in the release build, no secret. The first command breaks the
-      # workflows in memory in ten ways and checks that the second would fail each time.
+      # only by a push to dev, none in the release build, no secret, `actions: write` only for the
+      # jobs that delete older caches. The first command breaks the
+      # workflows in memory in seventeen ways and checks that the second would fail each time.
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
+          python3 etc/ci/prune_build_caches.py --self-test
 
       # The build workflows skip their builds for a pull request that changes only documents. A document
       # that a build or a test reads must not be one of those: this reads the code for names of documents.
