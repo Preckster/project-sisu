@@ -92,7 +92,7 @@ use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, download_view, history, history_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
     licences, look, notice_view, notification_view, question_view, report_view, settings_view,
     site_view, start_view, strings, tab_view,
 };
@@ -739,6 +739,9 @@ pub fn run(options: Options) -> iced::Result {
         .title(App::title)
         .subscription(App::subscription)
         .theme(|app: &App| app.paint.theme())
+        .font(fonts::REGULAR_BYTES)
+        .font(fonts::BOLD_BYTES)
+        .default_font(fonts::REGULAR)
         .scale_factor(|app: &App| app.text_scale)
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),

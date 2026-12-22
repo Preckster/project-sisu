@@ -10,23 +10,17 @@
 //! the stop that was pressed. Sizes and colours are the palette's (`look.rs`).
 
 use iced::advanced::widget::Id;
-use iced::font::Weight;
 use iced::widget::{
     Column, Space, button, checkbox, column, container, mouse_area, row, scrollable, text,
 };
-use iced::{Element, Fill, Font};
+use iced::{Element, Fill};
 
 use crate::access::{Part, State};
 use crate::bookmarks::describe::Kind;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
-use crate::look;
 use crate::paint::Paint;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, look};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -81,7 +75,10 @@ fn entry<'a, M: Clone + 'a>(
     let press = |stop: &Option<Stop>| send(stop.clone().unwrap_or(Stop::Search));
     let widget: Element<'a, M> = match item.kind {
         Kind::Document | Kind::List | Kind::Row => return None,
-        Kind::Group => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        Kind::Group => text(item.name.clone())
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         // A choice of one among several, and a box: the same widget as the settings page draws.
         Kind::Radio | Kind::Check => {
             let send_stop = send(item.stop.clone().unwrap_or(Stop::Search));
@@ -89,7 +86,7 @@ fn entry<'a, M: Clone + 'a>(
                 paint,
                 checkbox(item.checked)
                     .label(item.label.clone())
-                    .size(look::TARGET - 8.0)
+                    .size(look::SMALL_TARGET)
                     .text_size(look::TEXT)
                     .style(paint.checkbox())
                     .on_toggle(move |_| send_stop.clone()),
@@ -98,21 +95,32 @@ fn entry<'a, M: Clone + 'a>(
         },
         Kind::Heading => text(item.name.clone())
             .size(look::HEADING)
-            .font(BOLD)
+            .font(fonts::BOLD)
             .into(),
-        Kind::Name => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        Kind::Name => text(item.name.clone())
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         Kind::Text => text(item.name.clone()).size(look::SMALL_TEXT).into(),
-        Kind::Status => text(item.name.clone()).size(look::TEXT).font(BOLD).into(),
+        Kind::Status => text(item.name.clone())
+            .size(look::TEXT)
+            .font(fonts::BOLD)
+            .into(),
         Kind::Search | Kind::Field => field(paint, item, keyboard, press(&item.stop)),
         Kind::Button => {
             let opens_a_page = matches!(item.stop, Some(Stop::Open(_)));
             let face = text(item.label.clone())
                 .size(look::TEXT)
-                .font(if opens_a_page { BOLD } else { Font::DEFAULT });
+                .font(if opens_a_page {
+                    fonts::BOLD
+                } else {
+                    fonts::REGULAR
+                });
             stop(
                 paint,
                 button(face)
                     .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                     .style(paint.button())
                     .on_press(press(&item.stop)),
                 keyboard,
