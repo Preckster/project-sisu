@@ -26,8 +26,8 @@ use std::ptr::NonNull;
 
 use js::context::JSContext;
 use js::dom::{
-    DomObject, DomRoot, MaybeUnreflectedDom, PAGE_WORLD, existing_wrapper, set_window_proxy_target,
-    window_proxy_object, window_proxy_target,
+    DomObject, DomRoot, MaybeUnreflectedDom, PAGE_WORLD, existing_wrapper, new_window_proxy_object,
+    set_window_proxy_target, window_proxy_object, window_proxy_target,
 };
 use js::jsapi::JSObject;
 use js::realm::AutoRealm;
@@ -164,6 +164,41 @@ fn navigation_replaces_the_window_that_the_proxy_points_at_and_the_proxy_stays()
         set_window_proxy_target(proxy.reflector().get_jsobject(), old_target.handle());
         assert_eq!(proxy.reflector().get_jsobject().get(), before);
         assert_eq!(target_of(&proxy), first_global.as_ptr());
+    });
+}
+
+#[test]
+fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
+    with_window_page_in(|page, first, origin| {
+        let second = new_window_in(page.cx(), origin);
+        let first_global = global_of(first);
+        let second_global = global_of(&second);
+        rooted!(&in(page.cx()) let target = second_global.as_ptr());
+        rooted!(&in(page.cx()) let proxy = new_window_proxy_object(target.handle()));
+        assert_eq!(window_proxy_target(proxy.handle()), second_global.as_ptr());
+
+        // Its realm is that of the window it points at, not the one that is current or was when it was made.
+        {
+            let mut realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
+            assert_eq!(realm.global().get(), second_global.as_ptr());
+        }
+
+        // Script of another window finds nothing on it, not even what every object inherits.
+        rooted!(&in(page.cx()) let first_object = first_global.as_ptr());
+        {
+            let mut outer = Page::in_global(page.cx(), first_object.handle());
+            outer.define_object("remote", proxy.get());
+            outer.check(
+                "return Object.getPrototypeOf(remote) === null && Reflect.ownKeys(remote).length === 0
+                     && !('document' in remote) && !('toString' in remote);",
+            );
+        }
+
+        // The browsing context navigates to a page of this thread: the same object points at it.
+        rooted!(&in(page.cx()) let next = first_global.as_ptr());
+        set_window_proxy_target(proxy.handle(), next.handle());
+        let mut realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
+        assert_eq!(realm.global().get(), first_global.as_ptr());
     });
 }
 

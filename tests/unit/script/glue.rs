@@ -555,6 +555,35 @@ fn a_page_that_holds_a_lot_ends_with_no_live_object() {
     });
 }
 
+/// The `WindowProxy` of a frame whose page is in another script thread (decision D5 of
+/// `docs/design/boa-swap/milestone-5.md`): script reads nothing from it, not what the frame's page has and not what
+/// every object inherits, and it stays one object while its browsing context navigates to this thread and back.
+/// (A script of a page that reaches it through `iframe.contentWindow` waits for the getter.)
+#[test]
+fn the_window_proxy_of_another_thread_is_empty() {
+    in_a_window(|page| {
+        let remote = page.add_remote_window("remote");
+        let empty = "
+            return typeof remote === 'object' && Object.getPrototypeOf(remote) === null &&
+                Reflect.ownKeys(remote).length === 0 && remote.document === undefined &&
+                remote.location === undefined && remote.window === undefined &&
+                remote.toString === undefined && remote !== globalThis;
+            ";
+        page.check(empty);
+        assert!(page.is_remote(&remote));
+        page.check("globalThis.kept = remote; return true;");
+
+        page.navigate_here(&remote);
+        assert!(!page.is_remote(&remote));
+        page.check(empty);
+
+        page.navigate_away(&remote);
+        assert!(page.is_remote(&remote));
+        page.check(empty);
+        page.check("return kept === remote;");
+    });
+}
+
 /// The same with two pages in one script thread (two webviews, two realms), each with objects of its own: the
 /// shutdown ends both in order, and nothing is alive after it.
 #[test]
