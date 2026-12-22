@@ -97,10 +97,8 @@ use crate::dom::bindings::codegen::Bindings::WorkerGlobalScopeBinding::WorkerGlo
 use crate::dom::bindings::conversions::{root_from_object, root_from_object_static};
 #[cfg(feature = "js_backtrace")]
 use crate::dom::bindings::error::LAST_EXCEPTION_BACKTRACE;
-use crate::dom::bindings::error::{ErrorInfo, Fallible};
-#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{
-    report_pending_exception, take_and_report_pending_exception_for_api,
+    ErrorInfo, Fallible, report_pending_exception, take_and_report_pending_exception_for_api,
 };
 use crate::dom::bindings::frozenarray::CachedFrozenArray;
 use crate::dom::bindings::inheritance::Castable;
@@ -163,8 +161,9 @@ use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoop
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::runtime::script_runtime::ThreadSafeJSContext;
-#[cfg(feature = "spidermonkey")]
 use crate::scripting::fetching_options::ScriptFetchOptions;
+#[cfg(feature = "boa")]
+use crate::scripting::fetching_options::{BaseScript, while_running};
 use crate::scripting::import_map::ImportMap;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_execution::{
@@ -2778,18 +2777,36 @@ impl GlobalScope {
         })
     }
 
-    /// Evaluate JS code on this global scope: **a stub on Boa** (compiling and running a script is milestone 5's;
-    /// `Compile1` and `JS_ExecuteScript` have no Boa counterpart yet). A page with no script does not call it.
-    #[cfg(not(feature = "spidermonkey"))]
+    /// Evaluate JS code on this global scope.
+    #[cfg(feature = "boa")]
     pub(crate) fn evaluate_js_on_global(
         &self,
-        _cx: &mut CurrentRealm,
-        _code: Cow<'_, str>,
-        _filename: &str,
+        cx: &mut CurrentRealm,
+        code: Cow<'_, str>,
+        filename: &str,
         _introduction_type: Option<&'static CStr>,
-        _rval: Option<MutableHandleValue>,
+        rval: Option<MutableHandleValue>,
     ) -> Result<(), JavaScriptEvaluationError> {
-        js::boa_stub!("evaluating script on a global", "5")
+        run_a_script::<DomTypeHolder, _, _>(cx, self, |cx| {
+            let compiled = js::rust::compile_script(cx, &code, filename, 1);
+            if compiled.parse_error().is_some() {
+                debug!("error compiling Dom string");
+                // Running a script that was not parsed throws the error.
+                let _ = js::rust::execute_script(cx, &compiled, None);
+                report_pending_exception(cx);
+                return Err(JavaScriptEvaluationError::CompilationFailure);
+            }
+
+            let script = Rc::new(BaseScript::new(
+                self.api_base_url(),
+                ScriptFetchOptions::default(),
+            ));
+            if while_running(script, || js::rust::execute_script(cx, &compiled, rval)).is_err() {
+                let error_info = take_and_report_pending_exception_for_api(cx);
+                return Err(JavaScriptEvaluationError::EvaluationFailure(error_info));
+            }
+            Ok(())
+        })
     }
 
     /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>

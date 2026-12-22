@@ -6,14 +6,14 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Issue 15 of milestone 4 of the Boa plan (docs/design/boa-swap/milestone-4.md, sections 3 (item 6) and 7).
-# Renders the build-check page without script (build-check-no-script.html, in this folder) with a servoshell, and
-# says whether the render is what the issue asks of it.
+# Issue 15 of milestone 4 of the Boa plan (docs/design/boa-swap/milestone-4.md, sections 3 (item 6) and 7), and
+# issue #614. Renders a page of this folder with a servoshell, and says whether the run is what it should be.
+# PAGE is the name of the file; without one it is build-check.html, the build-check page of docs/building.md.
 #
-#   check-page.sh plain SERVOSHELL OUT.png   one process:  servoshell --headless --exit --output OUT.png PAGE
-#   check-page.sh ban   SERVOSHELL OUT.png   content process under the test lockdown:
-#                                            servoshell --multiprocess --sandbox --headless --exit --output OUT.png PAGE
-#   check-page.sh same  A.png B.png          the two files are the same bytes
+#   check-page.sh plain SERVOSHELL OUT.png [PAGE]   one process: servoshell --headless --exit --output OUT.png PAGE
+#   check-page.sh ban   SERVOSHELL OUT.png [PAGE]   content process under the test lockdown:
+#                                   servoshell --multiprocess --sandbox --headless --exit --output OUT.png PAGE
+#   check-page.sh same  A.png B.png                 the two files are the same bytes
 #
 # `plain` and `ban` fail when servoshell does not end with status 0 in 120 seconds, when it logs a panic (a stub of
 # the Boa build that was reached panics: D3 of the milestone), when it writes no PNG, and `ban` also when no content
@@ -24,7 +24,6 @@ set -o nounset
 set -o pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-page="${here}/build-check-no-script.html"
 
 fail() {
     echo "check-page.sh: ${*}" >&2
@@ -37,7 +36,7 @@ is_png() {
 }
 
 render() {
-    local mode="${1}" program="${2}" output="${3}"
+    local mode="${1}" program="${2}" output="${3}" page="${here}/${4:-build-check.html}"
     local options=(--headless --exit --output "${output}")
     if [[ "${mode}" == ban ]]; then
         options=(--multiprocess --sandbox "${options[@]}")
@@ -68,8 +67,8 @@ render() {
 
 case "${1:-}" in
 plain | ban)
-    [[ "${#}" -eq 3 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png"
-    render "${1}" "${2}" "${3}"
+    [[ "${#}" -eq 3 || "${#}" -eq 4 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png [PAGE]"
+    render "${@}"
     ;;
 same)
     [[ "${#}" -eq 3 ]] || fail "usage: check-page.sh same A.png B.png"
@@ -77,6 +76,6 @@ same)
     echo "check-page.sh: same: ${2} and ${3} are the same $(wc -c <"${2}") bytes, sha256 $(sha256sum "${2}" | cut -d' ' -f1)"
     ;;
 *)
-    fail "usage: check-page.sh plain|ban SERVOSHELL OUT.png, or check-page.sh same A.png B.png"
+    fail "usage: check-page.sh plain|ban SERVOSHELL OUT.png [PAGE], or check-page.sh same A.png B.png"
     ;;
 esac
