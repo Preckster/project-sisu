@@ -33,8 +33,8 @@ use layout_api::{
 use log::{debug, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
 use net_traits::image_cache::ImageCache;
-use paint_api::CrossProcessPaintApi;
 use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
+use paint_api::{CrossProcessPaintApi, ImageUpdate};
 use parking_lot::{Mutex, RwLock};
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::time::{
@@ -91,7 +91,8 @@ use webrender_api::units::{DevicePixel, LayoutRect, LayoutVector2D};
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
-    DisplayListBuilder, HitTest, PaintTimingHandler, StackingContextTree, TopLayerContents,
+    DisplayListBuilder, HitTest, MaskImages, PaintTimingHandler, StackingContextTree,
+    TopLayerContents,
 };
 use crate::dom::NodeExt;
 use crate::query::{
@@ -213,6 +214,10 @@ pub struct LayoutThread {
     // image data, or an error if the image cache failed to load/decode the image.
     resolved_images_cache: Arc<RwLock<HashMap<ServoUrl, CachedImageOrError>>>,
 
+    /// The images made for `mask-image`, which the renderer keeps for as long as the
+    /// current display list uses them.
+    mask_images: RefCell<MaskImages>,
+
     /// The executors for paint worklets.
     registered_painters: RegisteredPaintersImpl,
 
@@ -277,7 +282,10 @@ impl Drop for LayoutThread {
             .font_context
             .collect_unused_webrender_resources(true /* all */);
         self.paint_api
-            .remove_unused_font_resources(self.webview_id.into(), keys, instance_keys)
+            .remove_unused_font_resources(self.webview_id.into(), keys, instance_keys);
+        // Every image counts as unused after the last display list was sent.
+        let mask_image_updates = self.mask_images.borrow_mut().remove_unused();
+        self.send_image_updates(mask_image_updates);
     }
 }
 
@@ -920,6 +928,7 @@ impl LayoutThread {
         LayoutThread {
             id: config.id,
             webview_id: config.webview_id,
+            mask_images: RefCell::new(MaskImages::new(config.url.clone())),
             url: config.url,
             is_iframe: config.is_iframe,
             time_profiler_chan: config.time_profiler_chan,
@@ -1646,6 +1655,13 @@ impl LayoutThread {
         true
     }
 
+    fn send_image_updates(&self, updates: Vec<ImageUpdate>) {
+        if !updates.is_empty() {
+            self.paint_api
+                .update_images(self.webview_id.into(), updates.into());
+        }
+    }
+
     /// Build the display list for the current layout and send it to the renderer. If no display
     /// list is built, returns false.
     #[servo_tracing::instrument(name = "Display List Construction", skip_all)]
@@ -1694,10 +1710,12 @@ impl LayoutThread {
             },
         };
 
+        let mut mask_images = self.mask_images.borrow_mut();
         let built_display_list = DisplayListBuilder::build(
             stacking_context_tree,
             fragment_tree,
             image_resolver.clone(),
+            &mut mask_images,
             self.device().device_pixel_ratio(),
             reflow_request.highlighted_dom_node,
             &self.debug,
@@ -1728,11 +1746,13 @@ impl LayoutThread {
             .collect();
         *self.pending_container_timing_records.borrow_mut() = container_timing_records;
 
+        self.send_image_updates(mask_images.take_new_images());
         self.paint_api.send_display_list(
             self.webview_id,
             &stacking_context_tree.paint_info,
             built_display_list,
         );
+        self.send_image_updates(mask_images.remove_unused());
 
         let (keys, instance_keys) = self
             .font_context

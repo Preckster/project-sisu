@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use euclid::default::{Point2D, Rect, Size2D};
 use image::imageops::{self, FilterType};
-use image::{ImageBuffer, Rgba};
+use image::{ImageBuffer, Luma, Rgba};
 use log::error;
 use malloc_size_of_derive::MallocSizeOf;
 use serde::{Deserialize, Serialize};
@@ -137,6 +137,27 @@ pub fn scale_rgba8_image(
         imageops::resize(&buffer, required_size.width, required_size.height, filter);
 
     Some(scaled_buffer.into_vec())
+}
+
+/// Scale an image that has a single channel. With `pixelated` the pixels keep their hard edges.
+pub fn scale_a8_image(
+    size: Size2D<u32>,
+    pixels: Vec<u8>,
+    required_size: Size2D<u32>,
+    pixelated: bool,
+) -> Vec<u8> {
+    if size == required_size {
+        return pixels;
+    }
+    let filter = if pixelated {
+        FilterType::Nearest
+    } else {
+        FilterType::Triangle
+    };
+    let buffer: ImageBuffer<Luma<u8>, Vec<u8>> =
+        ImageBuffer::from_raw(size.width, size.height, pixels)
+            .expect("The size of the image should match its pixels");
+    imageops::resize(&buffer, required_size.width, required_size.height, filter).into_vec()
 }
 
 /// Flips the source image vertically in place.

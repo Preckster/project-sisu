@@ -30,9 +30,9 @@ hover 1074 26 2
 shot small-new-tab-hint
 stop
 # Some of Wikipedia's icons (the eye and the bell of its toolbar, for instance) are a box with a
-# background colour and `mask-image: url(...)`, which is what shapes them. The engine does not
-# paint a mask image yet (`components/layout/style_ext.rs`: "TODO: Support `mask-image`"), so the
-# box shows whole. Here the same, with a circle: a red square is drawn where a circle should be.
+# background colour and `mask-image: url(...)`, which is what shapes them. Until issue #501 the
+# engine did not paint a mask image, so the box showed whole, as in the picture in `results/`.
+# Here the same, with a circle: a red circle should be drawn, and not a red square.
 start --size 1100x800 --profile $TMP/m "data:text/html,<style>div{width:100px;height:100px;background:red;mask-image:url(data:image/svg+xml,%253Csvg%2520xmlns=%2527http://www.w3.org/2000/svg%2527%2520viewBox=%25270%25200%252010%252010%2527%253E%253Ccircle%2520cx=%25275%2527%2520cy=%25275%2527%2520r=%25274%2527/%253E%253C/svg%253E)}</style><title>Mask</title><div></div>"
 wait 3
 shot small-mask

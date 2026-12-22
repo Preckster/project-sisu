@@ -20,6 +20,7 @@ use net_traits::image_cache::{
     FontResolver, Image, ImageCache, ImageCacheFactory, ImageCacheResponseCallback,
     ImageCacheResponseMessage, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable,
     ImageResponse, PendingImageId, RasterizationCompleteResponse, RasterizationResult, VectorImage,
+    VectorImageNaturalSize,
 };
 use net_traits::request::CorsSettings;
 use net_traits::{FetchResponseMsg, Metadata, NetworkError};
@@ -88,15 +89,90 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 // Helper functions.
 // ======================================================================
 
+/// Parse an SVG document, and find out which natural dimensions it has.
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
-) -> Result<usvg::Tree, &'static str> {
-    usvg::Tree::from_data(bytes, &usvg_options)
+) -> Result<(usvg::Tree, VectorImageNaturalSize), &'static str> {
+    parse_svg_tree(bytes, &usvg_options)
         .inspect_err(|error| {
             warn!("Error when parsing SVG data: {error}");
         })
         .map_err(|_| "Not a valid SVG document")
+}
+
+fn parse_svg_tree(
+    bytes: &[u8],
+    usvg_options: &usvg::Options,
+) -> Result<(usvg::Tree, VectorImageNaturalSize), usvg::Error> {
+    // `usvg` decompresses these itself and does not hand out the document, so the size of the
+    // tree has to do.
+    const GZIP_MAGIC_NUMBER: &[u8] = &[0x1f, 0x8b];
+    if bytes.starts_with(GZIP_MAGIC_NUMBER) {
+        let svg_tree = usvg::Tree::from_data(bytes, usvg_options)?;
+        let natural_size = natural_size_of_svg_tree(&svg_tree);
+        return Ok((svg_tree, natural_size));
+    }
+
+    // This is what `usvg::Tree::from_data` does as well.
+    let text = std::str::from_utf8(bytes).map_err(|_| usvg::Error::NotAnUtf8Str)?;
+    let parsing_options = usvg::roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = usvg::roxmltree::Document::parse_with_options(text, parsing_options)
+        .map_err(usvg::Error::ParsingFailed)?;
+    let svg_tree = usvg::Tree::from_xmltree(&document, usvg_options)?;
+    let natural_size = natural_size_of_svg_document(&document, &svg_tree);
+    Ok((svg_tree, natural_size))
+}
+
+fn natural_size_of_svg_tree(svg_tree: &usvg::Tree) -> VectorImageNaturalSize {
+    let size = svg_tree.size();
+    VectorImageNaturalSize {
+        width: Some(size.width()),
+        height: Some(size.height()),
+        ratio: Some(size.width() / size.height()),
+    }
+}
+
+/// Find out which natural dimensions the given SVG document has. The size of the
+/// [`usvg::Tree`] does not tell this, because `usvg` makes up a size for a document
+/// that does not specify one.
+///
+/// <https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS>
+fn natural_size_of_svg_document(
+    document: &usvg::roxmltree::Document,
+    svg_tree: &usvg::Tree,
+) -> VectorImageNaturalSize {
+    let root = document.root_element();
+    let is_absolute = |name: &str| {
+        root.attribute(name).is_some_and(|value| {
+            let value = value.trim();
+            value.starts_with(|character: char| {
+                character.is_ascii_digit() || matches!(character, '.' | '+')
+            }) && !value.ends_with('%')
+        })
+    };
+    let (has_width, has_height) = (is_absolute("width"), is_absolute("height"));
+    if has_width && has_height {
+        return natural_size_of_svg_tree(svg_tree);
+    }
+
+    let ratio = root.attribute("viewBox").and_then(|view_box| {
+        let mut numbers = view_box
+            .split(|character: char| character.is_ascii_whitespace() || character == ',')
+            .filter(|number| !number.is_empty())
+            .map(|number| number.parse::<f32>().ok());
+        let (width, height) = (numbers.nth(2)??, numbers.next()??);
+        (width > 0.0 && height > 0.0).then_some(width / height)
+    });
+    let size = svg_tree.size();
+    VectorImageNaturalSize {
+        width: has_width.then_some(size.width()),
+        height: has_height.then_some(size.height()),
+        ratio,
+    }
 }
 
 fn decode_bytes_sync(
@@ -118,8 +194,9 @@ fn decode_bytes_sync(
     let image = if is_svg_document {
         parse_svg_document_in_memory(bytes, usvg_options)
             .ok()
-            .map(|svg_tree| {
+            .map(|(svg_tree, natural_size)| {
                 RasterOrVectorImage::Vector(VectorImageData {
+                    natural_size,
                     svg_tree: Arc::new(svg_tree),
                     cors_status: cors,
                 })
@@ -256,6 +333,7 @@ impl CompletedLoad {
 struct VectorImageData {
     #[conditional_malloc_size_of]
     svg_tree: Arc<usvg::Tree>,
+    natural_size: VectorImageNaturalSize,
     cors_status: CorsStatus,
 }
 
@@ -704,6 +782,7 @@ impl ImageCacheStore {
                     id: key,
                     svg_id: None,
                     metadata,
+                    natural_size: vector_image.natural_size,
                     cors_status: vector_image.cors_status,
                     load_time: pending_load.response_end,
                 };
