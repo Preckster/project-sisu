@@ -441,8 +441,6 @@ impl WebViewDelegate for Delegate {
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Started {
-            // The icon of the old document goes with it.
-            *self.0.icon.borrow_mut() = None;
             // The engine's page for a failure belongs to the document that it replaced.
             self.0.document.set(self.0.document.get() + 1);
             *self.0.failure.borrow_mut() = None;
