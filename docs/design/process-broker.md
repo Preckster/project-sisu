@@ -1123,6 +1123,19 @@ The lockdown of [process-lockdown-linux.md](process-lockdown-linux.md) is a **re
 
 **What a taken-over media process can still do:** read every file that is on its list (the system's plug-ins and libraries, which are public), write to the sound server's socket (play sound, which any page can), and send frames and events to its own content process. It cannot read a page's cookies, storage or files, cannot reach the network, cannot start a program, and cannot say anything to painting or the constellation. A frame that it sends is bounded (section 8.4). What it holds of the page is the bytes of that page's media, which that page already holds.
 
+#### What step 1 built (#460)
+
+`ChildKind::Media` and `MediaLockdown` (`preck/process/src/media_lockdown.rs`). Nothing starts a media process yet. The tests are `preck/process/tests/media_lockdown.rs`; [the checks](../checks.md) say what they cover. Where the build differs from the table above, or settles what it leaves open:
+
+- **Sound needs the mount namespace.** A system call filter cannot read the address of a `connect`, and Landlock does not keep a process from connecting to a socket by its path, so under Landlock alone a taken-over process with `connect` could reach the session's other sockets, and through them leave its lockdown. A media process that is named a sound server and has no mount namespace is therefore **not started**, and without a sound server it has no `socket` and no `connect` at all. This touches systems that refuse a user namespace (Ubuntu's AppArmor does by default): a build that plays sound gets the prompt error of section 8.1 there, unless the system is given a profile that permits the namespace to the browser.
+- **A refused start of a new process is not logged.** The C library blocks every signal while it starts a program, so a trapped `clone` would end the media process instead of failing. It is answered with `EPERM` without a line. A refused `execve` is logged.
+- **The libraries that the plug-ins link are not on the default list.** `preck-process` does not know the build's GStreamer, so whoever starts the process names them (`MediaLockdown::read`): step 2.
+- **The list of system calls was written by hand, from what threads, the C library and the channels need. It was not measured with `strace`, neither with the library nor with the media process**, which does not exist. Step 2 runs the media probe page and the media tests under it and adds what is missing, as the table says.
+- **A kernel without `PR_SET_MDWE` (before Linux 6.3) starts no media process.** The ban stops a mapping that is writable and executable and a change of a mapping to executable. It does not stop a process from writing a `memfd` and mapping that file executable.
+- **Under Landlock** the names and sizes of files that are not listed can still be asked for (`stat`); their contents cannot be read.
+- **The limits** are 16 GiB of address space and 256 threads by default. The kernel does not apply the limit on threads to the user `root`.
+- **The watchdog** of the last row is the first process's and comes with step 2.
+
 ### 8.4 The protocol, and how frames reach the compositor
 
 **The content process keeps the media element and the page's side of it.** The script crate already calls `ServoMedia::get().create_player(...)` and `can_play_type(...)` and nothing else of the library, so **no line of `htmlmediaelement.rs` changes**: a new backend, `RemoteBackend`, in a new crate under `preck/` (`preck-media`), is what `ServoMedia::init` is given in a locked-down content process, and its player, `RemotePlayer`, implements the `Player` trait by sending messages. The real player (`GStreamerBackend`, unchanged) runs in the media process, behind a small server that reads the messages.
