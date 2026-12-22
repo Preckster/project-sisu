@@ -50,6 +50,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use libc::{c_int, c_long, c_void};
@@ -60,6 +61,7 @@ use seccompiler::{
 
 use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
+use crate::media_lockdown::MediaLockdown;
 
 /// `prctl` options from `linux/prctl.h` (Linux 6.3). The `libc` crate does not have them.
 const PR_SET_MDWE: c_int = 65;
@@ -216,6 +218,11 @@ static WRITE_STACKS: AtomicBool = AtomicBool::new(false);
 /// in a signal handler if the thread was inside the allocator or the loader.
 pub const STACKS_VARIABLE: &str = "PRECK_LOCKDOWN_STACKS";
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) const ARCHITECTURE: TargetArch = TargetArch::x86_64;
+#[cfg(target_arch = "aarch64")]
+pub(crate) const ARCHITECTURE: TargetArch = TargetArch::aarch64;
+
 /// The Linux test lockdown. See the [module documentation](self).
 #[derive(Clone, Debug)]
 pub struct LinuxLockdown {
@@ -247,8 +254,19 @@ impl Default for LinuxLockdown {
 }
 
 impl Lockdown for LinuxLockdown {
+    /// A media process has a lockdown of its own ([`MediaLockdown`]), here with its default list.
+    fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
+        match kind {
+            ChildKind::Media => MediaLockdown::new().prepare(kind, command),
+            _ => Ok(()),
+        }
+    }
+
     fn enter(&self, kind: ChildKind) -> io::Result<()> {
-        CHILD_KIND.store(kind_code(kind), Ordering::Relaxed);
+        if kind == ChildKind::Media {
+            return MediaLockdown::new().enter(kind);
+        }
+        name_in_the_handler(kind);
         if std::env::var_os(STACKS_VARIABLE).is_some_and(|value| value != "0") {
             prepare_stacks();
             WRITE_STACKS.store(true, Ordering::Relaxed);
@@ -301,8 +319,14 @@ impl Lockdown for LinuxLockdown {
 fn kind_code(kind: ChildKind) -> u8 {
     match kind {
         ChildKind::Worker => 1,
+        ChildKind::Media => 2,
         _ => 0,
     }
+}
+
+/// Tell the handler which kind of process it writes about.
+pub(crate) fn name_in_the_handler(kind: ChildKind) {
+    CHILD_KIND.store(kind_code(kind), Ordering::Relaxed);
 }
 
 /// The system calls that the lockdown refuses, with the argument that names what was asked for.
@@ -326,10 +350,7 @@ fn refused_calls() -> Vec<c_long> {
 /// The filters, which are applied one after the other. Where two give different answers to one
 /// call, the kernel takes the stricter, and these never overlap.
 fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
-    #[cfg(target_arch = "x86_64")]
-    let arch = TargetArch::x86_64;
-    #[cfg(target_arch = "aarch64")]
-    let arch = TargetArch::aarch64;
+    let arch = ARCHITECTURE;
 
     // The refused calls, which trap, so that the handler can say what was asked for.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = refused_calls()
@@ -351,6 +372,15 @@ fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
     rules.insert(libc::SYS_openat, vec![not_the_root]);
     let refusing = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Trap, arch)
         .map_err(invalid)?;
+
+    let mut programs = vec![BpfProgram::try_from(refusing).map_err(invalid)?];
+    programs.extend(keep_the_handler_and_hide_clone3()?);
+    Ok(programs)
+}
+
+/// The two filters that every lockdown here has beside its own.
+pub(crate) fn keep_the_handler_and_hide_clone3() -> io::Result<Vec<BpfProgram>> {
+    let arch = ARCHITECTURE;
 
     // `SIGSYS` keeps its handler. A library may reset the handlers of a process before it starts a
     // program: glibc's `posix_spawn`, which Rust's `Command` uses, does so in the child, and a
@@ -393,7 +423,7 @@ fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
     .map_err(invalid)?;
 
     let mut programs = Vec::new();
-    for filter in [refusing, keeping, without_clone3] {
+    for filter in [keeping, without_clone3] {
         let program: BpfProgram = filter.try_into().map_err(invalid)?;
         programs.push(program);
     }
@@ -401,7 +431,7 @@ fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
 }
 
 /// An error of the filter's making, as an `io::Error`.
-fn invalid(error: impl std::fmt::Display) -> io::Error {
+pub(crate) fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("the system call filter could not be made: {error}"))
 }
 
@@ -429,7 +459,7 @@ fn open_root_directory() -> io::Result<c_int> {
     }
 }
 
-fn ban_new_machine_code() -> io::Result<()> {
+pub(crate) fn ban_new_machine_code() -> io::Result<()> {
     // SAFETY: `prctl` with these arguments reads nothing from memory.
     let result = unsafe { libc::prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0) };
     if result == 0 {
@@ -439,7 +469,7 @@ fn ban_new_machine_code() -> io::Result<()> {
     }
 }
 
-fn install_handler() -> io::Result<()> {
+pub(crate) fn install_handler() -> io::Result<()> {
     // SAFETY: `sigaction` is given a fully initialised structure, and the handler is an
     // `extern "C"` function with the signature that `SA_SIGINFO` asks for.
     unsafe {
@@ -667,6 +697,7 @@ unsafe fn write_line(call: &Registers) -> bool {
     line.text(b"preck-lockdown: ");
     line.text(match CHILD_KIND.load(Ordering::Relaxed) {
         1 => b"worker process ",
+        2 => b"media process ",
         _ => b"content process ",
     });
     // SAFETY: `getpid` takes no arguments.

@@ -650,11 +650,18 @@ jobs:
 
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
+      # The runner's AppArmor refuses a user namespace to an ordinary program, so the first run
+      # tests the media process's lockdown (issue #460) as on such a system, under Landlock. The
+      # second lifts that restriction for its own length and requires the mount namespace too.
       - name: Unit tests of preck-process (cargo test)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-process
+        run: |
+          cargo test --locked -p preck-process
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
+          PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
