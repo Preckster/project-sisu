@@ -185,6 +185,12 @@ jobs:
           time bash docs/design/boa-swap/pictures/check-page.sh plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey.png"
 
+      # Issue #569, docs/media/gstreamer-plugins.md: a video element is given an HLS playlist that
+      # names another one, and only the engine may fetch. It writes nothing to the build cache.
+      - name: GStreamer fetches nothing by itself (check_media_network.py)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: python3 etc/ci/check_media_network.py target/debug/servoshell
+
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
