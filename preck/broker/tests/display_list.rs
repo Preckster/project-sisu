@@ -1,0 +1,392 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A display list whose data a content process announces and does not send (issue #645): the
+//! window's thread, which paints for every page, must not wait for it.
+//!
+//! The process is a pretended one: it has the way to painting that the first process gives a
+//! content process, and writes into it what it likes. The window's thread is a stand-in that does
+//! with each message what `Painter::handle_new_display_list` does: where a message names channels
+//! instead of carrying the data, it waits for the data on them.
+
+use std::sync::{Arc, Once};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, unbounded};
+use embedder_traits::{EventLoopWaker, ViewportDetails};
+use ipc_channel::ipc;
+use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
+use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload};
+use preck_broker::ProcessRecord;
+use servo_base::Epoch;
+use servo_base::generic_channel::{self, GenericCallback, GenericSender, SendError};
+use servo_base::id::{
+    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
+};
+use servo_config::opts::{self, Opts};
+use servo_url::ServoUrl;
+use webrender_api::units::LayoutRect;
+use webrender_api::{BuiltDisplayListDescriptor, DisplayListBuilder, IdNamespace};
+
+/// Longer than the first process waits for a display list's data, and some room.
+const LONG: Duration = Duration::from_secs(30);
+/// What another process's message may take while one process is silent.
+const AT_ONCE: Duration = Duration::from_secs(2);
+
+fn in_several_processes() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        opts::initialize_options(Opts {
+            multiprocess: true,
+            ..Opts::default()
+        })
+    });
+}
+
+#[derive(Clone)]
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {}
+}
+
+/// What the window's thread has handled.
+#[derive(Debug, PartialEq)]
+enum Painted {
+    /// A display list: its epoch and the bytes of its items.
+    DisplayList(u32, Vec<u8>),
+    UpdateEpoch(u32),
+    Other,
+}
+
+/// The window's thread.
+fn window() -> (
+    crossbeam_channel::Sender<Result<PaintMessage, SendError>>,
+    Receiver<Painted>,
+) {
+    let (painting, port) = unbounded::<Result<PaintMessage, SendError>>();
+    let (report, painted) = unbounded();
+    thread::spawn(move || {
+        while let Ok(Ok(message)) = port.recv() {
+            let handled = match message {
+                PaintMessage::SendDisplayList {
+                    display_list_info_receiver,
+                    display_list_data_receiver,
+                    ..
+                } => {
+                    let (Ok(info), Ok(data)) = (
+                        display_list_info_receiver.recv(),
+                        display_list_data_receiver.recv(),
+                    ) else {
+                        continue;
+                    };
+                    Painted::DisplayList(info.epoch.0, data.items_data)
+                },
+                PaintMessage::UpdateEpoch { epoch, .. } => Painted::UpdateEpoch(epoch.0),
+                PaintMessage::DisplayListReceived {
+                    display_list_info,
+                    display_list_data,
+                    ..
+                } => Painted::DisplayList(display_list_info.epoch.0, display_list_data.items_data),
+                _ => Painted::Other,
+            };
+            if report.send(handled).is_err() {
+                break;
+            }
+        }
+    });
+    (painting, painted)
+}
+
+/// A content process that holds one page.
+struct Process {
+    record: Arc<ProcessRecord>,
+    /// The way to painting that the process was given.
+    api: CrossProcessPaintApi,
+    webview: WebViewId,
+    page: PipelineId,
+}
+
+fn process(
+    number: u32,
+    painting: &crossbeam_channel::Sender<Result<PaintMessage, SendError>>,
+) -> Process {
+    in_several_processes();
+    // A thread may install a namespace only once, and a test makes two processes.
+    thread_local! {
+        static NAMESPACE: () = PipelineNamespace::install(PipelineNamespaceId(900));
+    }
+    NAMESPACE.with(|_| {});
+    let record = ProcessRecord::quiet(format!("test content process {number}"));
+    let webview = WebViewId::new(PainterId::from(IdNamespace(number)));
+    let page = PipelineId {
+        namespace_id: PipelineNamespaceId(number),
+        index: Index::new(1).expect("an index"),
+    };
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    record.hold_pipeline(page, webview, &url);
+    let api = preck_broker::admit_paint(&record, painting.clone(), Box::new(NoWaker));
+    Process {
+        record,
+        api,
+        webview,
+        page,
+    }
+}
+
+/// The process's way to painting as a process that does not keep to `CrossProcessPaintApi` has
+/// it: the sending end, to write any message into.
+fn raw(api: &CrossProcessPaintApi) -> GenericCallback<PaintMessage> {
+    let (sender, receiver) = ipc::channel::<CrossProcessPaintApi>().expect("a channel");
+    sender
+        .send(api.clone())
+        .expect("sending the way to painting");
+    receiver
+        .to_opaque()
+        .to::<GenericCallback<PaintMessage>>()
+        .recv()
+        .expect("the sending end")
+}
+
+fn info(process: &Process, epoch: u32) -> PaintDisplayListInfo {
+    PaintDisplayListInfo::new(
+        ViewportDetails::default(),
+        LayoutRect::zero(),
+        process.page.into(),
+        Epoch(epoch),
+        AxesScrollSensitivity {
+            x: ScrollType::InputEvents,
+            y: ScrollType::InputEvents,
+        },
+        false,
+    )
+}
+
+fn descriptor(process: &Process) -> BuiltDisplayListDescriptor {
+    let mut builder = DisplayListBuilder::new(process.page.into());
+    builder.begin();
+    builder.end().1.into_data().1
+}
+
+/// The sending ends of the channels that a message announces data on. While they are held, the
+/// data can still come.
+struct Announced {
+    info: GenericSender<PaintDisplayListInfo>,
+    data: GenericSender<SerializableDisplayListPayload>,
+}
+
+/// Send a `SendDisplayList` and nothing after it.
+fn announce(process: &Process) -> Announced {
+    let (info, info_receiver) = generic_channel::channel().expect("a channel");
+    let (data, data_receiver) = generic_channel::channel().expect("a channel");
+    raw(&process.api)
+        .send(PaintMessage::SendDisplayList {
+            webview_id: process.webview,
+            display_list_descriptor: descriptor(process),
+            display_list_info_receiver: info_receiver,
+            display_list_data_receiver: data_receiver,
+        })
+        .expect("sending");
+    Announced { info, data }
+}
+
+fn payload(bytes: &[u8]) -> SerializableDisplayListPayload {
+    SerializableDisplayListPayload {
+        items_data: bytes.to_vec(),
+        spatial_tree: Vec::new(),
+    }
+}
+
+fn next(painted: &Receiver<Painted>, within: Duration) -> Painted {
+    painted
+        .recv_timeout(within)
+        .expect("the window's thread is waiting")
+}
+
+/// Issue #645, point 1: a process announces a display list and sends nothing. The window's thread
+/// handles what other processes send, and the silent process loses its display list and goes on.
+fn silent_after(send: impl FnOnce(&Process, &Announced)) {
+    let (painting, painted) = window();
+    let silent = process(1, &painting);
+    let other = process(2, &painting);
+
+    let announced = announce(&silent);
+    send(&silent, &announced);
+    silent
+        .api
+        .update_epoch(silent.webview, silent.page, Epoch(7));
+    // Time for the message to get to painting, if it goes there before its data.
+    thread::sleep(Duration::from_millis(200));
+    other.api.update_epoch(other.webview, other.page, Epoch(3));
+
+    assert_eq!(next(&painted, AT_ONCE), Painted::UpdateEpoch(3));
+    assert_eq!(next(&painted, LONG), Painted::UpdateEpoch(7));
+    assert_eq!(silent.record.refused(), 1);
+    assert_eq!(other.record.refused(), 0);
+    drop(announced);
+}
+
+#[test]
+fn a_display_list_that_is_announced_and_never_sent_does_not_stop_the_window() {
+    silent_after(|_, _| {});
+}
+
+#[test]
+fn a_display_list_without_its_data_does_not_stop_the_window() {
+    silent_after(|process, announced| {
+        announced.info.send(info(process, 1)).expect("sending");
+    });
+}
+
+/// The form that carries the data is the first process's own: a process that writes it is
+/// refused.
+#[test]
+fn a_content_process_may_not_send_what_the_first_process_makes() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    raw(&process.api)
+        .send(PaintMessage::DisplayListReceived {
+            webview_id: process.webview,
+            display_list_descriptor: descriptor(&process),
+            display_list_info: Box::new(info(&process, 1)),
+            display_list_data: payload(b"items"),
+        })
+        .expect("sending");
+    process
+        .api
+        .update_epoch(process.webview, process.page, Epoch(2));
+    assert_eq!(next(&painted, LONG), Painted::UpdateEpoch(2));
+    assert_eq!(process.record.refused(), 1);
+}
+
+/// What a process that keeps to the rules sends arrives whole and in the order that it was sent,
+/// also a list that is far larger than a channel's buffer.
+#[test]
+fn a_display_list_arrives_before_what_was_sent_after_it() {
+    let (painting, painted) = window();
+    let honest = process(1, &painting);
+    let api = honest.api.clone();
+    let paint_info = info(&honest, 5);
+    let items: Vec<u8> = (0..4_000_000u32).map(|n| n as u8).collect();
+    let (webview, page) = (honest.webview, honest.page);
+    let sent = items.clone();
+    let descriptor = descriptor(&honest);
+    let sender = thread::spawn(move || {
+        let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
+        let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
+        raw(&api)
+            .send(PaintMessage::SendDisplayList {
+                webview_id: webview,
+                display_list_descriptor: descriptor,
+                display_list_info_receiver: info_receiver,
+                display_list_data_receiver: data_receiver,
+            })
+            .expect("sending");
+        info_sender.send(paint_info).expect("sending");
+        data_sender.send(payload(&sent)).expect("sending");
+        api.update_epoch(webview, page, Epoch(6));
+    });
+
+    assert_eq!(next(&painted, LONG), Painted::DisplayList(5, items));
+    assert_eq!(next(&painted, LONG), Painted::UpdateEpoch(6));
+    assert_eq!(honest.record.refused(), 0);
+    sender.join().expect("the sender");
+}
+
+/// Data that comes late but within the limit is taken.
+#[test]
+fn a_display_list_that_is_a_second_late_is_painted() {
+    let (painting, painted) = window();
+    let slow = process(1, &painting);
+    let announced = announce(&slow);
+    thread::sleep(Duration::from_secs(1));
+    announced.info.send(info(&slow, 2)).expect("sending");
+    thread::sleep(Duration::from_secs(1));
+    announced.data.send(payload(b"items")).expect("sending");
+    assert_eq!(
+        next(&painted, LONG),
+        Painted::DisplayList(2, b"items".to_vec())
+    );
+    assert_eq!(slow.record.refused(), 0);
+}
+
+/// How long the window's thread is busy with taking a display list's data, and how long a list
+/// takes from the sender to the window's thread. Run by hand, with `--release`:
+/// `cargo test --release -p preck-broker --test display_list figures -- --ignored --nocapture`
+#[test]
+#[ignore = "prints figures"]
+fn figures() {
+    in_several_processes();
+    for size in [20_000usize, 500_000, 5_000_000] {
+        let (painting, port) = unbounded::<Result<PaintMessage, SendError>>();
+        let sender_process = process(1, &painting);
+        let api = sender_process.api.clone();
+        let (webview, page) = (sender_process.webview, sender_process.page);
+        let paint_info = info(&sender_process, 1);
+        let lists = 300;
+        let (go, ready) = unbounded::<Instant>();
+        let (done, finished) = unbounded::<()>();
+        thread::spawn(move || {
+            let bytes = vec![7u8; size];
+            for _ in 0..lists {
+                let mut builder = DisplayListBuilder::new(page.into());
+                builder.begin();
+                let (_, mut list) = builder.end();
+                let (_, descriptor) = list.into_data();
+                let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
+                let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
+                go.send(Instant::now()).expect("the window");
+                raw(&api)
+                    .send(PaintMessage::SendDisplayList {
+                        webview_id: webview,
+                        display_list_descriptor: descriptor,
+                        display_list_info_receiver: info_receiver,
+                        display_list_data_receiver: data_receiver,
+                    })
+                    .expect("sending");
+                info_sender.send(paint_info.clone()).expect("sending");
+                data_sender.send(payload(&bytes)).expect("sending");
+                // One at a time, as frames are.
+                finished.recv().expect("the window");
+            }
+        });
+        let mut busy = Vec::new();
+        let mut whole = Vec::new();
+        for _ in 0..lists {
+            let message = port.recv().expect("a message").expect("readable");
+            let arrived = Instant::now();
+            match message {
+                PaintMessage::SendDisplayList {
+                    display_list_info_receiver,
+                    display_list_data_receiver,
+                    ..
+                } => {
+                    display_list_info_receiver.recv().expect("info");
+                    display_list_data_receiver.recv().expect("data");
+                },
+                PaintMessage::DisplayListReceived { .. } => {},
+                _ => panic!("another message"),
+            }
+            busy.push(arrived.elapsed());
+            whole.push(ready.recv().expect("the sender").elapsed());
+            done.send(()).expect("the sender");
+        }
+        busy.sort();
+        whole.sort();
+        println!(
+            "{size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th",
+            busy[lists / 2],
+            busy[lists * 95 / 100],
+            whole[lists / 2],
+            whole[lists * 95 / 100],
+        );
+    }
+}

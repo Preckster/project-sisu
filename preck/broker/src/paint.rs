@@ -16,7 +16,14 @@
 //! `check` has no wildcard arm: a new kind of message in `PaintMessage` does not compile here
 //! until someone has said which of these it is.
 
-use paint_api::PaintMessage;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use crossbeam_channel::Sender;
+use embedder_traits::EventLoopWaker;
+use paint_api::{CrossProcessPaintApi, PaintMessage};
+use servo_base::generic_channel::{GenericReceiver, SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::ImageKey;
 
@@ -113,6 +120,8 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::SetThrottled(..) => first_process_only("SetThrottled"),
         PaintMessage::NewWebRenderFrameReady(..) => first_process_only("NewWebRenderFrameReady"),
         PaintMessage::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
+        // Made here, from a `SendDisplayList`, once its data is read.
+        PaintMessage::DisplayListReceived { .. } => first_process_only("DisplayListReceived"),
         PaintMessage::ScreenshotReadinessReponse(..) => {
             first_process_only("ScreenshotReadinessReponse")
         },
@@ -171,6 +180,102 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
 /// The name of a message's variant, for the log.
 pub fn variant_name(message: &PaintMessage) -> &'static str {
     message.into()
+}
+
+/// How long the data of a display list may take to arrive, each of its two parts. A process that
+/// keeps to the rules sends them right after the message; one that does not send them loses the
+/// display list, and what it sends afterwards waits, and nothing else does.
+const DISPLAY_LIST_WAIT: Duration = Duration::from_secs(5);
+
+/// The way to `Paint` of the process that `record` stands for, and the thread that serves it
+/// (`Gate:paint`): each message passes [`rule`] and then goes to `painting`, in the order that
+/// the process sent them.
+///
+/// The thread is the process's own, because what it waits for, the data of a display list, is the
+/// process's to hold back. It takes the messages from the router and does not read the channel
+/// itself: a thread that did made screenshots time out on a loaded machine
+/// (`docs/design/process-broker.md`, 5.7a). So the router's queue in front of it has no end.
+pub(crate) fn gate(
+    record: &Arc<ProcessRecord>,
+    painting: Sender<Result<PaintMessage, SendError>>,
+    waker: Box<dyn EventLoopWaker>,
+) -> CrossProcessPaintApi {
+    let (api, receiver) = CrossProcessPaintApi::new_read_by_the_caller()
+        .expect("a channel for the content process's own gate");
+    let record = Arc::clone(record);
+    thread::Builder::new()
+        .name(format!("Gate:{CHANNEL}"))
+        .spawn(move || serve(&record, receiver, &painting, &*waker))
+        .expect("a thread for the content process's own gate");
+    api
+}
+
+/// The loop of the thread of [`gate`], until the process or painting has gone.
+fn serve(
+    record: &Arc<ProcessRecord>,
+    receiver: GenericReceiver<PaintMessage>,
+    painting: &Sender<Result<PaintMessage, SendError>>,
+    waker: &dyn EventLoopWaker,
+) {
+    // The loop ends when every copy of the sender is gone: the process has ended.
+    for received in receiver.route_preserving_errors() {
+        let message = match received {
+            Ok(message) => message,
+            Err(error) => {
+                record.refuse(CHANNEL, "(unreadable)", error.to_string());
+                continue;
+            },
+        };
+        let Some(message) =
+            rule(record, message).and_then(|message| with_its_data(record, message))
+        else {
+            continue;
+        };
+        if painting.send(Ok(message)).is_err() {
+            // Painting has gone: the first process is shutting down.
+            break;
+        }
+        waker.wake();
+    }
+}
+
+/// The same message with what it announces read, if it announces anything. `None`, with a
+/// refusal, if that does not arrive.
+fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintMessage> {
+    let PaintMessage::SendDisplayList {
+        webview_id,
+        display_list_descriptor,
+        display_list_info_receiver,
+        display_list_data_receiver,
+    } = message
+    else {
+        return Some(message);
+    };
+    let lost = |part: &str, error: TryReceiveError| {
+        let reason = match error {
+            TryReceiveError::Empty => format!(
+                "the {part} of its display list did not arrive in {DISPLAY_LIST_WAIT:?}; the list is dropped"
+            ),
+            TryReceiveError::ReceiveError(error) => {
+                format!("the {part} of its display list could not be read: {error:?}")
+            },
+        };
+        record.refuse(CHANNEL, "SendDisplayList", reason);
+    };
+    let display_list_info = display_list_info_receiver
+        .try_recv_timeout(DISPLAY_LIST_WAIT)
+        .map_err(|error| lost("information", error))
+        .ok()?;
+    let display_list_data = display_list_data_receiver
+        .try_recv_timeout(DISPLAY_LIST_WAIT)
+        .map_err(|error| lost("data", error))
+        .ok()?;
+    Some(PaintMessage::DisplayListReceived {
+        webview_id,
+        display_list_descriptor,
+        display_list_info: Box::new(display_list_info),
+        display_list_data,
+    })
 }
 
 /// Check `message` and pass it on, or refuse it and record the refusal. What has someone waiting

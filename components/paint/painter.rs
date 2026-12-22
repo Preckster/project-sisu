@@ -1047,6 +1047,9 @@ impl Painter {
             .prepare_screenshot_requests_for_render(&*self);
     }
 
+    /// A display list whose data follows on two channels. Waits for it without limit, so it is
+    /// only for a sender in this process: what a content process sends, the first process reads
+    /// on a thread of that process and passes on as `DisplayListReceived`.
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn handle_new_display_list(
         &mut self,
@@ -1061,7 +1064,21 @@ impl Painter {
         let Ok(display_list_data) = display_list_data_receiver.recv() else {
             return log::error!("Could not receive display list data");
         };
+        self.install_display_list(
+            webview_id,
+            display_list_descriptor,
+            display_list_info,
+            display_list_data,
+        );
+    }
 
+    pub(crate) fn install_display_list(
+        &mut self,
+        webview_id: WebViewId,
+        display_list_descriptor: BuiltDisplayListDescriptor,
+        display_list_info: PaintDisplayListInfo,
+        display_list_data: SerializableDisplayListPayload,
+    ) {
         let items_data = display_list_data.items_data;
         let spatial_tree = display_list_data.spatial_tree;
 
