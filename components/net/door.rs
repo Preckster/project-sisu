@@ -1,0 +1,416 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// Parts of this file are taken from Servo's components/net/connector.rs
+// (the Servo Project Developers), under the same licence.
+
+//! The door (`docs/design/proxy.md`, rule XP1): the one place that opens a connection to another
+//! computer, that looks up the name it connects to, and that reads the proxy configuration.
+//! The HTTP connector and WebSocket both come through here.
+//!
+//! While a proxy is configured there is no other way out: a proxy that fails, or a configuration
+//! that cannot be read, fails the request (XP2, XP3).
+
+use std::ffi::OsString;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use futures::task::{Context, Poll};
+use futures::{Future, TryFutureExt};
+use http::HeaderValue;
+use http::uri::{Authority, Uri as Destination};
+use hyper_util::client::legacy::connect::HttpConnector as HyperHttpConnector;
+use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::rt::TokioIo;
+use ipnet::IpNet;
+use log::warn;
+use percent_encoding::percent_decode_str;
+use servo_config::pref;
+use tokio::net::TcpStream;
+use tower::Service;
+use url::{Host, Url};
+
+use crate::connector::ConnectionError;
+use crate::hosts::replace_host;
+
+/// Why nothing may leave for a scheme (XP3). The texts name no address: it may hold a password.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    /// The mode is `refuse`, or a value that is not known.
+    Mode,
+    /// The environment names a proxy, but none for this scheme.
+    NotNamed,
+    /// The address has no host, no usable port, or cannot be read at all.
+    Unreadable,
+    /// A scheme of proxy address that is not offered.
+    UnknownScheme,
+    /// `socks5://`, which is not built yet.
+    Socks,
+    /// `https://`: TLS to the proxy is not built.
+    TlsToProxy,
+    /// A password in the address of the preference, where none is allowed (XP9).
+    PasswordInPreference,
+}
+
+/// A proxy that speaks HTTP. Every connection through it is a `CONNECT` tunnel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProxyAddress {
+    /// `http://host:port/`
+    pub uri: Destination,
+    /// The `Proxy-Authorization` value. Marked sensitive, so it is not printed.
+    pub authorization: Option<HeaderValue>,
+}
+
+/// What happens to the requests of one of the two pairs of schemes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Route {
+    Direct,
+    Proxy(ProxyAddress),
+    Refuse(Refusal),
+}
+
+/// A destination that the person wrote down as not using the proxy (XP7).
+#[derive(Clone, Debug)]
+enum Exception {
+    /// A host name, which covers the names under it.
+    Name(String),
+    /// An address, or a range of addresses.
+    Range(IpNet),
+}
+
+impl Exception {
+    /// `None` for an entry that is none of the forms of XP7; `*` is one of those.
+    fn parse(entry: &str) -> Option<Self> {
+        let entry = entry.trim();
+        let entry = entry
+            .strip_prefix("*.")
+            .or_else(|| entry.strip_prefix('.'))
+            .unwrap_or(entry);
+        if let Ok(range) = entry.parse::<IpNet>() {
+            return Some(Self::Range(range));
+        }
+        if let Ok(address) = without_brackets(entry).parse::<IpAddr>() {
+            return Some(Self::Range(address.into()));
+        }
+        if entry.contains('*') {
+            return None;
+        }
+        match Host::parse(entry) {
+            Ok(Host::Domain(name)) => Some(Self::Name(name)),
+            _ => None,
+        }
+    }
+
+    /// Whether this covers the host of a destination. A name is matched as text and is never
+    /// looked up to see whether it falls in a range.
+    fn covers(&self, host: &str) -> bool {
+        match (self, without_brackets(host).parse::<IpAddr>()) {
+            (Self::Range(range), Ok(address)) => range.contains(&address),
+            (Self::Name(name), Err(_)) => {
+                let host = host.to_ascii_lowercase();
+                host.strip_suffix(name.as_str())
+                    .is_some_and(|under| under.is_empty() || under.ends_with('.'))
+            },
+            _ => false,
+        }
+    }
+}
+
+fn without_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Read `[http://][user[:password]@]host[:port]`.
+fn parse_address(value: &str) -> Result<ProxyAddress, Refusal> {
+    let value = value.trim();
+    let (scheme, rest) = value.split_once("://").unwrap_or(("http", value));
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" => {},
+        "https" => return Err(Refusal::TlsToProxy),
+        "socks5" | "socks5h" => return Err(Refusal::Socks),
+        _ => return Err(Refusal::UnknownScheme),
+    }
+    // The URL parser skips extra slashes, and would take a path for the host.
+    if rest.starts_with(['/', '\\']) {
+        return Err(Refusal::Unreadable);
+    }
+    let url = Url::parse(&format!("http://{rest}")).map_err(|_| Refusal::Unreadable)?;
+    let host = url.host_str().ok_or(Refusal::Unreadable)?;
+    let port = url
+        .port_or_known_default()
+        .filter(|port| *port != 0)
+        .ok_or(Refusal::Unreadable)?;
+    let uri = format!("http://{host}:{port}/")
+        .parse()
+        .map_err(|_| Refusal::Unreadable)?;
+
+    let authorization = (!url.username().is_empty() || url.password().is_some()).then(|| {
+        let decode = |part| percent_decode_str(part).decode_utf8_lossy();
+        let credentials = format!(
+            "{}:{}",
+            decode(url.username()),
+            decode(url.password().unwrap_or_default())
+        );
+        let mut value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(credentials)))
+            .expect("base64 is a valid header value");
+        value.set_sensitive(true);
+        value
+    });
+
+    Ok(ProxyAddress { uri, authorization })
+}
+
+/// The proxy configuration (section 2 of the design). The first process holds it.
+#[derive(Clone, Debug)]
+pub struct ProxyConfig {
+    /// For `http:` and `ws:`.
+    plain: Route,
+    /// For `https:` and `wss:`.
+    secure: Route,
+    exceptions: Vec<Exception>,
+}
+
+impl ProxyConfig {
+    /// No proxy.
+    pub fn direct() -> Self {
+        Self::both(Route::Direct)
+    }
+
+    fn both(route: Route) -> Self {
+        Self {
+            plain: route.clone(),
+            secure: route,
+            exceptions: Vec::new(),
+        }
+    }
+
+    /// The configuration that the preferences and, in the mode `system`, the environment name.
+    pub fn from_preferences() -> Self {
+        let config = Self::new(
+            &pref!(network_proxy_mode),
+            &pref!(network_proxy_url),
+            &pref!(network_proxy_bypass),
+            |name| std::env::var_os(name),
+        );
+        for (schemes, route) in [
+            ("http: and ws:", &config.plain),
+            ("https: and wss:", &config.secure),
+        ] {
+            if let Route::Refuse(reason) = route {
+                warn!("Nothing leaves for {schemes}: the proxy cannot be used ({reason:?}).");
+            }
+        }
+        config
+    }
+
+    /// The configuration for the values of the three preferences. `variable` reads the
+    /// environment, and is asked only in the mode `system`.
+    pub fn new(
+        mode: &str,
+        url: &str,
+        bypass: &str,
+        variable: impl Fn(&str) -> Option<OsString>,
+    ) -> Self {
+        match mode {
+            "none" => Self::direct(),
+            "manual" => {
+                let route = match parse_address(url) {
+                    Ok(_) if has_password(url) => Route::Refuse(Refusal::PasswordInPreference),
+                    Ok(address) => Route::Proxy(address),
+                    Err(reason) => Route::Refuse(reason),
+                };
+                Self {
+                    exceptions: parse_exceptions(bypass),
+                    ..Self::both(route)
+                }
+            },
+            // Empty is the built-in value of the preference, which nobody has set.
+            "system" | "" => Self::from_variables(variable),
+            _ => Self::both(Route::Refuse(Refusal::Mode)),
+        }
+    }
+
+    /// Section 5, the environment. An empty variable counts as not set.
+    fn from_variables(variable: impl Fn(&str) -> Option<OsString>) -> Self {
+        let read = |name: &str| {
+            [name.to_owned(), name.to_ascii_uppercase()]
+                .iter()
+                .find_map(|name| variable(name).filter(|value| !value.is_empty()))
+        };
+        let (http, https, all) = (read("http_proxy"), read("https_proxy"), read("all_proxy"));
+        if http.is_none() && https.is_none() && all.is_none() {
+            return Self::direct();
+        }
+
+        let route = |own: Option<OsString>| {
+            let Some(value) = own.or_else(|| all.clone()) else {
+                return Route::Refuse(Refusal::NotNamed);
+            };
+            match value
+                .to_str()
+                .ok_or(Refusal::Unreadable)
+                .and_then(parse_address)
+            {
+                Ok(address) => Route::Proxy(address),
+                Err(reason) => Route::Refuse(reason),
+            }
+        };
+        let exceptions = read("no_proxy")
+            .and_then(|value| value.into_string().ok())
+            .map(|value| parse_exceptions(&value))
+            .unwrap_or_default();
+
+        Self {
+            plain: route(http),
+            secure: route(https),
+            exceptions,
+        }
+    }
+
+    /// What happens to a request for `host`. An exception does not open a way for a scheme that
+    /// is refused.
+    pub fn route(&self, secure: bool, host: &str) -> &Route {
+        let route = if secure { &self.secure } else { &self.plain };
+        match route {
+            Route::Proxy(_) if self.exceptions.iter().any(|entry| entry.covers(host)) => {
+                &Route::Direct
+            },
+            route => route,
+        }
+    }
+}
+
+fn has_password(value: &str) -> bool {
+    let value = value.trim();
+    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
+    Url::parse(&format!("http://{rest}")).is_ok_and(|url| url.password().is_some())
+}
+
+fn parse_exceptions(list: &str) -> Vec<Exception> {
+    list.split(',')
+        .filter_map(|entry| {
+            if entry.trim() == "*" {
+                warn!("The proxy exception \"*\" is ignored: the proxy is used.");
+            }
+            Exception::parse(entry)
+        })
+        .collect()
+}
+
+/// Opens a TCP connection to the host and port of the URI, looking the name up with the system.
+#[derive(Clone)]
+struct DirectConnector {
+    inner: HyperHttpConnector,
+}
+
+impl DirectConnector {
+    fn new() -> Self {
+        let mut inner = HyperHttpConnector::new();
+        inner.enforce_http(false);
+        inner.set_happy_eyeballs_timeout(None);
+        inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
+        Self { inner }
+    }
+}
+
+type Connecting = Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
+
+impl Service<Destination> for DirectConnector {
+    type Response = TokioIo<TcpStream>;
+    type Error = ConnectionError;
+    type Future = Connecting;
+
+    fn call(&mut self, dest: Destination) -> Self::Future {
+        // Perform host replacement when making the actual TCP connection.
+        let mut new_dest = dest.clone();
+        let mut parts = dest.into_parts();
+
+        if let Some(auth) = parts.authority {
+            let host = auth.host();
+            let host = replace_host(host);
+
+            let authority = if let Some(port) = auth.port() {
+                format!("{}:{}", host, port.as_str())
+            } else {
+                (*host).to_string()
+            };
+
+            if let Ok(authority) = Authority::from_maybe_shared(authority) {
+                parts.authority = Some(authority);
+                if let Ok(dest) = Destination::from_parts(parts) {
+                    new_dest = dest
+                }
+            }
+        }
+
+        Box::pin(
+            self.inner
+                .call(new_dest)
+                .map_err(|error| ConnectionError::HttpError(Box::new(error))),
+        )
+    }
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Ok(()).into()
+    }
+}
+
+/// The door: connects to a destination directly, through the proxy, or not at all.
+#[derive(Clone)]
+pub struct Door {
+    direct: DirectConnector,
+    config: Arc<ProxyConfig>,
+}
+
+impl Door {
+    pub(crate) fn new(config: Arc<ProxyConfig>) -> Self {
+        Self {
+            direct: DirectConnector::new(),
+            config,
+        }
+    }
+}
+
+impl Service<Destination> for Door {
+    type Response = TokioIo<TcpStream>;
+    type Error = ConnectionError;
+    type Future = Connecting;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.direct.poll_ready(cx)
+    }
+
+    /// `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as well.
+    fn call(&mut self, dest: Destination) -> Self::Future {
+        let secure = dest.scheme_str() == Some("https");
+        match self.config.route(secure, dest.host().unwrap_or_default()) {
+            Route::Direct => Box::pin(self.direct.call(dest)),
+            Route::Proxy(proxy) => {
+                // The proxy is given the name and looks it up (XP5).
+                let mut tunnel = Tunnel::new(proxy.uri.clone(), self.direct.clone());
+                if let Some(authorization) = &proxy.authorization {
+                    tunnel = tunnel.with_auth(authorization.clone());
+                }
+                Box::pin(
+                    tunnel
+                        .call(dest)
+                        .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
+                )
+            },
+            Route::Refuse(reason) => {
+                let error = format!("the proxy cannot be used ({reason:?})");
+                Box::pin(std::future::ready(Err(ConnectionError::ProxyError(
+                    error.into(),
+                ))))
+            },
+        }
+    }
+}
