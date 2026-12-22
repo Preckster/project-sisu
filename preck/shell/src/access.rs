@@ -44,6 +44,7 @@
 use std::collections::HashMap;
 
 use accesskit::{
+    AriaCurrent,
     Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled, TreeId,
     TreeInfo, TreeUpdate,
 };
@@ -61,6 +62,7 @@ use crate::panel::{Control, Panel, Row, View};
 use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
+use crate::sidebar::{Entry, Sidebar};
 use crate::site_button::Button;
 use crate::strings::{
     self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
@@ -76,6 +78,7 @@ mod panel;
 mod question;
 mod report;
 mod settings;
+mod sidebar;
 mod suggestions;
 
 use self::downloads::downloads_nodes;
@@ -95,7 +98,9 @@ use self::question::{notification_nodes, question_nodes};
 use self::report::report_nodes;
 pub use self::report::report_radio_of;
 use self::settings::settings_nodes;
+use self::sidebar::sidebar_nodes;
 pub use self::settings::{SettingsTree, settings_item_of, settings_node};
+pub use self::sidebar::{SIDE_NAV, side_entry_of, side_node};
 use self::suggestions::suggestion_nodes;
 pub use self::suggestions::{SuggestionList, suggestion_node, suggestion_of};
 
@@ -281,6 +286,7 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Blocked => BLOCKED,
         Focus::Notification => NOTIFICATION_CLOSE,
         Focus::Downloads => DOWNLOADS_BUTTON,
+        Focus::Side(entry) => side_node(entry),
         Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
         Focus::Question(QuestionStop::Answer(answer)) => answer_node(answer),
@@ -320,6 +326,9 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if let Some(index) = download_panel_stop_of(node) {
         return Some(Focus::Download(index));
+    }
+    if let Some(entry) = side_entry_of(node) {
+        return Some(Focus::Side(entry));
     }
     if node == QUESTION_SENTENCE {
         return Some(Focus::Question(QuestionStop::Sentence));
@@ -445,6 +454,8 @@ pub enum Part {
     Settings(usize),
     /// The star in the address field.
     Star,
+    /// An entry of the sidebar of the four pages.
+    Side(Entry),
     /// The find bar, its field, and one of its buttons; the zoom indicator in the address field.
     Find,
     FindField,
@@ -568,6 +579,8 @@ pub struct State {
     pub page_tree: Option<PageTree>,
     /// The settings page, while a tab shows it.
     pub settings: Option<SettingsTree>,
+    /// The sidebar, while a tab shows one of the four pages that have it.
+    pub side: Option<Sidebar>,
     /// The question that a site's request brought up, while it is open and its tab is shown
     /// (`permission/question.rs`).
     pub question: Option<Question>,
@@ -874,6 +887,10 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.page_tree.is_some() {
         page_children.push(PAGE_HOLDER);
     }
+    // The sidebar is read before the page it stands beside.
+    if state.side.is_some() {
+        page_children.push(SIDE_NAV);
+    }
     if state.settings.is_some() {
         page_children.push(settings_node(0));
     }
@@ -887,6 +904,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         page.set_children(page_children);
     }
     nodes.push((PAGE, page));
+    if let Some(sidebar) = &state.side {
+        sidebar_nodes(sidebar, layout, &mut nodes);
+    }
     if let Some(settings) = &state.settings {
         settings_nodes(settings, layout, &mut nodes);
         mark_own_page(&mut nodes, settings_node(0), strings::settings::ADDRESS);

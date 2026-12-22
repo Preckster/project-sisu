@@ -253,6 +253,11 @@ impl App {
             Focus::Stop(index) => Some(index),
             _ => None,
         };
+        let side_focus = match focus {
+            Focus::Side(entry) => Some(entry),
+            _ => None,
+        };
+        let narrow = sidebar_view::is_narrow(self.window_width);
         let content: Element<'_, Message> = match tab.content {
             // A page of ours stands in the place of the engine's page for a load that failed. The
             // engine's own page is not in the window's tree of widgets at all, so no pointer
@@ -276,7 +281,20 @@ impl App {
             ),
             Content::Settings => match &self.settings {
                 Some(page) => {
-                    settings_view::page(paint, page, &self.settings_items, Message::SettingsAct)
+                    settings_view::page(
+                        paint,
+                        page,
+                        &self.settings_items,
+                        Message::SettingsAct,
+                        settings_view::Around {
+                            sidebar: state.side.clone(),
+                            focused: side_focus,
+                            narrow,
+                            scale: self.pixel_scale(),
+                            active: focus == Focus::Page,
+                            press: Message::SidePressed,
+                        },
+                    )
                 },
                 None => Space::new().into(),
             },
@@ -285,12 +303,14 @@ impl App {
                 &self.bookmarks,
                 &self.bookmarks_items,
                 Message::BookmarksAct,
+                focus == Focus::Page,
             ),
             Content::History => history_view::page(
                 paint,
                 &self.history,
                 &self.history_items,
                 Message::HistoryAct,
+                focus == Focus::Page,
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
@@ -316,6 +336,19 @@ impl App {
                 },
                 None => Space::new().into(),
             },
+        };
+        // The sidebar stands beside the page it is part of; on Settings the page draws it.
+        let content = match &state.side {
+            Some(side) if tab.content != Content::Settings => sidebar_view::around(
+                paint,
+                side,
+                side_focus,
+                narrow,
+                self.pixel_scale(),
+                Message::SidePressed,
+                content,
+            ),
+            _ => content,
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
         if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {

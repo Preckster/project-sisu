@@ -177,7 +177,7 @@ The folder is made up, and so is the answer of the system about the default brow
 
 **EL1. A tab.** Settings is a page of the browser's own, in a tab, at the address `about:settings`, with the title "Settings". "Settings" in the menu opens it (until the menu is built, the button "Settings" at the right end of the toolbar does, on every page: issue #472), and so do three buttons of the site button's panel (EL7). Firefox, Chromium, Brave and Edge use a tab, and Vivaldi a window of its own (seen). A window has at most one such tab: opening Settings where one is open goes to it.
 
-**EL2. Three parts.** At the top the heading, the search field and one button under it ([EF11](#61-the-rules)). At the left the list of the seven categories, and under it, set apart, the button "Put all settings back". To the right of the list, the category that is shown, or the results of a search. In a window too narrow for two columns the list stands above the category, as one row that wraps. The list is part of the page and scrolls with nothing: it is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
+**EL2. Three parts.** At the top the heading, the search field and one button under it ([EF11](#61-the-rules)). At the left a sidebar, shared with Bookmarks, History and Downloads (#548): "Library" (those three, with the number of bookmarks and of downloads) over "Settings" (the seven categories, with icons; "About" shows the version), and under the categories the button "Put all settings back". To the right of the sidebar, the category that is shown, or the results of a search. In a window under 760 pixels wide the sidebar stands under the search field and above the category, as rows that wrap (the Library first, then the categories, without headings and counts), with a line under them. The sidebar is part of the page: it does not scroll with the category (in a window too low for it, it scrolls by itself), and it is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
 
 **EL3. Seven categories, in a fixed order,** which is that of [section 5.9 of the UX direction](../ux-direction.md#59-settings): General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. One category is shown at a time. The page opens on General, unless a button opened it at a place (EL7) or the view of [section 9](#9-a-profile-that-is-older-than-the-checks) is shown. Showing a category changes nothing and sends nothing.
 
@@ -1092,7 +1092,7 @@ Screen-reader support does not gate the first release (decision 5 of the UX dire
 
 | Key | Where | What it does |
 | --- | --- | --- |
-| Tab, Shift+Tab | Anywhere on the page | Move focus to the next or the previous stop, in the order of section 10.2. After the last comes the first |
+| Tab, Shift+Tab | Anywhere on the page | Move focus to the next or the previous stop, in the order of section 10.2. After the last comes the first entry of the Library in the sidebar, and before the first its last one; from there Tab goes back into the page |
 | Up, Down | The list of categories | Move to the next or previous category and show it. Nothing is changed by looking (EL3) |
 | Up, Down | The two modes | Move to the other mode. It is not chosen (EO4) |
 | Space | On a mode | Choose it |
@@ -1116,12 +1116,12 @@ Where more than one row for Escape applies, the innermost does.
 
 | View | Tab goes through, in this order |
 | --- | --- |
-| Settings, with General shown | the search field; "Show the settings that can send something from this computer"; the list of categories (one stop; Up and Down move in it); "Put all settings back"; When the browser starts, open; Default browser; Save downloaded files in; Show how much was blocked; then the first again |
+| Settings, with General shown | the three entries of the Library in the sidebar (they come before the page from the toolbar, and after its last stop); the search field; "Show the settings that can send something from this computer"; the list of categories (one stop; Up and Down move in it); "Put all settings back"; When the browser starts, open; Default browser; Save downloaded files in; Show how much was blocked; then the first again |
 | A question | the box, if the question has one; "Cancel", where focus starts; the answer that acts; then round again, and not out of the question |
 
 **EO1. Everything on the page can be done from the keyboard,** with the keys of section 10.1. Nothing needs a pointer, two keys at once beyond the modifiers, or a key held down.
 
-**EO2. The order of focus is the order of reading:** the search field, the button under it, the list of categories as one stop, "Put all settings back", then the settings of the category from top to bottom, each with its "Put back" after it when it has one.
+**EO2. The order of focus is the order of reading:** the Library of the sidebar, the search field, the button under it, the list of categories as one stop, "Put all settings back", then the settings of the category from top to bottom, each with its "Put back" after it when it has one.
 
 **EO3. The list of categories is one stop, and so is each of the five lists.** (Five with the proxy; changed with the proxy, #539.) Tab enters the list of categories on the category that is shown and leaves it again; Up and Down move in it. A list of sites, of answers or of commands is entered on its first button and left with Tab; Up and Down move between its buttons in the order of reading: "Remove" for each row, then "Add a site" where there is one, then "Remove all"; for the commands, in each row "Change" and "Remove" for each key, then "Add a key", then "Put back" where the row has it, and, while the row says that the keys belong to another command, "Use it here instead" and "Cancel". An empty list is a stop as well, and what is read there is its one line, so that the line is not passed over ([ED3](#13-what-a-screen-reader-is-given)). That a list is one stop is a judgement; whether the list of commands, which is long, should be walked another way is #73's ([follow-up 1](#17-proposed-follow-ups)).
 

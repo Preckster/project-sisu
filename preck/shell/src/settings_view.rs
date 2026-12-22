@@ -17,8 +17,10 @@ use iced::{Element, Fill};
 use crate::paint::Paint;
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::Page;
+use crate::sidebar::{Entry, Sidebar};
+use crate::strings::sidebar as sidebar_words;
 use crate::strings::settings as words;
-use crate::{fonts, look};
+use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -59,8 +61,9 @@ fn item<'a, M: Clone + 'a>(
     index: usize,
     item: &'a Item,
     send: fn(Act) -> M,
+    around: &Around<M>,
 ) -> Option<Element<'a, M>> {
-    let keyboard = has_keyboard(page, item);
+    let keyboard = around.active && has_keyboard(page, item);
     let press = move |act: Act| send(act);
     let line =
         |words: &str, size: f32| -> Element<'a, M> { text(words.to_owned()).size(size).into() };
@@ -115,20 +118,29 @@ fn item<'a, M: Clone + 'a>(
                 .on_press(press(item.act.clone())),
             keyboard,
         ),
-        Kind::Category { selected } => stop(
-            paint,
-            button(text(item.name.clone()).size(look::TEXT).font(if selected {
-                fonts::BOLD
-            } else {
-                fonts::REGULAR
-            }))
-            .width(Fill)
-            .height(look::TARGET)
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .style(paint.category(selected))
-            .on_press(press(item.act.clone())),
-            keyboard,
-        ),
+        Kind::Category { selected } => {
+            let Act::Category(cat) = item.act else {
+                return None;
+            };
+            let entry = Entry::Category(cat);
+            sidebar_view::ringed(
+                paint,
+                sidebar_view::face(
+                    paint,
+                    entry,
+                    item.name.clone(),
+                    around
+                        .sidebar
+                        .as_ref()
+                        .and_then(|side| side.trailing(entry)),
+                    selected,
+                    around.narrow,
+                    around.scale,
+                    press(item.act.clone()),
+                ),
+                keyboard,
+            )
+        },
         Kind::Switch { on } => {
             let label = format!("{}  ({})", item.name, item.value);
             stop(
@@ -218,43 +230,98 @@ fn item<'a, M: Clone + 'a>(
     Some(container(widget).id(item_id(index)).into())
 }
 
-/// The page: the heading, the search field and what is under them at the top, the list of
-/// categories at the left, and the category (or the results of a search, or a question) at the
-/// right. The right part scrolls.
+/// The sidebar round the page (`sidebar.rs`): the Library rows, and what draws the rows.
+pub struct Around<M> {
+    pub sidebar: Option<Sidebar>,
+    /// The entry of the Library that has the keyboard.
+    pub focused: Option<Entry>,
+    /// Whether the window is too narrow for two columns.
+    pub narrow: bool,
+    /// Physical pixels to a logical one.
+    pub scale: f32,
+    /// Whether the keyboard is on the page, so that its stop has the ring.
+    pub active: bool,
+    pub press: fn(Entry) -> M,
+}
+
+/// The page: the sidebar (the Library, the list of categories and what is under it), the
+/// heading, the search field and what is under them at the top, and the category (or the results
+/// of a search, or a question). The category scrolls. In a narrow window the sidebar is rows
+/// under the search field and over the category.
 pub fn page<'a, M: Clone + 'a>(
     paint: Paint,
     state: &'a Page,
     items: &'a [Item],
     send: fn(Act) -> M,
+    around: Around<M>,
 ) -> Element<'a, M> {
+    let narrow = around.narrow;
     let mut top = column![].spacing(look::GAP);
-    let mut side = column![].spacing(look::GAP).width(look::SIDEBAR_WIDTH);
+    let mut categories: Vec<Element<'a, M>> = Vec::new();
+    let mut under: Vec<Element<'a, M>> = Vec::new();
     let mut main = column![].spacing(look::GAP);
     for (index, entry) in items.iter().enumerate() {
-        let Some(widget) = item(paint, state, index, entry, send) else {
+        let Some(widget) = item(paint, state, index, entry, send, &around) else {
             continue;
         };
         match entry.region {
             Region::Top => top = top.push(widget),
-            Region::Side => side = side.push(widget),
+            Region::Side if matches!(entry.kind, Kind::Category { .. }) => categories.push(widget),
+            Region::Side => under.push(widget),
             Region::Main => main = main.push(widget),
         }
     }
-    let body = row![
-        side,
-        scrollable(
-            container(main)
-                .padding(look::PAGE_PADDING / 2.0)
-                .max_width(look::PAGE_COLUMN * 1.5)
-        )
-        .id(MAIN_ID)
-        .width(Fill)
-        .height(Fill),
-    ]
-    .spacing(look::GAP * 3.0)
+    let main = scrollable(
+        container(main)
+            .padding(look::PAGE_PADDING / 2.0)
+            .max_width(look::PAGE_COLUMN * 1.5),
+    )
+    .id(MAIN_ID)
+    .width(Fill)
     .height(Fill);
-    container(column![top, body].spacing(look::GAP * 2.0))
+    let library = match &around.sidebar {
+        Some(side) => sidebar_view::library(
+            paint,
+            side,
+            around.focused,
+            narrow,
+            around.scale,
+            around.press,
+        ),
+        None => Vec::new(),
+    };
+    if narrow {
+        let mut body = column![top].spacing(look::LINE_GAP);
+        body = body.extend(library);
+        if !categories.is_empty() {
+            body = body.push(row(categories).spacing(look::LINE_GAP).wrap());
+        }
+        body = body.extend(under);
+        return column![
+            container(body)
+                .padding([look::SIDE_NARROW_TOP, look::SIDE_NARROW_EDGE])
+                .width(Fill),
+            sidebar_view::divider(paint),
+            container(main).padding([0.0, look::SIDE_NARROW_EDGE]),
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into();
+    }
+    let content = container(column![top, main].spacing(look::GAP * 2.0))
         .padding(look::PAGE_PADDING)
+        .width(Fill)
+        .height(Fill);
+    if categories.is_empty() && library.is_empty() {
+        return content.into();
+    }
+    let mut side = library;
+    if !categories.is_empty() {
+        side.push(sidebar_view::heading(paint, sidebar_words::SETTINGS, false));
+    }
+    side.extend(categories);
+    side.extend(under);
+    row![sidebar_view::column_of(paint, side), content]
         .width(Fill)
         .height(Fill)
         .into()

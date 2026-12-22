@@ -23,6 +23,7 @@ use crate::commands::Command;
 use crate::panel::Control;
 use crate::permission::Answer;
 use crate::permission::question::next_answer;
+use crate::sidebar::Entry;
 
 /// A place of the question that a site's request brings up (rules PK3 and PK4 of
 /// `docs/design/ux/permission-prompts.md`): its sentence, where the keyboard lands, and its three
@@ -93,6 +94,9 @@ pub enum Focus {
     /// (`download_page::Screen::stops`). While the panel is open Tab goes round them and nothing
     /// else, as it does in the site button's panel (rule DL6).
     Download(usize),
+    /// An entry of the sidebar of the four pages (`sidebar.rs`): before the page it stands
+    /// beside in the order of Tab.
+    Side(Entry),
 }
 
 impl Focus {
@@ -139,6 +143,13 @@ impl Focus {
                     .map(Focus::Button),
             )
             .chain(state.notification.is_some().then_some(Focus::Notification))
+            .chain(
+                state
+                    .side
+                    .iter()
+                    .flat_map(|side| side.entries())
+                    .map(Focus::Side),
+            )
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
             } else {
@@ -196,6 +207,8 @@ impl Focus {
             Focus::Line(_) => Focus::Page,
             // The card has gone (it was closed): the keyboard is in the page.
             Focus::Notification => Focus::Page,
+            // The sidebar has gone with its page.
+            Focus::Side(_) => Focus::Page,
             // The downloads panel changed under the keyboard: it goes to the first button; if
             // the panel is shut, the keyboard is on the downloads button, and if the button has
             // gone (it is only there while the window has had a download), in the address field.

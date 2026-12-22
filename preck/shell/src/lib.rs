@@ -112,6 +112,7 @@ pub mod settings;
 pub mod site;
 pub mod site_button;
 pub mod site_state;
+pub mod sidebar;
 pub mod start_page;
 pub mod stats;
 pub mod strings;
@@ -160,6 +161,8 @@ pub mod question_view;
 pub mod report_view;
 #[cfg(feature = "window")]
 pub mod settings_view;
+#[cfg(feature = "window")]
+pub mod sidebar_view;
 #[cfg(feature = "window")]
 pub mod site_view;
 #[cfg(feature = "window")]

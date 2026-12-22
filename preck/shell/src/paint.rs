@@ -193,7 +193,26 @@ impl Paint {
         }
     }
 
-    /// A category in the list of Settings: the open one has the face of the band.
+    /// The words and icons that are quieter than the text: the headings, counts and icons of the
+    /// sidebar. `muted` is false for what is chosen, which is in the colour of the text. In high
+    /// contrast nothing is quieter.
+    pub fn quiet(self, muted: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: (muted && !self.colours.high_contrast())
+                .then(|| self.colour(Role::Placeholder)),
+            ..container::Style::default()
+        }
+    }
+
+    /// A dividing line.
+    pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Edge))),
+            ..container::Style::default()
+        }
+    }
+
+    /// A row of the sidebar: the chosen one has the face of the band.
     pub fn category(self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         let tool = self.tool_button(look::BUTTON_RADIUS);
         move |theme, status| {
