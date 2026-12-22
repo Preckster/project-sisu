@@ -115,7 +115,7 @@ jobs:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
       # True only for a push to dev: then, and only then, the programs are offered for download.
-      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+      PUBLISH: true # TEMPORARY trial of "Run both programs from the collected copy"; removed before review
     defaults:
       run:
         shell: pwsh
