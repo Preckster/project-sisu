@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A mask image with an extreme aspect ratio does not end the page</title>
+<link rel="help" href="https://drafts.fxtf.org/css-masking-1/#the-mask-image">
+<style>
+div {
+  width: 100px;
+  height: 100px;
+  background: green;
+}
+</style>
+<!-- The ratio is infinite, zero, and finite but too large to be multiplied with the box. -->
+<div style="mask: url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e30 1e-30'%3E%3Crect width='10' height='10'/%3E%3C/svg%3E&quot;) 0 0 / cover"></div>
+<div style="mask: url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e-30 1e30'%3E%3Crect width='10' height='10'/%3E%3C/svg%3E&quot;) 0 0 / cover no-repeat"></div>
+<div style="mask: url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e19 1e-19'%3E%3Crect width='10' height='10'/%3E%3C/svg%3E&quot;) 0 0 / cover"></div>
+<!-- The tile is finite here, but its area is not. -->
+<div style="mask: url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e18 1e-18'%3E%3Crect width='10' height='10'/%3E%3C/svg%3E&quot;) 0 0 / cover"></div>
+<div style="mask: url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e18 1e-18'%3E%3Crect width='10' height='10'/%3E%3C/svg%3E&quot;) 0 0 / cover no-repeat"></div>

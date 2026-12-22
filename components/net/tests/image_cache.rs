@@ -2,11 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::resources::ResourceBytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use malloc_size_of_derive::MallocSizeOf;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::image_cache::{
@@ -622,6 +625,21 @@ fn test_natural_size_of_svg() {
     );
     assert_eq!(natural_size(r#"height="30""#), (None, Some(30.), None));
     assert_eq!(natural_size(""), (None, None, None));
+}
+
+#[test]
+fn test_natural_size_of_compressed_svg() {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 20"></svg>"#)
+        .unwrap();
+    let (_, image) = load_svg_image(encoder.finish().unwrap());
+    // Only the size that `usvg` uses is known here.
+    let size = image.natural_size;
+    assert_eq!(
+        (size.width, size.height, size.ratio),
+        (Some(10.), Some(20.), Some(0.5))
+    );
 }
 
 #[test]

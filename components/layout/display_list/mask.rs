@@ -24,6 +24,9 @@
 //! an animated size or gradient makes a new image for every frame. An element without a mask
 //! only pays for the look at its style.
 //!
+//! All masks of a display list share a [`MaskBudget`]. Once a page has used it up, its further
+//! masks are made at a low resolution.
+//!
 //! Not supported: `mask-composite` (layers are always added), `mask-border`, and references to
 //! an SVG `<mask>` element, for which the element is painted without a mask. Mask images are
 //! fetched like background images, and not with CORS as the specification asks.
@@ -31,10 +34,9 @@
 use app_units::Au;
 use euclid::Point2D;
 use net_traits::image_cache::Image as CachedImage;
-use paint_api::{ImageUpdate, SerializableImageData};
+use paint_api::{ImageBundle, ImageUpdate};
 use pixels::{PixelFormat, RasterImage, scale_a8_image};
 use rustc_hash::FxHashMap;
-use servo_base::generic_channel::GenericSharedMemory;
 use servo_url::ServoUrl;
 use style::computed_values::image_rendering::T as ImageRendering;
 use style::computed_values::mask_clip::single_value::T as MaskClip;
@@ -64,10 +66,46 @@ use crate::style_ext::ComputedValuesExt;
 
 /// The largest number of pixels in a mask image. A larger mask is made at a lower resolution
 /// and scaled up. This is about the size of a 4K screen.
-const MAX_MASK_PIXELS: f32 = 4096.0 * 2048.0;
+const MAX_MASK_PIXELS: usize = 4096 * 2048;
+
+/// The number of pixels that all masks of one display list may take together.
+const MAX_MASK_PIXELS_PER_DISPLAY_LIST: usize = 4 * MAX_MASK_PIXELS;
+
+/// The number of pixels that a mask image may always have, even if nothing is left of the
+/// budget. This is enough to recognize a shape, and in the order of what an element costs anyway.
+const MIN_MASK_PIXELS: usize = 32 * 32;
 
 /// The largest width or height of a mask image.
 const MAX_MASK_DIMENSION: f32 = 8192.0;
+
+/// The pixels that the masks of a display list may still take.
+///
+/// What a mask takes only depends on the page and not on which images exist already or are
+/// ready. Otherwise the masks of an unchanged page could get another size in the next display
+/// list, and would have to be made again.
+pub(super) struct MaskBudget {
+    remaining_pixels: usize,
+}
+
+impl Default for MaskBudget {
+    fn default() -> Self {
+        Self {
+            remaining_pixels: MAX_MASK_PIXELS_PER_DISPLAY_LIST,
+        }
+    }
+}
+
+impl MaskBudget {
+    /// Get the size for an image that should have the given size in device pixels, and take its
+    /// pixels from the budget. `passes` says how often all the pixels are worked through.
+    fn take(&mut self, size: LayoutSize, passes: usize) -> (u32, u32) {
+        let max_pixels = (self.remaining_pixels / passes).clamp(MIN_MASK_PIXELS, MAX_MASK_PIXELS);
+        let (width, height) = limit_size(size, max_pixels);
+        let taken = (width as usize * height as usize).saturating_mul(passes);
+        self.remaining_pixels = self.remaining_pixels.saturating_sub(taken);
+        (width, height)
+    }
+}
 
 /// The mask images that the last display list uses, by what they were made from.
 pub(crate) struct MaskImages {
@@ -75,8 +113,8 @@ pub(crate) struct MaskImages {
     /// element of the document and not an image.
     document_url: ServoUrl,
     images: FxHashMap<MaskImageKey, CachedMaskImage>,
-    /// The images made since the last call to [`Self::take_new_images`].
-    new_images: Vec<ImageUpdate>,
+    /// The images made since the last call to [`Self::take_new_images`], with their border.
+    new_images: Vec<(ImageKey, ImageDescriptor, Vec<u8>)>,
 }
 
 struct CachedMaskImage {
@@ -115,9 +153,14 @@ impl MaskImages {
         }
     }
 
-    /// The images that have to be sent to the renderer before the display list that uses them.
+    /// The update with all new images, which has to be sent to the renderer before the display
+    /// list that uses them.
     pub(crate) fn take_new_images(&mut self) -> Vec<ImageUpdate> {
-        std::mem::take(&mut self.new_images)
+        if self.new_images.is_empty() {
+            return Vec::new();
+        }
+        let new_images = std::mem::take(&mut self.new_images);
+        vec![ImageUpdate::AddImages(ImageBundle::new(new_images))]
     }
 
     /// Forget all images that were not used since the last call, and return the updates that
@@ -153,17 +196,8 @@ impl MaskImages {
             height: coverage.height,
         };
         let coverage = coverage.with_border();
-        self.new_images.push(ImageUpdate::AddImage(
-            image_key,
-            ImageDescriptor::new(
-                coverage.width as i32,
-                coverage.height as i32,
-                ImageFormat::R8,
-                ImageDescriptorFlags::empty(),
-            ),
-            SerializableImageData::Raw(GenericSharedMemory::from_vec(coverage.values)),
-            false, /* is_animated_image */
-        ));
+        self.new_images
+            .push((image_key, coverage.descriptor(), coverage.values));
         self.images
             .insert(key, CachedMaskImage { image, used: true });
         Some(image)
@@ -231,6 +265,15 @@ impl CoverageImage {
             values,
         }
     }
+
+    fn descriptor(&self) -> ImageDescriptor {
+        ImageDescriptor::new(
+            self.width as i32,
+            self.height as i32,
+            ImageFormat::R8,
+            ImageDescriptorFlags::empty(),
+        )
+    }
 }
 
 /// What a tile of a mask layer is made from.
@@ -287,9 +330,8 @@ impl MaskSource {
         }
     }
 
-    /// Create the image of one tile. If the image is only going to be stretched by WebRender it may
-    /// be smaller than the tile (`may_be_smaller`), which saves scaling up small images here.
-    fn create_tile(&self, may_be_smaller: bool) -> CoverageImage {
+    /// Create the image of one tile.
+    fn create_tile(&self) -> CoverageImage {
         match *self {
             MaskSource::Solid(value) => CoverageImage {
                 width: 1,
@@ -303,15 +345,7 @@ impl MaskSource {
                 luminance,
                 pixelated,
                 ..
-            } => {
-                let frame = image.first_frame();
-                let (width, height) = if may_be_smaller && !pixelated {
-                    (width.min(frame.width), height.min(frame.height))
-                } else {
-                    (width, height)
-                };
-                coverage_of_raster_image(image, width, height, luminance, pixelated)
-            },
+            } => coverage_of_raster_image(image, width, height, luminance, pixelated),
             MaskSource::Gradient {
                 ref gradient,
                 tile_size,
@@ -322,7 +356,7 @@ impl MaskSource {
     }
 }
 
-/// A mask layer that lets something through.
+/// A mask layer that has at least one tile.
 struct MaskLayer {
     source: MaskSource,
     tiles: TileLayout,
@@ -331,12 +365,15 @@ struct MaskLayer {
 }
 
 impl MaskLayer {
-    /// The only tile that can be seen, if there is only one.
-    fn only_visible_tile(&self) -> Option<LayoutRect> {
-        let first_tile =
-            LayoutRect::from_origin_and_size(self.tiles.bounds.min, self.tiles.tile_size);
-        (!self.tiles.repeat || first_tile.contains_box(&self.clip_rect)).then_some(first_tile)
+    fn is_transparent(&self) -> bool {
+        matches!(self.source, MaskSource::Solid(0))
     }
+}
+
+/// The only tile that can be seen inside of the clip, if there is only one.
+fn only_visible_tile(tiles: &TileLayout, clip_rect: &LayoutRect) -> Option<LayoutRect> {
+    let first_tile = LayoutRect::from_origin_and_size(tiles.bounds.min, tiles.tile_size);
+    (!tiles.repeat || first_tile.contains_box(clip_rect)).then_some(first_tile)
 }
 
 /// The mask uses something that is not supported, so the element is painted without a mask.
@@ -490,6 +527,10 @@ impl DisplayListBuilder<'_> {
         ) else {
             return Ok(None);
         };
+        // An extreme aspect ratio can make a tile that is larger than any number.
+        if !tiles.tile_size.is_finite() {
+            return Ok(None);
+        }
 
         let luminance = match get_cyclic(&mask_style.mask_mode.0, index) {
             // > If the <mask-reference> is of type <image>, the alpha values of the mask layer
@@ -497,7 +538,7 @@ impl DisplayListBuilder<'_> {
             MaskMode::MatchSource | MaskMode::Alpha => false,
             MaskMode::Luminance => true,
         };
-        let (width, height) = self.mask_image_size(tiles.tile_size);
+        let tile_size_in_pixels = tiles.tile_size * self.device_pixel_ratio.get();
         let source = match resolved_image {
             ResolvedImage::Color(color) => {
                 let color = rgba(style.resolve_color(color));
@@ -508,44 +549,62 @@ impl DisplayListBuilder<'_> {
                 let gradient = CoverageGradient::new(gradient, luminance);
                 // A gradient that does not change along an axis needs one pixel there.
                 let (varies_in_x, varies_in_y) = gradient.varying_axes();
+                let mut size = tile_size_in_pixels;
+                if !varies_in_x {
+                    size.width = 1.0;
+                }
+                if !varies_in_y {
+                    size.height = 1.0;
+                }
+                let (width, height) = self.mask_budget.take(size, 1);
                 MaskSource::Gradient {
                     gradient,
                     tile_size: tiles.tile_size,
-                    width: if varies_in_x { width } else { 1 },
-                    height: if varies_in_y { height } else { 1 },
+                    width,
+                    height,
                 }
             },
             ResolvedImage::Image { image, .. } => {
+                let pixelated = matches!(
+                    style.get_inherited_box().image_rendering,
+                    ImageRendering::Pixelated | ImageRendering::CrispEdges
+                );
+                // If WebRender only has to stretch the tile, the image can be smaller than the
+                // tile. This saves scaling up small images here.
+                let may_be_smaller = !pixelated &&
+                    mask_style.mask_image.0.len() == 1 &&
+                    only_visible_tile(&tiles, &clip_rect).is_some();
+
+                let mut size = tile_size_in_pixels;
+                if may_be_smaller && let CachedImage::Raster(image) = &image {
+                    let frame = image.first_frame();
+                    size = size.min(LayoutSize::new(frame.width as f32, frame.height as f32));
+                }
+                let (width, height) = self.mask_budget.take(size, 1);
                 let image = match image {
-                    CachedImage::Raster(image) => (*image).clone(),
-                    CachedImage::Vector(vector_image) => {
-                        // If this is not available yet, the display list is built again later.
-                        let Some(image) = node.and_then(|node| {
-                            self.image_resolver.rasterize_vector_image(
-                                vector_image.id,
-                                DeviceIntSize::new(width as i32, height as i32),
-                                node,
-                                vector_image.svg_id,
-                            )
-                        }) else {
-                            return Ok(None);
-                        };
-                        image
+                    CachedImage::Raster(image) => Some((*image).clone()),
+                    CachedImage::Vector(vector_image) => node.and_then(|node| {
+                        self.image_resolver.rasterize_vector_image(
+                            vector_image.id,
+                            DeviceIntSize::new(width as i32, height as i32),
+                            node,
+                            vector_image.svg_id,
+                        )
+                    }),
+                };
+                match image.and_then(|image| Some((image.id?, image))) {
+                    Some((image_key, image)) => MaskSource::Image {
+                        image,
+                        image_key,
+                        width,
+                        height,
+                        luminance,
+                        pixelated,
                     },
-                };
-                let Some(image_key) = image.id else {
-                    return Ok(None);
-                };
-                MaskSource::Image {
-                    image,
-                    image_key,
-                    width,
-                    height,
-                    luminance,
-                    pixelated: matches!(
-                        style.get_inherited_box().image_rendering,
-                        ImageRendering::Pixelated | ImageRendering::CrispEdges
-                    ),
+                    // If a vector image is not available yet, the display list is built again
+                    // later. Until then the layer is transparent, but it already takes its part
+                    // of the budget, so that the other masks do not change their size then.
+                    None => MaskSource::Solid(0),
                 }
             },
         };
@@ -563,12 +622,15 @@ impl DisplayListBuilder<'_> {
         let generate_image_key = move || image_cache.get_image_key();
 
         if let [layer] = layers &&
-            let Some(tile) = layer.only_visible_tile()
+            let Some(tile) = only_visible_tile(&layer.tiles, &layer.clip_rect)
         {
+            if layer.is_transparent() {
+                return None;
+            }
             let image = self.mask_images.get_or_create(
                 MaskImageKey::Tile(layer.source.key()),
                 generate_image_key,
-                || layer.source.create_tile(true),
+                || layer.source.create_tile(),
             )?;
             return Some((image, tile));
         }
@@ -577,7 +639,12 @@ impl DisplayListBuilder<'_> {
             .iter()
             .map(|layer| layer.clip_rect)
             .reduce(|a, b| a.union(&b))?;
-        let (width, height) = self.mask_image_size(area.size());
+        let (width, height) = self
+            .mask_budget
+            .take(area.size() * self.device_pixel_ratio.get(), layers.len());
+        if layers.iter().all(MaskLayer::is_transparent) {
+            return None;
+        }
         let key = MaskImageKey::Composite {
             width,
             height,
@@ -593,18 +660,22 @@ impl DisplayListBuilder<'_> {
             })?;
         Some((image, area))
     }
-
-    /// The size in pixels of a mask image that covers the given size on the page.
-    fn mask_image_size(&self, size: LayoutSize) -> (u32, u32) {
-        limit_size(size * self.device_pixel_ratio.get())
-    }
 }
 
-fn limit_size(size: LayoutSize) -> (u32, u32) {
-    let scale = (MAX_MASK_PIXELS / (size.width * size.height))
-        .sqrt()
-        .min(1.0);
-    let limit = |length: f32| (length * scale).round().clamp(1.0, MAX_MASK_DIMENSION) as u32;
+/// Get a size with about the same aspect ratio and not more than the given number of pixels.
+/// Neither the width nor the height is ever zero.
+fn limit_size(size: LayoutSize, max_pixels: usize) -> (u32, u32) {
+    // With this limit the number of pixels is always finite.
+    let size = size.min(LayoutSize::new(1e15, 1e15));
+    let max_pixels = max_pixels as f32;
+    let scale = (max_pixels / size.area()).sqrt();
+    let size = if scale < 1.0 {
+        (size * scale).floor()
+    } else {
+        size.round()
+    };
+    let max_length = max_pixels.min(MAX_MASK_DIMENSION);
+    let limit = |length: f32| length.clamp(1.0, max_length) as u32;
     (limit(size.width), limit(size.height))
 }
 
@@ -716,7 +787,7 @@ fn layer_geometry(layer: &MaskLayer, area: LayoutRect) -> [u32; 12] {
 fn composite(layers: &[MaskLayer], area: LayoutRect, width: usize, height: usize) -> CoverageImage {
     let mut values = vec![0; width * height];
     for layer in layers {
-        let tile = layer.source.create_tile(false);
+        let tile = layer.source.create_tile();
         let TileLayout {
             bounds,
             tile_size,
@@ -1056,13 +1127,12 @@ mod tests {
     fn a_single_tile_is_recognized() {
         let clip_rect = rect(0.0, 0.0, 10.0, 10.0);
         let small_tile = rect(2.0, 2.0, 5.0, 5.0);
-        let layer = |tile, repeat| solid_layer(255, tile, clip_rect, repeat);
-        assert_eq!(
-            layer(small_tile, false).only_visible_tile(),
-            Some(small_tile)
-        );
-        assert_eq!(layer(small_tile, true).only_visible_tile(), None);
-        assert_eq!(layer(clip_rect, true).only_visible_tile(), Some(clip_rect));
+        let only_tile = |tile, repeat| {
+            only_visible_tile(&solid_layer(255, tile, clip_rect, repeat).tiles, &clip_rect)
+        };
+        assert_eq!(only_tile(small_tile, false), Some(small_tile));
+        assert_eq!(only_tile(small_tile, true), None);
+        assert_eq!(only_tile(clip_rect, true), Some(clip_rect));
     }
 
     #[test]
@@ -1131,17 +1201,105 @@ mod tests {
 
     #[test]
     fn large_masks_are_limited() {
-        assert_eq!(limit_size(Size2D::new(20.4, 0.1)), (20, 1));
-        let (width, height) = limit_size(Size2D::new(1000.0, 100_000.0));
+        let limit = |width, height| limit_size(Size2D::new(width, height), MAX_MASK_PIXELS);
+        assert_eq!(limit(20.4, 0.1), (20, 1));
+        assert_eq!(limit(4096.0, 2048.0), (4096, 2048));
+        let (width, height) = limit(1000.0, 100_000.0);
         assert_eq!(height, MAX_MASK_DIMENSION as u32);
-        assert!((width * height) as f32 <= MAX_MASK_PIXELS);
+        assert!((width * height) as usize <= MAX_MASK_PIXELS);
+    }
+
+    #[test]
+    fn limited_sizes_are_never_zero_or_too_large() {
+        let lengths = [
+            0.0,
+            1e-30,
+            0.6,
+            1.5,
+            33.0,
+            5000.0,
+            1e19,
+            1e38,
+            f32::INFINITY,
+        ];
+        for max_pixels in [MIN_MASK_PIXELS, 5000, MAX_MASK_PIXELS] {
+            for (width, height) in lengths.iter().flat_map(|a| lengths.map(|b| (*a, b))) {
+                let limited = limit_size(Size2D::new(width, height), max_pixels);
+                assert!(limited.0 > 0 && limited.1 > 0, "{width} {height}");
+                assert!(
+                    limited.0 as usize * limited.1 as usize <= max_pixels,
+                    "{width} {height} {max_pixels}: {limited:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn masks_share_a_budget() {
+        let full = Size2D::new(4096.0, 2048.0);
+        let sizes = || {
+            let mut budget = MaskBudget::default();
+            [(); 6].map(|_| budget.take(full, 1))
+        };
+        // Four full masks, and then the shape is still there.
+        assert_eq!(sizes()[..4], [(4096, 2048); 4]);
+        assert_eq!(sizes()[4..], [(45, 22); 2]);
+        // The next display list of the same page has the same sizes.
+        assert_eq!(sizes(), sizes());
+
+        // Small masks are not touched by that.
+        let mut budget = MaskBudget {
+            remaining_pixels: 0,
+        };
+        assert_eq!(budget.take(Size2D::new(24.0, 24.0), 1), (24, 24));
+    }
+
+    #[test]
+    fn every_layer_counts_for_the_budget() {
+        let mut budget = MaskBudget::default();
+        assert_eq!(budget.take(Size2D::new(1000.0, 1000.0), 3), (1000, 1000));
+        assert_eq!(
+            budget.remaining_pixels,
+            MAX_MASK_PIXELS_PER_DISPLAY_LIST - 3_000_000
+        );
+
+        // With 32 layers, a 32nd of the budget is left for the size of the image.
+        let mut budget = MaskBudget::default();
+        let (width, height) = budget.take(Size2D::new(4096.0, 2048.0), 32);
+        assert_eq!((width, height), (1448, 724));
+        assert!(budget.remaining_pixels < MIN_MASK_PIXELS * 32);
+    }
+
+    #[test]
+    fn many_images_are_sent_together() {
+        let mut images = MaskImages::new(ServoUrl::parse("https://example.org/").unwrap());
+        for value in 0..=64 {
+            images.get_or_create(
+                MaskImageKey::Tile(SourceKey::Solid(value)),
+                || Some(ImageKey::new(IdNamespace(1), value as u32)),
+                || MaskSource::Solid(value).create_tile(),
+            );
+        }
+
+        // There is one piece of shared memory for all of them, however many there are.
+        let updates = images.take_new_images();
+        let [ImageUpdate::AddImages(bundle)] = &updates[..] else {
+            panic!("{updates:?}");
+        };
+        let sent = Vec::from_iter(bundle.iter().map(|(key, descriptor, data)| {
+            assert_eq!(descriptor.size, DeviceIntSize::new(3, 3));
+            (key.1, data.to_vec())
+        }));
+        let expected = (0..=64).map(|value| (value, vec![value as u8; 9]));
+        assert_eq!(sent, Vec::from_iter(expected));
+        assert!(images.take_new_images().is_empty());
     }
 
     #[test]
     fn images_are_kept_while_they_are_used() {
         let mut images = MaskImages::new(ServoUrl::parse("https://example.org/").unwrap());
         let image_key = ImageKey::new(IdNamespace(1), 1);
-        let tile = || MaskSource::Solid(7).create_tile(true);
+        let tile = || MaskSource::Solid(7).create_tile();
         let key = || MaskImageKey::Tile(SourceKey::Solid(7));
 
         let image = images

@@ -86,6 +86,7 @@ mod painted_region;
 mod stacking_context;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
+use mask::MaskBudget;
 pub(crate) use mask::MaskImages;
 pub(crate) use paint_timing_handler::{
     ContainerTimingRootChain, ContainerTimingRoots, PaintTimingHandler,
@@ -188,6 +189,9 @@ pub(crate) struct DisplayListBuilder<'a> {
 
     /// The images that are used to paint `mask-image`.
     mask_images: &'a mut MaskImages,
+
+    /// How many pixels the images for `mask-image` may still take in this display list.
+    mask_budget: MaskBudget,
 
     /// The device pixel ratio used for this `Document`'s display list.
     device_pixel_ratio: Scale<f32, StyloCSSPixel, StyloDevicePixel>,
@@ -307,6 +311,7 @@ impl DisplayListBuilder<'_> {
             clip_map: Default::default(),
             image_resolver,
             mask_images,
+            mask_budget: Default::default(),
             device_pixel_ratio,
             paint_timing_handler,
             reflow_statistics,
