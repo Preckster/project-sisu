@@ -336,6 +336,22 @@ What is in a process's environment is in its memory: whoever can read that memor
 
 **What the list protects against, and what not.** It keeps the variables out of the child's *own* memory: a fault that lets a page read that memory, or a dump of the child, does not show them. It does **not** protect against code that runs in the child. On Linux the child runs as the same user as the first process, so that code can read the first process's environment, proxy password included, from `/proc/<first process>/environ`, with and without `--sandbox`. A lockdown that is to be a boundary must refuse this file (issue #621).
 
+**Why the first process is not made non-dumpable (issue #621).** On Linux, `prctl(PR_SET_DUMPABLE, 0)` in the first process would stop other processes of the user from reading its `environ`, `maps`, `mem`, `fd`, `cwd`, `exe` and `root` under `/proc`, with no lockdown. **The first process does not do this, in any build.** It was measured on Debian 13 (kernel 7.0, Yama `ptrace_scope` 1) with small programs that switch it off the same way, not with the browser:
+
+| Looked at | With the process not dumpable |
+| --- | --- |
+| Another process of the user reads `/proc/<pid>/` | `environ`, `maps`, `mem`, `auxv`, `fd`, `cwd`, `exe` and `root` are refused. `cmdline` and `status` are still read |
+| The desktop's portals (`xdg-desktop-portal` 1.20.3) | **Every call is refused**: `AccessDenied: Portal operation not allowed: Unable to open /proc/<pid>/root` |
+| Sound: PulseAudio 17.0, and PipeWire 1.4.2 through `pipewire-pulse` and its own protocol | No change in what a client was allowed to do. `pipewire-pulse` writes a line that it could not look whether the client is a Flatpak |
+| Core dump | None is written |
+| A debugger | `gdb` and `strace` that start the program work as before. Attaching to the running program was refused both with and without it, by Yama; where Yama allows attaching, this would refuse it |
+| A backtrace that the process prints of itself from a signal handler | No change |
+| The process's own `/proc/self` | `maps`, `smaps`, `statm`, `status`, `exe` and `fd` open as before; `environ`, `auxv`, `mem` and `io` are refused |
+
+The price is the portals. The file dialogues of servoshell and of the window ask the portal first (the crate `rfd`). When the portal refuses, `rfd` runs the program `zenity` instead, so on a system without `zenity` there is no file dialogue, and elsewhere it is not the desktop's own. That was read in `rfd` 0.18.0; no dialogue was opened here. Anything else that the first process will ask a portal for is refused in the same way.
+
+And without a lockdown it would protect little. A content process that has been taken over then opens any file that the user can, the profile among them, and reads `environ` of the user's other processes, where the same proxy variables usually are, because the whole session has them. So the protection is the lockdown's work: a lockdown that is to be a boundary refuses `/proc` of every other process. Ask again if the first process no longer talks to a portal itself.
+
 | Variables | System | Why a child needs them |
 | --- | --- | --- |
 | `TZ` | all | The time zone, when the person set one. |
