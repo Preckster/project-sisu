@@ -493,12 +493,14 @@ def main() -> None:
     out = Path(args[0]).resolve()
     if args[1] == "--pages":
         # Over HTTP, as a site would send them: Firefox takes no second file for a page from the disk.
-        folder_of_pages = str(Path(args[2]).resolve().parent)
-        handler = functools.partial(QuietHandler, directory=folder_of_pages)
+        # From the root of the checkout, so that a page can use a font of the tests.
+        folder_of_pages = Path(args[2]).resolve().parent
+        root = next((parent for parent in folder_of_pages.parents if (parent / ".git").exists()), folder_of_pages)
+        handler = functools.partial(QuietHandler, directory=str(root))
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_port}/"
-        jobs = [(Path(page).stem, base + Path(page).name, False) for page in args[2:]]
+        jobs = [(Path(page).stem, base + Path(page).resolve().relative_to(root).as_posix(), False) for page in args[2:]]
         settle, use, below = min(settle, 2.0), False, False
     else:
         wanted = positions(args[2])
