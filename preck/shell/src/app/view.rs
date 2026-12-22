@@ -36,7 +36,6 @@ impl App {
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
         let outside = state.question.is_some().then_some(Message::OutsideQuestion);
-        let shape_key = site_view::shape_key(paint, state.site.shape, self.scale);
         let tab_row = watch(
             tab_view::tab_row(
                 paint,
@@ -48,6 +47,7 @@ impl App {
                         _ => None,
                     },
                     button_keyboard: focus == Focus::Button(Command::NewTab),
+                    scale: self.pixel_scale(),
                 },
                 &self.tab_geometry(),
                 &tab_view::Handlers {
@@ -97,10 +97,7 @@ impl App {
                 let mut group = row![site_view::site_button(
                     paint,
                     &state.site,
-                    match &self.shape {
-                        Some((cached, handle)) if *cached == shape_key => handle.clone(),
-                        _ => site_view::shape_handle(shape_key),
-                    },
+                    self.pixel_scale(),
                     focus == Focus::Site,
                     Message::SiteButton,
                 )]
@@ -153,14 +150,10 @@ impl App {
                     )
                     .width(Fill);
                     // The star lies over the right end of the field (rule BK1).
-                    let star_key = bookmarks_view::star_key(paint, state_star.kept, self.scale);
-                    let picture = match &self.star_picture {
-                        Some((cached, handle)) if *cached == star_key => handle.clone(),
-                        _ => bookmarks_view::star_handle(star_key),
-                    };
                     let mut stack = Stack::new().push(field).push(bookmarks_view::star(
                         paint,
-                        picture,
+                        state_star.kept,
+                        self.pixel_scale(),
                         state_star.available,
                         focus == Focus::Star,
                         Message::StarPressed,

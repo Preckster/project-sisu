@@ -82,7 +82,7 @@ Names such as `example.org`, `example.net`, `tracker.example` and `evil.test` ar
 | `(!)` | A warning triangle | A triangle standing on its base, with an exclamation mark inside. The words "Not secure" stand to its right and belong to the button. |
 | `(p)` | A page | An upright rectangle with one corner folded over. |
 
-These are descriptions, not artwork. The look of the icons, like the colours and the name, is set late and in one place ([the UX direction](../ux-direction.md#7-decisions-for-the-owner), under its table of decisions). What this document fixes is that there are four, what each means, and that their outlines differ.
+These are descriptions, not artwork. The artwork is Lucide's `shield`, `shield-off`, `triangle-exclamation-point` and `file` ([the window's icons](icons.md), issue #537), drawn as outlines in the colour of the button's text. They differ from the words above in small ways: the shield's top edge rises to a point in the middle, and the struck-through shield's bar runs from corner to corner of the picture. The look of the icons, like the colours and the name, is set late and in one place ([the UX direction](../ux-direction.md#7-decisions-for-the-owner), under its table of decisions). What this document fixes is that there are four, what each means, and that their outlines differ.
 
 ### 3.2 The rules
 
@@ -802,7 +802,7 @@ For each of the four shapes, in the light, the dark and the high-contrast palett
 
 1. Draw the button, without number or words, and reduce the picture to two values: every pixel is either "drawn" or "not drawn".
 2. For each pair of shapes, count the pixels that are drawn in one and not in the other. The test fails if that count is less than a fifth of the pixels drawn in the smaller of the two shapes. The fifth is a starting value: it has to be large enough that the bar of the struck-through shield counts as a difference at the smallest size, and SB2's description of the bar is written to make it so.
-3. The contrast of each shape against the field is checked by the script of #82.[1]
+3. The contrast of each shape is that of the button's text on the button, which the script of #82 checks: a shape is drawn in that colour (issue #537).[1]
 
 The test does not show that people can tell the shapes apart. That is for #81: a person is shown each shape in grey and asked what it means.
 
@@ -895,9 +895,9 @@ None has been filed.
 8. **For #73, commands and keys:** the rows of section 9.1 and the three commands named there. *Done by issue #278: two of the three commands are in the table, with no key (note 8 of the commands page); "Clear this site's cookies and data" has no row until the engine can do it (SD2).*
 9. **A view of the certificate,** and a sentence in the panel when the certificate was issued by an authority that was added on this computer and did not come with the browser.
 10. **For #81, the usability test:** whether the line "Protection mode" in the panel is noticed and understood, and whether it helps a person with a site that does not work (changed by decision 3 of the UX direction); whether the shield is read as "the browser is blocking" or as "this site is safe" (SB7); whether the three shapes are told apart in grey; whether people expect the reload and lose work to it (section 7.2); whether "Show" is found; whether step 2 is understood as something that sends nothing by itself; SA1 and SA4 with people who use a screen reader.
-11. **For #82, palette and sizes:** the four shapes and the number in the script that checks contrast; the icons themselves. *Done by issue #278: the role `shape` and the pair `shape_on_field` are in `palette.toml`, and the script checks them.*
+11. **For #82, palette and sizes:** the four shapes and the number in the script that checks contrast; the icons themselves. *Done by issue #278: the role `shape` and the pair `shape_on_field` are in `palette.toml`, and the script checks them. Changed by issue #537: the shapes are Lucide's and are drawn in the colour of the button's text, so the role and the pair are gone and the pairs of button text measure them.*
 12. **Pages from this computer.** Whether `http:` pages from `localhost` and `127.0.0.1` should carry "Not secure" (section 3.5). Dropping it would change example 23 of the address field's specification.
-13. **Delete the model** in `docs/design/ux/site-button/model/` when the unit tests of section 11.1 exist. *Done by issue #278: the unit tests of `preck/shell/src/site.rs`, `site_button.rs`, `counter.rs`, `switch.rs`, `shapes.rs` and `panel.rs` hold the tables.*
+13. **Delete the model** in `docs/design/ux/site-button/model/` when the unit tests of section 11.1 exist. *Done by issue #278: the unit tests of `preck/shell/src/site.rs`, `site_button.rs`, `counter.rs`, `switch.rs`, `shapes.rs` (since issue #537 `icons.rs`) and `panel.rs` hold the tables.*
 14. **For the accessibility layer** ([section 5.3 of the route for screen readers](../accessibility-route.md#53-the-work-and-its-size)): the elements of a pop-up panel, with the types of section 10, which its trial did not cover; keyboard focus on a heading (SK1, SK8); and one more step in its test by hand, on whether a screen reader says the button's description when focus arrives. *Done by issue #278 as far as a unit test and the Windows step can show: the panel is a dialog with a heading that can hold the keyboard, groups, a switch and a list; whether a screen reader says the description when focus arrives has not been tried with one.*
 15. **For #129, the first-run screen (changed by decision 3 of the UX direction):** the names of the two modes as the panel shows them ("User-friendly", "Privacy first"); what each mode sets; whether the panel's line should say something when the person has changed individual settings away from the mode's values; and whether Privacy first, if it clears site data at close, adds a sentence to section 5.7 (note 2 of section 14).
 

@@ -85,14 +85,6 @@ impl App {
         }
     }
 
-    /// Makes the picture of the star again if what it is made from has changed.
-    pub(super) fn refresh_star(&mut self) {
-        let key = bookmarks_view::star_key(self.paint, self.star_state().kept, self.scale);
-        if self.star_picture.as_ref().map(|(cached, _)| cached) != Some(&key) {
-            self.star_picture = Some((key, bookmarks_view::star_handle(key)));
-        }
-    }
-
     /// Writes the bookmarks if they changed, and says so if they could not be written.
     pub(super) fn save_bookmarks(&mut self) {
         if let Err(error) =

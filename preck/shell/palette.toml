@@ -59,6 +59,12 @@ ring_gap = 2.0
 # The line round a panel, a field or a button, and the roundness of its corners.
 edge_width = 1.0
 edge_radius = 4.0
+# The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
+# opens one, the star in the address field, and the site button's shape.
+icon_close = 12.0
+icon_new_tab = 16.0
+icon_star = 16.0
+icon_site = 15.0
 
 # The light variant: the window's usual look.
 [light]
@@ -78,8 +84,6 @@ selection = "#0B57D040"
 check = "#0B57D0"
 check_mark = "#FFFFFF"
 ring = "#0B57D0"
-# The outline of the site button's four shapes (docs/design/ux/site-button.md, rule SB6).
-shape = "#1A1A1A"
 
 [dark]
 background = "#1F1F1F"
@@ -98,7 +102,6 @@ selection = "#8AB4F860"
 check = "#8AB4F8"
 check_mark = "#0A1A33"
 ring = "#8AB4F8"
-shape = "#ECECEC"
 
 # What the window uses where the system gives no colours of its own (on Linux; and on Windows
 # when the person chose "high contrast" in the window's own setting while Windows has no contrast
@@ -121,7 +124,6 @@ selection = "#FFFFFF4D"
 check = "#1AEBFF"
 check_mark = "#000000"
 ring = "#FFFFFF"
-shape = "#FFFFFF"
 
 # Which of Windows' own colours each role of `[high-contrast]` takes while a contrast theme is
 # on. The names are the ones Microsoft gives them (`GetSysColor`: COLOR_WINDOW, COLOR_WINDOWTEXT,
@@ -147,7 +149,6 @@ selection = "WindowText@30"
 check = "Highlight"
 check_mark = "HighlightText"
 ring = "WindowText"
-shape = "WindowText"
 
 # The pairs that the check measures, in each variant: the first name is drawn on the second. A
 # third name, where there is one, is what lies under the second, which is not opaque.
@@ -171,4 +172,3 @@ edge_on_panel = ["edge", "panel"]
 edge_on_field = ["edge", "field"]
 edge_on_button = ["edge", "button"]
 ring_on_background = ["ring", "background"]
-shape_on_field = ["shape", "field"]

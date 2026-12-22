@@ -48,6 +48,8 @@ components/fonts/tests/support/*/OFL.txt | licence text of the font project, unc
 docs/third-party-licences/windows-build/*-* | licence texts of the libraries that travel with the Windows download, taken from those projects; only index.txt is ours and has the header
 preck/shell/data/towns/towns.tsv | the list of towns: data from GeoNames under Creative Commons Attribution 4.0, changed by the script beside it; it carries no header of ours, and its first line is the credit that the licence asks for (preck/shell/data/towns/README.md, docs/licences.md)
 preck/shell/data/towns/GeoNames-readme.txt | GeoNames' own readme, as GeoNames publishes it, byte for byte (preck/shell/data/towns/README.md, docs/licences.md)
+preck/shell/icons/*.svg | icons from Lucide, byte for byte as Lucide publishes them (docs/licences.md)
+preck/shell/icons/LICENSE | Lucide's licence file, unchanged (docs/licences.md)
 
 # Pages that a program shows, written by a script. (resources/resource_protocol/license.html, the page of
 # servoshell, needs no line: Servo has that file, so it is not a file of ours.)

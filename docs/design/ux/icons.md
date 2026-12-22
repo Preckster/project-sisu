@@ -7,8 +7,10 @@
 # The window's icons
 
 - **Issue:** [#537](https://github.com/Preckster/project-sisu/issues/537). Interface icons come from Lucide. Icons of sites come only from the site.
-- **State described:** the window (`preck/shell/`) on `dev` at commit `d7bb532e27`, read in the code. It was not run for this page.
-- **Names:** the proposed Lucide names are those of section 5 of `main-window.md` ([pull request #556](https://github.com/Preckster/project-sisu/pull/556), open when this was written). A blank cell means that no name is settled; a candidate may stand in the notes. The pinned Lucide version is not fixed by this list yet.
+- **Source:** [Lucide](https://lucide.dev) **1.94.0** (ISC licence; MIT for the icons that come from Feather). The files are in [`preck/shell/icons/`](../../../preck/shell/icons/), unchanged, with the licence. Only the icons that the window draws are there.
+- **One module:** `preck/shell/src/icons.rs` draws them all, with the `resvg` that the engine already has. To add an icon, put its file in that folder and its line in the module's list; its size is an `icon_*` of `palette.toml`, and its colour is the text's where it stands.
+- **State described:** the window (`preck/shell/`) as issue #537 leaves it.
+- **Names:** the proposed Lucide names are those of section 5 of `main-window.md` ([pull request #556](https://github.com/Preckster/project-sisu/pull/556), open when this was written). A blank cell means that no name is settled; a candidate may stand in the notes.
 
 ## How to read the table
 
@@ -21,14 +23,14 @@
 
 | Control | Meaning (name) | Spec reference | Built today | Current drawing | Proposed Lucide name | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Site button, blocking on | Blocking is on ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB2, SB6; sketches 1 | **yes**: `shapes.rs` `coverage`, `rgba`; `site_view.rs` `shape_handle`, `site_button` | Path (own rasteriser) to an RGBA image, 20 x 20. Role `shape`. Stroke a tenth of the side | `shield` | `shape` is one fixed colour: it does not change with the button under the pointer (in high contrast, `#FFFFFF` on `#1AEBFF`) |
-| Site button, blocking off | Blocking is off for this site ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB2, SB6 | **yes**: `shapes.rs` (`BAR_LINE`, `GAP`); `site_view.rs` | As above; bar 0.14 of the side, outline broken beside it | `shield-off` | Must stay distinct from `shield` (test ST2) |
-| Site button, not secure | Connection not secure ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB2, SB3 | **yes**: `shapes.rs` (`TRIANGLE`); `site_view.rs` | As the shield. The words "Not secure" follow it in `text`, 13 | `triangle-exclamation-point` | Formerly `triangle-alert` |
-| Site button, not from a site | A file or a page of the browser's own ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB5 | **yes**: `shapes.rs` (`PAGE`, `FOLD`); `site_view.rs` | As the shield | `file` | |
-| Star, page not kept | Keep this page ("Bookmark this page"; greyed: "This page cannot be bookmarked") | [Bookmarks](bookmarks.md) BK1, BK4; [site button 3.1](site-button.md#31-four-appearances); sketches 1 | **yes**: `bookmarks_view.rs` `star_handle`, `star` | Path (own rasteriser) to an RGBA image, outline, 18 x 18 in a button with 3 of padding. Role `shape` on button colours | `star` | The picture keeps `shape` when the button is disabled or under the pointer |
-| Star, page kept | The page is a bookmark ("Edit this bookmark") | [Bookmarks](bookmarks.md) BK1 | **yes**: `bookmarks_view.rs` `star_handle` (`kept`), `star` | The same, filled | `star` | Filled form; Lucide is outline only, so the module must fill the path |
-| Tab, close button | Close this tab (command "Close the tab") | [Tabs](tabs.md) TB3; sketches 1 | **yes**: `tab_view.rs` `tab` | Text glyph U+00D7, size 16, in a 24 x 24 button. Button colours | `x` | Today the button has no tooltip and no node of its own in the tree |
-| New tab button | Open a new tab ("Open a new tab") | [Tabs](tabs.md) TB1, TB4; sketches 1 | **yes**: `tab_view.rs` `tab_row` | Text glyph "+", size 16, in a 32 x 32 button. Button colours | `plus` | |
+| Site button, blocking on | Blocking is on ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB2, SB6; sketches 1 | **yes**: `site_view.rs` `site_button` | Lucide, 15. Button colours | `shield` | |
+| Site button, blocking off | Blocking is off for this site ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB2, SB6 | **yes**: `site_view.rs` `site_button` | Lucide, 15. Button colours | `shield-off` | Must stay distinct from `shield` (test ST2) |
+| Site button, not secure | Connection not secure ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB2, SB3 | **yes**: `site_view.rs` `site_button` | Lucide, 15. The words "Not secure" follow it in `text`, 13 | `triangle-exclamation-point` | Formerly `triangle-alert` |
+| Site button, not from a site | A file or a page of the browser's own ("Site information") | [Site button 3.1](site-button.md#31-four-appearances), SB5 | **yes**: `site_view.rs` `site_button` | Lucide, 15. Button colours | `file` | |
+| Star, page not kept | Keep this page ("Bookmark this page"; greyed: "This page cannot be bookmarked") | [Bookmarks](bookmarks.md) BK1, BK4; [site button 3.1](site-button.md#31-four-appearances); sketches 1 | **yes**: `bookmarks_view.rs` `star` | Lucide, 16, in a 24 x 24 button. Button colours | `star` | |
+| Star, page kept | The page is a bookmark ("Edit this bookmark") | [Bookmarks](bookmarks.md) BK1 | **yes**: `bookmarks_view.rs` `star` | The same, filled | `star` | Lucide is outline only, so the module also fills the path |
+| Tab, close button | Close this tab (command "Close the tab") | [Tabs](tabs.md) TB3; sketches 1 | **yes**: `tab_view.rs` `tab` | Lucide, 12, in a 24 x 24 button. Button colours | `x` | The button has no tooltip and no node of its own in the tree |
+| New tab button | Open a new tab ("Open a new tab") | [Tabs](tabs.md) TB1, TB4; sketches 1 | **yes**: `tab_view.rs` `tab_row` | Lucide, 16, in a 32 x 32 button. Button colours | `plus` | |
 | Check box tick | A box is ticked, or a mode chosen (name: the box's label) | [Settings](settings.md) EP1; [history](history.md) CL1 | **yes**: Iced `checkbox`, styled by `paint.rs` `Paint::checkbox`; used in `settings_view.rs` `item`, `history_view.rs` `entry`, `report_view.rs` `page`, `start_view.rs` `welcome` | Glyph of Iced's own icon font in a 24 x 24 box; tick about 17 (Iced 0.14's 0.7 of the box). Tick `check_mark`, box `check` or `field`, line `edge` or `disabled_text` | | Drawn by Iced, not by us. Candidate `check`. Stays Iced's under #537; see #500 |
 | Radio button dot | The chosen problem on the report page (name: the choice) | [A broken site](broken-site.md) | **yes**: Iced `radio`, styled by `paint.rs` `Paint::radio`; `report_view.rs` `page` | Two filled circles drawn by Iced: 24, dot 12. `check` on `field` (`button_hover` under the pointer), line `edge` | | Not a glyph or a picture; no Lucide icon needed |
 | Downloads button, "did not finish" mark | The last download failed ("Downloads, one did not finish") | [Downloads](downloads.md) DL5 | **yes**: `download_view.rs` `button_words` | Text "!" after the word "Downloads", size 13. Button colours | | DL5 asks for words. Part of the label, not a separate picture |
@@ -107,7 +109,7 @@ These are plain bars and lines. No icon set replaces them.
 | Keyboard focus ring | `paint.rs` `ring` | `ring`, 2 wide |
 | Text cursor in the fields of the browser's own pages | `bookmarks_view.rs`, `history_view.rs`, `settings_view.rs` | The character `\|` in `text` |
 
-The window holds no SVG, image or icon file of its own. The only other images it draws are the frames of the web page (`page_view.rs`).
+The window's only icon files are Lucide's, in `preck/shell/icons/`. The only other images it draws are the frames of the web page (`page_view.rs`).
 
 ## Icons of sites (favicons)
 

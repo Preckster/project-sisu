@@ -8,24 +8,21 @@
 //!
 //! What is drawn is made from the same data that the accessibility tree is made from
 //! ([`crate::site_button::Button`] and [`crate::panel::Panel`]), so that the two cannot say
-//! different things. The shape is a picture made by [`crate::shapes`] in the colour that
-//! `palette.toml` gives the role `shape`. Iced's buttons cannot hold the keyboard, so a ring is
-//! drawn round the control that has it, as for every other control of the window.
+//! different things. The shape is one of the window's icons ([`crate::icons`]), in the colour of
+//! the button's text. Iced's buttons cannot hold the keyboard, so a ring is drawn round the
+//! control that has it, as for every other control of the window.
 
-use iced::advanced::image::Handle;
 use iced::advanced::widget::Id;
 use iced::font::Weight;
-use iced::widget::{
-    Space, button, column, container, image, mouse_area, row, scrollable, text, tooltip,
-};
+use iced::widget::{Space, button, column, container, mouse_area, row, scrollable, text, tooltip};
 use iced::{Element, Fill, Font, Length};
 
 use crate::focus::Focus;
-use crate::look::{self, Role};
+use crate::icons::Picture;
 use crate::paint::Paint;
 use crate::panel::{Control, Panel, Row};
-use crate::site_button::{Button, Shape};
-use crate::{shapes, strings};
+use crate::site_button::Button;
+use crate::{look, strings};
 
 /// The ids that the survey finds the places of the button and of the panel by.
 pub const BUTTON_ID: &str = "site-button";
@@ -36,10 +33,6 @@ pub const HEADING_ID: &str = "site-panel-heading";
 pub fn control_id(control: Control) -> Id {
     Id::from(control.id())
 }
-
-/// The side of the button's picture, in logical pixels (section 11.2 of the specification tests
-/// 20, at 100%, 150% and 200%).
-const SHAPE_SIDE: f32 = 20.0;
 
 /// How wide the panel is, in logical pixels.
 const PANEL_WIDTH: f32 = 380.0;
@@ -63,44 +56,16 @@ fn ring<'a, M: 'a>(
         .style(paint.ring(focused))
 }
 
-/// What the picture of the shape is made from: the shape, its side in physical pixels, and its
-/// colour. The window keeps the picture while this stays the same, so that Iced is not given a
-/// new picture at every redraw.
-pub type ShapeKey = (Shape, u32, [u8; 3]);
-
-pub fn shape_key(paint: Paint, shape: Shape, scale: f32) -> ShapeKey {
-    let side = (SHAPE_SIDE * scale.max(1.0)).round() as u32;
-    let colour = paint.colour(Role::Shape);
-    let channel = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
-    (
-        shape,
-        side,
-        [channel(colour.r), channel(colour.g), channel(colour.b)],
-    )
-}
-
-/// The shape as a picture of `side` physical pixels, in the colour of the palette.
-pub fn shape_handle((shape, side, colour): ShapeKey) -> Handle {
-    Handle::from_rgba(side, side, shapes::rgba(shape, side, colour))
-}
-
-fn shape_picture<'a, M: 'a>(handle: Handle) -> Element<'a, M> {
-    image(handle)
-        .width(Length::Fixed(SHAPE_SIDE))
-        .height(Length::Fixed(SHAPE_SIDE))
-        .into()
-}
-
 /// The site button: its shape, then the number or the words "Not secure" (rules SB1 to SB6). The
 /// tooltip says what the button says to a screen reader (rule SA1).
 pub fn site_button<'a, M: Clone + 'a>(
     paint: Paint,
     site: &Button,
-    shape: Handle,
+    scale: f32,
     focused: bool,
     press: M,
 ) -> Element<'a, M> {
-    let mut face = row![shape_picture(shape)]
+    let mut face = row![Picture::new(site.shape.into(), look::ICON_SITE, scale)]
         .spacing(look::GAP)
         .align_y(iced::Center);
     if let Some(words) = site.words {
