@@ -75,12 +75,16 @@ pub fn menu_button<'a, M: Clone + 'a>(
     scale: f32,
     press: M,
 ) -> Element<'a, M> {
-    let face = button(center(Picture::new(Icon::Menu, look::MENU_BUTTON_ICON, scale)))
-        .width(look::TARGET)
-        .height(look::TARGET)
-        .padding(0)
-        .style(paint.tool_button(look::BUTTON_RADIUS))
-        .on_press(press);
+    let face = button(center(Picture::new(
+        Icon::Menu,
+        look::MENU_BUTTON_ICON,
+        scale,
+    )))
+    .width(look::TARGET)
+    .height(look::TARGET)
+    .padding(0)
+    .style(paint.tool_button(look::BUTTON_RADIUS))
+    .on_press(press);
     let tip: Element<'a, M> = if open {
         Space::new().into()
     } else {
