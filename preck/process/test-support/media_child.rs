@@ -66,6 +66,8 @@ mod linux {
             if self.before.contains("paths-only") {
                 hold_media_paths_only()
             } else {
+                // The lockdown as the launcher was told of it: `prepare` wrote it into the
+                // environment.
                 MediaLockdown::new().enter(kind)
             }
         }
@@ -181,6 +183,9 @@ mod linux {
         report.add("read /dev/urandom", open("/dev/urandom", libc::O_RDONLY));
         report.add("read /dev/dri", open("/dev/dri", libc::O_RDONLY));
         report.add("read /dev/snd", open("/dev/snd", libc::O_RDONLY));
+        let registry = format!("{directory}/registry");
+        report.add("read the registry", open(&registry, libc::O_RDONLY));
+        report.add("write the registry", open(&registry, libc::O_WRONLY));
 
         for (name, flags) in [
             ("write listed", libc::O_WRONLY),
@@ -271,7 +276,6 @@ mod linux {
             let made = unsafe { libc::socket(family, libc::SOCK_DGRAM, 0) };
             report.add(&format!("socket {name}"), descriptor(made));
         }
-        // The type that the sound server's socket has, of another family.
         // SAFETY: `socket` takes only numbers.
         let made = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
         report.add("socket AF_INET stream", descriptor(made));
@@ -298,12 +302,8 @@ mod linux {
             );
         }
         report.add(
-            "connect sound",
-            UnixStream::connect(format!("{}/sound", tries.directory)).map(|_| ()),
-        );
-        report.add(
-            "connect other",
-            UnixStream::connect(format!("{}/other", tries.directory)).map(|_| ()),
+            "connect by path",
+            UnixStream::connect(format!("{}/socket", tries.directory)).map(|_| ()),
         );
         report.add(
             "connect abstract",
@@ -311,6 +311,27 @@ mod linux {
                 .and_then(|address| UnixStream::connect_addr(&address))
                 .map(|_| ()),
         );
+        // `connect` itself, on a socket that there is: the calls above fail at `socket`.
+        let mut pair = [0 as libc::c_int; 2];
+        // SAFETY: room for two descriptors; the address is of the size given, and all zero.
+        unsafe {
+            assert_eq!(
+                libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()),
+                0
+            );
+            let address: libc::sockaddr_un = std::mem::zeroed();
+            report.add(
+                "connect a socket there is",
+                call(
+                    libc::connect(
+                        pair[0],
+                        (&raw const address).cast(),
+                        size_of::<libc::sockaddr_un>() as libc::socklen_t,
+                    )
+                    .into(),
+                ),
+            );
+        }
     }
 
     fn memory(report: &mut Report) {
@@ -325,14 +346,34 @@ mod linux {
             "make executable",
             call(unsafe { libc::mprotect(page, 4096, libc::PROT_READ | libc::PROT_EXEC) }.into()),
         );
+        // SAFETY: the page was just mapped.
+        report.add(
+            "make writable and executable",
+            call(unsafe { libc::mprotect(page, 4096, write | libc::PROT_EXEC) }.into()),
+        );
+        for (name, flags) in [
+            ("memfd_create without the seal", 0),
+            ("memfd_create of a program", libc::MFD_EXEC),
+            (
+                "memfd_create of both",
+                libc::MFD_EXEC | libc::MFD_NOEXEC_SEAL,
+            ),
+        ] {
+            // SAFETY: a NUL-terminated name.
+            let made = unsafe { libc::memfd_create(c"code".as_ptr(), flags) };
+            report.add(name, descriptor(made));
+        }
         // SAFETY: a NUL-terminated name.
-        let file = unsafe { libc::memfd_create(c"frame".as_ptr(), libc::MFD_CLOEXEC) };
+        let file = unsafe {
+            libc::memfd_create(c"frame".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL)
+        };
         report.add("memfd_create", call(file.into()));
         // SAFETY: `file` was just made.
         report.add(
             "ftruncate",
             call(unsafe { libc::ftruncate(file, 1 << 20) }.into()),
         );
+        code_in_a_file(report, file);
         report.add(
             "thread",
             std::thread::Builder::new()
@@ -351,6 +392,57 @@ mod linux {
                     receive.recv().map(|_| ()).map_err(io::Error::other)
                 }),
         );
+    }
+
+    /// Write code into a file in memory and ask to have it as code: directly, through a second
+    /// mapping beside a writable one, and by changing a mapping that reads it.
+    fn code_in_a_file(report: &mut Report, file: libc::c_int) {
+        // `ret`.
+        #[cfg(target_arch = "x86_64")]
+        let code: &[u8] = &[0xc3];
+        #[cfg(target_arch = "aarch64")]
+        let code: &[u8] = &[0xc0, 0x03, 0x5f, 0xd6];
+        let map_file = |protection: libc::c_int, flags: libc::c_int| {
+            // SAFETY: a new mapping of a file that is long enough.
+            let address =
+                unsafe { libc::mmap(std::ptr::null_mut(), 4096, protection, flags, file, 0) };
+            if address == libc::MAP_FAILED {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(address)
+            }
+        };
+        // SAFETY: the bytes outlive the call.
+        report.add(
+            "write code",
+            call(unsafe { libc::write(file, code.as_ptr().cast(), code.len()) } as libc::c_long),
+        );
+        let executable = libc::PROT_READ | libc::PROT_EXEC;
+        for (name, flags) in [
+            ("map written code", libc::MAP_SHARED),
+            ("map written code privately", libc::MAP_PRIVATE),
+        ] {
+            report.add(name, map_file(executable, flags).map(|_| ()));
+        }
+        let writable = map_file(libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+        report.add(
+            "map the file writable",
+            writable.as_ref().map(|_| ()).map_err(copy_of),
+        );
+        report.add(
+            "map code beside a writable mapping",
+            map_file(executable, libc::MAP_SHARED).map(|_| ()),
+        );
+        let read = map_file(libc::PROT_READ, libc::MAP_SHARED).expect("the file can be read");
+        // SAFETY: `read` was just mapped.
+        report.add(
+            "make the file's mapping executable",
+            call(unsafe { libc::mprotect(read, 4096, executable) }.into()),
+        );
+    }
+
+    fn copy_of(error: &io::Error) -> io::Error {
+        io::Error::from_raw_os_error(error.raw_os_error().unwrap_or(0))
     }
 
     /// What is not on the list of system calls, or not with these arguments.
@@ -380,6 +472,59 @@ mod linux {
                 )),
             );
             report.add("unshare", call(libc::unshare(libc::CLONE_NEWUSER).into()));
+            report.add(
+                "name a process to signal",
+                call(libc::fcntl(2, libc::F_SETOWN, test_process).into()),
+            );
+            // A number that no process has: the kernel itself refuses a read of the test's
+            // memory, and would answer "no such process" here.
+            report.add(
+                "read another process",
+                call(libc::syscall(
+                    libc::SYS_process_vm_readv,
+                    0x3fff_ffff,
+                    std::ptr::null::<libc::iovec>(),
+                    0,
+                    std::ptr::null::<libc::iovec>(),
+                    0,
+                    0,
+                )),
+            );
+            // `struct clone_args` with no flag: a new process, as `fork` makes one.
+            let mut arguments = [0u64; 8];
+            arguments[4] = libc::SIGCHLD as u64;
+            let made = libc::syscall(libc::SYS_clone3, arguments.as_ptr(), 64usize);
+            if made == 0 {
+                libc::_exit(0);
+            }
+            report.add("clone3", call(made));
+            // `struct open_how`: open to read.
+            let how = [0u64; 3];
+            report.add(
+                "openat2",
+                descriptor(libc::syscall(
+                    libc::SYS_openat2,
+                    libc::AT_FDCWD,
+                    c"/proc/stat".as_ptr(),
+                    how.as_ptr(),
+                    24usize,
+                ) as libc::c_int),
+            );
+            // As `posix_spawn` does before it starts a program.
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_DFL;
+            report.add(
+                "take the handler away",
+                call(libc::sigaction(libc::SIGSYS, &action, std::ptr::null_mut()).into()),
+            );
+            assert_eq!(
+                libc::sigaction(libc::SIGSYS, std::ptr::null(), &mut action),
+                0
+            );
+            report.0.push(format!(
+                "the handler is there: {}",
+                action.sa_sigaction != libc::SIG_DFL
+            ));
             report.add(
                 "mount",
                 call(
@@ -503,6 +648,33 @@ mod linux {
         tries.reply.send(report.0).expect("the test is still there");
     }
 
+    /// The capabilities that are left, and what one of them would do.
+    fn capabilities(report: &mut Report) {
+        // `_LINUX_CAPABILITY_VERSION_3` and this process.
+        let header: [u32; 2] = [0x2008_0522, 0];
+        let mut sets = [u32::MAX; 6];
+        // SAFETY: the two structures of `linux/capability.h`.
+        let got = unsafe { libc::syscall(libc::SYS_capget, header.as_ptr(), sets.as_mut_ptr()) };
+        assert_eq!(got, 0);
+        report.0.push(format!("capabilities: {sets:?}"));
+        // SAFETY: a NUL-terminated path and null pointers.
+        report.add(
+            "make the root writable",
+            call(
+                unsafe {
+                    libc::mount(
+                        std::ptr::null(),
+                        c"/".as_ptr(),
+                        std::ptr::null(),
+                        libc::MS_REMOUNT | libc::MS_BIND,
+                        std::ptr::null(),
+                    )
+                }
+                .into(),
+            ),
+        );
+    }
+
     fn programs_and_the_rest(report: &mut Report, tries: &Tries, before: &str) {
         // Without the filter a copy of the process or a signal would only test the system.
         if before.contains("paths-only") {
@@ -511,6 +683,7 @@ mod linux {
                 "execve",
                 std::process::Command::new(program).status().map(|_| ()),
             );
+            capabilities(report);
             return;
         }
         programs(report, &tries.directory);

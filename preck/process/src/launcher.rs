@@ -140,6 +140,14 @@ impl Launcher {
                 "this system has no media process yet; nothing was started",
             ));
         }
+        // Nor is it started without that lockdown: it is there to run code on hostile input.
+        if kind == ChildKind::Media && confinement == Confinement::Open {
+            return Err(StartError::new(
+                kind,
+                io::ErrorKind::InvalidInput,
+                "a media process is not started without its lockdown; nothing was started",
+            ));
+        }
         let lockdown = match (confinement, &self.lockdown) {
             (Confinement::Open, _) => None,
             (Confinement::LockedDown, Some(lockdown)) => Some(lockdown),

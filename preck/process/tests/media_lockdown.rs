@@ -56,9 +56,7 @@ impl Lockdown for ForTest {
             .env("DISPLAY", ":0")
             .env("WAYLAND_DISPLAY", "wayland-0");
         // What a user's environment says must not widen the list.
-        command
-            .env("PRECK_MEDIA_SOUND", "/nowhere")
-            .env("PRECK_MEDIA_PATH_RULE", "landlock");
+        command.env("PRECK_MEDIA_PATH_RULE", "landlock");
         self.lockdown.prepare(kind, command)
     }
 }
@@ -79,6 +77,7 @@ impl Place {
             std::fs::write(path.join(name).join("file"), format!("the {name} file")).unwrap();
         }
         symlink("listed", path.join("way")).unwrap();
+        std::fs::write(path.join("registry"), "the registry").unwrap();
         // A program that would run if it were let: it is on the list, so only the rule against
         // starting programs stands in its way.
         let program = path.join("listed/program");
@@ -87,8 +86,7 @@ impl Place {
         let abstract_name = format!("preck-media-test-{}", path.display());
         let address = SocketAddr::from_abstract_name(&abstract_name).unwrap();
         let listeners = vec![
-            UnixListener::bind(path.join("sound")).unwrap(),
-            UnixListener::bind(path.join("other")).unwrap(),
+            UnixListener::bind(path.join("socket")).unwrap(),
             UnixListener::bind_addr(&address).unwrap(),
         ];
         Place {
@@ -102,10 +100,11 @@ impl Place {
         self.directory.path()
     }
 
-    /// The default list and `listed/`, named by way of the link.
+    /// The default list, `listed/`, named by way of the link, and the registry.
     fn lockdown(&self, rule: PathRule) -> MediaLockdown {
         MediaLockdown::new()
             .read(self.path().join("way"))
+            .registry(self.path().join("registry"))
             .path_rule(rule)
     }
 }
@@ -254,6 +253,8 @@ fn the_listed_files_can_be_read_and_no_other() {
         run.says("read through a link", "ok");
         run.says("list the listed directory", "ok");
         run.says("read /proc/stat", "ok");
+        // Named as the registry only, and outside `listed/`.
+        run.says("read the registry", "ok");
         for path in ["unlisted", "/etc/passwd", "/proc/self/environ"] {
             run.says(&format!("read {path}"), unlisted(rule));
         }
@@ -275,6 +276,7 @@ fn nothing_can_be_written() {
             "unlink",
             "rename",
             "truncate",
+            "write the registry",
         ] {
             run.says(name, "EPERM");
         }
@@ -299,11 +301,21 @@ fn the_rule_over_paths_holds_without_the_system_call_filter() {
         };
         run.says("read listed", "ok");
         run.says("read unlisted", unlisted(rule));
-        for name in ["write listed", "create", "mkdir", "unlink", "rename"] {
+        for name in [
+            "write listed",
+            "write the registry",
+            "create",
+            "mkdir",
+            "unlink",
+            "rename",
+        ] {
             run.says(name, refused);
         }
         if rule == PathRule::MountNamespaceElseLandlock {
             run.says("writable mounts", "0");
+            // No capability of the new user namespace is left to change that with.
+            run.says("capabilities", "[0, 0, 0, 0, 0, 0]");
+            run.says("make the root writable", "EPERM");
             run.says("truncate", "EROFS");
             // The signal that ends the child with its launcher is still set.
             run.says("parent death signal", &libc::SIGKILL.to_string());
@@ -324,20 +336,34 @@ fn no_program_and_no_new_process_can_be_started() {
         for name in ["execve", "execv", "fork"] {
             run.says(name, "EPERM");
         }
+        // As on a kernel without it, so that the C library uses `clone`, whose flags the filter
+        // can read.
+        run.says("clone3", "Function not implemented (os error 38)");
         run.logged("/listed/program\") was refused (EPERM)");
         run.says("thread", "ok");
     });
 }
 
-/// Row "Sockets", with no sound.
+/// A program that the C library starts resets the signal handlers first; the one that answers a
+/// refused call stays.
 #[test]
-fn without_a_sound_server_no_socket_can_be_made_or_connected() {
+fn the_handler_of_refused_calls_cannot_be_taken_away() {
+    under_each_rule("", |_, run, _| {
+        run.says("take the handler away", "ok");
+        run.says("the handler is there", "true");
+    });
+}
+
+/// Row "Sockets": none, the sound server's neither.
+#[test]
+fn no_socket_can_be_made_or_connected() {
     under_each_rule("", |_, run, _| {
         for name in [
             "socket AF_INET",
             "socket AF_INET6",
             "socket AF_NETLINK",
             "socket AF_PACKET",
+            "socket AF_INET stream",
             "socket AF_UNIX stream",
             "socket AF_UNIX datagram",
             "socket AF_UNIX seqpacket",
@@ -345,10 +371,10 @@ fn without_a_sound_server_no_socket_can_be_made_or_connected() {
             "bind",
             "listen",
             "accept",
+            "connect by path",
+            "connect abstract",
+            "connect a socket there is",
         ] {
-            run.says(name, "EPERM");
-        }
-        for name in ["connect sound", "connect other", "connect abstract"] {
             run.says(name, "EPERM");
         }
         run.says("socketpair stream", "ok");
@@ -356,53 +382,6 @@ fn without_a_sound_server_no_socket_can_be_made_or_connected() {
         run.says("channel", "ok");
         run.logged("socket(family AF_INET) was refused (EPERM)");
     });
-}
-
-/// Row "Sockets", with sound: the one connection is to the sound server.
-#[test]
-fn the_only_socket_that_can_be_reached_is_the_sound_servers() {
-    if !rules()
-        .iter()
-        .any(|(rule, _)| *rule == PathRule::MountNamespaceElseLandlock)
-    {
-        return;
-    }
-    let place = Place::new();
-    let lockdown = place
-        .lockdown(PathRule::MountNamespaceElseLandlock)
-        .sound_server(place.path().join("sound"));
-    let run = start(&place, lockdown, "").unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
-    run.says("socket AF_UNIX stream", "ok");
-    run.says("connect sound", "ok");
-    run.says("connect other", "ENOENT");
-    run.says("connect abstract", "ECONNREFUSED");
-    for name in [
-        "socket AF_INET",
-        "socket AF_INET stream",
-        "socket AF_UNIX datagram",
-        "socket AF_UNIX seqpacket",
-        "bind",
-        "listen",
-    ] {
-        run.says(name, "EPERM");
-    }
-}
-
-/// Where there is no namespace, a child that is to have sound is not started: Landlock does not
-/// keep it from the other sockets of the system.
-#[test]
-fn with_sound_and_no_namespace_the_child_is_not_started() {
-    let place = Place::new();
-    let lockdown = place
-        .lockdown(PathRule::MountNamespaceElseLandlock)
-        .sound_server(place.path().join("sound"));
-    let Err((error, log)) = start(&place, lockdown, "no-namespace") else {
-        panic!("the child started");
-    };
-    assert!(
-        error.to_string().contains("Landlock alone cannot keep"),
-        "{error}\n{log}"
-    );
 }
 
 /// Where a user namespace is refused, Landlock holds the paths; where that does not work either,
@@ -439,7 +418,7 @@ fn no_device_and_no_display_can_be_reached() {
             assert!(!run.report.contains(&line), "{line}");
         }
         // A display is reached through a socket: see the tests of sockets.
-        run.says("connect other", "EPERM");
+        run.says("connect by path", "EPERM");
         run.says("display variables", "0");
     });
 }
@@ -451,8 +430,38 @@ fn memory_is_never_writable_and_executable() {
         // The filter refuses the first; only the ban on new machine code refuses the second.
         run.says("map writable and executable", "EPERM");
         run.says("make executable", "EACCES");
-        for name in ["memfd_create", "ftruncate", "thread", "channel"] {
+        run.says("make writable and executable", "EPERM");
+        for name in [
+            "memfd_create",
+            "ftruncate",
+            "write code",
+            "map the file writable",
+            "thread",
+            "channel",
+        ] {
             run.says(name, "ok");
+        }
+    });
+}
+
+/// Row "Memory": what the process writes does not become its code.
+#[test]
+fn code_written_into_a_file_in_memory_cannot_be_run() {
+    under_each_rule("", |_, run, _| {
+        for name in [
+            "map written code",
+            "map written code privately",
+            "map code beside a writable mapping",
+        ] {
+            run.says(name, "EPERM");
+        }
+        run.says("make the file's mapping executable", "EACCES");
+        for name in [
+            "memfd_create without the seal",
+            "memfd_create of a program",
+            "memfd_create of both",
+        ] {
+            run.says(name, "EPERM");
         }
     });
 }
@@ -494,11 +503,41 @@ fn a_system_call_that_is_not_listed_is_refused() {
             "keep alive after the launcher",
             "ioctl TIOCSTI",
             "set a limit",
+            "name a process to signal",
+            "read another process",
         ] {
             run.says(name, "EPERM");
         }
+        run.says("openat2", "Function not implemented (os error 38)");
         run.logged("system call ");
     });
+}
+
+/// The media process has no way to be started without its lockdown.
+#[test]
+fn a_media_child_is_not_started_open() {
+    let (reply, _replies) = ipc::channel::<Vec<String>>().unwrap();
+    let place = Place::new();
+    let tries = Tries {
+        reply,
+        directory: place.path().to_str().unwrap().to_owned(),
+        abstract_name: place.abstract_name.clone(),
+        test_process: std::process::id() as i32,
+    };
+    let started = Launcher::new().program(Some(PathBuf::from(CHILD))).spawn(
+        ChildKind::Media,
+        Confinement::Open,
+        tries,
+    );
+    let Err(error) = started else {
+        panic!("the child started");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("not started without its lockdown"),
+        "{error}"
+    );
 }
 
 /// No descriptor from before the lockdown is left to reach a file through.

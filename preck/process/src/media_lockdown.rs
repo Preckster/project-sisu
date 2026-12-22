@@ -17,12 +17,12 @@
 //!   **Landlock** holds the list instead. Where neither works, the child is not started.
 //! * **System calls** are an allow list (seccomp). A call that is not on it gets `EPERM` and a
 //!   line in the log, and nothing is killed.
-//! * **Sockets:** none, but for a connection to the sound server, and only under the mount
-//!   namespace. A filter cannot read the address of a `connect`, so under Landlock alone (which
-//!   does not hold a `connect` to a socket's path) a child that is to have sound is not started.
-//! * No new machine code, a limit on the address space and on the number of threads, and no
-//!   descriptor from before but the standard ones (not the input) and the channels to the
-//!   launcher.
+//! * **Sockets:** none can be made or connected. The sound server is no exception: a client of
+//!   it can do far more than play, so decoded sound leaves this process over its channel.
+//! * No new machine code, and no file mapped as code once the lockdown is on: whoever needs a
+//!   library loads it before. A limit on the address space and on the number of threads, no
+//!   capability in the new namespace, and no descriptor from before but the standard ones (not
+//!   the input) and the channels to the launcher.
 //!
 //! The list is given by the first process ([`MediaLockdown`]) and reaches the child in its
 //! environment, which the launcher's [`Lockdown::prepare`] writes: the child needs it before it
@@ -48,7 +48,6 @@ use crate::linux;
 use crate::lockdown::Lockdown;
 
 const READ_VARIABLE: &str = "PRECK_MEDIA_READ";
-const SOUND_VARIABLE: &str = "PRECK_MEDIA_SOUND";
 const PATH_RULE_VARIABLE: &str = "PRECK_MEDIA_PATH_RULE";
 const ADDRESS_SPACE_VARIABLE: &str = "PRECK_MEDIA_MAX_ADDRESS_SPACE";
 const THREADS_VARIABLE: &str = "PRECK_MEDIA_MAX_THREADS";
@@ -84,7 +83,6 @@ pub enum PathRule {
 pub struct MediaLockdown {
     read: Vec<PathBuf>,
     registry: Option<PathBuf>,
-    sound_server: Option<PathBuf>,
     path_rule: PathRule,
     max_address_space: u64,
     max_threads: u64,
@@ -115,7 +113,6 @@ impl MediaLockdown {
         MediaLockdown {
             read,
             registry: None,
-            sound_server: None,
             path_rule: PathRule::default(),
             max_address_space: DEFAULT_ADDRESS_SPACE,
             max_threads: DEFAULT_THREADS,
@@ -132,12 +129,6 @@ impl MediaLockdown {
     /// The library's registry, which the first process has made. It is read and never written.
     pub fn registry(mut self, path: impl Into<PathBuf>) -> MediaLockdown {
         self.registry = Some(path.into());
-        self
-    }
-
-    /// The socket of the sound server, for a build that plays sound.
-    pub fn sound_server(mut self, path: impl Into<PathBuf>) -> MediaLockdown {
-        self.sound_server = Some(path.into());
         self
     }
 
@@ -176,7 +167,6 @@ impl MediaLockdown {
         Ok(MediaLockdown {
             read: std::env::split_paths(&variable(READ_VARIABLE)?).collect(),
             registry: None,
-            sound_server: std::env::var_os(SOUND_VARIABLE).map(PathBuf::from),
             path_rule: match std::env::var_os(PATH_RULE_VARIABLE) {
                 Some(rule) if rule == "landlock" => PathRule::Landlock,
                 _ => PathRule::MountNamespaceElseLandlock,
@@ -189,7 +179,7 @@ impl MediaLockdown {
     /// Every listed path, checked.
     fn checked_list(&self) -> io::Result<Vec<PathBuf>> {
         let list: Vec<PathBuf> = self.read.iter().chain(&self.registry).cloned().collect();
-        for path in list.iter().chain(&self.sound_server) {
+        for path in &list {
             check_listed_path(path)?;
         }
         Ok(list)
@@ -220,7 +210,6 @@ impl Lockdown for MediaLockdown {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
         // What the user's environment says does not widen the list, nor name a display.
         for name in [
-            SOUND_VARIABLE,
             PATH_RULE_VARIABLE,
             "DISPLAY",
             "WAYLAND_DISPLAY",
@@ -244,12 +233,6 @@ impl Lockdown for MediaLockdown {
             .stdin(Stdio::null());
         if let Some(registry) = &self.registry {
             command.env("GST_REGISTRY", registry);
-        }
-        if let Some(socket) = &self.sound_server {
-            command
-                .env(SOUND_VARIABLE, socket)
-                .env("PULSE_SERVER", socket)
-                .env("PIPEWIRE_REMOTE", socket);
         }
         if self.path_rule == PathRule::Landlock {
             command.env(PATH_RULE_VARIABLE, "landlock");
@@ -288,7 +271,7 @@ impl Lockdown for MediaLockdown {
         })?;
         linux::name_in_the_handler(kind);
         linux::install_handler()?;
-        for program in build_filters(told.sound_server.is_some())? {
+        for program in build_filters()? {
             apply_filter_all_threads(&program).map_err(|error| {
                 io::Error::other(format!("the system call filter was refused: {error}"))
             })?;
@@ -355,16 +338,10 @@ impl MediaLockdown {
             PathRule::Landlock => Some(io::Error::other("it was not asked for")),
         };
         let Some(refused) = refused else {
-            enter_namespace(&list, self.sound_server.as_deref())
+            enter_namespace(&list)
                 .map_err(|error| context(error, "the mount namespace could not be made"))?;
             return Ok(Rule::MountNamespace);
         };
-        if self.sound_server.is_some() {
-            return Err(io::Error::other(format!(
-                "there is no mount namespace ({refused}), and Landlock alone cannot keep a \
-                 connection to the sound server from reaching another socket"
-            )));
-        }
         // Counted now: Landlock takes the list of processes away.
         let threads_of_the_user = threads_of_this_user()?;
         restrict_with_landlock(&list).map_err(|error| {
@@ -670,7 +647,7 @@ fn lay_out(path: &Path, layout: &mut Layout) -> io::Result<()> {
     Ok(())
 }
 
-fn enter_namespace(list: &[PathBuf], sound_server: Option<&Path>) -> io::Result<()> {
+fn enter_namespace(list: &[PathBuf]) -> io::Result<()> {
     // What ties this process's life to the launcher's is cleared by some changes of credentials.
     let mut parent_death_signal: c_int = 0;
     // SAFETY: a valid place for the answer.
@@ -679,7 +656,7 @@ fn enter_namespace(list: &[PathBuf], sound_server: Option<&Path>) -> io::Result<
     unshare()?;
 
     let mut layout = Layout::default();
-    for path in list.iter().map(PathBuf::as_path).chain(sound_server) {
+    for path in list {
         lay_out(path, &mut layout)?;
     }
     // A directory before what is in it.
@@ -747,14 +724,28 @@ fn enter_namespace(list: &[PathBuf], sound_server: Option<&Path>) -> io::Result<
     // SAFETY: a NUL-terminated path.
     check(unsafe { libc::umount2(c".".as_ptr(), libc::MNT_DETACH) })?;
     std::env::set_current_dir("/")?;
+    // A new user namespace gives every capability in it, and with them the root could be made
+    // writable again.
+    drop_capabilities()?;
 
-    // SAFETY: `prctl` and `getppid` read nothing from memory.
+    // SAFETY: `prctl` reads nothing from memory.
     unsafe {
         check(libc::prctl(
             libc::PR_SET_PDEATHSIG,
             parent_death_signal as libc::c_ulong,
         ))?;
     }
+    Ok(())
+}
+
+/// Give up every capability of this process (`capset`, which the `libc` crate does not wrap).
+fn drop_capabilities() -> io::Result<()> {
+    // `_LINUX_CAPABILITY_VERSION_3` and this process.
+    let header: [u32; 2] = [0x2008_0522, 0];
+    // Effective, permitted and inheritable, twice for the 64 capabilities.
+    let none = [0u32; 6];
+    // SAFETY: the two structures of `linux/capability.h`, which outlive the call.
+    check(unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), none.as_ptr()) } as c_int)?;
     Ok(())
 }
 
@@ -880,12 +871,11 @@ fn allowed_calls() -> Vec<c_long> {
         libc::SYS_getdents64,
         libc::SYS_getcwd,
         libc::SYS_fadvise64,
-        // Memory (`mmap` and `mprotect` have rules of their own).
+        // Memory (`mmap`, `mprotect` and `memfd_create` have rules of their own).
         libc::SYS_brk,
         libc::SYS_munmap,
         libc::SYS_mremap,
         libc::SYS_madvise,
-        libc::SYS_memfd_create,
         libc::SYS_ftruncate,
         libc::SYS_membarrier,
         // Threads and waiting.
@@ -1001,7 +991,7 @@ fn one_of(argument: u8, values: &[u64]) -> io::Result<Vec<SeccompRule>> {
         .collect()
 }
 
-fn build_filters(sound: bool) -> io::Result<Vec<BpfProgram>> {
+fn build_filters() -> io::Result<Vec<BpfProgram>> {
     // An empty list of rules allows every call of its number.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = allowed_calls()
         .into_iter()
@@ -1018,16 +1008,32 @@ fn build_filters(sound: bool) -> io::Result<Vec<BpfProgram>> {
     #[cfg(target_arch = "x86_64")]
     rules.insert(libc::SYS_open, vec![rule(vec![masked(1, writes, 0)?])?]);
 
-    // Never writable and executable at once.
-    for call in [libc::SYS_mmap, libc::SYS_mprotect] {
-        rules.insert(
-            call,
-            vec![
-                rule(vec![masked(2, libc::PROT_WRITE as u64, 0)?])?,
-                rule(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?,
-            ],
-        );
-    }
+    // No new mapping is executable, whatever it maps: a file in memory that the process wrote,
+    // or was sent, would otherwise be code of its own making, which the ban on new machine code
+    // does not see.
+    rules.insert(
+        libc::SYS_mmap,
+        vec![rule(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?],
+    );
+    // Never writable and executable at once. That a mapping does not become executable is the
+    // ban's to hold.
+    rules.insert(
+        libc::SYS_mprotect,
+        vec![
+            rule(vec![masked(2, libc::PROT_WRITE as u64, 0)?])?,
+            rule(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?,
+        ],
+    );
+    // A file in memory that cannot be made a program. The flag does not keep it from being
+    // mapped as code; the rule for `mmap` does.
+    rules.insert(
+        libc::SYS_memfd_create,
+        vec![rule(vec![masked(
+            1,
+            (libc::MFD_NOEXEC_SEAL | libc::MFD_EXEC) as u64,
+            libc::MFD_NOEXEC_SEAL as u64,
+        )?])?],
+    );
 
     // A connected pair, of the two types that cannot be sent to another address.
     let mut pairs = Vec::new();
@@ -1038,19 +1044,6 @@ fn build_filters(sound: bool) -> io::Result<Vec<BpfProgram>> {
         ])?);
     }
     rules.insert(libc::SYS_socketpair, pairs);
-    if sound {
-        rules.insert(
-            libc::SYS_socket,
-            vec![rule(vec![
-                equals(0, libc::AF_UNIX as u64)?,
-                masked(1, 0xf, libc::SOCK_STREAM as u64)?,
-            ])?],
-        );
-        // The one socket that has a path in this process's root is the sound server's, and the
-        // new network namespace has no abstract ones.
-        rules.insert(libc::SYS_connect, Vec::new());
-    }
-
     rules.insert(
         libc::SYS_fcntl,
         one_of(
