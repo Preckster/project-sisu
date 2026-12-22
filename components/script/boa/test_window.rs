@@ -1,0 +1,520 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A real `Window` on Boa, for the tests of the generated glue (issue 18 of
+//! `docs/design/boa-swap/milestone-4.md`, `tests/unit/script/glue.rs`).
+//!
+//! The generator's own tests (`components/script_bindings/tests/generator_tests`) run the glue against a small set of
+//! WebIDL files and a `Window` that does nothing. This makes the one that `script` makes: a `ScriptThread`, and the
+//! `Window`, `WindowProxy` and `Document` that it makes for `about:blank` when the constellation asks for a pipeline
+//! (`ScriptThread::spawn_pipeline`, the path of a page load that needs no network), with the real
+//! `define_all_exposed_interfaces` of the realm and the real generated `DomTypeHolder` behind every interface.
+//!
+//! What it is given and what it makes of its own:
+//!
+//! - **The layout and the image cache are given** (`LayoutFactoryImpl` of `servo-layout` and `ImageCacheFactoryImpl`
+//!   of `servo-net`, which `script` does not depend on).
+//! - **Every channel to another thread of the browser is a channel whose other end is kept here**, and nothing
+//!   reads it: the constellation, the embedder, the resource, storage and font services, the profilers. A page for
+//!   `about:blank` asks none of them for anything it waits for.
+//! - **The engine** starts once in the process (`init`), on the thread that asks first, and stays.
+//!
+//! [`with_a_window`] runs the test on a thread of its own (`js::dom::testing::on_a_thread_of_its_own`: a heap, a
+//! count of DOM objects and, with `gc-stress`, a collection at every allocation) and ends it in order: the script
+//! thread is told to exit, as the constellation tells it (`handle_exit_script_thread_msg`: the pipeline's exit,
+//! layout shut down, the window's runtime cleared), every handle is dropped, and the thread's shutdown fails the
+//! test if a DOM object is still alive.
+
+use std::cell::Cell;
+use std::ffi::CString;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
+
+use background_hang_monitor_api::{
+    BackgroundHangMonitor, BackgroundHangMonitorClone, BackgroundHangMonitorExitSignal,
+    BackgroundHangMonitorRegister, HangAnnotation, MonitoredComponentId,
+};
+use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan, ViewportDetails};
+use euclid::{Scale, Size2D};
+use fonts::SystemFontServiceProxySender;
+use js::context::JSContext;
+use js::jsval::UndefinedValue;
+use js::rooted;
+use js::rust::{CompileOptionsWrapper, evaluate_script};
+use layout_api::LayoutFactory;
+use media::WindowGLContext;
+use net_traits::image_cache::ImageCacheFactory;
+use net_traits::{CoreResourceMsg, ResourceThreads};
+use paint_api::CrossProcessPaintApi;
+use profile_traits::mem::ProfilerMsg;
+/// What `docs/design/boa-swap/measure/define_interfaces_real.rs` sets to time the definition of a realm's interfaces
+/// inside a page load.
+pub use script_bindings::interface::{
+    DefinitionPhase, observe_definition_of_all_interfaces as observe_definition,
+};
+use script_bindings::reflector::DomObject;
+use script_traits::{InitialScriptState, NewPipelineInfo, ScriptThreadMessage, WebViewState};
+use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
+use servo_base::id::{
+    BrowsingContextId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId,
+    PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
+};
+use servo_constellation_traits::{LoadData, ScriptToConstellationMessage, TargetSnapshotParams};
+use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
+use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::client_storage::ClientStorageThreadMessage;
+use storage_traits::indexeddb::IndexedDBThreadMsg;
+use storage_traits::webstorage_thread::WebStorageThreadMsg;
+use style::thread_state::{self, ThreadState};
+
+use crate::ScriptThread;
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
+use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::str::DOMString;
+use crate::dom::document::Document;
+use crate::dom::event::{Event, EventBubbles, EventCancelable};
+use crate::dom::eventtarget::EventTarget;
+use crate::dom::window::Window;
+use crate::realms::enter_auto_realm;
+
+/// Starts the engine the first time it is asked, in the process, as `script::init` does for the browser.
+fn start_the_engine() {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        // The engine stays for the rest of the process, like the one that the browser starts in `main`: its
+        // handle is in a static that every thread's runtime asks for.
+        std::mem::forget(crate::init());
+    });
+}
+
+/// A hang monitor that watches nothing.
+#[derive(Clone)]
+struct NoHangMonitor;
+
+impl BackgroundHangMonitorClone for NoHangMonitor {
+    fn clone_box(&self) -> Box<dyn BackgroundHangMonitorRegister> {
+        Box::new(self.clone())
+    }
+}
+
+impl BackgroundHangMonitorRegister for NoHangMonitor {
+    fn register_component(
+        &self,
+        _component: MonitoredComponentId,
+        _transient_hang_timeout: Duration,
+        _permanent_hang_timeout: Duration,
+        _exit_signal: Box<dyn BackgroundHangMonitorExitSignal>,
+    ) -> Box<dyn BackgroundHangMonitor> {
+        Box::new(self.clone())
+    }
+}
+
+impl BackgroundHangMonitor for NoHangMonitor {
+    fn notify_activity(&self, _annotation: HangAnnotation) {}
+    fn notify_wait(&self) {}
+    fn unregister(&self) {}
+}
+
+/// An event loop that nobody wakes.
+#[derive(Clone)]
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+    fn wake(&self) {}
+}
+
+/// The other ends of the channels that the script thread was given, kept until the test is over so that a send
+/// does not fail on a channel nobody holds.
+#[allow(dead_code)]
+struct Others {
+    constellation: GenericReceiver<(WebViewId, PipelineId, ScriptToConstellationMessage)>,
+    embedder: crossbeam_channel::Receiver<EmbedderMsg>,
+    namespaces: GenericReceiver<PipelineNamespaceRequest>,
+    resources: GenericReceiver<CoreResourceMsg>,
+    client_storage: GenericReceiver<ClientStorageThreadMessage>,
+    indexeddb: GenericReceiver<IndexedDBThreadMsg>,
+    web_storage: GenericReceiver<WebStorageThreadMsg>,
+    cache_storage: GenericReceiver<CacheStorageThreadMessage>,
+    memory_profiler: GenericReceiver<ProfilerMsg>,
+    fonts: GenericReceiver<fonts_traits::SystemFontServiceMessage>,
+    script_thread: GenericSender<ScriptThreadMessage>,
+}
+
+fn channel<T>() -> (GenericSender<T>, GenericReceiver<T>)
+where
+    T: for<'de> serde::Deserialize<'de> + serde::Serialize,
+{
+    generic_channel::channel().expect("a channel")
+}
+
+/// The state that a `ScriptThread` is made from, and the other ends of its channels.
+fn initial_script_state() -> (InitialScriptState, Others) {
+    let (namespace_request_sender, namespaces) = channel();
+    let (constellation_to_script_sender, constellation_to_script_receiver) = channel();
+    let (script_to_constellation_sender, constellation) = channel();
+    let (embedder_sender, embedder) = crossbeam_channel::unbounded();
+    let (core_thread, resources) = channel();
+    let (client_storage_thread, client_storage) = channel();
+    let (idb_thread, indexeddb) = channel();
+    let (web_storage_thread, web_storage) = channel();
+    let (cache_storage_thread, cache_storage) = channel();
+    let (memory_profiler, memory_profiler_receiver) = channel();
+    let (fonts_sender, fonts) = channel();
+
+    // The sender that stays outside is the one that a constellation would hold: the test keeps it so that the
+    // script thread's receiver has a sender until the end.
+    let script_thread = constellation_to_script_sender.clone();
+
+    let state = InitialScriptState {
+        id: ScriptEventLoopId::new(),
+        namespace_request_sender,
+        constellation_to_script_sender,
+        constellation_to_script_receiver,
+        script_to_constellation_sender,
+        script_to_embedder_sender: ScriptToEmbedderChan::new(embedder_sender, Box::new(NoWaker)),
+        system_font_service: SystemFontServiceProxySender(fonts_sender),
+        resource_threads: ResourceThreads::new(core_thread),
+        storage_threads: StorageThreads::new(
+            client_storage_thread,
+            idb_thread,
+            web_storage_thread,
+            cache_storage_thread,
+        ),
+        #[cfg(feature = "bluetooth")]
+        bluetooth_sender: channel().0,
+        time_profiler_sender: profile_traits::time::ProfilerChan(None),
+        memory_profiler_sender: profile_traits::mem::ProfilerChan(memory_profiler),
+        #[cfg(feature = "devtools")]
+        devtools_server_sender: None,
+        pipeline_namespace_id: PipelineNamespaceId(2),
+        #[cfg(feature = "webgl")]
+        webgl_chan: None,
+        webxr_registry: None,
+        cross_process_paint_api: CrossProcessPaintApi::dummy(),
+        player_context: WindowGLContext::inactive(),
+        privileged_urls: vec![],
+        user_contents_for_manager_id: Default::default(),
+        online: true,
+    };
+    let others = Others {
+        constellation,
+        embedder,
+        namespaces,
+        resources,
+        client_storage,
+        indexeddb,
+        web_storage,
+        cache_storage,
+        memory_profiler: memory_profiler_receiver,
+        fonts,
+        script_thread,
+    };
+    (state, others)
+}
+
+/// What a test is given: a real `Window` for `about:blank` and its document, in a script thread of its own, and a
+/// context to run script in the window's realm with.
+pub struct RealWindow<'a> {
+    cx: &'a mut JSContext,
+    window: DomRoot<Window>,
+    document: DomRoot<Document>,
+}
+
+/// What an event is fired at ([`RealWindow::fire_trusted_event`]).
+pub enum Target<'a> {
+    /// The `Window`.
+    Window,
+    /// The `Document`.
+    Document,
+    /// The element of the document that has this `id`.
+    Element(&'a str),
+}
+
+impl RealWindow<'_> {
+    /// The context, entered in nothing in particular: a function that needs the window's realm enters it itself.
+    pub fn cx(&mut self) -> &mut JSContext {
+        self.cx
+    }
+
+    /// The URL of the window's document.
+    pub fn url(&self) -> String {
+        self.document.url().to_string()
+    }
+
+    /// Evaluates `code` in the window's realm (the global that `Window` is the wrapper of), and gives the result,
+    /// rooted, to `read`.
+    ///
+    /// # Panics
+    /// If the script throws.
+    #[track_caller]
+    fn evaluate<R>(&mut self, code: &str, read: impl FnOnce(js::jsval::JSVal) -> R) -> R {
+        let cx = &mut *self.cx;
+        rooted!(&in(cx) let global = self.window.reflector().get_jsobject().get());
+        assert!(!global.get().is_null(), "the window has no global object");
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        let options = CompileOptionsWrapper::new(cx, CString::new("glue-test").expect("no nul"), 1);
+        if evaluate_script(cx, global.handle(), code, rval.handle_mut(), options).is_err() {
+            rooted!(&in(cx) let mut exception = UndefinedValue());
+            let message = js::rust::error_info_from_exception_stack(cx, exception.handle_mut())
+                .map_or_else(|| String::from("<no message>"), |info| info.message);
+            panic!("script failed: {message}\n{code}");
+        }
+        read(rval.get())
+    }
+
+    /// Evaluates `code` in the window's realm and returns the number that it gives.
+    ///
+    /// # Panics
+    /// If the script throws or does not give a number.
+    #[track_caller]
+    pub fn eval_number(&mut self, code: &str) -> f64 {
+        self.evaluate(code, |value| {
+            assert!(value.is_number(), "not a number:\n{code}");
+            value.to_number()
+        })
+    }
+
+    /// Evaluates `code` in the window's realm and returns the boolean that it gives.
+    ///
+    /// # Panics
+    /// If the script throws or does not give a boolean.
+    #[track_caller]
+    pub fn eval_bool(&mut self, code: &str) -> bool {
+        self.evaluate(code, |value| {
+            assert!(value.is_boolean(), "not a boolean:\n{code}");
+            value.to_boolean()
+        })
+    }
+
+    /// Evaluates `code`, which must give `true`. The code runs in a function of its own, so the names that two
+    /// checks declare do not meet.
+    ///
+    /// # Panics
+    /// If the script throws or does not give `true`.
+    #[track_caller]
+    pub fn check(&mut self, code: &str) {
+        let wrapped = format!("(() => {{\n{code}\n}})()");
+        assert!(
+            self.eval_bool(&wrapped),
+            "the script did not give true:\n{code}"
+        );
+    }
+
+    /// Whether `code` throws an exception that is an instance of `kind` (`"TypeError"`, say).
+    ///
+    /// # Panics
+    /// If the script does not run to its end by a throw of an `Error`.
+    #[track_caller]
+    pub fn throws(&mut self, kind: &str, code: &str) -> bool {
+        let wrapped = format!(
+            "(() => {{ try {{\n{code}\n}} catch (error) {{ return error instanceof {kind}; }} return false; }})()"
+        );
+        self.eval_bool(&wrapped)
+    }
+
+    /// Fires an event of type `type_` at `target` as the browser fires one of its own: `isTrusted` is true (the
+    /// steps of `Event::fire`). Returns whether the event was not cancelled.
+    ///
+    /// # Panics
+    /// If `target` is an element that the document does not have.
+    pub fn fire_trusted_event(&mut self, target: Target<'_>, type_: &str, bubbles: bool) -> bool {
+        let global = self.window.upcast::<crate::dom::globalscope::GlobalScope>();
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm;
+        let event = Event::new(
+            cx,
+            global,
+            stylo_atoms::Atom::from(type_),
+            if bubbles {
+                EventBubbles::Bubbles
+            } else {
+                EventBubbles::DoesNotBubble
+            },
+            EventCancelable::Cancelable,
+        );
+        match target {
+            Target::Window => event.fire(cx, window.upcast::<EventTarget>()),
+            Target::Document => event.fire(cx, self.document.upcast::<EventTarget>()),
+            Target::Element(id) => {
+                let element = self
+                    .document
+                    .GetElementById(cx, DOMString::from(id.to_owned()))
+                    .unwrap_or_else(|| panic!("the document has no element with the id {id}"));
+                event.fire(cx, element.upcast::<EventTarget>())
+            },
+        }
+    }
+}
+
+/// A script thread of its own, made as the browser makes one, with no page loaded yet. `test` of
+/// [`with_a_script_thread`] is given it; [`with_a_window`] is the common case of one page.
+pub struct Thread<'a> {
+    cx: &'a mut JSContext,
+    script_thread: &'a Rc<ScriptThread>,
+    stress_the_setup: bool,
+}
+
+/// A page that [`Thread::load_about_blank`] loaded: the pipeline whose window and document it made.
+#[derive(Clone, Copy)]
+pub struct Page(PipelineId);
+
+impl Thread<'_> {
+    /// The thread's context.
+    pub fn cx(&mut self) -> &mut JSContext {
+        self.cx
+    }
+
+    /// Loads `about:blank` into a webview of its own, as the constellation asks a script thread to
+    /// (`ScriptThread::spawn_pipeline`, the path of a page that needs no network): the real `Window`, `WindowProxy`
+    /// and `Document`, with every interface object of the realm defined, and the parser's `<html><head><body>`.
+    pub fn load_about_blank(&mut self) -> Page {
+        let script_thread = self.script_thread;
+        let cx = &mut *self.cx;
+        let load = |cx: &mut JSContext| {
+            let pipeline_id = PipelineId::new();
+            let webview_id = WebViewId::new(PainterId::next());
+            let browsing_context_id = BrowsingContextId::from(webview_id);
+            let url = ServoUrl::parse("about:blank").expect("a URL");
+            let mut load_data = LoadData::new_for_new_unrelated_webview(url);
+            load_data.is_initial_about_blank = true;
+            script_thread.spawn_pipeline(
+                cx,
+                NewPipelineInfo {
+                    webview_state: WebViewState {
+                        id: webview_id,
+                        theme: Cell::new(embedder_traits::Theme::Light),
+                        has_system_focus: Cell::new(true),
+                    },
+                    parent_info: None,
+                    new_pipeline_id: pipeline_id,
+                    browsing_context_id,
+                    opener: None,
+                    load_data,
+                    viewport_details: ViewportDetails {
+                        size: Size2D::new(800.0, 600.0),
+                        hidpi_scale_factor: Scale::new(1.0),
+                        device_size: Size2D::new(800.0, 600.0),
+                    },
+                    user_content_manager_id: None,
+                    target_snapshot_params: TargetSnapshotParams::default(),
+                    frame_name: None,
+                },
+            );
+            Page(pipeline_id)
+        };
+        if self.stress_the_setup {
+            load(cx)
+        } else {
+            js::dom::without_collecting_at_every_allocation(|| load(cx))
+        }
+    }
+
+    /// Runs `f` with the window and the document that `page` made.
+    ///
+    /// # Panics
+    /// If the script thread has no document for the page.
+    pub fn with_window<R>(&mut self, page: Page, f: impl FnOnce(&mut RealWindow) -> R) -> R {
+        let document = ScriptThread::find_document(page.0)
+            .expect("the script thread made a document for about:blank");
+        let window = DomRoot::from_ref(document.window());
+        let mut real = RealWindow {
+            cx: &mut *self.cx,
+            window,
+            document,
+        };
+        f(&mut real)
+    }
+}
+
+/// Runs `test` on a thread of its own with a real script thread, and ends the thread in order (see the module's
+/// documentation). The thread counts the DOM objects that are alive when it ends, and fails the test if there is
+/// one.
+///
+/// `layout_factory` and `image_cache_factory` are what the browser gives the script thread: the tests give
+/// `LayoutFactoryImpl` and `ImageCacheFactoryImpl`.
+///
+/// **`gc-stress`.** The set-up is a script thread (a Boa context with its built-ins, layout, the user-agent style
+/// sheets) and, for each page, a page load (the parser, the realm with its 583 interface objects): hundreds of
+/// thousands of allocations, which would each run a full collection and take most of an hour. The mode is off for
+/// the set-up and on for what the test does (the calls of the generated glue, and the shutdown).
+/// `SCRIPT_TEST_STRESS_SETUP=1` leaves it on for the set-up as well, for a run that asks whether the realm's
+/// creation survives it.
+#[track_caller]
+pub fn with_a_script_thread(
+    layout_factory: Arc<dyn LayoutFactory>,
+    image_cache_factory: Arc<dyn ImageCacheFactory>,
+    test: impl FnOnce(&mut Thread) + Send + 'static,
+) {
+    start_the_engine();
+    // A test that fails is a panic. The thread is still ended in order (a thread that leaves with a window in its
+    // heap aborts the process, from the destructor of a thread-local, and the failure is lost): the panic is kept,
+    // the teardown runs, and the panic goes on in the test's own thread.
+    let failure: Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>> = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&failure);
+    js::dom::testing::on_a_thread_of_its_own(move || {
+        thread_state::initialize(ThreadState::SCRIPT);
+        PipelineNamespace::install(PipelineNamespaceId(2));
+        let (state, others) = initial_script_state();
+        let stress_the_setup = std::env::var_os("SCRIPT_TEST_STRESS_SETUP").is_some();
+        let make = || {
+            ScriptThread::new(
+                state,
+                layout_factory,
+                image_cache_factory,
+                Box::new(NoHangMonitor),
+            )
+        };
+        let (script_thread, mut cx) = if stress_the_setup {
+            make()
+        } else {
+            js::dom::without_collecting_at_every_allocation(make)
+        };
+        ScriptThread::make_current(&script_thread);
+
+        {
+            let mut thread = Thread {
+                cx: &mut cx,
+                script_thread: &script_thread,
+                stress_the_setup,
+            };
+            if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                test(&mut thread);
+            })) {
+                *kept.lock().expect("the lock") = Some(panic);
+            }
+        }
+
+        // The constellation's last message to a script thread: every pipeline exits, and layout shuts down.
+        script_thread.exit_for_a_test(&mut cx);
+        drop(cx);
+        drop(script_thread);
+        drop(others);
+    });
+    if let Some(panic) = failure.lock().expect("the lock").take() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Runs `test` with a real `Window` for `about:blank` in a script thread of its own: [`with_a_script_thread`] and
+/// one [`Thread::load_about_blank`].
+#[track_caller]
+pub fn with_a_window(
+    layout_factory: Arc<dyn LayoutFactory>,
+    image_cache_factory: Arc<dyn ImageCacheFactory>,
+    test: impl FnOnce(&mut RealWindow) + Send + 'static,
+) {
+    with_a_script_thread(layout_factory, image_cache_factory, move |thread| {
+        let page = thread.load_about_blank();
+        thread.with_window(page, test);
+    });
+}

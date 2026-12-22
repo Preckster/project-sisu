@@ -324,3 +324,9 @@ pub mod webgl {
         extensions.get_effective_tex_internal_format(internal_format, type_)
     }
 }
+
+/// A real `Window` on Boa for the tests of the generated glue (issue 18 of `docs/design/boa-swap/milestone-4.md`).
+#[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+pub mod real_window {
+    pub use crate::boa::test_window::*;
+}
