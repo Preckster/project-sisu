@@ -2,15 +2,15 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::fs;
 use std::iter::FromIterator;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use std::{fs, thread};
 
+use base64::Engine as _;
 use content_security_policy as csp;
 use crossbeam_channel::{Sender, unbounded};
 use devtools_traits::{
@@ -1640,7 +1640,11 @@ fn allowcert_request() -> (Request, ipc::IpcReceiver<BodyChunkRequest>) {
     .origin(origin.origin())
     .method(Method::POST)
     .mode(RequestMode::NoCors)
-    .body(Some(RequestBody::new(body_sender, BodySource::Object, None)))
+    .body(Some(RequestBody::new(
+        body_sender,
+        BodySource::Object,
+        None,
+    )))
     .policy_container(Default::default())
     .build();
     (request, body_receiver)
@@ -1693,7 +1697,8 @@ fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             *response.body_mut() = make_body(b"Yay!".to_vec());
         };
-    let (server, url) = make_ssl_server(handler);
+    let (server, mut url) = make_ssl_server(handler);
+    url.as_mut_url().set_scheme("https").unwrap();
     let mut context = new_fetch_context(None, None, None);
     let certificate = server.certificates.as_ref().unwrap()[0].clone();
 
@@ -1723,7 +1728,7 @@ fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
         .policy_container(Default::default())
         .build();
     let response = fetch_with_context(page, &mut context);
-    let _ = server.close();
+    server.close();
     assert!(
         !response.is_network_error(),
         "{:?}",

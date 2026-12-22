@@ -1068,10 +1068,7 @@ pub const ALLOWCERT_BODY_WAIT: Duration = Duration::from_secs(5);
 ///
 /// A content process in several processes never gets here: the gate refuses it every `chrome:`
 /// address (check 40 of `docs/design/process-broker.md`).
-async fn handle_allowcert_request(
-    request: &mut Request,
-    context: &FetchContext,
-) -> io::Result<()> {
+async fn handle_allowcert_request(request: &mut Request, context: &FetchContext) -> io::Result<()> {
     let error = |string| Err(io::Error::other(string));
 
     let body = match request.body.as_mut() {
