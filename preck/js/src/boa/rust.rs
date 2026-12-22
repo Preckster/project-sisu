@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use boa_engine::{JsError, JsNativeError};
+use boa_engine::{JsError, JsNativeError, JsValue};
 use boa_gc::Finalize;
 
 use super::context::{JSContext, RawJSContext};
@@ -412,6 +412,95 @@ pub fn evaluate_script(
     let mut realm = super::realm::AutoRealm::new_from_handle(cx, glob);
     let script = compile_script(&mut realm, script, options.filename(), options.line());
     execute_script(&mut realm, &script, Some(rval))
+}
+
+/// Makes the function of an event handler content attribute ("getting the current value of the event handler",
+/// steps 3.7 to 3.12, of the HTML Standard) in the realm that the caller has entered, and stores it in `function`.
+///
+/// The function is called `name`, has the parameters `params` and the body `body`, which begins on line `line` of
+/// `filename` (0 counts as 1). `scopes` are the objects whose properties the body can name, the outermost first,
+/// each like the object of a `with` statement (with its `Symbol.unscopables`). `name` and `params` are put into
+/// source text as they are, so they must be identifiers.
+///
+/// The body is parsed alone first: one that closes the function early (`}`) is a `SyntaxError` and runs nothing.
+/// Boa has no scope chain for a function that is compiled from text, so the body is then compiled inside one
+/// factory function for each scope, which opens it with `with` and is called here. Two known differences from
+/// SpiderMonkey's `CompileFunction`: the function's `toString` gives no name (`function (event) {..`), and the
+/// column of an error on the body's first line can count the text in front of it.
+///
+/// Not a name of `mozjs`.
+///
+/// # Errors
+///
+/// The exception is pending. `Some` tells the place of a parse error, which a `SyntaxError` of Boa's does not carry.
+///
+/// # Safety
+/// Each of `scopes` must hold a live object, as every handle does.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn compile_event_handler(
+    cx: &mut JSContext,
+    name: &str,
+    params: &[&str],
+    body: &str,
+    scopes: &[HandleObject],
+    filename: &str,
+    line: u32,
+    mut function: MutableHandleObject,
+) -> Result<(), Option<ErrorInfo>> {
+    let line = line.max(1);
+    let before = "\n".repeat(line as usize - 1);
+    // Both are cloned: `ParseError` is traced, so nothing can be moved out of it.
+    let fail = |cx: &mut JSContext, error: &ParseError| {
+        super::value::set_pending(cx, error.error.clone());
+        Some(error.info.clone())
+    };
+
+    let alone = format!("{before}{body}");
+    let parsed = boa_engine::parser::Parser::new(boa_engine::Source::from_bytes(alone.as_bytes()))
+        .parse_function_body(cx.state().ctx.interner_mut(), false, false);
+    if let Err(error) = parsed {
+        let error = JsNativeError::syntax()
+            .with_message(error.to_string())
+            .into();
+        return Err(fail(cx, &parse_error(error, &alone, filename, line)));
+    }
+
+    // A factory's own `arguments` is nearer than the objects around it, so no property of one of them is taken
+    // for it.
+    let source = format!(
+        "{factories}({{ {name}: function ({params}) {{{body}\n}} }}).{name}{ends}",
+        factories = "(function () { with (arguments[0]) return ".repeat(scopes.len()),
+        params = params.join(", "),
+        ends = "; })".repeat(scopes.len()),
+    );
+    let compiled = compile_script(cx, &source, filename, line);
+    let script = match &compiled.0 {
+        Ok(script) => script,
+        Err(error) => return Err(fail(cx, error)),
+    };
+    let mut value = script.evaluate(&mut cx.state().ctx);
+    for scope in scopes {
+        let pointer = std::ptr::NonNull::new(scope.get()).expect("the scope is an object");
+        // SAFETY: the caller promises that the object is alive.
+        let scope = unsafe { super::object::object_from_raw(pointer) };
+        value = value.and_then(|factory| {
+            factory
+                .as_callable()
+                .expect("the text gives a factory for each scope")
+                .call(&JsValue::undefined(), &[scope.into()], &mut cx.state().ctx)
+        });
+    }
+    match value {
+        Ok(value) => {
+            let object = value.as_object().expect("the text gives a function");
+            function.set(super::object::object_to_raw(&object));
+            Ok(())
+        },
+        Err(error) => {
+            super::value::set_pending(cx, error);
+            Err(None)
+        },
+    }
 }
 
 /// `ToString` of ECMAScript (`mozjs::rust::ToString`): the string that `value` converts to, or null with the
