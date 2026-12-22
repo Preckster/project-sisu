@@ -21,6 +21,7 @@ use iced::widget::{
 use iced::{Element, Fill, Length, Point};
 
 use crate::commands::Command;
+use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::tab_row::Row;
 use crate::{fonts, look};
@@ -70,6 +71,8 @@ pub struct Tabs<'a> {
     pub keyboard: Option<usize>,
     /// Whether the button that opens a tab has the keyboard.
     pub button_keyboard: bool,
+    /// The window's physical pixels to one logical pixel, for the icons.
+    pub scale: f32,
 }
 
 /// A ring round a control, drawn when it has the keyboard. The room for it is there all the time.
@@ -86,14 +89,16 @@ fn ring<'a, M: 'a>(
 /// One tab: a bar along its top when it is shown, its words, and the button that closes it.
 fn tab<'a, M: Clone + 'a>(
     paint: Paint,
-    label: &str,
-    shown: bool,
-    keyboard: bool,
-    width: f32,
+    tabs: &Tabs<'_>,
     index: usize,
+    width: f32,
     close: &fn(usize) -> M,
 ) -> Element<'a, M> {
-    let close = button(center(text("\u{d7}").size(look::TEXT)))
+    let shown = index == tabs.shown;
+    let keyboard = tabs.keyboard == Some(index);
+    let label = &tabs.labels[index];
+    let cross = Picture::new(Icon::CloseTab, look::ICON_CLOSE, tabs.scale);
+    let close = button(center(cross))
         .width(look::SMALL_TARGET)
         .height(look::SMALL_TARGET)
         .padding(0)
@@ -145,18 +150,9 @@ pub fn tab_row<'a, M: Clone + 'a>(
     handlers: &Handlers<M>,
 ) -> Element<'a, M> {
     let width = geometry.tab_width();
-    let list = row(tabs.labels.iter().enumerate().map(|(index, label)| {
-        tab(
-            paint,
-            label,
-            index == tabs.shown,
-            tabs.keyboard == Some(index),
-            width,
-            index,
-            &handlers.close,
-        )
-    }))
-    .spacing(0);
+    let list =
+        row((0..tabs.labels.len()).map(|index| tab(paint, tabs, index, width, &handlers.close)))
+            .spacing(0);
     let moved = handlers.moved;
     let scrolled = handlers.scrolled;
     let strip = scrollable(list)
@@ -179,13 +175,17 @@ pub fn tab_row<'a, M: Clone + 'a>(
     let open = ring(
         paint,
         container(tooltip(
-            button(center(text("+").size(look::TEXT)))
-                .width(look::TARGET)
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .padding(0)
-                .style(paint.tool_button(look::BUTTON_RADIUS))
-                .on_press(handlers.open.clone()),
+            button(center(Picture::new(
+                Icon::NewTab,
+                look::ICON_NEW_TAB,
+                tabs.scale,
+            )))
+            .width(look::TARGET)
+            .height(look::TARGET)
+            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+            .padding(0)
+            .style(paint.tool_button(look::BUTTON_RADIUS))
+            .on_press(handlers.open.clone()),
             container(text(Command::NewTab.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
