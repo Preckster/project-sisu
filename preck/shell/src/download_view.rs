@@ -127,7 +127,7 @@ pub fn button_of<'a, M: Clone + 'a>(
             .height(Fill)
             .align_y(iced::Center)
             .into(),
-        None => container(Picture::new(Icon::Download, look::ICON_DOWNLOAD, scale))
+        None => container(Picture::new(Icon::Downloads, look::ICON_DOWNLOAD, scale))
             .center_y(Fill)
             .into(),
     };

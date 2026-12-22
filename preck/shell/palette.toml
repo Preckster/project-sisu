@@ -75,14 +75,23 @@ subheading = 14.0
 # docs/design/ux/tabs.md); a tab is this high, and in the high-contrast variant the bar on the tab
 # that is shown is this high.
 tab_min_width = 96.0
-tab_max_width = 220.0
+tab_max_width = 224.0
 tab_height = 30.0
 tab_bar = 3.0
-# The space above and below the row of tabs, inside its band.
-strip_padding = 1.0
+# Inside a tab: the space left of its icon, and right of its button that closes it (where there
+# is none, the left one stands at both sides); the space between its parts. The thin line between
+# two tabs is this high, and the button that opens a tab is this wide and high.
+tab_padding = 10.0
+tab_close_padding = 4.0
+tab_spacing = 8.0
+tab_line = 16.0
+new_tab_target = 28.0
+# The space above and below the row of tabs, inside its band: with the ring round a tab it makes
+# the band 42 high.
+strip_padding = 4.0
 # The height that the tab row, the toolbar and the padding take from the window, used only to
 # guess the size of the page before the window has reported the real one.
-chrome_height = 101
+chrome_height = 103
 # The pages of the window itself: the width of their text column and the space round it, the
 # width of the list of categories of Settings, and the largest height of the panel of downloads.
 page_column = 640.0
@@ -97,9 +106,10 @@ find_field_width = 320.0
 find_count_width = 96.0
 downloads_line_height = 3.0
 # The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
-# opens one, the star in the address field, and the site button's shape.
+# opens one, on a tab, the star in the address field, and the site button's shape.
 icon_close = 12.0
 icon_new_tab = 16.0
+icon_tab = 14.0
 icon_star = 16.0
 icon_site = 15.0
 # Back and Forward, Reload, and the button of the downloads when it has no share to show.

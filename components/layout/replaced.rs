@@ -106,6 +106,17 @@ impl NaturalSizes {
         }
     }
 
+    /// Unlike [`Image::metadata`], which has a size for every image, this leaves out the
+    /// dimensions that the image does not specify.
+    pub(crate) fn from_vector_image(image: &VectorImage) -> Self {
+        let natural_size = &image.natural_size;
+        Self {
+            width: natural_size.width.map(Au::from_f32_px),
+            height: natural_size.height.map(Au::from_f32_px),
+            ratio: natural_size.ratio,
+        }
+    }
+
     pub(crate) fn from_natural_size_in_dots(natural_size_in_dots: PhysicalSize<f64>) -> Self {
         // FIXME: should 'image-resolution' (when implemented) be used *instead* of
         // `script::dom::htmlimageelement::ImageRequest::current_pixel_density`?

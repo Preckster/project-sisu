@@ -62,7 +62,12 @@ icons! {
     Back => "arrow-left",
     Forward => "arrow-right",
     Reload => "rotate-cw",
-    Download => "download",
+    Bookmarks => "bookmark",
+    Settings => "settings",
+    History => "rotate-ccw-clock",
+    Downloads => "download",
+    Failed => "circle-exclamation-point",
+    Camera => "video",
 }
 
 impl From<Shape> for Icon {

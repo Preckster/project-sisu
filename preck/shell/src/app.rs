@@ -502,6 +502,8 @@ enum Message {
     TabsPressed,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
+    /// The pointer left the row of tabs.
+    TabsLeft,
     /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
     /// so in the order of the press): a drag of a tab ends.
     PointerReleased,
@@ -849,6 +851,10 @@ impl App {
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsMiddle => self.tabs_middle(),
+            Message::TabsLeft => {
+                self.tabs_pointer = None;
+                Task::none()
+            },
             Message::PointerReleased => {
                 self.hand.release();
                 Task::none()

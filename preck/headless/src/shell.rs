@@ -149,6 +149,9 @@ pub struct ShellOptions {
     /// under the pieces of the Windows lockdown that are turned on (issue #270). It needs
     /// `multiprocess`. Off by default.
     pub sandbox: bool,
+    /// Variables added to servoshell's environment, after those that this program sets itself.
+    /// Empty by default.
+    pub environment: Vec<(String, String)>,
 }
 
 impl Default for ShellOptions {
@@ -162,6 +165,7 @@ impl Default for ShellOptions {
             start_timeout: Duration::from_secs(60),
             multiprocess: true,
             sandbox: false,
+            environment: Vec::new(),
         }
     }
 }
@@ -245,6 +249,7 @@ impl Shell {
             .env("XDG_STATE_HOME", dir_of("state"))
             .env("APPDATA", dir_of("config"))
             .env("LOCALAPPDATA", dir_of("data"))
+            .envs(options.environment.iter().cloned())
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log));

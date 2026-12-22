@@ -27,6 +27,7 @@
 use std::cell::OnceCell;
 use std::default::Default;
 use std::hash::{Hash, Hasher};
+#[cfg(feature = "spidermonkey")]
 use std::mem;
 
 use js::jsapi::{Heap, JSObject, Value};
@@ -75,12 +76,132 @@ where
     }
 
     /// Transforms a slice of `Dom<T>` into a slice of `LayoutDom<T>`.
+    ///
+    /// **SpiderMonkey only**: the function does not exist on Boa, so a caller there does not
+    /// compile. On Boa a `Dom<T>` is a `Gc<T>`, a pointer to the collector's allocation that
+    /// starts with a header, and a `LayoutDom<T>` is a `&T`: the two are the same size and
+    /// are not the same thing, so no slice of one is a slice of the other. A row of
+    /// `Dom<T>` that layout reads keeps a [`LayoutRow`] beside it instead.
+    ///
+    /// # Safety
+    ///
+    /// `Dom<T>` of SpiderMonkey is `#[repr(transparent)]` over a `NonNull<T>` and `LayoutDom<T>`
+    /// is `#[repr(transparent)]` over a `&T`: both are one thin, non-null pointer to the
+    /// object, the first field of a slot of the slice is that pointer, and the objects are
+    /// kept alive by the slice's owner for `'dom`.
     // FIXME(nox): This should probably be done through a ToLayout trait.
+    #[cfg(feature = "spidermonkey")]
     pub(crate) unsafe fn to_layout_slice(slice: &'dom [Dom<T>]) -> &'dom [LayoutDom<'dom, T>] {
-        // This doesn't compile if Dom and LayoutDom don't have the same
-        // representation.
+        // This doesn't compile if Dom and LayoutDom don't have the same size, and the
+        // asserts do not hold if they do not have the same alignment. Neither says that
+        // the two are the same representation (`mem::transmute` checks sizes only): that
+        // is what `#[repr(transparent)]` on both and the cfg above are for.
         let _ = mem::transmute::<Dom<T>, LayoutDom<T>>;
+        const {
+            assert!(align_of::<Dom<()>>() == align_of::<LayoutDom<()>>());
+            assert!(size_of::<Dom<()>>() == size_of::<&()>());
+            assert!(size_of::<LayoutDom<()>>() == size_of::<&()>());
+        };
         unsafe { &*(slice as *const [Dom<T>] as *const [LayoutDom<T>]) }
+    }
+}
+
+/// A row of [`LayoutDom<T>`] that is kept beside a row of `Dom<T>`, for layout to read as a
+/// slice (**Boa only**; on SpiderMonkey [`LayoutDom::to_layout_slice`] reads the row itself).
+///
+/// Stylo's and the selector engine's traits want a `&[ConcreteNode]` or a `&[ConcreteElement]`
+/// (`DangerousStyleElement::slotted_nodes`, `Document::elements_with_id`). A slice of
+/// `Dom<T>` cannot be made one on Boa without reading each handle: a `Dom<T>` is a `Gc<T>`
+/// that points at the allocation, 16 bytes before the object, so reading the slice as
+/// `[LayoutDom<T>]` makes every `&T` point at the header (undefined behaviour,
+/// `docs/design/boa-swap/reftests-on-boa.md`, section 3.2). The owner of the row of handles
+/// keeps one of these next to it and changes both at the same places: [`LayoutRow::clear`],
+/// [`LayoutRow::push`] and [`LayoutRow::set`] are the only ways to change it.
+///
+/// The references are not traced: each is to an object that a `Dom<T>` of the owner's row
+/// keeps alive, and the row is emptied or rewritten when that `Dom<T>` goes.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) struct LayoutRow<T: 'static> {
+    row: Vec<LayoutDom<'static, T>>,
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+impl<T: 'static> Default for LayoutRow<T> {
+    fn default() -> Self {
+        Self { row: Vec::new() }
+    }
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+impl<T: DomObject> LayoutRow<T> {
+    /// Takes the references to the objects that `doms` hold, in order, instead of what the row
+    /// had. For a row that is rewritten as a whole.
+    ///
+    /// # Safety
+    ///
+    /// The row does not keep the objects alive. For each object of `doms`, the owner of this
+    /// row must hold a traced `Dom<T>` to it for as long as the reference is in the row, and
+    /// must remove the reference (with `clear` or `set`) where it drops that handle.
+    #[expect(unsafe_code)]
+    pub(crate) unsafe fn set<'a>(&mut self, doms: impl IntoIterator<Item = &'a Dom<T>>)
+    where
+        T: 'a,
+    {
+        self.row.clear();
+        for dom in doms {
+            // SAFETY: as for the caller, whose obligation is the same for each object.
+            unsafe { self.push(dom) };
+        }
+    }
+
+    /// Adds the reference to the object that `dom` holds, at the end. The owner pushes the
+    /// handle itself to its own row at the same place.
+    ///
+    /// # Safety
+    ///
+    /// The row does not keep the object alive. The owner of this row must hold a traced
+    /// `Dom<T>` to the same object for as long as the reference is in the row, and must remove
+    /// the reference (with `clear` or `set`) where it drops that handle.
+    #[expect(unsafe_code)]
+    pub(crate) unsafe fn push(&mut self, dom: &Dom<T>) {
+        // `Dom::as_ptr` is the address of the object (on Boa: of the value inside the
+        // allocation, past the collector's header), not the handle's own bits.
+        //
+        // SAFETY: as for the caller, the object is alive for as long as this reference is in
+        // the row. The `'static` is the row's: `as_slice` hands the references out for the
+        // row's own borrow only.
+        self.row.push(LayoutDom {
+            value: unsafe { &*dom.as_ptr() },
+        });
+    }
+
+    /// Empties the row. The owner empties its row of handles at the same place.
+    pub(crate) fn clear(&mut self) {
+        self.row.clear();
+    }
+
+    /// The row, for layout.
+    pub(crate) fn as_slice(&self) -> &[LayoutDom<'_, T>] {
+        &self.row
+    }
+
+    /// Debug builds: whether the row is the objects of `doms`, in order. The owners assert
+    /// it where layout reads the row, which finds a place where a row of handles was changed
+    /// and its `LayoutRow` was not.
+    pub(crate) fn is_the_objects_of<'a>(&self, doms: impl IntoIterator<Item = &'a Dom<T>>) -> bool
+    where
+        T: 'a,
+    {
+        let mut references = self.row.iter();
+        for dom in doms {
+            let Some(reference) = references.next() else {
+                return false;
+            };
+            if !std::ptr::eq(reference.value, dom.as_ptr()) {
+                return false;
+            }
+        }
+        references.next().is_none()
     }
 }
 
