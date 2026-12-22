@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Abilities that the engine has and that are switched off</title>
+<style>
+  body { font: 16px sans-serif; }
+  .columns { column-count: 3; width: 600px; border: 1px solid; }
+  .outer { container-type: inline-size; width: 400px; }
+  .inner { background: #c00; color: #fff; padding: 8px; }
+  @container (min-width: 300px) { .inner { background: #0a0; } }
+</style>
+<p>Three columns:
+<div class="columns">one<br>two<br>three<br>four<br>five<br>six<br>seven<br>eight<br>nine</div>
+<p>A green bar (container query):
+<div class="outer"><div class="inner">bar</div></div>
+<p>What the page can use:
+<pre id="list"></pre>
+<script>
+  const list = {
+    "IntersectionObserver": "IntersectionObserver" in window,
+    "adoptedStyleSheets": "adoptedStyleSheets" in document,
+    "document.fonts / FontFace": "FontFace" in window,
+    "indexedDB": "indexedDB" in window,
+    "OffscreenCanvas": "OffscreenCanvas" in window,
+    "navigator.permissions": "permissions" in navigator,
+    "visualViewport": "visualViewport" in window,
+    "Element.animate": "animate" in Element.prototype,
+    "navigator.clipboard": "clipboard" in navigator,
+    "navigator.serviceWorker": "serviceWorker" in navigator,
+    "Notification": "Notification" in window,
+    "aspect-ratio": CSS.supports("aspect-ratio", "1 / 1"),
+    "backdrop-filter": CSS.supports("backdrop-filter", "blur(1px)"),
+    "font-variation-settings": CSS.supports("font-variation-settings", '"wght" 400'),
+    "writing-mode": CSS.supports("writing-mode", "vertical-rl"),
+  };
+  document.getElementById("list").textContent =
+    Object.entries(list).map(([name, there]) => (there ? "yes  " : "NO   ") + name).join("\n");
+</script>

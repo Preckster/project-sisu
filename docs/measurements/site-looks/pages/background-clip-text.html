@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>background-clip: text</title>
+<style>
+  body { font: 16px sans-serif; }
+  .text { font-size: 48px; display: inline-block; color: transparent;
+          background: linear-gradient(90deg, #d0f, #f50); -webkit-background-clip: text; background-clip: text; }
+</style>
+<p>The large words are coloured from purple to orange, without a block behind them.
+<p><span class="text">Close friends</span>

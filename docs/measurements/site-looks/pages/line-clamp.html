@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>line-clamp</title>
+<style>
+  body { font: 16px sans-serif; }
+  .box { width: 220px; border: 1px solid; }
+  .clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+</style>
+<p>The box holds two lines, the second ends in three dots.
+<div class="box"><div class="clamped">One two three four five six seven eight nine ten eleven twelve thirteen
+  fourteen fifteen sixteen seventeen eighteen nineteen twenty.</div></div>

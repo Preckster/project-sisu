@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>SVG use of another file</title>
+<style>
+  body { font: 16px sans-serif; }
+  svg { width: 60px; height: 60px; color: #0a0; }
+</style>
+<p>Two green squares: the first from this page, the second from <code>sprite.svg</code>.
+<svg width="0" height="0" style="position: absolute"><symbol id="here" viewBox="0 0 10 10"><path fill="#0a0" d="M0 0h10v10H0z"/></symbol></svg>
+<p>
+<svg><use href="#here"/></svg>
+<svg><use href="sprite.svg#there"/></svg>

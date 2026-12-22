@@ -46,7 +46,9 @@ defaults are target/release/... and the names on PATH.
 import base64
 import concurrent.futures
 import csv
+import functools
 import html
+import http.server
 import json
 import os
 import shutil
@@ -54,6 +56,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -210,6 +213,9 @@ class Browser:
                        "webdriver", "--port", str(port), "--window-size", f"{WIDTH}x{HEIGHT}",
                        "--profile-dir", self.profile]  # fmt: skip
             options = {}
+            # preck-headless keeps the engine's log in a directory of its own, and deletes it at the end.
+            env["TMPDIR"] = os.path.join(scratch, "ours-log")
+            os.makedirs(env["TMPDIR"])
         else:
             command = [os.environ.get("GECKODRIVER", "geckodriver"), "--port", str(port),
                        "--profile-root", self.profile]  # fmt: skip
@@ -324,7 +330,7 @@ def find(browser: Browser, script: str) -> tuple[dict, str] | None:
     return None
 
 
-def look(which: str, url: str, folder: Path, settle: float, hide: bool, use: bool) -> dict:
+def look(which: str, url: str, folder: Path, settle: float, hide: bool, below: bool, use: bool) -> dict:
     """Everything that is done on one site in one browser. Every step that fails is written down."""
     notes: dict = {"asked": url, "steps": {}}
     steps = notes["steps"]
@@ -368,7 +374,7 @@ def look(which: str, url: str, folder: Path, settle: float, hide: bool, use: boo
         shoot(browser, "1-top")
         notes["figures"] = step("figures", lambda: browser.script(FIGURES))
         steps["figures"] = "ok" if notes["figures"] else steps["figures"]
-        if not url.startswith("file:"):
+        if below:
             scroll(browser, HEIGHT)
             shoot(browser, "2-below")
             scroll(browser, 0)
@@ -379,7 +385,7 @@ def look(which: str, url: str, folder: Path, settle: float, hide: bool, use: boo
                 scroll(browser, HEIGHT)
                 shoot(browser, "4-below")
                 scroll(browser, 0)
-        if use and not url.startswith("file:"):
+        if use:
             if press(browser, "menu", MENU):
                 shoot(browser, "5-menu")
 
@@ -413,10 +419,9 @@ def look(which: str, url: str, folder: Path, settle: float, hide: bool, use: boo
     finally:
         if browser:
             notes["alive"] = browser.process.poll() is None
+            for log in Path(scratch).glob("ours-log/*/servoshell.log"):
+                shutil.copy(log, folder / "ours.log")
             browser.stop()
-        log = Path(scratch) / "ours" / "servoshell.log"
-        if log.exists():
-            shutil.copy(log, folder / "ours.log")
         shutil.rmtree(scratch, ignore_errors=True)
     (folder / f"{which}.json").write_text(json.dumps(notes, indent=1, ensure_ascii=False), encoding="utf-8")
     return notes
@@ -455,6 +460,11 @@ def sheet(folder: Path, title: str) -> None:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
 def positions(text: str) -> set[int]:
     found: set[int] = set()
     for part in text.split(","):
@@ -465,7 +475,7 @@ def positions(text: str) -> set[int]:
 
 def main() -> None:
     args = sys.argv[1:]
-    settle, hidden, use = 12.0, set(), True
+    settle, hidden, use, below = 12.0, set(), True, True
     if "--no-use" in args:
         args.remove("--no-use")
         use = False
@@ -482,8 +492,14 @@ def main() -> None:
         sys.exit(__doc__)
     out = Path(args[0]).resolve()
     if args[1] == "--pages":
-        jobs = [(Path(page).stem, Path(page).resolve().as_uri(), False) for page in args[2:]]
-        settle = min(settle, 2.0)
+        # Over HTTP, as a site would send them: Firefox takes no second file for a page from the disk.
+        folder_of_pages = str(Path(args[2]).resolve().parent)
+        handler = functools.partial(QuietHandler, directory=folder_of_pages)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}/"
+        jobs = [(Path(page).stem, base + Path(page).name, False) for page in args[2:]]
+        settle, use, below = min(settle, 2.0), False, False
     else:
         wanted = positions(args[2])
         with open(args[1], newline="", encoding="utf-8") as handle:
@@ -497,7 +513,7 @@ def main() -> None:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            both = [pool.submit(look, which, url, folder, settle, hide, use) for which in ("ours", "other")]
+            both = [pool.submit(look, which, url, folder, settle, hide, below, use) for which in ("ours", "other")]
             ours, other = (future.result() for future in both)
         try:
             sheet(folder, f"{name} {url}")
