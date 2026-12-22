@@ -37,7 +37,7 @@ Writes, below OUT_DIR, which is never committed (it holds pictures of other peop
                                     the page, and the boxes of its elements (to find the first
                                     element that is placed differently)
     <position>/ours.log             our engine's own log, with the errors of the page's scripts
-    <position>/sheet.png            all pictures of the site, ours in the upper row
+    <position>/sheet.png            all pictures of the site in pairs, ours on the left
 
 The environment variables PRECK_HEADLESS, SERVOSHELL, GECKODRIVER and FIREFOX name the programs. The
 defaults are target/release/... and the names on PATH.
@@ -86,15 +86,17 @@ function name(e) {
 CONSENT = (
     COMMON
     + r"""
-const refuse = /^(reject|refuse|decline|deny|disagree|only necessary|necessary only|essential only|use necessary|continue without|no,? thanks|(alle )?ablehnen|nur (notwendige|erforderliche|essenzielle)|weiter ohne|отклонить|только необходимые|拒绝|同意しない|거부)/i;
+const refuse = /^(reject|refuse|decline|deny|disagree|only necessary|necessary only|essential only|use necessary|continue without|no,? thanks|(alle )?ablehnen|nur (notwendige|erforderliche|essenzielle)|weiter ohne|avvisa|neka|endast nödvändiga|отклонить|только необходимые|拒绝|同意しない|거부)/i;
 const refuseIn = /(reject (all|optional|non)|reject$|decline (all|optional)|refuse (all|non)|alle ablehnen|necessary cookies|essential cookies|without accepting)/i;
-const accept = /^(accept|agree|i agree|allow|got it|ok|okay|i understand|understood|consent|yes, i|i am 18|i'm 18|enter|(alle )?akzeptieren|alle akzeptieren|zustimmen|einverstanden|verstanden|принять|согласен|хорошо|понятно|同意|接受|동의|close|dismiss|schließen)/i;
+const accept = /^(accept|agree|i agree|allow|got it|ok|okay|i understand|understood|consent|yes, i|i am 18|i'm 18|enter|(alle )?akzeptieren|alle akzeptieren|zustimmen|einverstanden|verstanden|принять|согласен|хорошо|понятно|同意|接受|동의|godkänn|acceptera|tillåt|jag förstår|close|dismiss|schließen|stäng)/i;
 const buttons = all(document, []).filter(e =>
-  (e.matches('button, a, [role=button], input[type=button], input[type=submit]')) && seen(e) && name(e).length < 60);
+  (e.matches('button, a, [role=button], input[type=button], input[type=submit]')) && seen(e));
+// The words on the button first, then the longer ones that some sites write for screen readers.
+function names(e) { return [(e.innerText || '').trim(), name(e)].filter(n => n && n.length < 60); }
 const about = /cookie|consent|privacy|datenschutz|zustimm|одобр|куки|隐私|プライバシー|18 (years|or)|adult/i;
 function dialogue(e) {
   // Only a button whose surroundings speak of consent: `OK` and `Close` are on many other things.
-  for (let n = e, i = 0; n && i < 9; i++, n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+  for (let n = e, i = 0; n && i < 25; i++, n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
     if (n === document.body || n === document.documentElement) return document.body.innerText.length < 4000 &&
       about.test(document.body.innerText);
     if (about.test(n.innerText || '')) return true;
@@ -102,8 +104,8 @@ function dialogue(e) {
   return false;
 }
 for (const pattern of [refuse, refuseIn, accept]) {
-  const found = buttons.find(e => pattern.test(name(e)) && dialogue(e));
-  if (found) return [found, name(found)];
+  const found = buttons.find(e => names(e).some(n => pattern.test(n)) && dialogue(e));
+  if (found) return [found, names(found)[0]];
 }
 return null;
 """
@@ -200,7 +202,8 @@ class Browser:
         self.base = f"http://127.0.0.1:{port}"
         self.session = ""
         options: dict = {"timeouts": {"pageLoad": LOAD_TIMEOUT * 1000, "script": 30000}}
-        env = dict(os.environ)
+        # One language for both: ours asks for the system's, Firefox for its own (American English).
+        env = dict(os.environ, LC_ALL="en_US.UTF-8", LANG="en_US.UTF-8")
         if which == "ours":
             env["PRECK_SERVOSHELL"] = os.path.abspath(os.environ.get("SERVOSHELL", "target/release/servoshell"))
             command = [os.path.abspath(os.environ.get("PRECK_HEADLESS", "target/release/preck-headless")),
@@ -423,26 +426,27 @@ def sheet(folder: Path, title: str) -> None:
     """All pictures of one site on one, ours above, drawn by Firefox."""
     names = sorted({path.name.split("-", 1)[1] for path in folder.glob("*-[1-7]-*.png")})
     cell = 620
-    rows = "".join(
-        "<tr>"
+    pairs = "".join(
+        "<div>"
         + "".join(
-            f"<td>{which} {html.escape(name[:-4])}<br>"
+            f"<p>{which} {html.escape(name[:-4])}<br>"
             + (f'<img src="{which}-{name}" width="{cell}">' if (folder / f"{which}-{name}").exists() else "no picture")
-            for name in names
+            for which in ("ours", "other")
         )
-        + "</tr>"
-        for which in ("ours", "other")
+        + "</div>"
+        for name in names
     )
     page = folder / "sheet.html"
     page.write_text(
         f"<!DOCTYPE html><meta charset=utf-8><style>body{{margin:4px;font:14px sans-serif}}"
-        f"td{{vertical-align:top;outline:1px solid #888}}</style><b>{html.escape(title)}</b><table>{rows}</table>",
+        f"body,div{{display:flex;flex-wrap:wrap}}b{{width:100%}}div{{outline:2px solid #06c;margin:3px}}"
+        f"p{{margin:2px;width:{cell}px}}img{{outline:1px solid #888}}</style><b>{html.escape(title)}</b>{pairs}",
         encoding="utf-8",
     )
     scratch = tempfile.mkdtemp(prefix="look-")
     browser = Browser("other", scratch)
     try:
-        size = {"width": (cell + 6) * max(1, len(names)) + 20, "height": 960}
+        size = {"width": 4 * (cell + 8) + 40, "height": 440 * ((len(names) + 1) // 2) + 130}
         browser.call("POST", browser.session + "/window/rect", size)
         browser.go(page.resolve().as_uri())
         browser.picture(str(folder / "sheet.png"))
