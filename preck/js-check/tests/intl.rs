@@ -16,10 +16,12 @@
 //! host's choice (`preck/js/tests/intl_defaults.rs`, Boa only).
 //!
 //! What Boa 0.22 did not do, and issue #523 added (the fork's topics `intl-numeric-date`, `intl-number-style`,
-//! `intl-date-time-parts`, `intl-relative-time-format` and `array-locale-separator`): `style: 'currency'` (it
+//! `intl-date-time-parts`, `intl-relative-time-format`, `array-locale-separator`, `intl-display-names` and
+//! `intl-duration-format`): `style: 'currency'` (it
 //! was a `TypeError: unimplemented`), `style: 'percent'` (the number was formatted as a plain one),
 //! `formatToParts` (not defined), the numeric date forms (the short pattern: `1/15/20` for SpiderMonkey's
-//! `1/15/2020`), `Intl.RelativeTimeFormat`, and the separator of `Array.prototype.toLocaleString`. The lines
+//! `1/15/2020`), `Intl.RelativeTimeFormat`, the separator of `Array.prototype.toLocaleString`, and
+//! `Intl.DisplayNames` and `Intl.DurationFormat`. The lines
 //! after "Issue #523" below are those. What is still not done is in section 10 of the decision record.
 //!
 //! Issue #525: every format with a time threw a `RangeError` on Boa for `zh-TW`, `zh-HK` and `zh-Hant` (the bundled
@@ -198,6 +200,38 @@ const CHECKS: &[(&str, &str)] = &[
     (
         "toLocaleString of an array",
         "['a', 'b'].toLocaleString() === 'a,b' && [1234.5, 2].toLocaleString('en-US') === '1,234.5,2'",
+    ),
+    (
+        "DisplayNames, a region",
+        "new Intl.DisplayNames('en', { type: 'region' }).of('US') === 'United States'",
+    ),
+    (
+        "DisplayNames, a language in German",
+        "new Intl.DisplayNames(['de'], { type: 'language' }).of('fr') === 'Franz\\u00f6sisch'",
+    ),
+    (
+        "DisplayNames, a currency and a script",
+        "new Intl.DisplayNames('en', { type: 'currency' }).of('EUR') === 'Euro' && new Intl.DisplayNames('en', { type: 'script' }).of('Latn') === 'Latin'",
+    ),
+    (
+        "DisplayNames, a code without a name",
+        "new Intl.DisplayNames('en', { type: 'region' }).of('XY') === 'XY' && new Intl.DisplayNames('en', { type: 'region', fallback: 'none' }).of('XY') === undefined",
+    ),
+    (
+        "DisplayNames, a code whose conversion writes to the object",
+        "(() => { const names = new Intl.DisplayNames('en', { type: 'region' }); return names.of({ toString() { names.x = 1; return 'US'; } }) === 'United States'; })()",
+    ),
+    (
+        "DurationFormat, the test of a page",
+        "'DurationFormat' in Intl",
+    ),
+    (
+        "DurationFormat, short and long",
+        "new Intl.DurationFormat('en').format({ hours: 1, minutes: 30 }) === '1 hr, 30 min' && new Intl.DurationFormat('en', { style: 'long' }).format({ hours: 1, minutes: 30 }) === '1 hour, 30 minutes'",
+    ),
+    (
+        "DurationFormat, digital",
+        "new Intl.DurationFormat('en', { style: 'digital' }).format({ hours: 1, minutes: 2, seconds: 3 }) === '1:02:03'",
     ),
     // Other parts of the locale data.
     (
