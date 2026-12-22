@@ -230,10 +230,8 @@ mod tests {
     /// would be shipped and never loaded, and code that is not there cannot be attacked.
     #[test]
     fn nothing_is_shipped_that_is_not_loaded() {
-        const COMMON: &[&str] =
-            &include!("../../../servo/gstreamer_plugin_lists/common.rs.in");
-        const WINDOWS: &[&str] =
-            &include!("../../../servo/gstreamer_plugin_lists/windows.rs.in");
+        const COMMON: &[&str] = &include!("../../../servo/gstreamer_plugin_lists/common.rs.in");
+        const WINDOWS: &[&str] = &include!("../../../servo/gstreamer_plugin_lists/windows.rs.in");
         const MACOS: &[&str] = &include!("../../../servo/gstreamer_plugin_lists/macos.rs.in");
 
         // The file `gstfoo` holds the plugin that registers as `foo`.
