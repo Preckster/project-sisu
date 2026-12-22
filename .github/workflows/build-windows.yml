@@ -1466,6 +1466,30 @@ jobs:
           path: ${{ runner.temp }}\sccache
           key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
 
+  # Keeps only the newest Windows cache of dev, so that the caches stay within GitHub's 10 GB (issue #571,
+  # docs/checks.md, "The build cache"). It runs after the job that saves, only for a push to dev, and deletes
+  # nothing unless the cache of this commit is there. It is a job of its own so that no other job, and no
+  # step that compiles, has the permission to delete.
+  windows-cache-prune:
+    name: Windows build cache, older ones deleted
+    needs: [windows-cache]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.windows-cache.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Delete the older build caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 etc/ci/prune_build_caches.py windows
+
   # Offers the test build for download, after a push to dev and only when every part passed. The
   # programs were built, collected and tried (preck-shell.exe with `--check` only) by the build part.
   # The window checks run on a separate build of the same commit, with the same command, in the
