@@ -139,40 +139,53 @@ fn a_loop_that_does_not_end_is_stopped_and_the_next_file_still_runs() {
 
 #[test]
 fn a_short_file_is_stopped_sooner_than_the_limits_say() {
+    // Two files that never end. Both are stopped by the limits, but `short.js` is called short, so
+    // its limits are divided by 1000 (2 ms, or 200 loop turns) and `long.js` keeps the whole
+    // 2 s (or 200,000 turns). The test compares the two times that the program itself reports
+    // for the two files, not a time on its own clock against a fixed bound, so that the speed or
+    // the load of the machine does not decide it: both files are slowed down by the same load. A
+    // stop that does not work makes `short.js` take as long as `long.js` (or the run does not end,
+    // and `RUN_LIMIT` fails it).
     let dir = scratch(
         "short",
         &[
-            ("1.js", "while (true) {}"),
-            (
-                "2.js",
-                "var n = 0; for (var i = 0; i < 2000000; i++) { n++; }",
-            ),
+            ("short.js", "while (true) {}"),
+            ("long.js", "while (true) {}"),
         ],
     );
-    let first = dir.join("1.js").display().to_string();
-    let second = dir.join("2.js").display().to_string();
-    // With limits that a long loop would take seconds to reach, the first file is stopped at once
-    // because it is called short (the limits are divided by 100000), and the second, which is not,
-    // runs its two million turns to the end.
-    let started = std::time::Instant::now();
+    let short = dir.join("short.js").display().to_string();
+    let long = dir.join("long.js").display().to_string();
     let lines = run(&[
         "--abort-ms",
-        "100000",
+        "2000",
         "--loop-limit",
-        "100000000000",
+        "200000",
         "--short",
-        "1.js",
+        "short.js",
         "--short-divisor",
-        "100000",
-        &first,
-        &second,
+        "1000",
+        &short,
+        &long,
     ]);
     assert_eq!(
         results(&lines),
-        [("1.js", "aborted"), ("2.js", "ok")]
+        [("short.js", "aborted"), ("long.js", "aborted")]
             .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
     );
-    assert!(started.elapsed().as_secs() < 30);
+    let milliseconds = |name: &str| -> f64 {
+        let line = lines
+            .iter()
+            .find(|line| line[0] == "RESULT" && line[1] == name)
+            .unwrap();
+        line[3].parse().unwrap()
+    };
+    let (short, long) = (milliseconds("short.js"), milliseconds("long.js"));
+    // The limits are a thousand times apart; a quarter is asked, so that a pause of the machine in
+    // the middle of the short file (up to three quarters of what the long one takes) does not fail it.
+    assert!(
+        short * 4.0 < long,
+        "short.js took {short} ms and long.js {long} ms: the short file was not stopped sooner"
+    );
 }
 
 #[test]
