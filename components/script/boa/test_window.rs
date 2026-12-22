@@ -273,7 +273,10 @@ impl RealWindow<'_> {
         rooted!(&in(cx) let global = window.reflector().get_jsobject().get());
         rooted!(&in(cx) let value = ObjectValue(proxy.reflector().get_jsobject().get()));
         let name = CString::new(name).expect("no nul");
-        assert!(JS_SetProperty(cx, global.handle(), name.as_ptr(), value.handle()));
+        // SAFETY: the context is in the window's realm, the handles are rooted and `name` ends with a nul.
+        #[expect(unsafe_code)]
+        let defined = unsafe { JS_SetProperty(cx, global.handle(), name.as_ptr(), value.handle()) };
+        assert!(defined);
         RemoteWindow(proxy)
     }
 
