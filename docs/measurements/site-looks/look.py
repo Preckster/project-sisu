@@ -428,7 +428,7 @@ def look(which: str, url: str, folder: Path, settle: float, hide: bool, below: b
 
 
 def sheet(folder: Path, title: str) -> None:
-    """All pictures of one site on one, ours above, drawn by Firefox."""
+    """All pictures of one site on one, in pairs with ours on the left, drawn by Firefox."""
     names = sorted({path.name.split("-", 1)[1] for path in folder.glob("*-[1-7]-*.png")})
     cell = 620
     pairs = "".join(
