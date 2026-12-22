@@ -258,6 +258,20 @@ impl App {
             _ => None,
         };
         let narrow = crate::sidebar::is_narrow(self.window_width);
+        // In a narrow window the sidebar is rows that the page scrolls with.
+        let rows = state
+            .side
+            .as_ref()
+            .filter(|_| narrow && tab.content != Content::Settings)
+            .map(|side| {
+                sidebar_view::above(
+                    paint,
+                    side,
+                    side_focus,
+                    self.pixel_scale(),
+                    Message::SidePressed,
+                )
+            });
         let content: Element<'_, Message> = match tab.content {
             // A page of ours stands in the place of the engine's page for a load that failed. The
             // engine's own page is not in the window's tree of widgets at all, so no pointer
@@ -302,6 +316,7 @@ impl App {
                 &self.bookmarks_items,
                 Message::BookmarksAct,
                 focus == Focus::Page,
+                rows,
             ),
             Content::History => history_view::page(
                 paint,
@@ -309,6 +324,7 @@ impl App {
                 &self.history_items,
                 Message::HistoryAct,
                 focus == Focus::Page,
+                rows,
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
@@ -330,18 +346,17 @@ impl App {
             // The page of downloads, drawn by the window. The engine is asked for nothing.
             Content::Downloads => match &state.downloads_page {
                 Some(screen) => {
-                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed)
+                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed, rows)
                 },
                 None => Space::new().into(),
             },
         };
         // The sidebar stands beside the page it is part of; on Settings the page draws it.
         let content = match &state.side {
-            Some(side) if tab.content != Content::Settings => sidebar_view::around(
+            Some(side) if !narrow && tab.content != Content::Settings => sidebar_view::beside(
                 paint,
                 side,
                 side_focus,
-                narrow,
                 self.pixel_scale(),
                 Message::SidePressed,
                 content,

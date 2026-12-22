@@ -7,7 +7,7 @@
 //! Draws the sidebar of `sidebar.rs`, in a column at the left of the page or, in a narrow
 //! window, as rows above it. Sizes and colours are the palette's (`look.rs`).
 
-use iced::widget::{Id, Space, button, column, container, row, text};
+use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Element, Fill, Padding};
 
 use crate::icons::Picture;
@@ -16,8 +16,8 @@ use crate::sidebar::{Entry, LIBRARY, Sidebar};
 use crate::strings::sidebar as words;
 use crate::{fonts, look};
 
-/// The id of the scrolling column, so that the window can bring the row with the keyboard into
-/// view in a low window.
+/// The id of the scrolling column of the wide sidebar, so that the window can bring the row with
+/// the keyboard into view in a low window.
 pub const SIDE_ID: &str = "side-column";
 
 /// The id of the widget of an entry, so that the window can ask where it is (`Part::Side`).
@@ -164,17 +164,29 @@ pub fn library<'a, M: Clone + 'a>(
 
 /// The wide column that stands at the left of the page, with the line at its right.
 pub fn column_of<'a, M: 'a>(paint: Paint, rows: Vec<Element<'a, M>>) -> Element<'a, M> {
-    let body = column(rows).width(Fill);
+    // The bar of the column stands in the room at its right, and so covers no row.
+    let edge = look::SIDE_EDGE - look::RING_WIDTH;
+    let body = container(column(rows).width(Fill)).padding(Padding {
+        right: edge,
+        ..Padding::ZERO
+    });
+    let bar = scrollable::Scrollbar::new()
+        .width(edge)
+        .scroller_width(edge);
     row![
-        container(iced::widget::scrollable(body).id(SIDE_ID))
-            .width(look::SIDEBAR_WIDTH)
-            .height(Fill)
-            .padding(Padding {
-                top: look::SIDE_TOP,
-                bottom: look::SIDE_TOP,
-                left: look::SIDE_EDGE - look::RING_WIDTH,
-                right: look::SIDE_EDGE - look::RING_WIDTH,
-            }),
+        container(
+            scrollable(body)
+                .direction(scrollable::Direction::Vertical(bar))
+                .id(SIDE_ID)
+        )
+        .width(look::SIDEBAR_WIDTH)
+        .height(Fill)
+        .padding(Padding {
+            top: look::SIDE_TOP,
+            bottom: look::SIDE_TOP,
+            left: edge,
+            right: 0.0,
+        }),
         container(Space::new())
             .width(look::EDGE_WIDTH)
             .height(Fill)
@@ -195,48 +207,77 @@ pub fn divider<'a, M: 'a>(paint: Paint) -> Element<'a, M> {
     .into()
 }
 
-/// The sidebar of Bookmarks, History and Downloads, put beside (or above) the page. On Settings
-/// the page draws it itself, with its categories.
-pub fn around<'a, M: Clone + 'a>(
+/// The sidebar of Bookmarks, History and Downloads as a column beside the page, in a wide
+/// window. On Settings the page draws it itself, with its categories.
+pub fn beside<'a, M: Clone + 'a>(
+    paint: Paint,
+    sidebar: &Sidebar,
+    focused: Option<Entry>,
+    scale: f32,
+    send: fn(Entry) -> M,
+    page: Element<'a, M>,
+) -> Element<'a, M> {
+    let mut rows = library(paint, sidebar, focused, false, scale, send);
+    rows.push(heading(paint, words::SETTINGS, false));
+    rows.extend(categories(paint, sidebar, focused, false, scale, send));
+    row![column_of(paint, rows), page]
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn categories<'a, M: Clone + 'a>(
     paint: Paint,
     sidebar: &Sidebar,
     focused: Option<Entry>,
     narrow: bool,
     scale: f32,
     send: fn(Entry) -> M,
-    page: Element<'a, M>,
-) -> Element<'a, M> {
-    let library = library(paint, sidebar, focused, narrow, scale, send);
-    let categories = sidebar
+) -> impl Iterator<Item = Element<'a, M>> {
+    sidebar
         .entries()
         .into_iter()
         .skip(LIBRARY.len())
-        .map(|which| entry(paint, sidebar, which, focused, narrow, scale, send));
-    if narrow {
-        let mut rows = library;
-        rows.push(row(categories).spacing(look::LINE_GAP).wrap().into());
-        column![
-            container(column(rows).spacing(look::LINE_GAP))
-                .padding(Padding {
-                    top: look::SIDE_NARROW_TOP,
-                    bottom: 0.0,
-                    left: look::SIDE_NARROW_EDGE,
-                    right: look::SIDE_NARROW_EDGE,
-                })
-                .width(Fill),
-            divider(paint),
-            page,
-        ]
+        .map(move |which| entry(paint, sidebar, which, focused, narrow, scale, send))
+}
+
+/// The same sidebar as rows over the page, in a narrow window, with the line under them. The
+/// page puts them into its part that scrolls (`narrow_page`).
+pub fn above<'a, M: Clone + 'a>(
+    paint: Paint,
+    sidebar: &Sidebar,
+    focused: Option<Entry>,
+    scale: f32,
+    send: fn(Entry) -> M,
+) -> Element<'a, M> {
+    let mut rows = library(paint, sidebar, focused, true, scale, send);
+    let categories = categories(paint, sidebar, focused, true, scale, send);
+    rows.push(row(categories).spacing(look::LINE_GAP).wrap().into());
+    column![
+        container(column(rows).spacing(look::LINE_GAP))
+            .padding(Padding {
+                top: look::SIDE_NARROW_TOP,
+                bottom: 0.0,
+                left: look::SIDE_NARROW_EDGE,
+                right: look::SIDE_NARROW_EDGE,
+            })
+            .width(Fill),
+        divider(paint),
+    ]
+    .width(Fill)
+    .into()
+}
+
+/// A page of a narrow window: the rows of the sidebar and the page under them, which scroll as
+/// one, so that a low window can still reach all of the page.
+pub fn narrow_page<'a, M: 'a>(
+    id: &'static str,
+    rows: Element<'a, M>,
+    page: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    scrollable(column![rows, page.into()].width(Fill))
+        .id(id)
         .width(Fill)
         .height(Fill)
         .into()
-    } else {
-        let mut rows = library;
-        rows.push(heading(paint, words::SETTINGS, false));
-        rows.extend(categories);
-        row![column_of(paint, rows), page]
-            .width(Fill)
-            .height(Fill)
-            .into()
-    }
 }

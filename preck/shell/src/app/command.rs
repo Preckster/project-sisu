@@ -56,7 +56,8 @@ impl App {
                         matches!(self.focus, Focus::Side(_)) &&
                         next == Focus::Page
                     {
-                        self.start_page_from_sidebar();
+                        let shown = self.start_page_from_sidebar();
+                        return Task::batch([self.set_focus(next), shown]);
                     }
                     return self.set_focus(next);
                 }

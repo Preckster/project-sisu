@@ -22,6 +22,38 @@ pub fn is_narrow(width: f32) -> bool {
     width < look::SIDE_NARROW_BELOW
 }
 
+/// Where something of one of the four pages stands, as far as scrolling is concerned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stands {
+    /// In the column of the wide sidebar.
+    Column,
+    /// In the part of a wide page that stays where it is, over the part that scrolls.
+    Above,
+    /// In the part of the page that scrolls.
+    Main,
+}
+
+/// A part that scrolls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scrolls {
+    /// The column of the wide sidebar.
+    Column,
+    /// The page.
+    Page,
+}
+
+/// What moves a thing that stands there. In a narrow window the rows of the sidebar, the top of
+/// the page and the rest of it scroll as one, so that a low window is not filled by what stands
+/// still.
+pub fn scrolled_by(stands: Stands, narrow: bool) -> Option<Scrolls> {
+    match stands {
+        _ if narrow => Some(Scrolls::Page),
+        Stands::Column => Some(Scrolls::Column),
+        Stands::Main => Some(Scrolls::Page),
+        Stands::Above => None,
+    }
+}
+
 /// One entry of the sidebar.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Entry {
@@ -224,6 +256,16 @@ mod tests {
         assert_eq!(entry_from_page(&shown, &stops, &2, false), None);
         assert_eq!(entry_from_page(&shown, &stops, &1, false), None);
         assert_eq!(entry_from_page(&shown, &stops, &3, true), None);
+    }
+
+    #[test]
+    fn a_narrow_page_scrolls_as_one_and_a_wide_one_in_its_parts() {
+        for stands in [Stands::Column, Stands::Above, Stands::Main] {
+            assert_eq!(scrolled_by(stands, true), Some(Scrolls::Page));
+        }
+        assert_eq!(scrolled_by(Stands::Column, false), Some(Scrolls::Column));
+        assert_eq!(scrolled_by(Stands::Main, false), Some(Scrolls::Page));
+        assert_eq!(scrolled_by(Stands::Above, false), None);
     }
 
     #[test]

@@ -159,6 +159,7 @@ impl App {
             scroll: 0.0,
             tab_scroll: 0.0,
             side_scroll: 0.0,
+            narrow: self.is_narrow(),
             side_items: self
                 .settings_items
                 .iter()

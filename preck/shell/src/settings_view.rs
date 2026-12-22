@@ -246,7 +246,7 @@ pub struct Around<M> {
 /// The page: the sidebar (the Library, the list of categories and what is under it), the
 /// heading, the search field and what is under them at the top, and the category (or the results
 /// of a search, or a question). The category scrolls. In a narrow window the sidebar is rows
-/// under the search field and over the category.
+/// under the search field and over the category, and all of it scrolls as one.
 pub fn page<'a, M: Clone + 'a>(
     paint: Paint,
     state: &'a Page,
@@ -270,14 +270,9 @@ pub fn page<'a, M: Clone + 'a>(
             Region::Main => main = main.push(widget),
         }
     }
-    let main = scrollable(
-        container(main)
-            .padding(look::PAGE_PADDING / 2.0)
-            .max_width(look::PAGE_COLUMN * 1.5),
-    )
-    .id(MAIN_ID)
-    .width(Fill)
-    .height(Fill);
+    let main = container(main)
+        .padding(look::PAGE_PADDING / 2.0)
+        .max_width(look::PAGE_COLUMN * 1.5);
     let library = match &around.sidebar {
         Some(side) => sidebar_view::library(
             paint,
@@ -296,17 +291,16 @@ pub fn page<'a, M: Clone + 'a>(
             body = body.push(row(categories).spacing(look::LINE_GAP).wrap());
         }
         body = body.extend(under);
-        return column![
-            container(body)
-                .padding([look::SIDE_NARROW_TOP, look::SIDE_NARROW_EDGE])
-                .width(Fill),
-            sidebar_view::divider(paint),
+        let body = container(body)
+            .padding([look::SIDE_NARROW_TOP, look::SIDE_NARROW_EDGE])
+            .width(Fill);
+        return sidebar_view::narrow_page(
+            MAIN_ID,
+            column![body, sidebar_view::divider(paint)].into(),
             container(main).padding([0.0, look::SIDE_NARROW_EDGE]),
-        ]
-        .width(Fill)
-        .height(Fill)
-        .into();
+        );
     }
+    let main = scrollable(main).id(MAIN_ID).width(Fill).height(Fill);
     let content = container(column![top, main].spacing(look::GAP * 2.0))
         .padding(look::PAGE_PADDING)
         .width(Fill)

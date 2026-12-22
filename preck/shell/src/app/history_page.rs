@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::history::clear::{Data, Request};
+use crate::sidebar::Stands;
 use crate::tab::Visited;
 
 impl App {
@@ -236,6 +237,9 @@ impl App {
             return Task::batch([opened, self.set_focus(Focus::Page)]);
         }
         self.refresh_history();
+        if self.is_narrow() {
+            return self.reveal_history_keyboard();
+        }
         let items = &self.history_items;
         let start = items
             .iter()
@@ -257,6 +261,21 @@ impl App {
                 },
             ),
             _ => Task::none(),
+        }
+    }
+
+    /// The stop of the history page that has the keyboard is brought into view.
+    pub(super) fn reveal_history_keyboard(&self) -> Task<Message> {
+        match self
+            .history_items
+            .iter()
+            .position(|item| history_describe::has_keyboard(&self.history, item))
+        {
+            Some(at) => {
+                let id = history_view::item_id(at);
+                self.reveal(Stands::Main, id.clone(), id)
+            },
+            None => Task::none(),
         }
     }
 

@@ -12,8 +12,9 @@
 //! goes through the sidebar instead.
 
 use super::focus_keys::focus_task;
+use super::reveal::Reveal;
 use super::*;
-use crate::sidebar::{Current, Entry, Sidebar, entry_from_page};
+use crate::sidebar::{Current, Entry, Scrolls, Sidebar, Stands, entry_from_page, scrolled_by};
 
 impl App {
     /// The sidebar, if the tab shows one of the four pages that have it.
@@ -37,20 +38,55 @@ impl App {
         })
     }
 
-    /// The column of the sidebar shows the row that the keyboard has come to.
-    pub(super) fn side_focus_task(&self, focus: Focus) -> Option<Task<Message>> {
-        let Focus::Side(entry) = focus else {
-            return None;
+    /// The id of the part of the shown page that scrolls, on the four pages with a sidebar.
+    fn page_scroll_id(&self) -> Option<&'static str> {
+        match self.tabs.active().content {
+            Content::Bookmarks => Some(bookmarks_view::MAIN_ID),
+            Content::History => Some(history_view::MAIN_ID),
+            Content::Downloads => Some(download_view::MAIN_ID),
+            Content::Settings => Some(settings_view::MAIN_ID),
+            Content::Web | Content::Start(_) | Content::Report => None,
+        }
+    }
+
+    pub(super) fn is_narrow(&self) -> bool {
+        crate::sidebar::is_narrow(self.window_width)
+    }
+
+    /// Scrolls whatever moves what stands at `stands` so that the widgets from `first` to `last`
+    /// are in view.
+    pub(super) fn reveal(
+        &self,
+        stands: Stands,
+        first: widget::Id,
+        last: widget::Id,
+    ) -> Task<Message> {
+        let target = match scrolled_by(stands, self.is_narrow()) {
+            Some(Scrolls::Column) => Some(sidebar_view::SIDE_ID),
+            Some(Scrolls::Page) => self.page_scroll_id(),
+            None => None,
         };
-        let entries = self.sidebar()?.entries();
-        let at = entries.iter().position(|other| *other == entry)?;
-        let ratio = at as f32 / (entries.len() - 1).max(1) as f32;
+        match target {
+            Some(target) => widget::operate(Reveal::new(first, last, widget::Id::new(target))),
+            None => Task::none(),
+        }
+    }
+
+    /// The row of the sidebar that the keyboard has come to is brought into view, and in a
+    /// narrow window so is a stop of the page of downloads, which the rows push down.
+    pub(super) fn side_focus_task(&self, focus: Focus) -> Option<Task<Message>> {
+        let (stands, id) = match focus {
+            Focus::Side(entry) => (Stands::Column, sidebar_view::entry_id(entry)),
+            Focus::Stop(index)
+                if self.is_narrow() && self.tabs.active().content == Content::Downloads =>
+            {
+                (Stands::Main, download_view::page_stop_id(index))
+            },
+            _ => return None,
+        };
         Some(Task::batch([
             focus_task(focus),
-            operation::snap_to(
-                sidebar_view::SIDE_ID,
-                iced::widget::scrollable::RelativeOffset { x: 0.0, y: ratio },
-            ),
+            self.reveal(stands, id.clone(), id),
         ]))
     }
 
@@ -108,7 +144,7 @@ impl App {
 
     /// The keyboard came from the sidebar into the page by Tab: it starts at the page's first
     /// stop.
-    pub(super) fn start_page_from_sidebar(&mut self) {
+    pub(super) fn start_page_from_sidebar(&mut self) -> Task<Message> {
         match self.tabs.active().content {
             Content::Settings => {
                 if let Some(page) = self.settings.as_mut() &&
@@ -116,21 +152,25 @@ impl App {
                 {
                     page.focus_stop(first);
                     self.refresh_settings();
+                    return self.scroll_settings_to_keyboard();
                 }
             },
             Content::Bookmarks => {
                 if let Some(first) = self.bookmarks.stops().first().cloned() {
                     self.bookmarks.focus = first;
                     self.refresh_bookmarks();
+                    return self.reveal_bookmarks_keyboard();
                 }
             },
             Content::History => {
                 if let Some(first) = self.history.stops().first().cloned() {
                     self.history.focus = first;
                     self.refresh_history();
+                    return self.reveal_history_keyboard();
                 }
             },
             Content::Web | Content::Start(_) | Content::Report | Content::Downloads => {},
         }
+        Task::none()
     }
 }

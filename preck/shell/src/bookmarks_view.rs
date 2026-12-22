@@ -22,7 +22,7 @@ use crate::bookmarks::page::{Page, Stop};
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::strings::bookmarks as words;
-use crate::{fonts, look};
+use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -263,6 +263,7 @@ pub fn page<'a, M: Clone + 'a>(
     items: &'a [Item],
     send: fn(Stop) -> M,
     active: bool,
+    rows: Option<Element<'a, M>>,
 ) -> Element<'a, M> {
     let mut top = column![].spacing(look::GAP);
     let mut list = column![].spacing(look::GAP / 2.0);
@@ -316,14 +317,16 @@ pub fn page<'a, M: Clone + 'a>(
     }
     list = flush(list, &mut line);
     top = flush(top, &mut bar);
-    let body = scrollable(
-        container(list)
-            .padding(look::PAGE_PADDING / 2.0)
-            .max_width(look::PAGE_COLUMN * 1.5),
-    )
-    .id(MAIN_ID)
-    .width(Fill)
-    .height(Fill);
+    let list = container(list)
+        .padding(look::PAGE_PADDING / 2.0)
+        .max_width(look::PAGE_COLUMN * 1.5);
+    if let Some(rows) = rows {
+        let page = container(column![top, list].spacing(look::GAP * 2.0))
+            .padding(look::PAGE_PADDING)
+            .width(Fill);
+        return sidebar_view::narrow_page(MAIN_ID, rows, page);
+    }
+    let body = scrollable(list).id(MAIN_ID).width(Fill).height(Fill);
     container(column![top, body].spacing(look::GAP * 2.0))
         .padding(look::PAGE_PADDING)
         .width(Fill)

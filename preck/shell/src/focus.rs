@@ -1140,6 +1140,8 @@ mod tests {
     #[test]
     fn a_notification_that_is_closed_gives_the_keyboard_to_the_page() {
         let mut state = with_notification();
+        state.focus = Focus::Notification;
+        assert_eq!(state.focus.settled(&state), Focus::Notification);
         state.notification = None;
         assert_eq!(state.focus.settled(&state), Focus::Page);
     }

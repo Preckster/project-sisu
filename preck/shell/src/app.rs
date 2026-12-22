@@ -82,6 +82,7 @@ use crate::settings::page::{
 };
 use crate::settings::profile::Context as SettingsContext;
 use crate::settings::window::{self as settings_window, Loaded};
+use crate::sidebar::{Scrolls, Stands, scrolled_by};
 use crate::site::site_key;
 use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
@@ -214,6 +215,8 @@ struct Survey {
     /// in it.
     side_scroll: f32,
     side_items: std::collections::HashSet<usize>,
+    /// Whether the sidebar is rows that scroll with the page.
+    narrow: bool,
     /// The same for the row of tabs, which scrolls sideways when they do not fit.
     tab_scroll: f32,
 }
@@ -225,15 +228,26 @@ impl Survey {
         };
         for (wanted, part) in &self.wanted {
             if wanted == id {
-                let moved = match part {
-                    Part::Side(_) => self.side_scroll,
-                    Part::Settings(index) if self.side_items.contains(index) => self.side_scroll,
-                    Part::Settings(index) | Part::Bookmarks(index) | Part::History(index)
-                        if self.scrolled.contains(index) =>
-                    {
-                        self.scroll
+                let stands = match part {
+                    Part::Side(_) => Some(Stands::Column),
+                    Part::Settings(index) if self.side_items.contains(index) => {
+                        Some(Stands::Column)
                     },
-                    _ => 0.0,
+                    Part::Settings(index) | Part::Bookmarks(index) | Part::History(index) => {
+                        Some(if self.scrolled.contains(index) {
+                            Stands::Main
+                        } else {
+                            Stands::Above
+                        })
+                    },
+                    Part::DownloadsPage => Some(Stands::Above),
+                    Part::DownloadsPageStop(_) => Some(Stands::Main),
+                    _ => None,
+                };
+                let moved = match stands.and_then(|stands| scrolled_by(stands, self.narrow)) {
+                    Some(Scrolls::Column) => self.side_scroll,
+                    Some(Scrolls::Page) => self.scroll,
+                    None => 0.0,
                 };
                 let moved_x = match part {
                     Part::Tab(_) => self.tab_scroll,
@@ -273,7 +287,8 @@ impl Operation<Surveyed> for Survey {
     ) {
         if id == Some(&widget::Id::new(settings_view::MAIN_ID)) ||
             id == Some(&widget::Id::new(bookmarks_view::MAIN_ID)) ||
-            id == Some(&widget::Id::new(history_view::MAIN_ID))
+            id == Some(&widget::Id::new(history_view::MAIN_ID)) ||
+            id == Some(&widget::Id::new(download_view::MAIN_ID))
         {
             self.scroll = translation.y;
         }
