@@ -45,7 +45,7 @@ use servo_base::id::PipelineId;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::mpsc::{UnboundedReceiver as TokioReceiver, UnboundedSender as TokioSender};
-use tokio::sync::{Mutex as TokioMutex, Notify, watch};
+use tokio::sync::{Mutex as TokioMutex, Notify, Semaphore, watch};
 
 use crate::connector::CACertificates;
 #[cfg(feature = "devtools")]
@@ -1064,6 +1064,10 @@ fn create_about_memory(url: ServoUrl, timing_type: ResourceTimingType) -> Respon
 /// never writes it must not keep anything of the first process waiting for ever.
 pub const ALLOWCERT_BODY_WAIT: Duration = Duration::from_secs(5);
 
+/// One body of a `chrome:allowcert` request is waited for at a time. Each wait holds a thread for
+/// blocking work, and the name lookups of every tab need those threads too.
+static ALLOWCERT_BODY_WAITING: Semaphore = Semaphore::const_new(1);
+
 /// Handle a request from the user interface to ignore validation errors for a certificate.
 ///
 /// A content process in several processes never gets here: the gate refuses it every `chrome:`
@@ -1074,6 +1078,11 @@ async fn handle_allowcert_request(request: &mut Request, context: &FetchContext)
     let body = match request.body.as_mut() {
         Some(body) => body,
         None => return error("No body found"),
+    };
+
+    // While another body is waited for, this one is not asked for.
+    let Ok(waiting) = ALLOWCERT_BODY_WAITING.try_acquire() else {
+        return error("Another certificate is being waited for");
     };
 
     // The lock on the stream is not held while the body is waited for.
@@ -1108,10 +1117,13 @@ async fn handle_allowcert_request(request: &mut Request, context: &FetchContext)
 
     // The wait is on a thread for blocking work. It ends after `ALLOWCERT_BODY_WAIT`, or at once
     // if the other end is closed, and the receiving end is dropped with it.
-    let received =
-        tokio::task::spawn_blocking(move || body_port.try_recv_timeout(ALLOWCERT_BODY_WAIT))
-            .await
-            .map_err(io::Error::other)?;
+    let received = tokio::task::spawn_blocking(move || {
+        // Held as long as the thread waits, also if the fetch is given up.
+        let _waiting = waiting;
+        body_port.try_recv_timeout(ALLOWCERT_BODY_WAIT)
+    })
+    .await
+    .map_err(io::Error::other)?;
     let body_bytes = match received.ok() {
         Some(BodyChunkResponse::Chunk(bytes)) => bytes,
         _ => return error("Certificate not sent in a single chunk in time"),

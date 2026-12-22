@@ -7,7 +7,7 @@ use std::iter::FromIterator;
 use std::net::TcpListener;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
@@ -1827,8 +1827,54 @@ fn allowcert_request() -> (Request, ipc::IpcReceiver<BodyChunkRequest>) {
     (request, body_receiver)
 }
 
+/// Only one body is waited for at a time in the whole process, so the tests that need theirs to
+/// be asked for take turns.
+static ALLOWCERT_TESTS: Mutex<()> = Mutex::new(());
+
+fn allowcert_turn() -> MutexGuard<'static, ()> {
+    ALLOWCERT_TESTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+#[test]
+fn test_allowcert_waits_for_one_body_at_a_time() {
+    let _turn = allowcert_turn();
+    let (first, first_receiver) = allowcert_request();
+    let (asked, was_asked) = unbounded();
+    // The other side takes the sender for the first body, keeps it, and writes nothing.
+    let holder = thread::spawn(move || {
+        let connect = first_receiver.recv();
+        asked.send(()).unwrap();
+        (connect, first_receiver)
+    });
+    let waiter = thread::spawn(move || {
+        let started = Instant::now();
+        fetch(first, None);
+        started.elapsed()
+    });
+    was_asked.recv().unwrap();
+
+    let (second, second_receiver) = allowcert_request();
+    let started = Instant::now();
+    let response = fetch(second, None);
+    let waited = started.elapsed();
+    assert!(!response.is_network_error());
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+    let message = second_receiver.try_recv();
+    assert!(
+        message.is_err(),
+        "the second body was asked for: {message:?}"
+    );
+
+    let waited = waiter.join().unwrap();
+    assert!(waited >= methods::ALLOWCERT_BODY_WAIT, "{waited:?}");
+    drop(holder.join().unwrap());
+}
+
 #[test]
 fn test_allowcert_does_not_wait_for_ever_for_a_body_that_is_never_written() {
+    let _turn = allowcert_turn();
     let (request, body_receiver) = allowcert_request();
     // The other side takes the sender for the body, keeps it, and writes nothing.
     let holder = thread::spawn(move || match body_receiver.recv() {
@@ -1853,6 +1899,7 @@ fn test_allowcert_does_not_wait_for_ever_for_a_body_that_is_never_written() {
 
 #[test]
 fn test_allowcert_ends_at_once_when_the_body_stream_is_closed() {
+    let _turn = allowcert_turn();
     let (request, body_receiver) = allowcert_request();
     let closer = thread::spawn(move || {
         let connect = body_receiver.recv();
@@ -1869,6 +1916,7 @@ fn test_allowcert_ends_at_once_when_the_body_stream_is_closed() {
 
 #[test]
 fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
+    let _turn = allowcert_turn();
     let handler =
         move |_: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {

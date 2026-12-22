@@ -751,13 +751,14 @@ With nothing changed, all 19 tests of `webxr.rs` and the 4 of `webxr_main_thread
 
 **Who may ask.** The only page that does is the engine's certificate warning (`badcert.html`). No content process needs to: in several processes its button cannot succeed, because the page is written by the content process with that process's own `PRIVILEGED_SECRET`, a random number, and the first process compares it with its own. (By reading, the button's request, in mode `cors`, is also answered "unsupported scheme" before the handler, in one process too. The window of this browser does not show that button.) So the gate refuses a content process every `chrome:` address, whatever else it holds. It looks at every address of the request, and the network never sees it.
 
-**The limit.** The handler still runs for a page of the first process's own process (one process, no gate) and waits at most `ALLOWCERT_BODY_WAIT` (5 seconds) for the body, on a thread for blocking work; a closed channel ends it at once.
+**The limit.** The handler still runs for a page of the first process's own process (one process, no gate) and waits at most `ALLOWCERT_BODY_WAIT` (5 seconds) for the body, on a thread for blocking work; a closed channel ends it at once. It waits for **one body at a time**: a request that arrives meanwhile gets the blank reply at once and its body is not asked for. A page can send as many such requests as it likes, and if each held a thread for blocking work they could take all of them, which the name lookups of every tab need too.
 
 | Piece changed | Caught by |
 | --- | --- |
 | `request_rules`: `no_address_of_the_browser` taken out | `check_40_a_content_process_cannot_ask_for_the_address_that_allows_a_certificate` |
 | `no_address_of_the_browser` looks at `url` only, not the address list | the same test |
 | `handle_allowcert_request`: `recv()` in place of `try_recv_timeout` | `test_allowcert_does_not_wait_for_ever_for_a_body_that_is_never_written` (`components/net/tests/fetch.rs`) |
+| `handle_allowcert_request`: no bound on the number of bodies waited for | `test_allowcert_waits_for_one_body_at_a_time` (the same file) |
 
 ### 4.2 One arm at a time
 
@@ -1058,9 +1059,9 @@ Read once, by searching for blocking receives in the crates that run in the firs
 
 | Where | What waits, and for how long | State |
 | --- | --- | --- |
-| `chrome:allowcert` (`components/net/fetch/methods.rs`) | A thread that runs fetches, for the request's body | **Done** (check 40, section 4.1o): refused to content processes, 5 seconds otherwise |
-| `Painter::handle_new_display_list` (`components/paint/painter.rs`) | **The thread that paints, which is the window's, with no limit**: `recv()` on the two receivers that `SendDisplayList` carries, whose sending ends the content process holds | **Open**: a process that sends the message and never writes stops the window |
-| A multi-fragment message that is never finished (`ipc-channel`, `platform/unix`) | Whatever thread reads it, with no limit, also in `try_recv_timeout`: after the first fragment the rest is read with a blocking receive. A content process writes into channels that the IPC router reads (the body of every request, for one), and the router's thread is shared | **Open** |
+| `chrome:allowcert` (`components/net/fetch/methods.rs`) | A thread for blocking work, for the request's body, one at a time | **Done** (check 40, section 4.1o): refused to content processes, 5 seconds otherwise |
+| `Painter::handle_new_display_list` (`components/paint/painter.rs`) | **The thread that paints, which is the window's, with no limit**: `recv()` on the two receivers that `SendDisplayList` carries, whose sending ends the content process holds | **Open** ([#645](https://github.com/Preckster/project-sisu/issues/645), [#533](https://github.com/Preckster/project-sisu/issues/533)): a process that sends the message and never writes stops the window |
+| A multi-fragment message that is never finished (`ipc-channel`, `platform/unix`) | Whatever thread reads it, with no limit, also in `try_recv_timeout`: after the first fragment the rest is read with a blocking receive. A content process writes into channels that the IPC router reads (the body of every request, for one), and the router's thread is shared | **Open** ([#645](https://github.com/Preckster/project-sisu/issues/645)) |
 | `data_of_a_buffer_command` (`components/webgl/webgl_thread.rs`) | The WebGL thread, which every page shares, 5 seconds for each `BufferData` or `BufferSubData` | Bounded for each command, not for a process: F39 (b) |
 | The body of an HTTP request (`components/net/http_loader.rs`) | No thread; the request waits with no limit | Open: it holds the request's connection and memory |
 | The threads of the gates, one or more for each process | Their own process, with no limit | By design: they stop nothing else, and their number is bounded |
