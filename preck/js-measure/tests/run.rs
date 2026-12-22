@@ -181,11 +181,30 @@ fn a_short_file_is_stopped_sooner_than_the_limits_say() {
     };
     let (short, long) = (milliseconds("short.js"), milliseconds("long.js"));
     // The limits are a thousand times apart; a quarter is asked, so that a pause of the machine in
-    // the middle of the short file (up to three quarters of what the long one takes) does not fail it.
+    // the middle of the short file (up to just under a quarter of what the long one takes) does not fail it.
     assert!(
         short * 4.0 < long,
         "short.js took {short} ms and long.js {long} ms: the short file was not stopped sooner"
     );
+}
+
+#[test]
+fn a_counted_file_gives_the_same_lines() {
+    let dir = scratch(
+        "count",
+        &[("1.js", "var x = 1;"), ("2.js", "x += 1; null.property;")],
+    );
+    let first = dir.join("1.js").display().to_string();
+    let second = dir.join("2.js").display().to_string();
+    let lines = run(&[
+        "--count", "2.js", "--count", "after", "--after", "x", &first, &second,
+    ]);
+    assert_eq!(
+        results(&lines),
+        [("1.js", "ok"), ("2.js", "threw"), ("after", "ok")]
+            .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
+    );
+    assert_eq!(lines.last().unwrap(), &["PRINT", "2"]);
 }
 
 #[test]

@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""The frozen benchmark of issue #561: how fast the scripts of the heavy sites run.
+
+Usage: bench.py freeze OUT_DIR SITES_CSV [--jobs N]
+       bench.py run    OUT_DIR SITES_CSV --label NAME [--runs N] [--count-runs N] [--configs a,b,c]
+                       [--sites 001,002] [--jobs N] [--no-kernels] [--keep-profiles DIR]
+       bench.py report FILE [BASELINE_FILE]
+
+`docs/design/boa-speed.md` says what the figures mean. OUT_DIR holds the recording that
+`../boa-vs-spidermonkey/record_sites.py` made (`scripts/<position>/<NNN>.js`); it is never committed.
+
+`freeze` runs every recorded site once on each configuration and writes `frozen.tsv` next to this
+file: the sites that take over a second on Boa, and for each of their scripts its size, its SHA-256
+sum, and how it ended on each configuration. It is run once, and again only for a new recording,
+which needs a new baseline.
+
+`run` is the one command. It refuses scripts that are not those of `frozen.tsv`. For each run, site and
+configuration it starts one process for a first visit and then another for a later visit, and at the
+end one for the six kernels. It writes `results/<label>.tsv` next to this file and prints the report.
+First come the N timed runs, one process at a time, then the counted runs under Callgrind, `--jobs` at
+a time, because a count does not depend on what else the machine does.
+
+What is added up: the steps that `frozen.tsv` marks as counted, which are those that ran to their end on
+all three configurations when the list was frozen. All other steps run too, because later scripts
+can depend on them, and are not counted. A counted step that now ends differently is printed, and
+the command fails.
+
+Two figures: milliseconds, as `preck-js-measure` takes them, and instructions executed during the
+counted steps, which other programs on the machine do not change. Callgrind counts them (the build
+machine is a virtual machine without the processor's own counters): `preck-js-measure --count NAME` runs
+a counted step inside the function `counted_step`, and Callgrind collects inside that function only.
+`--keep-profiles DIR` keeps Callgrind's files, which say in which functions the instructions were
+(`profile.py` reads them).
+
+Environment: PJM_BOA and PJM_SPIDERMONKEY name the two builds of `preck-js-measure`, VALGRIND the program
+(default `valgrind`).
+"""
+
+import collections
+import concurrent.futures
+import csv
+import hashlib
+import os
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+from typing import NamedTuple
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OLD = os.path.join(HERE, "../boa-vs-spidermonkey")
+SHIM = os.path.join(OLD, "shim.js")
+PRINT = os.path.join(OLD, "print.js")
+KERNELS = os.path.join(HERE, "../../design/boa-swap/probe/bench/kernels.js")
+FROZEN = os.path.join(HERE, "frozen.tsv")
+CONFIGS = {
+    "boa": ("PJM_BOA", []),
+    "sm-nojit": ("PJM_SPIDERMONKEY", ["--no-jit"]),
+    "sm-jit": ("PJM_SPIDERMONKEY", []),
+}
+PROCESS_LIMIT = 180  # seconds for one site in one process
+MEMORY_LIMIT = 7_000_000  # kB of address space for Boa, as in the measurement of issue #496
+HEAVY_MS = 1000.0
+COUNT_SLOWDOWN = 60  # how many times longer a process may take under Callgrind
+KERNEL_LINE = re.compile(r"^BENCH (.+?) (\d+) ms(?: checksum (.*))?$")
+
+
+class Step(NamedTuple):
+    outcome: str
+    ms: float
+    parse_ms: float
+
+
+class Done(NamedTuple):
+    status: str
+    steps: dict[str, Step]
+    instructions: int
+    printed: list[str]
+
+
+def execute(config: str, arguments: list[str], counted: list[str] | None = None, profile: str | None = None) -> Done:
+    """One process of one engine. With `counted` it runs under Callgrind, which counts those steps."""
+    variable, extra = CONFIGS[config]
+    command = [os.environ[variable], *extra]
+    limit, counts = PROCESS_LIMIT, ""
+    with tempfile.TemporaryDirectory() as folder:
+        if counted is not None:
+            limit = PROCESS_LIMIT * COUNT_SLOWDOWN
+            counts = profile or f"{folder}/counts"
+            for name in counted:
+                arguments = ["--count", name, *arguments]
+            command = [
+                os.environ.get("VALGRIND", "valgrind"), "--tool=callgrind", "--toggle-collect=*counted_step*",
+                f"--callgrind-out-file={counts}", *command, "--abort-ms", str(10_000 * COUNT_SLOWDOWN),
+            ]  # fmt: skip
+        elif config == "boa":
+            command = ["sh", "-c", f'ulimit -v {MEMORY_LIMIT}; exec "$@"', "sh", *command]
+        status, text = "ok", ""
+        try:
+            done = subprocess.run([*command, *arguments], capture_output=True, text=True, errors="replace", timeout=limit)
+            text = done.stdout
+            if done.returncode != 0:
+                status = "failed"
+        except subprocess.TimeoutExpired as error:
+            status = "killed"
+            text = error.stdout.decode(errors="replace") if isinstance(error.stdout, bytes) else (error.stdout or "")
+        instructions = 0
+        if counts and os.path.exists(counts):
+            with open(counts, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if line.startswith(("summary:", "totals:")):
+                        instructions = max(instructions, int(line.split()[1]))
+    steps, printed = {}, []
+    for line in text.splitlines():
+        fields = line.split("\t")
+        if fields[0] == "RESULT" and len(fields) >= 5:
+            steps[fields[1]] = Step(fields[2], float(fields[3]), 0.0 if fields[4] == "-" else float(fields[4]))
+        elif fields[0] == "PRINT":
+            printed.append(line.split("\t", 1)[1])
+    return Done(status, steps, instructions, printed)
+
+
+def site_arguments(out: str, position: str, site: str) -> list[str]:
+    folder = f"{out}/scripts/{position}"
+    prelude = f"{folder}/site.js"
+    text = f"globalThis.__site = 'https://{site}/';\n"
+    if not os.path.exists(prelude):
+        with open(prelude, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    files = sorted(name for name in os.listdir(folder) if name.endswith(".js") and name != "site.js")
+    return ["--prelude", prelude, "--prelude", SHIM, "--after", "__drain()", *(f"{folder}/{name}" for name in files)]
+
+
+def read_sites(sites_csv: str) -> dict[str, str]:
+    with open(sites_csv, newline="", encoding="utf-8") as handle:
+        return {row["position"].zfill(3): row["site"] for row in csv.DictReader(handle)}
+
+
+def digest(path: str) -> tuple[int, str]:
+    with open(path, "rb") as handle:
+        data = handle.read()
+    return len(data), hashlib.sha256(data).hexdigest()
+
+
+def freeze(out: str, sites: dict[str, str], jobs: int) -> None:
+    positions = [position for position in sorted(sites) if os.path.isdir(f"{out}/scripts/{position}")]
+    results: dict[tuple[str, str], Done] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            (position, config): pool.submit(execute, config, site_arguments(out, position, sites[position]))
+            for position in positions
+            for config in CONFIGS
+        }
+        for key, future in futures.items():
+            results[key] = future.result()
+    rows, heavy, light, stopped = [], [], [], []
+    for position in positions:
+        done = {config: results[position, config] for config in CONFIGS}
+        if any(d.status != "ok" for d in done.values()):
+            stopped.append(position + ":" + "/".join(d.status for d in done.values()))
+            continue
+        names = list(done["boa"].steps)
+        counted = [n for n in names if all(d.steps[n].outcome == "ok" for d in done.values())]
+        total = sum(done["boa"].steps[name].ms for name in counted)
+        if total <= HEAVY_MS:
+            light.append(position)
+            continue
+        heavy.append(position)
+        for name in names:
+            path = f"{out}/scripts/{position}/{name}"
+            size, checksum = digest(path) if name != "after" else (0, "-")
+            outcomes = [done[config].steps[name].outcome for config in CONFIGS]
+            rows.append([position, name, str(size), checksum, *outcomes, str(int(name in counted))])
+    with open(FROZEN, "w", encoding="utf-8") as handle:
+        handle.write("\t".join(["position", "step", "bytes", "sha256", *CONFIGS, "counted"]) + "\n")
+        handle.writelines("\t".join(row) + "\n" for row in rows)
+    print(f"{len(positions)} sites recorded: {len(heavy)} heavy, {len(light)} not, {len(stopped)} did not finish")
+    print("did not finish (boa/sm-nojit/sm-jit):", " ".join(stopped))
+
+
+def read_frozen(out: str) -> dict[str, dict[str, dict[str, str]]]:
+    """position -> step -> row, after checking that the scripts are the frozen ones."""
+    frozen: dict[str, dict[str, dict[str, str]]] = collections.defaultdict(dict)
+    with open(FROZEN, newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            frozen[row["position"]][row["step"]] = row
+    wrong = []
+    for position, steps in frozen.items():
+        for name, row in steps.items():
+            path = f"{out}/scripts/{position}/{name}"
+            if name != "after" and (not os.path.exists(path) or digest(path)[1] != row["sha256"]):
+                wrong.append(f"{position}/{name}")
+    if wrong:
+        sys.exit(f"bench.py: {len(wrong)} scripts are not the frozen ones, for example {wrong[0]}")
+    return frozen
+
+
+def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int, configs: list[str],
+        only: list[str], jobs: int, kernels: bool, profiles: str) -> bool:  # fmt: skip
+    frozen = read_frozen(out)
+    positions = [position for position in sorted(frozen) if not only or position in only]
+    os.makedirs(f"{HERE}/results", exist_ok=True)
+    path = f"{HERE}/results/{label}.tsv"
+    changed: set[str] = set()
+
+    def visit(kind: str, number: int, position: str, config: str) -> list[str]:
+        """The two visits of one site; `kind` is `time` or `count`."""
+        rows = []
+        counted = [name for name, row in frozen[position].items() if row["counted"] == "1"]
+        for measure in ("first", "later"):
+            profile = f"{profiles}/{config}-{position}-{measure}.callgrind" if profiles and number == 1 else None
+            done = execute(
+                config, site_arguments(out, position, sites[position]), counted if kind == "count" else None, profile
+            )
+            for name, row in frozen[position].items():
+                now = done.steps[name].outcome if name in done.steps else done.status
+                # Callgrind makes everything slower, so a limit of time can be met there and not here.
+                if now != row[config] and (kind == "time" or row["counted"] == "1"):
+                    changed.add(f"{kind} {config} {position}/{name}: was {row[config]}, is {now}")
+            steps = [done.steps[name] for name in counted if name in done.steps]
+            ms, parse = sum(step.ms for step in steps), sum(step.parse_ms for step in steps)
+            figures = f"{ms:.3f}\t{parse:.3f}\t" if kind == "time" else f"\t\t{done.instructions}"
+            rows.append(f"{kind}\t{number}\t{config}\t{measure}\t{position}\t{figures}\n")
+        return rows
+
+    def kernel(kind: str, number: int, config: str) -> list[str]:
+        arguments = ["--prelude", PRINT, "--after", "__flush()", KERNELS]
+        done = execute(config, arguments, ["kernels.js"] if kind == "count" else None)
+        if kind == "count":
+            return [f"count\t{number}\t{config}\tkernels\ttotal\t\t\t{done.instructions}\n"]
+        matches = [match for line in done.printed if (match := KERNEL_LINE.match(line))]
+        return [f"time\t{number}\t{config}\tkernels\t{match[1]}\t{match[2]}\t0\t\n" for match in matches]
+
+    if profiles:
+        os.makedirs(profiles, exist_ok=True)
+    work = [(position, config) for position in positions for config in configs]
+    with open(path, "w", encoding="utf-8") as results:
+        results.write("kind\trun\tconfig\tmeasure\tname\tms\tparse_ms\tinstructions\n")
+        for number in range(1, runs + 1):
+            for item in work:
+                results.writelines(visit("time", number, *item))
+            for config in configs if kernels else []:
+                results.writelines(kernel("time", number, config))
+            results.flush()
+            print(f"timed run {number} of {runs} done", flush=True)
+        for number in range(1, count_runs + 1):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+                pending = [pool.submit(visit, "count", number, *item) for item in work]
+                pending += [pool.submit(kernel, "count", number, config) for config in configs if kernels]
+                for future in pending:
+                    results.writelines(future.result())
+            results.flush()
+            print(f"counted run {number} of {count_runs} done", flush=True)
+    report(path, None)
+    for line in sorted(changed):
+        print("CHANGED", line)
+    return not changed
+
+
+def totals(path: str) -> dict[tuple[str, str], list[list[float]]]:
+    """(measure, config) -> for each run the milliseconds, the parse milliseconds and the instructions."""
+    sums: dict[tuple[str, str], dict[tuple[str, str], list[float]]] = collections.defaultdict(dict)
+    with open(path, newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            if row["measure"] == "kernels" and row["name"] != "total":
+                continue
+            entry = sums[row["measure"], row["config"]].setdefault((row["kind"], row["run"]), [0.0, 0.0, 0.0])
+            for index, column in enumerate(("ms", "parse_ms", "instructions")):
+                entry[index] += float(row[column] or 0)
+    return {
+        key: [
+            [entry[index] for (kind, _), entry in by_run.items() if kind == wanted]
+            for index, wanted in enumerate(("time", "time", "count"))
+        ]
+        for key, by_run in sums.items()
+    }
+
+
+def report(path: str, baseline: str | None) -> None:
+    now = totals(path)
+    before = totals(baseline) if baseline else {}
+    heads = ["Measure", "Configuration", "ms, median (smallest to largest)", "of it parse", "instructions, millions"]
+    heads += ["times as fast (ms)", "times fewer instructions"] if before else []
+    print("| " + " | ".join(heads) + " |")
+    print("| --- | --- |" + " ---: |" * (len(heads) - 2))
+
+    def ratio(old: list[float], new: list[float]) -> str:
+        return f"{statistics.median(old) / statistics.median(new):.2f}" if old and new and all(new) else "-"
+
+    for measure in ("first", "later", "kernels"):
+        for config in CONFIGS:
+            if (measure, config) not in now:
+                continue
+            ms, parse, count = now[measure, config]
+            cells = [measure, config, "-", "-", "-"]
+            if ms:
+                cells[2] = f"{statistics.median(ms):,.0f} ({min(ms):,.0f} to {max(ms):,.0f})"
+                cells[3] = f"{statistics.median(parse):,.0f}"
+            if count:
+                cells[4] = f"{statistics.median(count) / 1e6:,.0f}"
+                if len(count) > 1:
+                    cells[4] += f" ({min(count) / 1e6:,.0f} to {max(count) / 1e6:,.0f})"
+            if before:
+                old_ms, _, old_count = before.get((measure, config), [[], [], []])
+                cells += [ratio(old_ms, ms), ratio(old_count, count)]
+            print("| " + " | ".join(cells) + " |")
+
+
+def option(args: list[str], flag: str, default: str) -> str:
+    if flag not in args:
+        return default
+    index = args.index(flag)
+    value = args[index + 1]
+    del args[index : index + 2]
+    return value
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    jobs = int(option(args, "--jobs", "1"))
+    runs = int(option(args, "--runs", "5"))
+    count_runs = int(option(args, "--count-runs", "1"))
+    profiles = option(args, "--keep-profiles", "")
+    label = option(args, "--label", "")
+    configs = option(args, "--configs", ",".join(CONFIGS)).split(",")
+    only = [position for position in option(args, "--sites", "").split(",") if position]
+    kernels = "--no-kernels" not in args
+    args = [argument for argument in args if argument != "--no-kernels"]
+    if len(args) in (2, 3) and args[0] == "report":
+        report(args[1], args[2] if len(args) == 3 else None)
+    elif len(args) == 3 and args[0] == "freeze":
+        freeze(os.path.abspath(args[1]), read_sites(args[2]), jobs)
+    elif len(args) == 3 and args[0] == "run" and label:
+        if not run(os.path.abspath(args[1]), read_sites(args[2]), label, runs, count_runs, configs, only, jobs, kernels,
+                   profiles):  # fmt: skip
+            sys.exit(1)
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

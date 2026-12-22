@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! preck-js-measure [--no-jit] [--abort-ms N] [--loop-limit N] [--recursion-limit N] [--stack-limit N]
-//!                  [--error-chars N] [--prelude FILE]... [--after EXPR] FILE...
+//!                  [--error-chars N] [--prelude FILE]... [--after EXPR] [--count NAME]... FILE...
 //! ```
 //!
 //! - `--prelude FILE`: run before the timed files, not timed (the stand-in for the page).
@@ -29,6 +29,9 @@
 //! - `--short NAME` (repeatable) and `--short-divisor N` (default 20): the file called NAME gets
 //!   both limits divided by N. For repeating a measurement, so that a file that an earlier pass
 //!   stopped on every engine is stopped again without waiting as long.
+//! - `--count NAME` (repeatable): the step called NAME is run through the function `counted_step`, so that
+//!   `valgrind --tool=callgrind --toggle-collect='*counted_step*'` counts the instructions of these steps and
+//!   of nothing else (`docs/measurements/boa-speed/bench.py`). Without Valgrind it changes nothing.
 //!
 //! Output, one tab-separated line each:
 //!
@@ -110,6 +113,12 @@ pub struct Config {
     pub short_divisor: u64,
 }
 
+/// Runs `step`. A function of its own, never inlined, because Callgrind finds it by its name (`--count`).
+#[inline(never)]
+fn counted_step(step: impl FnOnce() -> Outcome) -> Outcome {
+    step()
+}
+
 fn read_text(path: &str) -> String {
     match std::fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -141,6 +150,7 @@ fn main() {
     let mut preludes = Vec::new();
     let mut after = None;
     let mut files = Vec::new();
+    let mut counted = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         let mut value = |name: &str| {
@@ -166,6 +176,7 @@ fn main() {
             "--short-divisor" => {
                 config.short_divisor = value("--short-divisor").parse().expect("a number")
             },
+            "--count" => counted.push(value("--count")),
             "--prelude" => preludes.push(value("--prelude")),
             "--after" => after = Some(value("--after")),
             flag if flag.starts_with("--") => {
@@ -219,7 +230,11 @@ fn main() {
                 1
             };
             engine.set_limit_divisor(divisor);
-            let outcome = engine.eval(name, text, want_value);
+            let outcome = if counted.iter().any(|count| count == name) {
+                counted_step(|| engine.eval(name, text, want_value))
+            } else {
+                engine.eval(name, text, want_value)
+            };
             let parse = outcome.parse.map_or_else(
                 || "-".to_owned(),
                 |d| format!("{:.3}", d.as_secs_f64() * 1000.0),
