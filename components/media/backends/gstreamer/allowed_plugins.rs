@@ -21,6 +21,8 @@ const ALLOWED_PLUGINS: &[&str] = &[
     "coreelements",
     "app",
     "playback",
+    // Only the four elements in `ALLOWED_RTP_ELEMENTS`.
+    "rtp",
     "proxy",
     "typefindfunctions",
     // Containers, tags and stream parsers: they read the bytes they are given.
@@ -103,12 +105,20 @@ const ALLOWED_PLUGINS: &[&str] = &[
     "wasapi2",
 ];
 
+/// The elements of `rtp` that stay. Playing a `MediaStream` needs them, not only WebRTC
+/// (`GStreamerMediaStream::encoded`). They repack the bytes that pass through them and have no
+/// address, although their class says `Network`.
+const ALLOWED_RTP_ELEMENTS: &[&str] = &["rtpopuspay", "rtpvp8pay", "rtpopusdepay", "rtpvp8depay"];
+
 /// Single elements that go although their plugin stays.
 fn is_allowed_feature(plugin: &str, feature: &gstreamer::PluginFeature) -> bool {
     // libav also has muxers that connect by themselves (`avmux_rtsp`, `avmux_sap`), and which of
     // FFmpeg's formats it wraps is decided by the system. Only its decoders are needed.
     if plugin == "libav" {
         return feature.name().starts_with("avdec_");
+    }
+    if plugin == "rtp" {
+        return ALLOWED_RTP_ELEMENTS.contains(&feature.name().as_str());
     }
     // Some containers' plugins also bring network protocol parts (`rtpasfdepay`, `rtspwms`).
     !feature
@@ -124,6 +134,19 @@ pub(crate) fn remove_all_others() {
     for plugin in registry.plugins() {
         let name = plugin.plugin_name();
         if !ALLOWED_PLUGINS.contains(&name.as_str()) {
+            registry.remove_plugin(&plugin);
+            continue;
+        }
+        if registry
+            .features_by_plugin(&name)
+            .iter()
+            .all(|feature| is_allowed_feature(&name, feature))
+        {
+            continue;
+        }
+        // GStreamer reads a plugin's library at the first use of one of its elements, and the
+        // library then registers all of them again. So it is loaded before anything is taken out.
+        if plugin.load().is_err() {
             registry.remove_plugin(&plugin);
             continue;
         }
@@ -163,6 +186,15 @@ mod tests {
         )
         .unwrap();
         assert!(!backend.supports_webrtc());
+        // The first use of an element loads its plugin's library, which registers elements.
+        for element in ["avdec_h264", "asfdemux", "qtdemux", "rtpopuspay"] {
+            gstreamer::ElementFactory::make(element)
+                .build()
+                .expect(element);
+        }
+        // Their class says `Network`, but they only repack bytes. Not taken from the list above,
+        // so that a name added there is noticed here.
+        let repacking = ["rtpopuspay", "rtpvp8pay", "rtpopusdepay", "rtpvp8depay"];
         let mut found = vec![];
         for plugin in registry.plugins() {
             let name = plugin.plugin_name();
@@ -179,7 +211,12 @@ mod tests {
                     }
                 }
                 let klass = factory.metadata("klass").unwrap_or_default();
-                if klass.contains("Network") {
+                let only_repacks =
+                    name == "rtp" && repacking.contains(&factory.name().as_str());
+                if name == "rtp" && !only_repacks {
+                    found.push(format!("{name}: {} stays", factory.name()));
+                }
+                if klass.contains("Network") && !only_repacks {
                     found.push(format!("{name}: {} is a {klass}", factory.name()));
                 }
             }
@@ -213,6 +250,20 @@ mod tests {
             "qtdemux",
             "queue",
             "wavparse",
+            // Playing a `MediaStream`.
+            "audiotestsrc",
+            "capsfilter",
+            "opusdec",
+            "opusenc",
+            "proxysink",
+            "rtpopusdepay",
+            "rtpopuspay",
+            "rtpvp8depay",
+            "rtpvp8pay",
+            "videoconvert",
+            "videotestsrc",
+            "vp8dec",
+            "vp8enc",
         ] {
             assert!(
                 gstreamer::ElementFactory::find(element).is_some(),
