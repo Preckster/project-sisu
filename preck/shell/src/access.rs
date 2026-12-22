@@ -62,11 +62,11 @@ use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
 use crate::site_button::Button;
-use crate::title_bar::WindowButton;
 use crate::strings::{
     self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
     find as strings_find, permission as strings_permission,
 };
+use crate::title_bar::WindowButton;
 use crate::zoom::Indicator as ZoomIndicator;
 
 mod downloads;

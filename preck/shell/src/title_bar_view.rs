@@ -6,9 +6,9 @@
 
 //! How the window's three buttons are drawn, at the right end of the row of tabs.
 
+use iced::Element;
 use iced::advanced::widget;
 use iced::widget::{button, center, container, row};
-use iced::Element;
 
 use crate::icons::{Icon, Picture};
 use crate::look;
@@ -50,10 +50,9 @@ pub fn buttons<'a, M: Clone + 'a>(
                 .width(look::WINDOW_BUTTON)
                 .height(look::WINDOW_BUTTON)
                 .padding(0)
-                .style(paint.window_button(
-                    state.hover == Some(which),
-                    state.keyboard == Some(which),
-                ))
+                .style(
+                    paint.window_button(state.hover == Some(which), state.keyboard == Some(which)),
+                )
                 .on_press(press(which)),
         )
         .id(id(which))

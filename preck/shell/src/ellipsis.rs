@@ -50,12 +50,7 @@ pub fn cut(text: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String>
 }
 
 /// As [`cut`], asked only once for each title, width and weight.
-pub fn cut_once(
-    text: &str,
-    room: f32,
-    bold: bool,
-    width: impl Fn(&str) -> f32,
-) -> Option<String> {
+pub fn cut_once(text: &str, room: f32, bold: bool, width: impl Fn(&str) -> f32) -> Option<String> {
     let key = (text.to_owned(), room.to_bits(), bold);
     if let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).cloned()) {
         return answer;
@@ -101,7 +96,10 @@ mod tests {
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
         let text = format!("{family}{family}{family}");
         assert_eq!(cut(&text, 25.0, ten).unwrap(), format!("{family}…"));
-        assert_eq!(cut("e\u{301}e\u{301}e\u{301}", 25.0, ten).unwrap(), "e\u{301}…");
+        assert_eq!(
+            cut("e\u{301}e\u{301}e\u{301}", 25.0, ten).unwrap(),
+            "e\u{301}…"
+        );
     }
 
     #[test]

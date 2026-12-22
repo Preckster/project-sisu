@@ -41,9 +41,8 @@ impl WindowButton {
 }
 
 /// The room that the three buttons take at the right of the row, with the space before them.
-pub const BUTTONS_ROOM: f32 = look::WINDOW_BUTTONS_BEFORE +
-    3.0 * look::WINDOW_BUTTON +
-    2.0 * look::WINDOW_BUTTON_GAP;
+pub const BUTTONS_ROOM: f32 =
+    look::WINDOW_BUTTONS_BEFORE + 3.0 * look::WINDOW_BUTTON + 2.0 * look::WINDOW_BUTTON_GAP;
 
 /// How high the cell of a tab is: the tab and the room for its ring.
 const CELL: f32 = look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;

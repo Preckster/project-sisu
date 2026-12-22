@@ -198,9 +198,7 @@ impl Focus {
             Focus::Site |
             Focus::Address |
             Focus::Star |
-            Focus::Stop(_) => {
-                Focus::Address
-            },
+            Focus::Stop(_) => Focus::Address,
             // The bar has been closed under the field: the keyboard is in the page.
             Focus::Find => Focus::Page,
             // The label that stood beside the site button has gone: the keyboard is on the

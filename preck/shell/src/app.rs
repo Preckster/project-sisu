@@ -123,10 +123,9 @@ mod zoom;
 
 use self::chrome::{Chrome, ChromeMessage};
 use self::tabs::follow_pointer;
+use self::view::{command_button, ring};
 use crate::title_bar::WindowButton;
 use crate::{frame, title_bar_view};
-
-use self::view::{command_button, ring};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);

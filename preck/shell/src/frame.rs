@@ -17,10 +17,9 @@
 //! On other systems nothing is attached.
 
 use iced::window::Window;
+pub use platform::{events, install, open_menu, set_row};
 
 use crate::title_bar::WindowButton;
-
-pub use platform::{events, install, open_menu, set_row};
 
 #[cfg(not(windows))]
 mod platform {
@@ -199,21 +198,23 @@ mod platform {
             tabs_end,
             maximised: zoomed(hwnd),
         };
-        Some(match bar.hit(point.x as f32 / scale, point.y as f32 / scale) {
-            Hit::Resize(Side::Top) => HTTOP,
-            Hit::Resize(Side::Bottom) => HTBOTTOM,
-            Hit::Resize(Side::Left) => HTLEFT,
-            Hit::Resize(Side::Right) => HTRIGHT,
-            Hit::Resize(Side::TopLeft) => HTTOPLEFT,
-            Hit::Resize(Side::TopRight) => HTTOPRIGHT,
-            Hit::Resize(Side::BottomLeft) => HTBOTTOMLEFT,
-            Hit::Resize(Side::BottomRight) => HTBOTTOMRIGHT,
-            Hit::Button(WindowButton::Minimise) => HTMINBUTTON,
-            Hit::Button(WindowButton::Maximise) => HTMAXBUTTON,
-            Hit::Button(WindowButton::Close) => HTCLOSE,
-            Hit::Caption => HTCAPTION,
-            Hit::Tabs | Hit::Page => HTCLIENT,
-        })
+        Some(
+            match bar.hit(point.x as f32 / scale, point.y as f32 / scale) {
+                Hit::Resize(Side::Top) => HTTOP,
+                Hit::Resize(Side::Bottom) => HTBOTTOM,
+                Hit::Resize(Side::Left) => HTLEFT,
+                Hit::Resize(Side::Right) => HTRIGHT,
+                Hit::Resize(Side::TopLeft) => HTTOPLEFT,
+                Hit::Resize(Side::TopRight) => HTTOPRIGHT,
+                Hit::Resize(Side::BottomLeft) => HTBOTTOMLEFT,
+                Hit::Resize(Side::BottomRight) => HTBOTTOMRIGHT,
+                Hit::Button(WindowButton::Minimise) => HTMINBUTTON,
+                Hit::Button(WindowButton::Maximise) => HTMAXBUTTON,
+                Hit::Button(WindowButton::Close) => HTCLOSE,
+                Hit::Caption => HTCAPTION,
+                Hit::Tabs | Hit::Page => HTCLIENT,
+            },
+        )
     }
 
     fn button_of(code: u32) -> Option<WindowButton> {
