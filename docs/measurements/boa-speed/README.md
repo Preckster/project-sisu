@@ -1,0 +1,63 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# The benchmark of Boa's speed
+
+The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561), which says what is measured, what the figures mean and what they were.
+
+| File | What it is |
+| --- | --- |
+| `bench.py` | The benchmark: `freeze`, `run` and `report`. Its first lines say how it works |
+| `frozen.tsv` | The frozen list: every script of the 108 heavy sites with its size, its SHA-256 sum, how it ended on each engine, and whether it counts |
+| `baseline.tsv` | The baseline, one row for each run, engine, measure and site |
+| `profile.py` | Adds up Callgrind's files: by phase, by kind of work, by function |
+| `overlap.py` | How much script is the same file on several sites, on another day, or in a public package |
+| `function-overlap/` | The same for single functions, with and without the names a minifier chose. It has a workspace of its own, so the browser's build does not see it |
+
+A site is named by its position in [`compatibility-target-sites.csv`](../compatibility-target-sites.csv).
+
+## The recording
+
+The scripts belong to the sites. They are kept outside the repository and never committed; `frozen.tsv` holds only sizes and sums.
+
+`../boa-vs-spidermonkey/record_sites.py` makes a recording. Sites change every day, so **a new recording is another benchmark**: `bench.py run` refuses scripts that are not those of `frozen.tsv`. If the recording of 22 December 2026 is lost, record again, run `bench.py freeze`, and measure the baseline again with the Boa of the baseline (the fork's commit `a15823b0`) before anything is compared.
+
+## Run it
+
+Two builds of `preck-js-measure`, one for each engine:
+
+```sh
+cargo build --release -p preck-js-measure --no-default-features --features boa
+cp target/release/preck-js-measure /tmp/pjm-boa
+cargo build --release -p preck-js-measure
+cp target/release/preck-js-measure /tmp/pjm-spidermonkey
+```
+
+All three measures, five runs, against the baseline (`REC` is the recording's folder):
+
+```sh
+export PJM_BOA=/tmp/pjm-boa PJM_SPIDERMONKEY=/tmp/pjm-spidermonkey
+python3 docs/measurements/boa-speed/bench.py run REC docs/measurements/compatibility-target-sites.csv \
+    --label today --runs 5
+python3 docs/measurements/boa-speed/bench.py report docs/measurements/boa-speed/results/today.tsv \
+    docs/measurements/boa-speed/baseline.tsv
+```
+
+Two builds of Boa in turns, on the ten heaviest sites:
+
+```sh
+python3 docs/measurements/boa-speed/bench.py run REC docs/measurements/compatibility-target-sites.csv \
+    --label step --runs 5 --first-only --builds before=/tmp/pjm-before,after=/tmp/pjm-after \
+    --sites 053,119,129,131,135,167,171,173,175,184
+```
+
+Instructions are counted with Callgrind (`VALGRIND` names the program). That takes 50 to 60 times as long as a plain run, so `--count-runs` is best used with a few `--sites`. With `--keep-profiles DIR`, `profile.py DIR/*` says where they went.
+
+## Before you believe a figure
+
+- `bench.py` fails, and prints `CHANGED`, if a step that counts ends in another way than when the list was frozen. A program that stops early looks fast.
+- Compare builds that ran in turns, in one command. The same build can differ by 5% from one hour to the next.
+- Compare processor time. The clock also counts what other programs did.

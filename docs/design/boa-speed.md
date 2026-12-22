@@ -153,11 +153,29 @@ A limit is not an end point (the owner, 22 December 2026). Section 7 is about wa
 
 The gain of each step is measured on its own, before and after in turns. The distance is measured on the whole list with everything merged so far; it is never the product of the gains.
 
-@@STEPS@@
+### Step 1: the scope search and the parser, four topics of the fork
+
+Ten heaviest sites, first visit, five runs in turns, 22 December 2026. Processor time in milliseconds, median (smallest to largest). Instructions in millions, on three of the ten (positions 53, 119 and 167).
+
+| Boa | Processor time | Times less | Instructions | Times fewer |
+| --- | ---: | ---: | ---: | ---: |
+| Before (`a15823b0`) | 76,667 (74,152 to 77,695) | | 117,311 | |
+| `scope-lookup` alone: a name is found by its hash | 45,494 (43,032 to 46,053) | 1.69 | 60,508 | 1.94 |
+| `no-tree-copies` alone: functions are not copied | 77,283 (74,603 to 77,796) | 0.99 | 111,164 | 1.06 |
+| `lexer-ascii` alone: cheaper steps in the lexer | 73,405 (72,304 to 74,745) | 1.04 | 111,862 | 1.05 |
+| `binary-loop` alone: one loop for the operators from `\|` to `*` | 72,008 (70,698 to 74,353) | 1.06 | 114,625 | 1.02 |
+| `object-literal-walk` alone (not merged, see below) | 73,905 (72,924 to 75,945) | 1.04 | 116,931 | 1.00 |
+| **All five** | **35,170** (33,496 to 36,670) | **2.18** | **44,717** | **2.62** |
+
+- **The gain is 2.18 times on these ten sites.** The distance is counted on all 108 when the browser has the new Boa. Sites with smaller bundles gain less, because their scopes are smaller.
+- **Read the small ones by their instructions.** `object-literal-walk` executes the same number of instructions and still shows 4% less time, so 4% of time is not a gain by itself here.
+- By site the five together bring 1.4 times (position 175) to 3.7 times (position 173).
+- **Hot loops: no gain.** The sum went from 10,215 to 9,702 ms. Four of the single topics show about 7,800 ms, and that is not their work: the kernel `strings(4e4)` takes either 5.0 s or 2.65 s, always the same for one build, and nothing in these topics touches it. It copies a text of 600 kB for each of 40,000 matches (step 3). Why a build falls on one side or the other is not known; the cost of fresh memory for each copy is the suspect. So a change of up to 2.4 s in the hot loops says nothing until that copy is gone.
 
 ### Tried and not merged
 
-- **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (probably at the benchmark's cap on address space; @@MIMALLOC@@), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
+- **`object-literal-walk`: 0.3% fewer instructions.** The check for `({ a = 1 })` goes through every function once more for each function around it. Stopping it at function bodies is right and small, and does not show on the three sites that were counted. The branch `topic/object-literal-walk` of the fork keeps it, for a page with deeper nesting.
+- **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (why is not known: the first three scripts of one of them run to their end under the benchmark's cap on address space), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 
 ## 6. The plan
 
@@ -165,7 +183,7 @@ In the order of expected gain for the work. An estimate is an estimate until its
 
 | | Step | Measure | Estimate | Reason |
 | --- | --- | --- | --- | --- |
-| 1 | The scope search, the copies of the tree, the lexer, one loop for operators: five topics in the fork | first, later | see section 5 | Half of the profile is the search. No new `unsafe`, no change of behaviour |
+| 1 | The scope search, the copies of the tree, the lexer, one loop for operators: four topics in the fork | first, later | see section 5 | Half of the profile is the search. No new `unsafe`, no change of behaviour |
 | 2 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. Measure again after step 1. The profile-guided part makes the release build a two-step one, which is a question for whoever owns the release workflow |
 | 3 | `JSON.parse`, and the text that a regular expression runs on | hot loops; pages that load data as JSON | 2 to 3 times on hot loops | `JSON.parse` checks the text with one parser, then compiles it as a script and runs that. A regular expression copies the *whole* text to UTF-16 for each match, so `replace(/x/g, ...)` costs the length of the text times the number of matches. They are most of the two kernels that are 70% of the sum |
 | 4 | Lazy compile: a function is compiled when it is first called | first, later | up to 1.2 times (section 13.3) | 90.6% of the functions are never called. The bookkeeping is known (section 13.5, A) |
@@ -177,30 +195,51 @@ In the order of expected gain for the work. An estimate is an estimate until its
 
 After steps 1 and 2 the profile is taken again and the rest is put in order again.
 
+**Where steps 6 and 7 attach.** Issue #614 (not merged when this was written) gives the browser one entry, `compile_script(cx, source, filename, first_line)` in `preck/js/src/boa/rust.rs`, and `execute_script` for its result. Both steps go behind `compile_script`:
+
+- The key of kept code is `source` as it was passed, with the file name and the first line. `compile_script` itself puts `first_line - 1` line ends before the text, so the text that the parser sees is not the key.
+- `compile_script` only parses. The bytecode is made at the first run and stays in the `Script`. So a cache cannot take it from what `compile_script` returns: it has to compile there, or be filled after the first run.
+- Kept code is used only after the fetch has passed its checks (content security policy, integrity).
+
 ## 7. Inventions
 
 These avoid work instead of doing it faster. For each: the most it can bring, what could break, and the smallest experiment that would prove or kill it.
 
 What they are fed by, measured on the recording of 22 December (heavy sites, by bytes of script):
 
-| | Share |
-| --- | ---: |
-| The same file, byte for byte, on two or more sites | 25.1% |
-| The ten shared files with the most bytes | 11.6% |
-| A whole file of a public npm package | 0.3% |
-| The same function text on two or more sites | 37.2% |
-| The same, when names are numbered in order, so that a minifier's choice of names does not count | 42.1% |
-| The same function text on ten or more sites | 15.8% |
+| | All 108 heavy sites | Google's domains counted once (97 sites) |
+| --- | ---: | ---: |
+| The same file, byte for byte, on two or more sites | 25.1% | 21.3% |
+| The ten shared files with the most bytes | 11.6% | 10.2% |
+| A whole file of a public npm package | 0.3% | not looked up apart |
+| The same function text on two or more sites | 37.2% | 33.8% |
+| The same, when names are numbered in order, so that a minifier's choice of names does not count | 42.1% | 39.0% |
+| The same function text on ten or more sites | 15.8% | 11.7% |
+| The same, names numbered, on ten or more sites | 20.0% | 16.1% |
 
-@@OVERLAP@@
+The right column is the honest one: twelve domains of one company are not twelve sites.
 
 The share that is the same a day later needs a second recording, on 23 December.
 
-**A. A picture of the memory after start-up** (later visit). *Most:* the only way past the 4 to 6 times of kept code, because the scripts do not run; the cost becomes reading the picture, a few milliseconds for each 10 MB. *What could break:* the page would get another result if a script had read something that has changed: the time, a random number, a cookie, storage, the size of the window, the answer of a server. So each script is recorded with what it read, and its part of the picture is used only when every one of those reads gives the same again; from the first script that differs on, everything runs. It is kept per site and never made in a private window. *Smallest experiment:* let the stand-in page note every read of such a source and count how much of the time on the 108 sites comes before the first one. If most sites read the time in their first script, the idea needs a finer grain or is dead.
+**A. A picture of the memory after start-up** (later visit). *Most:* the only way past the 4 to 6 times of kept code, because the scripts do not run; the cost becomes reading the picture, a few milliseconds for each 10 MB. *What could break:* the page would get another result if a script had read something that has changed: the time, a random number, a cookie, storage, the size of the window, the answer of a server. So each script is recorded with what it read, and its part of the picture is used only when every one of those reads gives the same again; from the first script that differs on, everything runs. It is kept per site and never made in a private window.
+
+*The experiment was run, and the idea is dead in this form.* [`reads.py`](../measurements/boa-speed/reads.py) counts the reads on the 108 sites and weighs the scripts by their processor time on Boa:
+
+| What is read | Time before the first script that reads it | Time in scripts that do not read it | Sites that never do |
+| --- | ---: | ---: | ---: |
+| The time | 5.5% | 34.3% | 2 |
+| A random number | 5.0% | 37.5% | 2 |
+| What the site stored (cookies, storage) | 10.9% | 54.9% | 5 |
+| The size of the window | 58.5% | 94.9% | 31 |
+| Any of them | **3.6%** | **30.9%** | 2 |
+
+A picture of the beginning saves 3.6%. Even a picture for each script, if scripts did not depend on each other (they do), saves at most 31%: 1.4 times.
+
+*What is left of it: a picture with holes.* A script mostly keeps the time that it read and does not decide by it. If a start-up takes the same path whatever the clock and the random numbers say, only those values differ in the picture, and they can be filled in again. *Smallest experiment:* run each site twice with another clock and other random numbers, and compare the order of the function calls. The share of the time in sites where it is the same is the most that this can bring.
 
 **B. Run first, check beside it** (first visit, on the clock). A skimmer finds where function bodies end without a grammar, at about the speed of memory, and the script starts at once. The full syntax check of the skipped bodies runs on other threads, and nothing that the outside can see (a request, a paint, a message) leaves before it is done. *Most:* the parse of everything that is not called goes from the time that a user waits for: with step 4, up to the 4 to 6 times. *What could break:* a syntax error in a skipped body must stop the script before it did anything, so the engine must be able to go back to before the script; and a skimmer can take a division for a regular expression. *Smallest experiment:* the skimmer alone on the recorded scripts, its function ends against the parser's. One wrong end in 2.9 million functions decides whether it needs the check for that too.
 
-**C. Functions of common libraries that ship with the browser, compiled** (first visit). Whole files are no use: 0.3% are files of a public package. By *function* it is up to 42%. The set is the same for everybody and nothing is looked up over the network, so it says nothing about a user. *Most:* that share of parse and compile, so well under 2 times. *What could break:* the size of the download; a function text that means something else inside another scope, so only the parsed form can be shared and not the scopes. *Smallest experiment:* how many functions make up half of the shared bytes. If it is over a hundred thousand, the idea is dead.
+**C. Functions of common libraries that ship with the browser, compiled** (first visit). Whole files are no use: 0.3% are files of a public package. By *function* it is up to 39%. The set is the same for everybody and nothing is looked up over the network, so it says nothing about a user. *Most:* that share of parse and compile, so well under 2 times. *What could break:* the size of the download; a function text that means something else inside another scope, so only the parsed form can be shared and not the scopes. *Smallest experiment:* how many functions make up half of the shared bytes. If it is over a hundred thousand, the idea is dead.
 
 **D. The machine code of those functions in the signed program** (hot loops, first visit). It keeps the ban whole: a content process makes nothing. *Most:* bounded by C, times the 17% to 24% that is running. *Smallest experiment:* none of its own; it stands or falls with C.
 
@@ -208,4 +247,4 @@ The share that is the same a day later needs a second recording, on 23 December.
 
 **F. The compiler in a process of its own** that hands finished machine code to the content process. *Most:* that of any compiler, section 4. *What could break:* the content process must be able to map code that it cannot write, which is what the ban is about. *Smallest experiment:* a design for the Senior, before any code.
 
-First come A's and B's experiments: they are the two that go past a limit of section 4, or change who waits for the work, and both need only the recording.
+Next come the experiments of A with holes and of B: they are the two that go past a limit of section 4, or change who waits for the work, and both need only the recording.
