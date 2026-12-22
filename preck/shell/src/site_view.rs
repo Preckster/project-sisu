@@ -65,8 +65,10 @@ pub fn site_button<'a, M: Clone + 'a>(
     focused: bool,
     press: M,
 ) -> Element<'a, M> {
+    // The row fills the button's height, so that the shape and the words stand in its middle.
     let mut face = row![Picture::new(site.shape.into(), look::ICON_SITE, scale)]
         .spacing(look::GAP)
+        .height(Fill)
         .align_y(iced::Center);
     if let Some(words) = site.words {
         face = face.push(text(words).size(look::SMALL_TEXT));
