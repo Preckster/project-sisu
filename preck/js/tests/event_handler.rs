@@ -225,6 +225,9 @@ fn a_body_that_closes_the_function_is_a_syntax_error_and_runs_nothing() {
             "}) (runs = 1); (function () {",
             "}) + (runs = 1) + (function () {",
             "}), (function () { runs = 1;",
+            // These leave both the function alone and the object that it is compiled in well formed.
+            "} && (runs = 1) && function () {",
+            "} ? (runs = 1) : function () {",
         ] {
             for scopes in [&[][..], &["element"][..]] {
                 let error = compile(cx, global, scopes, body, 4).expect_err(body);
