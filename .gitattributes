@@ -7,3 +7,4 @@ support/openharmony/**/*.ets linguist-language=ts
 *.png binary
 *.jpg binary
 *.gz binary
+*.ttf binary

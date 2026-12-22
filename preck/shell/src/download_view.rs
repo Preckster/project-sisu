@@ -15,14 +15,13 @@
 //! it, as for every other control of the window.
 
 use iced::advanced::widget::Id;
-use iced::font::Weight;
 use iced::widget::{Space, button, column, container, row, scrollable, text};
-use iced::{Element, Fill, Font, Length};
+use iced::{Element, Fill, Length};
 
 use crate::download_page::{Bar, Screen, Stop};
-use crate::look;
 use crate::paint::Paint;
 use crate::strings::downloads as words;
+use crate::{fonts, look};
 
 /// The ids that the survey finds the places of the button, the panel and the page by.
 pub const BUTTON_ID: &str = "downloads-button";
@@ -30,16 +29,11 @@ pub const PANEL_ID: &str = "downloads-panel";
 pub const PAGE_ID: &str = "downloads-page";
 
 /// How wide the panel is, in logical pixels.
-const PANEL_WIDTH: f32 = 380.0;
+const PANEL_WIDTH: f32 = look::PANEL_WIDTH;
 /// How wide the button is: room for "Downloads 100%" and the line under it.
-const BUTTON_WIDTH: f32 = 128.0;
+const BUTTON_WIDTH: f32 = look::DOWNLOADS_BUTTON_WIDTH;
 /// How tall the line of progress is.
-const LINE_HEIGHT: f32 = 3.0;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+const LINE_HEIGHT: f32 = look::DOWNLOADS_LINE_HEIGHT;
 
 /// The id of the stop with this number of the panel.
 pub fn panel_stop_id(index: usize) -> Id {
@@ -119,12 +113,13 @@ pub fn button_of<'a, M: Clone + 'a>(
                     text(button_words(bar)).size(look::SMALL_TEXT),
                     line(paint, bar.fraction.filter(|_| bar.running)),
                 ]
-                .spacing(2.0)
+                .spacing(look::LINE_GAP)
                 .width(Fill)
                 .align_x(iced::Center),
             )
             .width(BUTTON_WIDTH)
             .height(look::TARGET)
+            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
             .style(paint.button())
             .on_press(press),
         )
@@ -153,6 +148,7 @@ fn row_buttons<'a, M: Clone + 'a>(
             container(
                 button(text(action.label()).size(look::SMALL_TEXT))
                     .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                     .style(paint.button())
                     .on_press(press(stop)),
             )
@@ -181,10 +177,10 @@ fn list<'a, M: Clone + 'a>(
     let mut first = 0;
     for (row_at, view) in screen.rows.iter().enumerate() {
         let mut entry = column![
-            text(view.name.clone()).size(look::TEXT).font(BOLD),
+            text(view.name.clone()).size(look::TEXT).font(fonts::BOLD),
             text(view.description()).size(look::SMALL_TEXT),
         ]
-        .spacing(2.0)
+        .spacing(look::LINE_GAP)
         .width(Fill);
         if let Some(fraction) = view.fraction {
             entry = entry.push(line(paint, Some(fraction)));
@@ -210,6 +206,7 @@ fn list<'a, M: Clone + 'a>(
                     .size(look::SMALL_TEXT),
                 )
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(press(at)),
             )
@@ -230,7 +227,7 @@ pub fn panel<'a, M: Clone + 'a>(
     container(
         scrollable(
             column![
-                text(screen.heading()).size(look::TEXT).font(BOLD),
+                text(screen.heading()).size(look::TEXT).font(fonts::BOLD),
                 list(paint, screen, focus, press, panel_stop_id),
             ]
             .spacing(look::GAP * 2.0)
@@ -240,7 +237,7 @@ pub fn panel<'a, M: Clone + 'a>(
     )
     .padding(look::PANEL_PADDING)
     .width(PANEL_WIDTH)
-    .max_height(460.0)
+    .max_height(look::PANEL_MAX_HEIGHT)
     .style(paint.panel())
     .id(Id::new(PANEL_ID))
     .into()
@@ -255,7 +252,7 @@ pub fn page<'a, M: Clone + 'a>(
     press: fn(usize) -> M,
 ) -> Element<'a, M> {
     let mut body = column![
-        text(screen.heading()).size(look::HEADING).font(BOLD),
+        text(screen.heading()).size(look::HEADING).font(fonts::BOLD),
         list(paint, screen, focus, press, page_stop_id),
     ]
     .spacing(look::GAP * 2.0);

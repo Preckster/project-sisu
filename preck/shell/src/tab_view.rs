@@ -15,21 +15,15 @@
 //! ring round the control that has it.
 
 use iced::advanced::widget;
-use iced::font::Weight;
 use iced::widget::{
     Space, button, center, column, container, mouse_area, row, scrollable, text, tooltip,
 };
-use iced::{Element, Fill, Font, Length, Point};
+use iced::{Element, Fill, Length, Point};
 
 use crate::commands::Command;
-use crate::look;
 use crate::paint::Paint;
 use crate::tab_row::Row;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, look};
 
 /// The part of the row that scrolls.
 const SCROLL_ID: &str = "tabs";
@@ -100,17 +94,17 @@ fn tab<'a, M: Clone + 'a>(
     close: &fn(usize) -> M,
 ) -> Element<'a, M> {
     let close = button(center(text("\u{d7}").size(look::TEXT)))
-        .width(look::TARGET - 8.0)
-        .height(look::TARGET - 8.0)
+        .width(look::SMALL_TARGET)
+        .height(look::SMALL_TARGET)
         .padding(0)
-        .style(paint.button())
+        .style(paint.tool_button(look::SMALL_RADIUS))
         .on_press(close(index));
     // The words are cut at the edge of their own room, so that a long title does not run under
     // the button that closes the tab (issue #472, W9). The text itself is not cut by Iced.
     let words = container(
         text(label.to_owned())
             .size(look::SMALL_TEXT)
-            .font(if shown { BOLD } else { Font::DEFAULT })
+            .font(if shown { fonts::BOLD } else { fonts::REGULAR })
             .wrapping(text::Wrapping::None)
             .width(Fill),
     )
@@ -136,7 +130,7 @@ fn tab<'a, M: Clone + 'a>(
     )
     .id(tab_id(index))
     .width(width)
-    .height(look::TARGET)
+    .height(look::TAB_HEIGHT)
     .clip(true)
     .style(paint.tab(shown));
     ring(paint, face, keyboard).into()
@@ -188,8 +182,9 @@ pub fn tab_row<'a, M: Clone + 'a>(
             button(center(text("+").size(look::TEXT)))
                 .width(look::TARGET)
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .padding(0)
-                .style(paint.button())
+                .style(paint.tool_button(look::BUTTON_RADIUS))
                 .on_press(handlers.open.clone()),
             container(text(Command::NewTab.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
