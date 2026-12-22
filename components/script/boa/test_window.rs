@@ -38,7 +38,9 @@ use background_hang_monitor_api::{
     BackgroundHangMonitor, BackgroundHangMonitorClone, BackgroundHangMonitorExitSignal,
     BackgroundHangMonitorRegister, HangAnnotation, MonitoredComponentId,
 };
-use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan, ViewportDetails};
+use embedder_traits::{
+    EmbedderMsg, EventLoopWaker, JavaScriptEvaluationError, ScriptToEmbedderChan, ViewportDetails,
+};
 use euclid::{Scale, Size2D};
 use fonts::SystemFontServiceProxySender;
 use js::context::JSContext;
@@ -80,6 +82,7 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
+use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
 use crate::realms::enter_auto_realm;
 
@@ -321,13 +324,31 @@ impl RealWindow<'_> {
         self.eval_bool(&wrapped)
     }
 
+    /// Runs `code` as the browser runs the script of a WebDriver command or of the embedder
+    /// (`GlobalScope::evaluate_js_on_global`).
+    ///
+    /// # Errors
+    /// What that function gives: the script was not parsed, or threw.
+    pub fn evaluate_on_global(&mut self, code: &str) -> Result<(), JavaScriptEvaluationError> {
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm.current_realm();
+        window.upcast::<GlobalScope>().evaluate_js_on_global(
+            cx,
+            code.to_owned().into(),
+            "",
+            None,
+            None,
+        )
+    }
+
     /// Fires an event of type `type_` at `target` as the browser fires one of its own: `isTrusted` is true (the
     /// steps of `Event::fire`). Returns whether the event was not cancelled.
     ///
     /// # Panics
     /// If `target` is an element that the document does not have.
     pub fn fire_trusted_event(&mut self, target: Target<'_>, type_: &str, bubbles: bool) -> bool {
-        let global = self.window.upcast::<crate::dom::globalscope::GlobalScope>();
+        let global = self.window.upcast::<GlobalScope>();
         let window = self.window.clone();
         let mut realm = enter_auto_realm(&mut *self.cx, &*window);
         let cx = &mut realm;

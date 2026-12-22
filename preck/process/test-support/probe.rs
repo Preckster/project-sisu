@@ -56,6 +56,9 @@ pub struct Probe {
     pub reply: IpcSender<String>,
     /// The child ends instead of saying that it has started.
     pub end_before_started: bool,
+    /// What the child is to do to the descriptors in flight: `flood` or `send`. In the payload,
+    /// since a child gets only the environment variables on a written list.
+    pub descriptors: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -63,6 +66,7 @@ struct ProbeData {
     log: PathBuf,
     reply: IpcSender<String>,
     end_before_started: bool,
+    descriptors: Option<String>,
 }
 
 impl From<Probe> for ProbeData {
@@ -72,6 +76,7 @@ impl From<Probe> for ProbeData {
             log: probe.log,
             reply: probe.reply,
             end_before_started: probe.end_before_started,
+            descriptors: probe.descriptors,
         }
     }
 }
@@ -83,6 +88,7 @@ impl From<ProbeData> for Probe {
             log: data.log,
             reply: data.reply,
             end_before_started: data.end_before_started,
+            descriptors: data.descriptors,
         }
     }
 }

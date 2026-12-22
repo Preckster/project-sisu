@@ -14,12 +14,17 @@
 //! of the one that all of them shared. In the first process, a thread of the gate receives each
 //! message, asks a rule whether this process may send it, and passes it on to the channel that
 //! the network or storage reads, or answers a refusal.
+//!
+//! **Every sender that a message of the process carries is replaced as the gate reads it**, by a
+//! sender that the first process answers into without waiting for the process (F31,
+//! [`crate::answers`]): the threads that answer behind a gate (the constellation, the network,
+//! storage, the fonts, painting, WebGL, the canvas) never wait for a process that does not read.
 
 use std::sync::Arc;
 use std::thread;
 
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, GenericSender};
+use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 
 use crate::record::ProcessRecord;
 
@@ -32,6 +37,12 @@ use crate::record::ProcessRecord;
 /// The thread ends when every copy of the returned sender is gone: the content process's, which
 /// goes with the process, and the first process's, which is dropped once the process has been
 /// started.
+///
+/// **Since #511 every gate reads its channel itself** ([`gate_direct`]): the senders that a
+/// message carries can be replaced only by the thread that reads the message, and the IPC router
+/// that this function used is one thread for every process. A gate that reads directly also has
+/// no queue that a process can fill with descriptors of the first process. On Windows the read
+/// is still through the router (see [`gate_direct`]).
 pub fn gate<T, R>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
@@ -42,35 +53,7 @@ where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
 {
-    let (sender, receiver) =
-        generic_channel::channel().expect("a channel for the content process's own gate");
-    let routed = receiver.route_preserving_errors();
-    let record = Arc::clone(record);
-    thread::Builder::new()
-        .name(format!("Gate:{channel}"))
-        .spawn(move || {
-            while let Ok(received) = routed.recv() {
-                let message = match received {
-                    Ok(message) => message,
-                    Err(error) => {
-                        // A message that does not read as what the channel carries is not
-                        // passed on; the process that sent it is the one at fault.
-                        record.refuse(channel, "(unreadable)", error.to_string());
-                        continue;
-                    },
-                };
-                let Some(message) = rule(&record, message) else {
-                    continue;
-                };
-                if target.send(message).is_err() {
-                    // What the message was for has gone: the first process is shutting down.
-                    break;
-                }
-                record.note_passed(channel);
-            }
-        })
-        .expect("a thread for the content process's own gate");
-    sender
+    gate_direct(record, channel, target, rule)
 }
 
 /// A channel of a content process's own, like [`gate`], that **reads its channel itself**, one
@@ -86,9 +69,13 @@ where
 /// channel, which cost the first process nothing and which is as large as the socket makes it, so
 /// the descriptors that the first process holds are those of the message in hand.
 ///
-/// **Not on Windows**: there the gate reads through the router, as [`gate`] does (F32 of
+/// The thread that reads is also the one that replaces the senders of the message with the first
+/// process's own (F31, [`crate::answers`]): it reads inside the process's scope.
+///
+/// **Not on Windows**: there the gate reads through the router (F32 of
 /// `docs/design/process-broker.md`: the direct read made `test_notify_crashed` fail there, and
-/// the cause was not found). So on Windows the router's queue is still unbounded.
+/// the cause was not found). So on Windows the router's queue is still unbounded, and the senders
+/// of a message are not replaced: F31 stays open there until the Windows reads of #510.
 pub fn gate_direct<T, R>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
@@ -121,6 +108,37 @@ where
     gate_direct_notify(record, channel, target, rule, finish, || {})
 }
 
+/// What a gate does with a message that a sender in it turned away (the process already has as
+/// many senders that the first process answers into as it may, F31): the answer that the process
+/// is owed for it, or `None` if nobody waits (the channel of the process closes when the message
+/// is dropped). The answer is written by the thread that serves the process's answers, never by
+/// the gate's own thread.
+pub type TurnedAway<T> = fn(T, &str) -> Option<AnswerJob>;
+
+/// [`gate`], and a message that a sender in it turns away is answered with `turned_away` (a fetch
+/// gets a network error). See [`TurnedAway`].
+pub fn gate_answering<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    turned_away: TurnedAway<T>,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        Some(turned_away),
+    )
+}
+
 /// [`gate_direct_then`], and `passed` runs on the gate's thread after each message that was sent
 /// on to `target`. For a target that sleeps until it is woken (the WebXR registry of the main
 /// thread, check 38): the wake must come after the message is in the target's channel, so that
@@ -140,11 +158,33 @@ where
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
+    gate_direct_inner(record, channel, target, rule, finish, passed, None)
+}
+
+fn gate_direct_inner<T, R, F, N>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+    passed: N,
+    turned_away: Option<TurnedAway<T>>,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+    N: Fn() + Send + 'static,
+{
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own gate");
     #[cfg(windows)]
     let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);
+    #[cfg(not(windows))]
+    let answers = record.answers().channel(channel);
+    #[cfg(windows)]
+    let _ = turned_away;
     thread::Builder::new()
         .name(format!("Gate:{channel}"))
         .spawn(move || {
@@ -155,11 +195,27 @@ where
                     Err(_) => break,
                 };
                 #[cfg(not(windows))]
-                let received = match receiver.recv() {
-                    Ok(message) => Ok(message),
-                    // Every copy of the sender is gone: the process has ended.
-                    Err(generic_channel::ReceiveError::Disconnected) => break,
-                    Err(error) => Err(error),
+                let received = {
+                    // The senders in the message are read inside the gate's scope (F31). A sender
+                    // that the scope will not admit leaves the message complete and marked.
+                    let scope = answers.reading();
+                    let received = match receiver.recv() {
+                        Ok(message) => Ok(message),
+                        // Every copy of the sender is gone: the process has ended.
+                        Err(generic_channel::ReceiveError::Disconnected) => break,
+                        Err(error) => Err(error),
+                    };
+                    match (received, scope.turned_away()) {
+                        (Ok(message), Some(why)) => {
+                            // Read whole, so every descriptor of it is held by `message`. Refused
+                            // whole: nothing of it is passed on, and what is owed for it is
+                            // written by the process's writer.
+                            let owed = turned_away.and_then(|answer| answer(message, &why));
+                            answers.refuse_whole(&record, "(turned away)", &why, owed);
+                            continue;
+                        },
+                        (received, _) => received,
+                    }
                 };
                 let message = match received {
                     Ok(message) => message,

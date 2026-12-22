@@ -24,6 +24,7 @@
 
 use std::sync::Arc;
 
+use embedder_traits::JavaScriptEvaluationError;
 use embedder_traits::resources::ResourceBytes;
 use layout::LayoutFactoryImpl;
 use net::image_cache::ImageCacheFactoryImpl;
@@ -635,4 +636,87 @@ fn two_pages_in_one_thread_end_with_no_live_object() {
             }
         },
     );
+}
+
+/// A classic script that the page inserts runs at once, one inside another too, in the window's realm, with the
+/// script element as `document.currentScript` (issue #614).
+#[test]
+fn an_inserted_classic_script_runs() {
+    in_a_window(|page| {
+        page.check(
+            "
+            globalThis.ran = [];
+            globalThis.add = text => {
+                const script = document.createElement('script');
+                script.textContent = text;
+                document.body.appendChild(script);
+                return script;
+            };
+            const outer = add(`
+                var declared = document.currentScript;
+                ran.push('before');
+                add(\"ran.push('inside'); ran.push(document.currentScript !== declared)\");
+                ran.push(document.currentScript === declared);
+            `);
+            return ran.join() === 'before,inside,true,true' && declared === outer &&
+                document.currentScript === null;
+            ",
+        );
+        // What one script declares, another sees.
+        page.check(
+            "add('let shared = 6'); add('globalThis.product = shared * 7'); return product === 42;",
+        );
+    });
+}
+
+/// What a classic script throws, and a script that is not parsed, are reported to the window with the name of the
+/// document and the line (issue #614).
+#[test]
+fn the_errors_of_a_classic_script_reach_the_window() {
+    in_a_window(|page| {
+        page.check(
+            "
+            globalThis.seen = [];
+            addEventListener('error', event => seen.push(
+                event.filename + ':' + event.lineno + ':' + event.message + ':' + typeof event.error));
+            const add = text => {
+                const script = document.createElement('script');
+                script.textContent = text;
+                document.body.appendChild(script);
+            };
+            add('1;\\n2;\\nmissing.x;');
+            add('globalThis.parsed = 1;\\nvar = 2;');
+            add('\\n\\n\\nthrow 5;');
+            return true;
+            ",
+        );
+        page.check(
+            "
+            return seen.length === 3 && seen[0].startsWith('about:blank:3:') && seen[0].includes('missing') &&
+                seen[1].startsWith('about:blank:2:') && seen[1].endsWith(':object') &&
+                seen[2] === 'about:blank:4:uncaught exception: 5:number' && !('parsed' in globalThis);
+            ",
+        );
+    });
+}
+
+/// The script of a WebDriver command or of the embedder runs on Boa, and one that fails says how (issue #614).
+#[test]
+fn script_is_evaluated_on_the_global() {
+    in_a_window(|page| {
+        page.evaluate_on_global("globalThis.fromOutside = document.URL")
+            .expect("the script runs");
+        page.check("return fromOutside === 'about:blank';");
+        assert!(matches!(
+            page.evaluate_on_global("var = 1"),
+            Err(JavaScriptEvaluationError::CompilationFailure)
+        ));
+        match page.evaluate_on_global("\nthrow new Error('missing')") {
+            Err(JavaScriptEvaluationError::EvaluationFailure(Some(error))) => {
+                assert!(error.message.contains("missing"), "{}", error.message);
+                assert_eq!(error.line_number, 2);
+            },
+            other => panic!("{other:?}"),
+        }
+    });
 }

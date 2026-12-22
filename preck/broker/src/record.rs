@@ -34,6 +34,7 @@ use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 
+use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
@@ -559,13 +560,19 @@ pub struct ProcessRecord {
     /// Whether the first message that passes on each channel is written to standard error
     /// ([`announce_passes`](ProcessRecord::announce_passes)).
     announce: std::sync::atomic::AtomicBool,
+    /// The scope that the gates read the process's messages in, so that the first process
+    /// answers into the senders that the process wrote without waiting for the process (F31,
+    /// `crate::answers`).
+    answers: Arc<Answers>,
 }
 
 impl ProcessRecord {
     /// A record for the content process that `label` names. It holds nothing yet.
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
+        let label = label.into();
         Arc::new(ProcessRecord {
-            label: label.into(),
+            answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
+            label,
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
@@ -581,8 +588,19 @@ impl ProcessRecord {
 
     /// A record whose refusals are kept and counted but not written to standard error.
     pub fn quiet(label: impl Into<String>) -> Arc<ProcessRecord> {
+        ProcessRecord::quiet_with_answer_bounds(label, AnswerBounds::default())
+    }
+
+    /// [`quiet`](ProcessRecord::quiet), with other bounds on the answers that the first process
+    /// may owe the process than the engine's (F31): for a test that fills them.
+    pub fn quiet_with_answer_bounds(
+        label: impl Into<String>,
+        bounds: AnswerBounds,
+    ) -> Arc<ProcessRecord> {
+        let label = label.into();
         Arc::new(ProcessRecord {
-            label: label.into(),
+            answers: Arc::new(Answers::new(&label, false, bounds)),
+            label,
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
@@ -604,6 +622,13 @@ impl ProcessRecord {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// The scope that a gate reads this process's messages in (F31, [`crate::answers`]), and
+    /// what it counts: the senders that the first process answers into, and the answers that wait
+    /// for the process to read.
+    pub fn answers(&self) -> &Arc<Answers> {
+        &self.answers
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -1696,6 +1721,7 @@ impl ProcessRecord {
             held.token_gates = None;
         }
         self.process_id_known.notify_all();
+        self.answers.close();
         COOKIE_LISTENERS.release_all(self.owner);
         // The gates of the canvas, WebGL and GL player threads end with the process, and let go
         // of what the process still held (checks 33 to 35).

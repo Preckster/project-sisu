@@ -1261,27 +1261,35 @@ impl ScriptToEmbedderChan {
     }
 
     /// As [`new`](ScriptToEmbedderChan::new), for one content process: `rule` sees each message
-    /// first, on the router thread of the first process, and returns it if it may go on to the
-    /// embedder. A rule that returns `None` has dealt with the message itself (docs/design/process-broker.md).
+    /// first, on a thread of its own (not the router thread of the first process, which is one
+    /// for every process), and returns it if it may go on to the embedder. A rule that returns
+    /// `None` has dealt with the message itself (docs/design/process-broker.md). The thread reads
+    /// inside `scope`: the senders in a message are replaced by ones that the embedder answers
+    /// into without waiting for the process (F31).
     pub fn new_checked(
         embedder_chan: Sender<EmbedderMsg>,
         waker: Box<dyn EventLoopWaker>,
+        scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
     ) -> ScriptToEmbedderChan {
-        let embedder_callback = GenericCallback::new(move |embedder_msg| {
-            let msg = match embedder_msg {
-                Ok(embedder_msg) => embedder_msg,
-                Err(err) => {
-                    log::warn!("Script to Embedder message error: {err}");
+        let embedder_callback = GenericCallback::new_read_on_thread(
+            "Gate:embedder".to_owned(),
+            scope,
+            move |embedder_msg| {
+                let msg = match embedder_msg {
+                    Ok(embedder_msg) => embedder_msg,
+                    Err(err) => {
+                        log::warn!("Script to Embedder message error: {err}");
+                        return;
+                    },
+                };
+                let Some(msg) = rule(msg) else {
                     return;
-                },
-            };
-            let Some(msg) = rule(msg) else {
-                return;
-            };
-            let _ = embedder_chan.send(msg);
-            waker.wake();
-        })
+                };
+                let _ = embedder_chan.send(msg);
+                waker.wake();
+            },
+        )
         .expect("Failed to create channel");
         ScriptToEmbedderChan(embedder_callback)
     }

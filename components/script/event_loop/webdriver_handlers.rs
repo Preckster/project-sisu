@@ -639,16 +639,6 @@ impl Callback for WebDriverExecuteScriptRejectionHandler {
     }
 }
 
-/// Running the script of a WebDriver command, on Boa: a stub for milestone 5, which runs script (decision D3 of
-/// `docs/design/boa-swap/milestone-4.md`). What reads the result, `jsval_to_webdriver`, is written.
-#[cfg(feature = "boa")]
-fn execute_script_on_boa(
-    _script: String,
-    _rval: js::rust::MutableHandleValue,
-) -> Result<(), JavaScriptEvaluationError> {
-    js::boa_stub!("executing a script for WebDriver", "5")
-}
-
 pub(crate) fn handle_execute_script(
     cx: &mut JSContext,
     window: Option<DomRoot<Window>>,
@@ -670,7 +660,6 @@ pub(crate) fn handle_execute_script(
     let cx = &mut realm;
 
     rooted!(&in(cx) let mut return_value = UndefinedValue());
-    #[cfg(feature = "spidermonkey")]
     let evaluated = global_scope.evaluate_js_on_global(
         cx,
         eval.into(),
@@ -678,8 +667,6 @@ pub(crate) fn handle_execute_script(
         None, // No known `introductionType` for JS code from WebDriver
         Some(return_value.handle_mut()),
     );
-    #[cfg(feature = "boa")]
-    let evaluated = execute_script_on_boa(eval, return_value.handle_mut());
     if let Err(error) = evaluated {
         reply_sender.send(Err(error)).unwrap_or_else(|error| {
             error!("ExecuteAsyncScript Failed to send reply: {error}");

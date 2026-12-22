@@ -226,6 +226,27 @@ mod tests {
         assert!(found.is_empty(), "{found:#?}");
     }
 
+    /// Windows and macOS builds ship the plugins on these lists. One that the list above refuses
+    /// would be shipped and never loaded, and code that is not there cannot be attacked.
+    #[test]
+    fn nothing_is_shipped_that_is_not_loaded() {
+        const COMMON: &[&str] = &include!("../../../servo/gstreamer_plugin_lists/common.rs.in");
+        const WINDOWS: &[&str] = &include!("../../../servo/gstreamer_plugin_lists/windows.rs.in");
+        const MACOS: &[&str] = &include!("../../../servo/gstreamer_plugin_lists/macos.rs.in");
+
+        // The file `gstfoo` holds the plugin that registers as `foo`.
+        let refused: Vec<_> = [COMMON, WINDOWS, MACOS]
+            .concat()
+            .into_iter()
+            .filter(|file| {
+                !file
+                    .strip_prefix("gst")
+                    .is_some_and(|name| ALLOWED_PLUGINS.contains(&name))
+            })
+            .collect();
+        assert!(refused.is_empty(), "shipped but never loaded: {refused:?}");
+    }
+
     /// The elements that playing and Web Audio are made of. A name missing from the list above
     /// would show here.
     #[test]

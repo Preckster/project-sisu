@@ -281,7 +281,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [Direction 5.2](../ux-direction.md#52-layout), [TB1](tabs.md#2-what-we-do-and-why), [direction, section 8, item 11](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect) | "One row of tabs, under the system's title bar"; an ordinary title bar until it has been tried on Windows 11; "Do not draw a custom one yet" | The tabs sit in the title bar, on Linux too. An option brings the system's title bar back. The hand trial of [the title bar, section 6](title-bar.md#6-what-a-person-must-try-by-hand) is a condition of the first release | #546 |
 | [Title bar, section 5](title-bar.md#5-what-to-do) | "Keep the system's title bar" for now | Move the row, with the conditions on names and high contrast kept | #546 |
 | [TB2](tabs.md#2-what-we-do-and-why) | A tab is at most 220 wide | At most 224 | #546 |
-| [TB3](tabs.md#2-what-we-do-and-why) | "It has a bar along its top, its name is bold, and its face is the panel's" | Flat tabs with a thin line between; the shown tab is raised on Background, bold, with a shadow and no bar. Its close button shows; the others show theirs when pointed at or reached by key | #546 |
+| [TB3](tabs.md#2-what-we-do-and-why) | "Its name is bold, and it is raised out of the band of the tabs … In high contrast it has a bar along its top as well" (every tab had its close button) | Flat tabs with a thin line between; the shown tab is raised on Background, bold, with a shadow, and a bar in high contrast only. Its close button shows; the others show theirs when pointed at or reached by key | #546 |
 | [Tabs](tabs.md), "Not here"; [direction 5.3](../ux-direction.md#53-the-tab-model) | Groups come later; none is built | Groups with a name and a colour on a band, folded to one label with a count | #538 |
 | [TB10](tabs.md#2-what-we-do-and-why), PI3 | A tab in use says so in its name; a drawn mark is a follow-up | A camera mark drawn on the tab | #546 |
 | [Commands, note 21](commands.md#3-what-the-notes-say) | Back, Forward and Reload are plain lines "described, not artwork" | The Lucide icons of section 5; names and tooltips unchanged | #537, #545 |
@@ -298,7 +298,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [EF11](settings.md#61-the-rules) | A button under the search field, "Show the settings that can send something from this computer" | Beside the field, "Only settings that can send something". Its name is the words on it; the long sentence becomes its description | #548 |
 | [EP1](settings.md#52-privacy-and-protection) | Two choices; tick boxes in the window of today | Circles of one choice, in one card; other settings as rows in cards | #548 |
 | [Settings 5.4](settings.md#54-appearance) | Colours: light, dark or the system's | Also one of the four palettes, each with a sample | #550 |
-| [Palette](palette.md) and [`palette.toml`](../../../preck/shell/palette.toml) | Light, dark and high contrast; greys with one dark blue; 32 as the smallest control | Fjord, Birch, Aurora and Kaamos, twelve roles each, six group colours, Inter, the radii of section 4; high contrast unchanged and above them all | #544 |
+| [Palette](palette.md) and [`palette.toml`](../../../preck/shell/palette.toml) | Before #544: light, dark and high contrast; greys with one dark blue; 32 as the smallest control | Fjord, Birch, Aurora and Kaamos, twelve roles each, six group colours, Inter, the radii of section 4; high contrast unchanged and above them all | #544 |
 | [MN1](menu.md#2-what-we-do-and-why) | Three plain lines | Lucide `menu` | #537, #547 |
 | [MN2](menu.md#2-what-we-do-and-why) | Entries with words and keys | An icon before each entry | #547 |
 | [MN8](menu.md#2-what-we-do-and-why) | The update line is "in a box set apart by a rule" | A box on Surface with its button under the words | #547 |
@@ -317,7 +317,7 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 
 1. **The connection's second line** (sketch 3) lacks "This says nothing about who runs the site." The sentence stays: a person needs that fact to judge the line ([SC4](site-button.md#41-the-rules)).
 2. **Press areas** drawn under 24 are at least 24.
-3. **The shown tab in high contrast** cannot be told by a shadow. It has an edge of the system's colour as well as the bold name.
+3. **The shown tab in high contrast** cannot be told by a shadow. It has a bar along its top, of the system's colour, as well as the bold name. An edge all round is not used for this: every tab has an edge there, and the ring of a tab that has the keyboard would look like a second kind of edge.
 4. **Icons of sites** are the sites' own, from visits only, never fetched for a list or from a service.
 5. **The label of the filter button** is shorter than today's; its name must hold the words that are seen, so that speech input can press it (WCAG 2.2, success criterion 2.5.3).
 6. **Buttons with an icon alone** (pause, cancel, show in folder, the three dots, the cross) keep a name in words and a tooltip.
