@@ -21,7 +21,7 @@ use crate::zoom::{self, Indicator, Memory, Place};
 /// The id of the indicator in Iced, for the place the tree reports.
 pub(super) const INDICATOR_ID: &str = "zoom-indicator";
 /// How much room the indicator takes at the right end of the address field, left of the star.
-pub(super) const INDICATOR_ROOM: f32 = 64.0;
+pub(super) const INDICATOR_ROOM: f32 = look::ZOOM_ROOM;
 /// How far the wheel turns for one step, in lines. A touchpad sends many small pixel deltas;
 /// they add up to this before the zoom takes a step.
 const LINES_PER_STEP: f32 = 1.0;
@@ -198,7 +198,7 @@ impl App {
         let paint = self.paint;
         let face = button(text(indicator.shown()).size(look::SMALL_TEXT))
             .padding(look::GAP / 2.0)
-            .style(paint.button())
+            .style(paint.small_button())
             .on_press(Message::Pressed(Command::ZoomReset));
         let tip = container(text(indicator.description()).size(look::SMALL_TEXT))
             .padding(look::GAP)

@@ -4,25 +4,29 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# The sizes and the colours of the browser's window, in one place (issue #82). Two things read
-# this file and nothing else holds a colour or a size of the window:
+# The sizes and the colours of the browser's window, in one place (issues #82 and #544). Two
+# things read this file and nothing else holds a colour or a size of the window:
 #
 #   * `build.rs` turns it into Rust (`src/look.rs` includes the result), so what is drawn is what
 #     is written here;
-#   * `etc/ci/check_palette.py` runs in the Style check, and fails if any text is under 4.5 to 1
-#     against its background, or any edge of a control is under 3 to 1 against what is next to
-#     it (WCAG 2.2, success criteria 1.4.3 and 1.4.11), in any of the three variants, or if a size
-#     is under what WCAG 2.2 asks (criterion 2.5.8).
+#   * `etc/ci/check_palette.py` runs in the Style check and fails if a colour or a size is under
+#     what WCAG 2.2 asks, in any palette, variant or tab-group colour.
+#
+# There are four palettes, each of the same twelve colours: Fjord (the default), Birch, Aurora
+# and Kaamos (dark only). `[roles]` says which of the twelve each thing the window draws takes,
+# so a palette is changed by changing twelve lines. High contrast is not a palette: it names a
+# colour for each role itself, and wins over every palette.
 #
 # The page `docs/design/ux/palette.md` says what each name is for and how the window learns which
 # variant to use.
 #
 # The file is a small part of TOML, so that both readers are short: tables, and `name = value`
-# lines whose values are a number, a string, or (in the last two tables) a list of two strings on
-# one line. A colour is "#RRGGBB", or "#RRGGBBAA" where the last two digits say how much of it
-# is opaque (FF is all of it); a colour that is not opaque is laid over the other colour of its
-# pair before the check measures it. The order of the names in `[light]` is the order of the
-# roles in the code; `[dark]` and `[high-contrast]` must have the same names.
+# lines whose values are a number, a string, or (in the tables of pairs and of group colours) a
+# list of strings on one line. A colour is "#RRGGBB", or "#RRGGBBAA" where the last two digits
+# say how much of it is opaque (FF is all of it); a colour that is not opaque is laid over the
+# other colour of its pair before the check measures it. The order of the names in `[roles]` is
+# the order of the roles in the code; `[high-contrast]` and `[system-colours]` have the same
+# names.
 
 # Sizes, in logical pixels (the system's scaling is applied on top). A name with a decimal point
 # is a `f32` in the code, and one without is a `u32`.
@@ -30,75 +34,233 @@
 # The smallest height of a control that can be pressed. WCAG 2.2 asks for 24 at least; 32 is
 # easier to hit.
 target = 32.0
+# The smaller controls inside another one (the button that closes a tab, a check box). Not under
+# the 24 of WCAG 2.2.
+small_target = 24.0
 # The space between controls, and round the window.
 gap = 6.0
+# The space between a name and the line of small text under it.
+line_gap = 2.0
 # The space inside a panel.
 panel_padding = 8.0
-# The size of the text in the toolbar, and of the text in the tab and the status panel.
-text = 16.0
-small_text = 13.0
+# The space above and below, and left and right of, the words of a button: with the text size it
+# puts them in the middle of a button as high as `target`.
+button_padding = 7.5
+button_side = 12.0
+# The space above and below the text of the address field, which makes the field 36 high.
+field_padding = 9.5
+# The size of the text of the toolbar and of the pages, of small text, of a heading and of a
+# heading within a page.
+text = 13.0
+small_text = 12.0
+heading = 20.0
+subheading = 14.0
 # The tabs of the row share its width and are between these two widths (rule TB2 of
-# docs/design/ux/tabs.md); the bar on the tab that is shown is this high.
+# docs/design/ux/tabs.md); a tab is this high, and in the high-contrast variant the bar on the tab
+# that is shown is this high.
 tab_min_width = 96.0
 tab_max_width = 220.0
+tab_height = 30.0
 tab_bar = 3.0
+# The space above and below the row of tabs, inside its band.
+strip_padding = 1.0
 # The height that the tab row, the toolbar and the padding take from the window, used only to
 # guess the size of the page before the window has reported the real one.
-chrome_height = 116
-# The pages of the window itself: the width of their text column, the space round it, and the
-# size of a heading.
+chrome_height = 108
+# The pages of the window itself: the width of their text column and the space round it, the
+# width of the list of categories of Settings, and the largest height of the panel of downloads.
 page_column = 640.0
 page_padding = 32.0
-heading = 26.0
+sidebar_width = 260.0
+panel_max_height = 460.0
+# The panels that open from the toolbar (the site's, the downloads, a notification), the card of
+# a question, the find bar's field and count, and the button of the downloads with its line.
+panel_width = 380.0
+question_width = 540.0
+find_field_width = 320.0
+find_count_width = 96.0
+downloads_button_width = 128.0
+downloads_line_height = 3.0
+# The marks: the side of the site button's shape and of the star, the room that the star and the
+# zoom take at the end of the address field, and where the suggestions under the field begin.
+shape_side = 20.0
+star_side = 18.0
+star_room = 30.0
+zoom_room = 64.0
+suggestions_left = 170.0
+# How far from the left edge of the page area the address field begins, as near as the window has
+# it: the message about an address that was refused is put there, under the field.
+address_field_left = 312.0
 # The ring that shows which control has the keyboard: its width, the roundness of its corners,
 # and the clear space between it and the control. It is drawn on every control, in a space that
 # every control has round it all the time, so that nothing moves when it appears.
 ring_width = 2.0
-ring_radius = 4.0
+ring_radius = 11.0
 ring_gap = 2.0
-# The line round a panel, a field or a button, and the roundness of its corners.
+# The line round a card, a field or a button, and the roundness of their corners: cards and
+# menus, the fields of text, buttons and tabs, the small buttons in a field, and a check box.
 edge_width = 1.0
-edge_radius = 4.0
+card_radius = 12.0
+field_radius = 10.0
+button_radius = 8.0
+small_radius = 6.0
+check_radius = 4.0
+# The soft shadow under the tab that is shown: how far down and how blurred.
+shadow_offset = 1.0
+shadow_blur = 3.0
 
-# The light variant: the window's usual look.
-[light]
-background = "#F3F3F3"
-text = "#1A1A1A"
-panel = "#FFFFFF"
-edge = "#767676"
-button = "#E3E3E3"
-button_hover = "#D2D2D2"
-button_pressed = "#C0C0C0"
-button_active_text = "#000000"
-disabled = "#F3F3F3"
-disabled_text = "#666666"
-field = "#FFFFFF"
-placeholder = "#666666"
-selection = "#0B57D040"
-check = "#0B57D0"
-check_mark = "#FFFFFF"
-ring = "#0B57D0"
-# The outline of the site button's four shapes (docs/design/ux/site-button.md, rule SB6).
-shape = "#1A1A1A"
+# Two colours that say nothing and that no text or line is read against, so nothing measures
+# them: the white that a page is shown on until it has painted, and the shadow under the tab that
+# is shown (not drawn in high contrast). The check refuses any other name here.
+[fixed]
+page_blank = "#FFFFFF"
+shadow = "#00000029"
 
-[dark]
-background = "#1F1F1F"
-text = "#ECECEC"
-panel = "#2B2B2B"
-edge = "#949494"
-button = "#3A3A3A"
-button_hover = "#4A4A4A"
-button_pressed = "#5C5C5C"
-button_active_text = "#FFFFFF"
-disabled = "#1F1F1F"
-disabled_text = "#A0A0A0"
-field = "#141414"
-placeholder = "#A6A6A6"
-selection = "#8AB4F860"
-check = "#8AB4F8"
-check_mark = "#0A1A33"
-ring = "#8AB4F8"
-shape = "#ECECEC"
+# Which of the twelve colours of a palette each role takes. "name@40" is the colour with 40
+# percent of it opaque.
+[roles]
+background = "background"
+text = "text"
+panel = "surface"
+edge = "border"
+outline = "muted_text"
+strip = "raised"
+button = "background"
+button_hover = "raised"
+button_pressed = "border"
+button_active_text = "text"
+disabled = "background"
+disabled_text = "muted_text"
+field = "surface"
+placeholder = "muted_text"
+selection = "accent@25"
+check = "accent"
+check_mark = "on_accent"
+ring = "accent"
+# The outline of the site button's shapes (docs/design/ux/site-button.md, rule SB6).
+shape = "text"
+success = "success"
+warning = "warning"
+danger = "danger"
+info = "info"
+
+# The four palettes. The twelve colours of each, in each of its variants. Kaamos is made for
+# OLED screens and has a dark variant only.
+[fjord-light]
+background = "#ffffff"
+surface = "#f4f6f8"
+raised = "#e9edf1"
+border = "#cfd6de"
+text = "#15202b"
+muted_text = "#52606d"
+accent = "#1a63d6"
+on_accent = "#ffffff"
+success = "#1a7f37"
+warning = "#8a5c00"
+danger = "#cf222e"
+info = "#0969da"
+
+[fjord-dark]
+background = "#0f141a"
+surface = "#161d25"
+raised = "#1f2833"
+border = "#2f3b47"
+text = "#e6edf3"
+muted_text = "#9aa7b4"
+accent = "#4c8dff"
+on_accent = "#0f141a"
+success = "#3fb950"
+warning = "#d29922"
+danger = "#f85149"
+info = "#58a6ff"
+
+[birch-light]
+background = "#fdfcf9"
+surface = "#f5f2ec"
+raised = "#ebe6dc"
+border = "#d6cfc2"
+text = "#1f1c17"
+muted_text = "#5c554a"
+accent = "#2a7353"
+on_accent = "#ffffff"
+success = "#2f7d32"
+warning = "#9a5800"
+danger = "#b42318"
+info = "#2e6bb0"
+
+[birch-dark]
+background = "#171512"
+surface = "#201d19"
+raised = "#2a2621"
+border = "#3b352e"
+text = "#efeae2"
+muted_text = "#a8a093"
+accent = "#5fbf8f"
+on_accent = "#171512"
+success = "#6cc070"
+warning = "#e0a43b"
+danger = "#f07a6a"
+info = "#74a7e0"
+
+[aurora-light]
+background = "#ffffff"
+surface = "#f6f5fa"
+raised = "#ecebf3"
+border = "#d4d2e0"
+text = "#1a1830"
+muted_text = "#57546e"
+accent = "#6d4ae0"
+on_accent = "#ffffff"
+success = "#0f7a54"
+warning = "#a35a00"
+danger = "#c8243b"
+info = "#2563c9"
+
+[aurora-dark]
+background = "#12111a"
+surface = "#1a1924"
+raised = "#24222f"
+border = "#363345"
+text = "#ecebf5"
+muted_text = "#a19eb8"
+accent = "#9b87ff"
+on_accent = "#12111a"
+success = "#3ccf91"
+warning = "#f0a742"
+danger = "#ff6b81"
+info = "#6fa2ff"
+
+[kaamos-dark]
+background = "#000000"
+surface = "#0b0d0f"
+raised = "#17191c"
+border = "#33383d"
+text = "#e2e5e8"
+muted_text = "#9aa1a8"
+accent = "#62cfe3"
+on_accent = "#000000"
+success = "#4fc37a"
+warning = "#e0a43b"
+danger = "#ff7a72"
+info = "#7fb2ff"
+
+# The six colours of tab groups, the same in all four palettes: the name in the strong colour on
+# the pale band. Each is [name's colour, band's colour].
+[groups-light]
+blue = ["#1d4ed8", "#dbe4fb"]
+green = ["#166534", "#d6f0de"]
+orange = ["#b03a0a", "#fbe3d6"]
+purple = ["#7e22ce", "#efe0fb"]
+pink = ["#be185d", "#fbe0ec"]
+teal = ["#0f766e", "#d3efec"]
+
+[groups-dark]
+blue = ["#8fb0ff", "#1c2a4d"]
+green = ["#6fd39a", "#17382a"]
+orange = ["#ff9d6b", "#46271a"]
+purple = ["#c79bff", "#33224a"]
+pink = ["#ff8fbf", "#47202f"]
+teal = ["#5fd4c6", "#163b38"]
 
 # What the window uses where the system gives no colours of its own (on Linux; and on Windows
 # when the person chose "high contrast" in the window's own setting while Windows has no contrast
@@ -109,6 +271,8 @@ background = "#000000"
 text = "#FFFFFF"
 panel = "#000000"
 edge = "#FFFFFF"
+outline = "#FFFFFF"
+strip = "#000000"
 button = "#000000"
 button_hover = "#1AEBFF"
 button_pressed = "#1AEBFF"
@@ -122,6 +286,10 @@ check = "#1AEBFF"
 check_mark = "#000000"
 ring = "#FFFFFF"
 shape = "#FFFFFF"
+success = "#FFFFFF"
+warning = "#FFFFFF"
+danger = "#FFFFFF"
+info = "#FFFFFF"
 
 # Which of Windows' own colours each role of `[high-contrast]` takes while a contrast theme is
 # on. The names are the ones Microsoft gives them (`GetSysColor`: COLOR_WINDOW, COLOR_WINDOWTEXT,
@@ -135,6 +303,8 @@ background = "Window"
 text = "WindowText"
 panel = "Window"
 edge = "WindowText"
+outline = "WindowText"
+strip = "Window"
 button = "Window"
 button_hover = "Highlight"
 button_pressed = "Highlight"
@@ -148,27 +318,55 @@ check = "Highlight"
 check_mark = "HighlightText"
 ring = "WindowText"
 shape = "WindowText"
+success = "WindowText"
+warning = "WindowText"
+danger = "WindowText"
+info = "WindowText"
 
-# The pairs that the check measures, in each variant: the first name is drawn on the second. A
-# third name, where there is one, is what lies under the second, which is not opaque.
+# The pairs that the check measures: the first name is drawn on the second. A third name, where
+# there is one, is what lies under the second, which is not opaque.
 # Text, and the marks that stand for text, must reach 4.5 to 1.
 [text-pairs]
 text_on_background = ["text", "background"]
 text_on_panel = ["text", "panel"]
+text_on_strip = ["text", "strip"]
 text_on_field = ["text", "field"]
 text_on_button = ["text", "button"]
 text_on_selection = ["text", "selection", "field"]
 text_on_hovered_button = ["button_active_text", "button_hover"]
 text_on_pressed_button = ["button_active_text", "button_pressed"]
 disabled_text_on_disabled_button = ["disabled_text", "disabled"]
+muted_text_on_panel = ["disabled_text", "panel"]
 placeholder_on_field = ["placeholder", "field"]
+placeholder_on_background = ["placeholder", "background"]
 mark_on_check = ["check_mark", "check"]
+success_on_background = ["success", "background"]
+success_on_panel = ["success", "panel"]
+warning_on_background = ["warning", "background"]
+warning_on_panel = ["warning", "panel"]
+danger_on_background = ["danger", "background"]
+danger_on_panel = ["danger", "panel"]
+info_on_background = ["info", "background"]
+info_on_panel = ["info", "panel"]
 
-# What is next to what, for the lines and the ring. Each must reach 3 to 1.
+# What a person recognises only by its outline (an empty circle, a box, the ring) and the shapes.
+# Each must reach 3 to 1.
 [edge-pairs]
+outline_on_background = ["outline", "background"]
+outline_on_panel = ["outline", "panel"]
+outline_on_field = ["outline", "field"]
+ring_on_background = ["ring", "background"]
+ring_on_panel = ["ring", "panel"]
+ring_on_strip = ["ring", "strip"]
+shape_on_field = ["shape", "field"]
+
+# The border of the design is about 1.5 to 1, and is exempt: it is used for dividing lines,
+# cards, fields and buttons that carry their own words or icon, none of which is recognised by
+# the line alone. The check lists these pairs as exempt in the palettes, and still asks 3 to 1 of
+# them in high contrast and in a contrast theme of the system.
+[line-pairs]
 edge_on_background = ["edge", "background"]
 edge_on_panel = ["edge", "panel"]
 edge_on_field = ["edge", "field"]
 edge_on_button = ["edge", "button"]
-ring_on_background = ["ring", "background"]
-shape_on_field = ["shape", "field"]
+edge_on_strip = ["edge", "strip"]
