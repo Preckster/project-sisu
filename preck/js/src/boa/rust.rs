@@ -414,6 +414,20 @@ pub fn evaluate_script(
     execute_script(&mut realm, &script, Some(rval))
 }
 
+/// Whether the script is one function expression in parentheses and nothing else.
+fn is_one_function(script: &boa_engine::ast::Script) -> bool {
+    use boa_engine::ast::{Expression, Statement, StatementListItem};
+
+    let [StatementListItem::Statement(statement)] = script.statements().statements() else {
+        return false;
+    };
+    matches!(
+        &**statement,
+        Statement::Expression(Expression::Parenthesized(inner))
+            if matches!(inner.expression(), Expression::FunctionExpression(_))
+    )
+}
+
 /// Makes the function of an event handler content attribute ("getting the current value of the event handler",
 /// steps 3.7 to 3.12, of the HTML Standard) in the realm that the caller has entered, and stores it in `function`.
 ///
@@ -455,13 +469,21 @@ pub unsafe fn compile_event_handler(
         Some(error.info.clone())
     };
 
-    let alone = format!("{before}{body}");
+    // The text is the body inside a function, which must be all there is in it. (Boa's `parse_function_body` stops
+    // at a `}` that opens nothing and does not say so.)
+    let alone = format!("{before}(function ({}) {{{body}\n}})", params.join(", "));
     let parsed = boa_engine::parser::Parser::new(boa_engine::Source::from_bytes(alone.as_bytes()))
-        .parse_function_body(cx.state().ctx.interner_mut(), false, false);
-    if let Err(error) = parsed {
-        let error = JsNativeError::syntax()
-            .with_message(error.to_string())
-            .into();
+        .parse_eval(false, cx.state().ctx.interner_mut())
+        .map_err(|error| error.to_string())
+        .and_then(|(script, _)| {
+            if is_one_function(&script) {
+                Ok(())
+            } else {
+                Err("the body closes its function".to_owned())
+            }
+        });
+    if let Err(message) = parsed {
+        let error = JsNativeError::syntax().with_message(message).into();
         return Err(fail(cx, &parse_error(error, &alone, filename, line)));
     }
 

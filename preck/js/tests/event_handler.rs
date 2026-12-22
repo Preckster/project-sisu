@@ -220,6 +220,11 @@ fn a_body_that_closes_the_function_is_a_syntax_error_and_runs_nothing() {
             "} }); runs = 1; ({ x: function () {",
             "}",
             "runs = 1; }, b: function () {",
+            "}), runs = 1, (function () {",
+            "}); runs = 1; (function () {",
+            "}) (runs = 1); (function () {",
+            "}) + (runs = 1) + (function () {",
+            "}), (function () { runs = 1;",
         ] {
             for scopes in [&[][..], &["element"][..]] {
                 let error = compile(cx, global, scopes, body, 4).expect_err(body);
@@ -239,18 +244,24 @@ fn a_body_that_closes_the_function_is_a_syntax_error_and_runs_nothing() {
 #[test]
 fn errors_name_the_line_of_the_file() {
     in_a_realm(|cx, global| {
-        // A parse error of the body alone, and one that only the whole function has.
-        for body in ["\nvar = 1;", "\nlet event = 1;"] {
+        for body in ["\nvar = 1;", "\nvar x;\nlet y = ;"] {
             let error = compile(cx, global, &[], body, 10)
                 .expect_err(body)
                 .expect("a parse error has a place");
+            let line = 9 + u32::try_from(body.lines().count()).unwrap();
             assert_eq!(
                 (error.filename.as_str(), error.line),
-                ("page.html", 11),
+                ("page.html", line),
                 "{body}"
             );
             let _ = pending(cx);
         }
+        // An early error for which Boa gives no place: the body's first line.
+        let error = compile(cx, global, &[], "\nlet event = 1;", 10)
+            .expect_err("a parameter is redeclared")
+            .expect("a parse error has a place");
+        assert_eq!(error.line, 10);
+        let _ = pending(cx);
         // A runtime error, on the body's first line and on its second.
         for (body, line) in [("null.x;", 10), ("\nnull.x;", 11)] {
             run(cx, "var element = {};");
