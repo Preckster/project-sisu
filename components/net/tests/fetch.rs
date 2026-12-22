@@ -7,8 +7,8 @@ use std::iter::FromIterator;
 use std::net::TcpListener;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
@@ -1827,6 +1827,9 @@ fn allowcert_request() -> (Request, ipc::IpcReceiver<BodyChunkRequest>) {
     (request, body_receiver)
 }
 
+/// A timed wait on Windows can end a few milliseconds before its time.
+const ALLOWCERT_TIMER_SLACK: Duration = Duration::from_millis(100);
+
 /// Only one body is waited for at a time in the whole process, so the tests that need theirs to
 /// be asked for take turns.
 static ALLOWCERT_TESTS: Mutex<()> = Mutex::new(());
@@ -1868,7 +1871,10 @@ fn test_allowcert_waits_for_one_body_at_a_time() {
     );
 
     let waited = waiter.join().unwrap();
-    assert!(waited >= methods::ALLOWCERT_BODY_WAIT, "{waited:?}");
+    assert!(
+        waited >= methods::ALLOWCERT_BODY_WAIT - ALLOWCERT_TIMER_SLACK,
+        "{waited:?}"
+    );
     drop(holder.join().unwrap());
 }
 
@@ -1887,7 +1893,7 @@ fn test_allowcert_does_not_wait_for_ever_for_a_body_that_is_never_written() {
     let waited = started.elapsed();
     assert!(!response.is_network_error());
     assert!(
-        waited >= methods::ALLOWCERT_BODY_WAIT &&
+        waited >= methods::ALLOWCERT_BODY_WAIT - ALLOWCERT_TIMER_SLACK &&
             waited < methods::ALLOWCERT_BODY_WAIT + Duration::from_secs(5),
         "{waited:?}"
     );
