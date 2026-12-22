@@ -131,6 +131,8 @@ def execute(config: str, arguments: list[str], counted: list[str] | None = None,
             text = done.stdout
             if done.returncode != 0:
                 status = "failed"
+                last = (done.stderr.strip().splitlines() or ["no message"])[-1]
+                print(f"bench.py: {config} ended with status {done.returncode}: {last[:200]}", file=sys.stderr, flush=True)
         except subprocess.TimeoutExpired as error:
             status = "killed"
             text = error.stdout.decode(errors="replace") if isinstance(error.stdout, bytes) else (error.stdout or "")
@@ -215,12 +217,13 @@ def freeze(out: str, sites: dict[str, str], jobs: int) -> None:
     print("did not finish (boa/sm-nojit/sm-jit):", " ".join(stopped))
 
 
-def read_frozen(out: str) -> dict[str, dict[str, dict[str, str]]]:
-    """position -> step -> row, after checking that the scripts are the frozen ones."""
+def read_frozen(out: str, only: list[str]) -> dict[str, dict[str, dict[str, str]]]:
+    """position -> step -> row, of the sites in `only` or of all; stops if a script is not the frozen one."""
     frozen: dict[str, dict[str, dict[str, str]]] = collections.defaultdict(dict)
     with open(FROZEN, newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
-            frozen[row["position"]][row["step"]] = row
+            if not only or row["position"] in only:
+                frozen[row["position"]][row["step"]] = row
     wrong = []
     for position, steps in frozen.items():
         for name, row in steps.items():
@@ -234,8 +237,8 @@ def read_frozen(out: str) -> dict[str, dict[str, dict[str, str]]]:
 
 def run(out: str, sites: dict[str, str], label: str, runs: int, count_runs: int, configs: list[str],
         only: list[str], jobs: int, timed_jobs: int, kernels: bool, profiles: str, visits: list[str]) -> bool:  # fmt: skip
-    frozen = read_frozen(out)
-    positions = [position for position in sorted(frozen) if not only or position in only]
+    frozen = read_frozen(out, only)
+    positions = sorted(frozen)
     os.makedirs(f"{HERE}/results", exist_ok=True)
     path = f"{HERE}/results/{label}.tsv"
     changed: set[str] = set()
