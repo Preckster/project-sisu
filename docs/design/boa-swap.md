@@ -481,7 +481,7 @@ Each milestone ends with a check that can be run. Numbers called *proposed* are 
 
 **Depends on.** Milestone 4.
 
-**Issues.** The work is broken into 16 issues in [`boa-swap/milestone-5.md`](boa-swap/milestone-5.md), which also says where this section does not hold as written: the `.worker` variants of the four directories are left out of the 90 % (they must still not crash), the percentage is of subtests compared by name between two builds of one commit, and the same-origin half of the `WindowProxy` comes forward from 6e.
+**Issues.** The work is broken into 16 issues in [`boa-swap/milestone-5.md`](boa-swap/milestone-5.md), which also says in five places where this section does not hold as written: a stub of a later milestone that script reaches must throw, the `.worker` variants of the four directories are left out of the 90 % (they must still not crash), the same-origin half of the `WindowProxy` comes forward from 6e, the realm of a function is needed already here, and the percentage is of subtests compared by name between two builds of one commit.
 
 ### Milestone 6: the difficult files
 

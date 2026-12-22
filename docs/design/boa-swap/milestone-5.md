@@ -92,7 +92,7 @@ What stops tests, from the panics and messages (a panic is counted each time it 
 | A `WindowProxy` for another script thread (`6e`) | 4 panics | 9 |
 | `global_scope_from_global` of the plain `WindowProxy` | 4 panics | 2 |
 | "`NAME` is not defined"; the names read mostly like the ids of elements | 115 script errors | 11 |
-| "not a callable function" | about 550 subtests | 13 (not looked into) |
+| "not a callable function" | 833 subtests, 817 of them in the three `dom/nodes/processing-instruction-attributes*.html` files | None for the 817, which look like one cause: Servo's `ProcessingInstruction` has no attribute methods (`setAttribute` and the rest), and the committed expectations list such subtests as failing on SpiderMonkey's build. The other 16: 13 (not looked into) |
 | A reflected attribute reads `undefined` (`marquee.scrollDelay`, `ol.start`, `th.scope`) | about 1,600 subtests of `html/dom/` | 13 (perhaps SpiderMonkey's build fails them too) |
 
 ## 4. Where the plan does not hold as written
@@ -117,7 +117,7 @@ What stops tests, from the panics and messages (a panic is counted each time it 
 
 **D6. A stub that script can reach throws a `NotSupportedError` that names the milestone;** it still counts in `stub_count.py`. A stub that no script can reach stays a panic.
 
-**D7. CI runs `console/`, `html/webappapis/timers/`, `dom/events/` and `dom/nodes/` on Boa, as a ratchet.** A file in the tree lists the tests and subtests that fail; the step fails on a new failure, a new crash, and on a listed line that passes. It does not use `tests/wpt/meta`, which describes SpiderMonkey. It is a step of the existing part "servoshell on Boa", which has the build. **Cost:** run 2 took 15.5 minutes for the four directories (container, debug, 4 processes), with 115 crashes and 63 timeouts in it. That part takes about 15 minutes today and the Linux workflow 18 to 22 ([`checks.md`](../../checks.md)), so **expect about 30 minutes** until the crashes and timeouts are gone. Issue 4 measures it on the runner; above 30 minutes it moves `dom/nodes/` to pushes to `dev`. `html/dom/` (8.5 minutes more) is run by issue 13 and the check, not by CI.
+**D7. CI runs `console/`, `html/webappapis/timers/`, `dom/events/` and `dom/nodes/` on Boa, as a ratchet.** A file in the tree lists the tests and subtests that fail; the step fails on a new failure, a new crash, and on a listed line that passes. It does not use `tests/wpt/meta`, which describes SpiderMonkey. It is a step of the existing part "servoshell on Boa", which has the build. **Cost:** run 2 took 15.5 minutes for the four directories (container, debug, 4 processes), with 115 crashes and 63 timeouts in it. That part is already the longest of the Linux workflow, which [`checks.md`](../../checks.md) gives as 18 to 22 minutes: it took **15 to 21 minutes** in its last seven successful runs (22 December 2026). So **expect 31 to 37 minutes** until the crashes and timeouts are gone, and expect issue 4 to need the fallback: it measures the part on the runner, and if it takes more than 30 minutes, `dom/nodes/` runs on pushes to `dev` only. If it is still over, the part is split in two. `html/dom/` (8.5 minutes more) is run by issue 13 and the check, not by CI.
 
 **D8. Workers are not ported.** A `.worker` test may fail; it may not crash (D6).
 
@@ -137,9 +137,9 @@ Milestone 5 keeps no compiled code between visits. A cache that #561 adds sits a
 
 ## 6. The issues
 
-Every pull request says how to repeat what it ran, changes nothing under SpiderMonkey, gives the stub count before and after, gives the lines added and removed in Servo's own files, and adds no stub marked `5`. Sizes, of the pull request's own lines: **S** under 300, **M** 300 to 900, **L** 900 to 2,000.
+Every pull request says how to repeat what it ran, changes nothing under SpiderMonkey, gives the stub count before and after, gives the lines added and removed in Servo's own files, and adds no stub marked `5`. Issues 1, 9 and 10 are filed as #614, #615 and #616; the others are filed when this page is merged. The numbers 1 to 16 are this page's own. Sizes, of the pull request's own lines: **S** under 300, **M** 300 to 900, **L** 900 to 2,000.
 
-### Issue 1: Classic scripts compile and run: the first page with its own script
+### Issue 1: Classic scripts compile and run: the first page with its own script ([#614](https://github.com/Preckster/project-sisu/issues/614))
 
 - [ ] D1 and D2. Inline and external classic scripts run, and errors are reported to the global with the file name and line.
 - [ ] The six stubs of section 2.1 marked 1 are gone. `setTimeout` with a string runs. The running script's fetch options are kept for a timer.
@@ -169,7 +169,7 @@ Every pull request says how to repeat what it ran, changes nothing under SpiderM
 - [ ] `./mach test-wpt` runs against the Boa build and reports.
 - [ ] D7: the list, the script that compares a log with it (with a `--self-test`), the step, and its row in `docs/checks.md` with the measured minutes.
 
-**Depends on:** 2, 3. **Size:** M. **Windows:** none (the tests run on Linux).
+**Depends on:** 2, 3. No smaller stand-in for the runner is made to get figures sooner: `testharness.js` itself needs `self`, and a short stand-in for `window` and `self` (run 2's line of JavaScript) has no check of origins and gives objects that are not the `WindowProxy`, so a list of failures made with it would have to be made again. **Size:** M. **Windows:** none (the tests run on Linux).
 
 ### Issue 5: Event handler attributes
 
@@ -198,14 +198,14 @@ Every pull request says how to repeat what it ran, changes nothing under SpiderM
 
 **Depends on:** 1. **Size:** S. **Windows:** issue 12's part passes.
 
-### Issue 9: A frame of another script thread gets a `WindowProxy`
+### Issue 9: A frame of another script thread gets a `WindowProxy` ([#615](https://github.com/Preckster/project-sisu/issues/615))
 
 - [ ] D5. The 54 tests of [`reftests-on-boa.md`](reftests-on-boa.md), section 3.1, give what SpiderMonkey gives.
 - [ ] A script of the outer page (once issue 1 is in) reads nothing from such a frame.
 
 **Depends on:** nothing. **Size:** S. **Windows:** none until issue 12.
 
-### Issue 10: The realm of a function
+### Issue 10: The realm of a function ([#616](https://github.com/Preckster/project-sisu/issues/616))
 
 - [ ] A pull request in `Preckster/boa` (topic `function-realm`) that makes `get_function_realm` public; then the pin, and `realm_of` in the stand-in uses it.
 - [ ] The `#[ignore]`d test of [`script-bindings-callbacks.md`](script-bindings-callbacks.md) runs and the one that asserts today's answer is removed.
@@ -235,7 +235,7 @@ Every pull request says how to repeat what it ran, changes nothing under SpiderM
 
 ### Issue 14: The reference tests on both builds, again
 
-- [ ] Milestone 4's list and the 22 tests with a classic script; [`reftests-on-boa.md`](reftests-on-boa.md) updated with what still differs.
+- [ ] Milestone 4's list and the 22 tests with a classic script; [`reftests-on-boa.md`](reftests-on-boa.md) updated with what still differs. For 11 of the 22 the script is Servo's own media controls, in the shadow tree of an `audio` or `video` element (3a there): it takes issue 1's path, and it names neither `window` nor a global `self`.
 
 **Depends on:** 1, 8, 9, and #540. **Size:** S. **Windows:** none.
 
@@ -258,7 +258,7 @@ Every pull request says how to repeat what it ran, changes nothing under SpiderM
 | 1 | 1, 9, 10 | now |
 | 2 | 2, 3, 5, 6, 7, 8, 12, 15 | 1 is merged |
 | 3 | 4, 11, 14 | 4 after 2 and 3; 11 after 2; 14 after 8, 9 and #540 |
-| 4 | 13, then 16 | 13 after 4, 5, 6, 8, 11 |
+| 4 | 13, then 16 | 13 after 4, 5, 6, 8, 11 and #540 |
 
 The critical path is 1, 2, 4, 13, 16. Pairs that edit the same file and merge one after the other: 2 and 3 (`codegen/boa.py`), 2 and 11 (`window.rs`), 5 and 6 (the arguments of `onerror`).
 
