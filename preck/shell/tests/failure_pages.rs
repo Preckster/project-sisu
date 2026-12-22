@@ -19,6 +19,8 @@
 //! 4. a secure address whose certificate has expired, from a TLS server on the loopback address:
 //!    the engine's page for a certificate that was not accepted, and nothing of the site's page
 //!    was shown (the server never read a request);
+//!    4a and 4b are the same from a server that resets connections during the handshake, once
+//!    and always (issue #506);
 //! 5. the plain page again: the failure is gone;
 //! 6. a page with two links: one to a `mailto:` address, which is refused, so that the tab stays
 //!    where it is and the window can say so, and one to a page of the same server, which loads.
@@ -27,7 +29,7 @@
 //! order.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -35,7 +37,9 @@ use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use preck_shell::broken::failure::{self, Facts, Kind};
+use preck_shell::broken::memory::Memory;
 use preck_shell::engine::{Engine, PageButton};
+use preck_shell::notice::{Which, screen_for};
 use preck_shell::page::{LoadFailureKind, PageState};
 use preck_shell::site::{Connection, Tls};
 use rustls::pki_types::pem::PemObject;
@@ -161,6 +165,41 @@ fn answer_tls(mut tcp: TcpStream, config: Arc<ServerConfig>, served: Arc<AtomicU
         SECRET_BODY.len()
     );
     let _ = stream.flush();
+}
+
+/// A TLS server that resets the first `resets` connections it gets, with the client's hello
+/// unread, and treats every later one as [`serve_tls`] does.
+fn serve_resetting(listener: TcpListener, resets: usize, served: Arc<AtomicUsize>) {
+    let inner = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
+    let inner_address = inner.local_addr().unwrap();
+    thread::spawn(move || serve_tls(inner, served));
+    for (n, client) in listener.incoming().flatten().enumerate() {
+        if n < resets {
+            let _ = client.peek(&mut [0]);
+            continue;
+        }
+        thread::spawn(move || {
+            let server = TcpStream::connect(inner_address).expect("the TLS server");
+            let mut up = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            let up = thread::spawn(move || {
+                let _ = std::io::copy(&mut up.0, &mut up.1);
+                let _ = up.1.shutdown(Shutdown::Write);
+            });
+            let (mut server, mut client) = (server, client);
+            let _ = std::io::copy(&mut server, &mut client);
+            let _ = client.shutdown(Shutdown::Write);
+            let _ = up.join();
+        });
+    }
+}
+
+/// An address whose server is [`serve_resetting`].
+fn resetting_address(resets: usize, served: &Arc<AtomicUsize>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
+    let port = listener.local_addr().unwrap().port();
+    let served = Arc::clone(served);
+    thread::spawn(move || serve_resetting(listener, resets, served));
+    format!("https://127.0.0.1:{port}/")
 }
 
 /// Lets the engine work until `done` holds for the page, and returns the page.
@@ -304,6 +343,30 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     assert_eq!(
         Connection::of(&failure.address, Tls::Checked, true),
         Connection::Failed
+    );
+
+    // 4a. The same certificate, from a server that resets the first connection during the
+    // handshake (issue #506): the engine tries once more, and the person gets the warning about
+    // the certificate, not the page that asks, although the name counts as typed bare.
+    let address = resetting_address(1, &served);
+    let page = fails(&engine, &address, LoadFailureKind::Certificate);
+    let failure = page.failure.unwrap();
+    println!("reset once, then a certificate that expired: {failure:?}");
+    assert_eq!(
+        screen_for(&failure, true, &Memory::default(), false).which,
+        Which::Certificate
+    );
+    assert_eq!(served.load(Ordering::SeqCst), 0, "a page was asked for");
+
+    // 4b. A server that resets every connection: the engine's error has a kind of its own, and
+    // the window's page says that the connection was cut off.
+    let address = resetting_address(usize::MAX, &served);
+    let page = fails(&engine, &address, LoadFailureKind::Error);
+    let failure = page.failure.unwrap();
+    println!("always reset: {failure:?}");
+    assert_eq!(
+        failure::kind_from_words(&failure.reason, "https"),
+        Kind::Handshake
     );
 
     // 5. The plain page again: the failure is gone, as soon as the load starts and after it.

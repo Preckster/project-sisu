@@ -279,6 +279,7 @@ where
     T::Response: Connection + hyper::rt::Read + hyper::rt::Write + Send + Unpin + 'static,
     T::Future: Send + 'static,
     T::Error: Into<BoxError>,
+    T: Clone + Send + 'static,
 {
     type Response = InstrumentedStream<T::Response>;
     type Error = BoxError;
@@ -291,12 +292,64 @@ where
     }
 
     fn call(&mut self, dst: Destination) -> Self::Future {
-        let future = self.inner.call(dst);
+        let mut again = self.inner.clone();
+        let future = self.inner.call(dst.clone());
         Box::pin(async move {
-            let stream = future.await.map_err(|error| -> BoxError { error })?;
+            let stream = match future.await {
+                // One more try, on a new connection, when the first one was cut off during the
+                // TLS handshake. No byte of any request has been sent yet, so this is safe for
+                // every method. It is the same connector with the same configuration.
+                Err(error) if is_cut_off_in_handshake(&error) => {
+                    std::future::poll_fn(|cx| again.poll_ready(cx)).await?;
+                    again.call(dst).await.map_err(|error| -> BoxError {
+                        if is_cut_off_in_handshake(&error) {
+                            Box::new(HandshakeCutOff(error))
+                        } else {
+                            error
+                        }
+                    })
+                },
+                result => result,
+            }?;
             Ok(InstrumentedStream::from_maybe_https_stream(stream))
         })
     }
+}
+
+/// The other end reset or closed the connection while TLS was being set up, on both tries.
+#[derive(Debug)]
+pub(crate) struct HandshakeCutOff(BoxError);
+
+impl fmt::Display for HandshakeCutOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "connection cut off during the TLS handshake: {}", self.0)
+    }
+}
+
+impl Error for HandshakeCutOff {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.0)
+    }
+}
+
+/// Whether a connection was reset or closed during the TLS handshake. `hyper_rustls` gives a
+/// failed handshake as an [`io::Error`] around the one of `tokio_rustls`; a failed TCP
+/// connection or proxy tunnel is a [`ConnectionError`], and a certificate or protocol error is
+/// [`io::ErrorKind::InvalidData`]. None of those counts.
+fn is_cut_off_in_handshake(error: &BoxError) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::get_ref)
+        .and_then(|inner| inner.downcast_ref::<io::Error>())
+        .is_some_and(|inner| {
+            matches!(
+                inner.kind(),
+                io::ErrorKind::ConnectionReset |
+                    io::ErrorKind::ConnectionAborted |
+                    io::ErrorKind::BrokenPipe |
+                    io::ErrorKind::UnexpectedEof
+            )
+        })
 }
 
 pub type Connector = InstrumentedConnector<ServoHttpConnector>;
