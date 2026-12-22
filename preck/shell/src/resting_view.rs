@@ -51,9 +51,17 @@ struct Fitted {
     pieces: [(String, f32); 3],
 }
 
-const FONTS: [Font; 3] = [fonts::REGULAR, fonts::BOLD, fonts::REGULAR];
+/// The faces of the three pieces of `address`.
+fn faces(address: &Resting) -> [Font; 3] {
+    let middle = if address.is_regular() {
+        fonts::REGULAR
+    } else {
+        fonts::BOLD
+    };
+    [fonts::REGULAR, middle, fonts::REGULAR]
+}
 
-fn measured(shown: Shown) -> Fitted {
+fn measured(shown: Shown, faces: [Font; 3]) -> Fitted {
     let Shown {
         before,
         strong,
@@ -61,7 +69,7 @@ fn measured(shown: Shown) -> Fitted {
     } = shown;
     let mut words = [before, strong, after].into_iter();
     Fitted {
-        pieces: FONTS.map(|font| {
+        pieces: faces.map(|font| {
             let word = words.next().unwrap_or_default();
             let width = width_of(&word, font);
             (word, width)
@@ -95,13 +103,14 @@ impl<M> Widget<M, Theme, Renderer> for RestingText {
         limits: &layout::Limits,
     ) -> layout::Node {
         let width = limits.max().width;
+        let faces = faces(&self.address);
         let shown = self.address.cut(|shown| {
-            width_of(&shown.before, FONTS[0]) +
-                width_of(&shown.strong, FONTS[1]) +
-                width_of(&shown.after, FONTS[2]) <=
+            width_of(&shown.before, faces[0]) +
+                width_of(&shown.strong, faces[1]) +
+                width_of(&shown.after, faces[2]) <=
                 width
         });
-        *tree.state.downcast_mut::<Fitted>() = measured(shown);
+        *tree.state.downcast_mut::<Fitted>() = measured(shown, faces);
         layout::Node::new(Size::new(width, height()))
     }
 
@@ -122,7 +131,8 @@ impl<M> Widget<M, Theme, Renderer> for RestingText {
         let colours = [self.dim, style.text_color, self.dim];
         let mut x = bounds.x;
         let pieces = &tree.state.downcast_ref::<Fitted>().pieces;
-        for (((word, width), font), colour) in pieces.iter().zip(FONTS).zip(colours) {
+        for (((word, width), font), colour) in pieces.iter().zip(faces(&self.address)).zip(colours)
+        {
             if !word.is_empty() {
                 renderer.fill_text(
                     // A size without an end is lost in the renderer: all but the first
@@ -141,5 +151,17 @@ impl<M> Widget<M, Theme, Renderer> for RestingText {
 impl<'a, M: 'a> From<RestingText> for Element<'a, M> {
     fn from(text: RestingText) -> Element<'a, M> {
         Element::new(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resting::resting;
+
+    #[test]
+    fn a_page_of_ours_is_not_bold_and_a_site_name_is() {
+        assert_eq!(faces(&resting("about:settings")), [fonts::REGULAR; 3]);
+        assert_eq!(faces(&resting("https://example.org/"))[1], fonts::BOLD);
     }
 }

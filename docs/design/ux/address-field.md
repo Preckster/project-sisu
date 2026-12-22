@@ -105,7 +105,7 @@ Names such as `example.com`, `example.org`, `evil.test` and `tripwire.invalid` a
 | Kind | Shown | Strong | Why |
 | --- | --- | --- | --- |
 | `file:` | The whole address, scheme included: `file:///home/ana/notes/draft.html`. No "Not secure" label: there is no connection. | Nothing | A file has no site. |
-| Our own pages | An `about:` address with one word: `about:settings`, `about:history`. The scheme is a neutral one, so no name of ours is in it. | All of it | The page is the browser's. A web page must not be able to open one or put one in a frame, apart from `about:blank`. |
+| Our own pages | An `about:` address with one word: `about:settings`, `about:history`. The scheme is a neutral one, so no name of ours is in it. | All of it | The page is the browser's. A web page must not be able to open one or put one in a frame, apart from `about:blank`. It is in the strong colour and the regular face, not bold: there is no site name to tell apart. |
 | The new tab page | Nothing, in either form. The field is empty, with the placeholder "Search or enter an address", and has focus ([section 5.5 of the UX direction](../ux-direction.md#55-the-new-tab-page)). | | The person is about to type. |
 | `about:blank` | `about:blank` | All of it | |
 | `data:` | `data:`, the media type, and `…`: `data:text/html,…`. Never the content. | `data:` | The content is written by whoever made the address and can spell out another site's address.[16] |

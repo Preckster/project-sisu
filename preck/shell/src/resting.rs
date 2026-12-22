@@ -51,6 +51,9 @@ pub struct Resting {
     rest: String,
     /// A `file:` address is cut in the middle (D12.5).
     file: bool,
+    /// The strong piece is drawn in the regular face: a page of our own has no site name to
+    /// tell apart from the rest.
+    regular: bool,
 }
 
 /// Whether the field shows its resting form: not while it has the keyboard, and not while it
@@ -76,6 +79,7 @@ pub fn resting(address: &str) -> Resting {
         // D11.
         "about" => Resting {
             name: url.as_str().to_owned(),
+            regular: true,
             ..Resting::default()
         },
         "data" => Resting {
@@ -184,6 +188,11 @@ fn middle_cut(text: &str, keep: usize) -> String {
 }
 
 impl Resting {
+    /// Whether the strong piece is drawn in the regular face. It keeps the strong colour.
+    pub fn is_regular(&self) -> bool {
+        self.regular
+    }
+
     /// The whole resting form.
     pub fn whole(&self) -> Shown {
         Shown {
