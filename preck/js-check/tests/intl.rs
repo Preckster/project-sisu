@@ -21,6 +21,9 @@
 //! `formatToParts` (not defined), the numeric date forms (the short pattern: `1/15/20` for SpiderMonkey's
 //! `1/15/2020`), `Intl.RelativeTimeFormat`, and the separator of `Array.prototype.toLocaleString`. The lines
 //! after "Issue #523" below are those. What is still not done is in section 10 of the decision record.
+//!
+//! Issue #525: every format with a time threw a `RangeError` on Boa for `zh-TW`, `zh-HK` and `zh-Hant` (the bundled
+//! data had a form that ICU4X 2.1 cannot read). The lines after "Issue #525" below are those.
 
 use std::ffi::CString;
 
@@ -212,6 +215,57 @@ const CHECKS: &[(&str, &str)] = &[
     (
         "supportedLocalesOf",
         "Intl.NumberFormat.supportedLocalesOf(['en-US', 'xx-YY']).join() === 'en-US'",
+    ),
+    // Issue #525: a format with a time threw a `RangeError` for Traditional Chinese on Boa (the bundled data had a
+    // form that ICU4X 2.1 cannot read). The text has AM and PM (the characters U+4E0A U+5348, not the flexible day
+    // period of CLDR 48 that gives U+51CC U+6668 for 3 o'clock), and an ordinary space between the date and the time
+    // (CLDR 48 has a thin space, U+2009, for these locales; V8 gives it, SpiderMonkey does not).
+    (
+        "toLocaleString, zh-TW",
+        "new Date(Date.UTC(2020, 11, 20, 3, 23, 16)).toLocaleString('zh-TW', { timeZone: 'UTC' }) === '2020/12/20 \\u4e0a\\u53483:23:16'",
+    ),
+    (
+        "toLocaleString, zh-HK",
+        "new Date(Date.UTC(2020, 11, 20, 3, 23, 16)).toLocaleString('zh-HK', { timeZone: 'UTC' }) === '20/12/2020 \\u4e0a\\u53483:23:16'",
+    ),
+    (
+        "toLocaleTimeString, zh-TW",
+        "new Date(Date.UTC(2020, 11, 20, 15, 4, 5)).toLocaleTimeString('zh-TW', { timeZone: 'UTC' }) === '\\u4e0b\\u53483:04:05'",
+    ),
+    (
+        "DateTimeFormat, hour and minute, zh-Hant",
+        "new Intl.DateTimeFormat('zh-Hant', { hour: 'numeric', minute: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 11, 20, 3, 23, 16))) === '\\u4e0a\\u53483:23'",
+    ),
+    (
+        "DateTimeFormat, hour, zh-TW",
+        "new Intl.DateTimeFormat('zh-TW', { hour: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 11, 20, 3, 23, 16))) === '\\u4e0a\\u53483\\u6642'",
+    ),
+    (
+        "DateTimeFormat, hour, German",
+        "new Intl.DateTimeFormat('de-AT', { hour: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 11, 20, 3, 23, 16))) === '03 Uhr'",
+    ),
+    // Issue #525, a weekday with a time: the patterns of Traditional Chinese had a literal B (`星期日B3:23`) and
+    // the formatter of a weekday and an hour panicked (debug) for them. The lines are the weekday (short and long) with an
+    // hour, with an hour and a minute, and with seconds, at 3:23:16 and 15:04:05.
+    (
+        "weekday and time, zh-TW",
+        "[[{weekday:'short',hour:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'short',hour:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483:23'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483:04'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483:23'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483:04'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483:23:16'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483:04:05']].every(([options, date, text]) => new Intl.DateTimeFormat('zh-TW', { ...options, timeZone: 'UTC' }).format(date === 0 ? Date.UTC(2020, 11, 20, 3, 23, 16) : Date.UTC(2020, 0, 15, 15, 4, 5)) === text)",
+    ),
+    (
+        "weekday and time, zh-Hant",
+        "[[{weekday:'short',hour:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'short',hour:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483:23'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483:04'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483:23'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483:04'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483:23:16'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483:04:05']].every(([options, date, text]) => new Intl.DateTimeFormat('zh-Hant', { ...options, timeZone: 'UTC' }).format(date === 0 ? Date.UTC(2020, 11, 20, 3, 23, 16) : Date.UTC(2020, 0, 15, 15, 4, 5)) === text)",
+    ),
+    (
+        "weekday and time, zh-Hant-MY",
+        "[[{weekday:'short',hour:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'short',hour:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483:23'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483:04'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483:23'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483:04'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483:23:16'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483:04:05']].every(([options, date, text]) => new Intl.DateTimeFormat('zh-Hant-MY', { ...options, timeZone: 'UTC' }).format(date === 0 ? Date.UTC(2020, 11, 20, 3, 23, 16) : Date.UTC(2020, 0, 15, 15, 4, 5)) === text)",
+    ),
+    (
+        "weekday and time, zh-HK",
+        "[[{weekday:'short',hour:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'short',hour:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 0, '\\u9031\\u65e5 \\u4e0a\\u53483:23'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 1, '\\u9031\\u4e09 \\u4e0b\\u53483:04'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 0, '\\u661f\\u671f\\u65e5 \\u4e0a\\u53483:23'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 1, '\\u661f\\u671f\\u4e09 \\u4e0b\\u53483:04'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 0, '\\u9031\\u65e5 \\u4e0a\\u53483:23:16'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 1, '\\u9031\\u4e09 \\u4e0b\\u53483:04:05']].every(([options, date, text]) => new Intl.DateTimeFormat('zh-HK', { ...options, timeZone: 'UTC' }).format(date === 0 ? Date.UTC(2020, 11, 20, 3, 23, 16) : Date.UTC(2020, 0, 15, 15, 4, 5)) === text)",
+    ),
+    (
+        "weekday and time, zh-MO",
+        "[[{weekday:'short',hour:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'short',hour:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 0, '\\u9031\\u65e5 \\u4e0a\\u53483:23'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 1, '\\u9031\\u4e09 \\u4e0b\\u53483:04'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 0, '\\u661f\\u671f\\u65e5 \\u4e0a\\u53483:23'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 1, '\\u661f\\u671f\\u4e09 \\u4e0b\\u53483:04'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 0, '\\u9031\\u65e5 \\u4e0a\\u53483:23:16'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 1, '\\u9031\\u4e09 \\u4e0b\\u53483:04:05']].every(([options, date, text]) => new Intl.DateTimeFormat('zh-MO', { ...options, timeZone: 'UTC' }).format(date === 0 ? Date.UTC(2020, 11, 20, 3, 23, 16) : Date.UTC(2020, 0, 15, 15, 4, 5)) === text)",
     ),
 ];
 

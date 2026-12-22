@@ -66,7 +66,7 @@ jobs:
         run: python3 etc/ci/check_checks_doc.py
 
       # Reads preck/shell/palette.toml, the one file the window's colours and sizes are built
-      # from: no text under 4.5 to 1, no edge of a control under 3 to 1, in light, dark and
+      # from: no text under 4.5 to 1, no outline or ring under 3 to 1, in every palette and in
       # high contrast. The first command changes the file in memory and checks that the second
       # would fail each time.
       - name: Colours and sizes of the window (etc/ci/check_palette.py)

@@ -1070,6 +1070,45 @@ impl ScriptThread {
         )
     }
 
+    /// Makes this the script thread of the calling thread, as `ScriptThreadFactory::create` does for the thread it
+    /// starts. For `boa/test_window.rs`, which makes a script thread on the test's own thread.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn make_current(script_thread: &Rc<ScriptThread>) {
+        SCRIPT_THREAD_ROOT.with(|root| {
+            root.set(Some(Rc::as_ptr(script_thread)));
+        });
+    }
+
+    /// What the constellation's `ExitScriptThread` does here, for `boa/test_window.rs`: every pipeline exits and
+    /// layout shuts down.
+    ///
+    /// The constellation exits each pipeline with a message of its own before it tells the thread to exit (and
+    /// `handle_exit_script_thread_msg` itself ends only the first it finds), so a test that holds several pages
+    /// does the same: every pipeline, then the thread.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn exit_for_a_test(&self, cx: &mut JSContext) {
+        loop {
+            let next = self
+                .incomplete_loads
+                .borrow()
+                .iter()
+                .next()
+                .map(|load| (load.webview_id(), load.pipeline_id))
+                .or_else(|| {
+                    self.documents
+                        .borrow()
+                        .iter()
+                        .next()
+                        .map(|(pipeline_id, document)| (document.webview_id(), pipeline_id))
+                });
+            let Some((webview_id, pipeline_id)) = next else {
+                break;
+            };
+            self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, DiscardBrowsingContext::Yes);
+        }
+        self.handle_exit_script_thread_msg(cx);
+    }
+
     /// Check if we are closing.
     fn can_continue_running_inner(&self) -> bool {
         if self.closing.load(Ordering::SeqCst) {

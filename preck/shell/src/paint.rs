@@ -15,7 +15,7 @@
 
 use iced::theme::Palette;
 use iced::widget::{button, checkbox, container, radio, text_editor, text_input};
-use iced::{Background, Border, Color, Theme};
+use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
 
@@ -44,18 +44,18 @@ impl Paint {
                 background: self.colour(Role::Background),
                 text: self.colour(Role::Text),
                 primary: self.colour(Role::Check),
-                success: self.colour(Role::Check),
-                warning: self.colour(Role::Ring),
-                danger: self.colour(Role::Text),
+                success: self.colour(Role::Success),
+                warning: self.colour(Role::Warning),
+                danger: self.colour(Role::Danger),
             },
         )
     }
 
-    fn edge(&self, colour: Role) -> Border {
+    fn edge(&self, colour: Role, radius: f32) -> Border {
         Border {
             color: self.colour(colour),
             width: look::EDGE_WIDTH,
-            radius: look::EDGE_RADIUS.into(),
+            radius: radius.into(),
         }
     }
 
@@ -64,34 +64,61 @@ impl Paint {
         move |_| container::Style {
             text_color: Some(self.colour(Role::Text)),
             background: Some(Background::Color(self.colour(Role::Panel))),
-            border: self.edge(Role::Edge),
+            border: self.edge(Role::Edge, look::CARD_RADIUS),
             ..container::Style::default()
         }
     }
 
-    /// A tab of the row: the one that is shown has the face of a panel and the others the face of
-    /// a button, both with the text on them that the palette measures against each. The bar and
-    /// the weight of the text say which is shown as well, so that it is not told by a colour
-    /// alone.
-    pub fn tab(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
+    /// The band that the row of tabs stands in.
+    pub fn strip(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             text_color: Some(self.colour(Role::Text)),
-            background: Some(Background::Color(self.colour(if selected {
-                Role::Panel
-            } else {
-                Role::Button
-            }))),
-            border: self.edge(Role::Edge),
+            background: Some(Background::Color(self.colour(Role::Strip))),
             ..container::Style::default()
         }
     }
 
-    /// The bar along the top of the tab that is shown: the colour of the text, which the palette
-    /// measures against the panel it is on. The tabs that are not shown have none, in a space of
-    /// the same height, so that nothing moves.
+    /// A tab of the row. The one that is shown is raised out of the band, in the colour of the
+    /// window with a soft shadow, and its name is bold, so that it is not told by a colour alone;
+    /// the others are flat on the band. In high contrast every tab has its line and its face, and
+    /// the one that is shown has the bar as well.
+    pub fn tab(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style {
+                text_color: Some(self.colour(Role::Text)),
+                border: Border {
+                    radius: look::BUTTON_RADIUS.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            };
+            if self.colours.high_contrast() {
+                style.background = Some(Background::Color(self.colour(if selected {
+                    Role::Panel
+                } else {
+                    Role::Button
+                })));
+                style.border = self.edge(Role::Edge, look::BUTTON_RADIUS);
+            } else if selected {
+                style.background = Some(Background::Color(self.colour(Role::Background)));
+                let [red, green, blue, opaque] = look::SHADOW;
+                style.shadow = Shadow {
+                    color: Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0),
+                    offset: Vector::new(0.0, look::SHADOW_OFFSET),
+                    blur_radius: look::SHADOW_BLUR,
+                };
+            }
+            style
+        }
+    }
+
+    /// The bar along the top of the tab that is shown, in high contrast only: the colour of the
+    /// text, which the palette measures against the panel it is on. Its space is there in every
+    /// variant and on every tab, so that nothing moves.
     pub fn tab_bar(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
-            background: selected.then(|| Background::Color(self.colour(Role::Text))),
+            background: (selected && self.colours.high_contrast())
+                .then(|| Background::Color(self.colour(Role::Text))),
             ..container::Style::default()
         }
     }
@@ -114,6 +141,15 @@ impl Paint {
     }
 
     pub fn button(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        self.button_of(look::BUTTON_RADIUS)
+    }
+
+    /// A small button inside something else (the site button, the star, the zoom).
+    pub fn small_button(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        self.button_of(look::SMALL_RADIUS)
+    }
+
+    fn button_of(self, radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
         move |_, status| {
             let (face, text, edge) = match status {
                 button::Status::Active => (Role::Button, Role::Text, Role::Edge),
@@ -121,16 +157,51 @@ impl Paint {
                 button::Status::Pressed => {
                     (Role::ButtonPressed, Role::ButtonActiveText, Role::Edge)
                 },
-                button::Status::Disabled => {
-                    (Role::Disabled, Role::DisabledText, Role::DisabledText)
-                },
+                button::Status::Disabled => (
+                    Role::Disabled,
+                    Role::DisabledText,
+                    if self.colours.high_contrast() {
+                        Role::DisabledText
+                    } else {
+                        Role::Edge
+                    },
+                ),
             };
             button::Style {
                 background: Some(Background::Color(self.colour(face))),
                 text_color: self.colour(text),
-                border: self.edge(edge),
+                border: self.edge(edge, radius),
                 ..button::Style::default()
             }
+        }
+    }
+
+    /// A button of the toolbar or of the row of tabs, which carries its own words or mark: at
+    /// rest it has no face and no line of its own. In high contrast it is as every button is.
+    pub fn tool_button(self, radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let whole = self.button_of(radius);
+        move |theme, status| {
+            let mut style = whole(theme, status);
+            let at_rest = matches!(status, button::Status::Active | button::Status::Disabled);
+            if !self.colours.high_contrast() {
+                style.border.width = 0.0;
+                if at_rest {
+                    style.background = None;
+                }
+            }
+            style
+        }
+    }
+
+    /// A category in the list of Settings: the open one has the face of the band.
+    pub fn category(self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let tool = self.tool_button(look::BUTTON_RADIUS);
+        move |theme, status| {
+            let mut style = tool(theme, status);
+            if selected && status == button::Status::Active && !self.colours.high_contrast() {
+                style.background = Some(Background::Color(self.colour(Role::Strip)));
+            }
+            style
         }
     }
 
@@ -144,11 +215,14 @@ impl Paint {
             };
             text_input::Style {
                 background: Background::Color(self.colour(Role::Field)),
-                border: self.edge(if disabled {
-                    Role::DisabledText
-                } else {
-                    Role::Edge
-                }),
+                border: self.edge(
+                    if disabled {
+                        Role::DisabledText
+                    } else {
+                        Role::Edge
+                    },
+                    look::FIELD_RADIUS,
+                ),
                 icon: self.colour(text),
                 placeholder: self.colour(Role::Placeholder),
                 value: self.colour(text),
@@ -181,7 +255,7 @@ impl Paint {
                 })),
                 dot_color: self.colour(if selected { Role::Check } else { Role::Field }),
                 border_width: look::EDGE_WIDTH,
-                border_color: self.colour(Role::Edge),
+                border_color: self.colour(Role::Outline),
                 text_color: Some(self.colour(Role::Text)),
             }
         }
@@ -196,7 +270,7 @@ impl Paint {
             };
             text_editor::Style {
                 background: Background::Color(self.colour(Role::Field)),
-                border: self.edge(edge),
+                border: self.edge(edge, look::FIELD_RADIUS),
                 placeholder: self.colour(Role::Placeholder),
                 value: self.colour(Role::Text),
                 selection: self.colour(Role::Selection),
@@ -214,7 +288,7 @@ impl Paint {
             let edge = if disabled {
                 Role::DisabledText
             } else {
-                Role::Edge
+                Role::Outline
             };
             checkbox::Style {
                 background: Background::Color(self.colour(if checked {
@@ -223,7 +297,7 @@ impl Paint {
                     Role::Field
                 })),
                 icon_color: self.colour(Role::CheckMark),
-                border: self.edge(edge),
+                border: self.edge(edge, look::CHECK_RADIUS),
                 text_color: Some(self.colour(if disabled {
                     Role::DisabledText
                 } else {
@@ -231,5 +305,86 @@ impl Paint {
                 })),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::widget::{button, checkbox, radio};
+
+    use super::*;
+    use crate::look::{Scheme, System, Variant};
+
+    fn paint(variant: Variant) -> Paint {
+        Paint::new(Colours::new(Scheme::Fjord, variant, &System::default()))
+    }
+
+    #[test]
+    fn a_tool_button_at_rest_has_no_face_and_no_line_except_in_high_contrast() {
+        for status in [button::Status::Active, button::Status::Disabled] {
+            let light = paint(Variant::Light);
+            let style = light.tool_button(look::BUTTON_RADIUS)(&light.theme(), status);
+            assert_eq!(style.background, None);
+            assert_eq!(style.border.width, 0.0);
+            let high = paint(Variant::HighContrast);
+            let style = high.tool_button(look::BUTTON_RADIUS)(&high.theme(), status);
+            assert!(style.background.is_some());
+            assert_eq!(style.border.width, look::EDGE_WIDTH);
+        }
+        let light = paint(Variant::Light);
+        let hovered =
+            light.tool_button(look::BUTTON_RADIUS)(&light.theme(), button::Status::Hovered);
+        assert!(hovered.background.is_some());
+    }
+
+    #[test]
+    fn the_shown_tab_is_raised_and_in_high_contrast_has_the_bar() {
+        let light = paint(Variant::Light);
+        let theme = light.theme();
+        let shown = light.tab(true)(&theme);
+        assert_eq!(
+            shown.background,
+            Some(Background::Color(light.colour(Role::Background)))
+        );
+        assert!(shown.shadow.blur_radius > 0.0);
+        assert_eq!(light.tab(false)(&theme).background, None);
+        assert_eq!(light.tab_bar(true)(&theme).background, None);
+        let high = paint(Variant::HighContrast);
+        assert!(high.tab_bar(true)(&theme).background.is_some());
+        assert!(high.tab_bar(false)(&theme).background.is_none());
+        for selected in [true, false] {
+            let style = high.tab(selected)(&theme);
+            assert_eq!(style.border.width, look::EDGE_WIDTH);
+            assert_eq!(style.shadow, Shadow::default());
+        }
+    }
+
+    #[test]
+    fn what_is_known_by_its_outline_is_drawn_in_the_outlines_colour() {
+        for variant in Variant::ALL {
+            let paint = paint(variant);
+            let theme = paint.theme();
+            let outline = paint.colour(Role::Outline);
+            let empty = radio::Status::Active { is_selected: false };
+            assert_eq!(paint.radio()(&theme, empty).border_color, outline);
+            let unticked = checkbox::Status::Active { is_checked: false };
+            assert_eq!(paint.checkbox()(&theme, unticked).border.color, outline);
+        }
+    }
+
+    #[test]
+    fn the_corners_are_those_of_the_design() {
+        let paint = paint(Variant::Light);
+        let theme = paint.theme();
+        let radius = |style: button::Style| style.border.radius.top_left;
+        assert_eq!(radius(paint.button()(&theme, button::Status::Active)), 8.0);
+        assert_eq!(
+            radius(paint.small_button()(&theme, button::Status::Active)),
+            6.0
+        );
+        assert_eq!(paint.panel()(&theme).border.radius.top_left, 12.0);
+        assert_eq!(paint.tab(true)(&theme).border.radius.top_left, 8.0);
+        let field = paint.field()(&theme, iced::widget::text_input::Status::Active);
+        assert_eq!(field.border.radius.top_left, 10.0);
     }
 }
