@@ -65,9 +65,7 @@ use strum::IntoEnumIterator;
 
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::conversions::root_from_object;
-#[cfg(feature = "spidermonkey")]
-use crate::dom::bindings::error::Error;
-use crate::dom::bindings::error::Fallible;
+use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::root::DomRoot;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::serializable::StorageKey;
