@@ -69,8 +69,7 @@ fn content_processes() -> Vec<u32> {
             .and_then(|(_, rest)| rest.split_whitespace().nth(1));
         let line = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
         if parent == Some(&own) &&
-            line
-                .split(|byte| *byte == 0)
+            line.split(|byte| *byte == 0)
                 .any(|argument| argument == b"--content-process")
         {
             found.push(pid);
@@ -81,9 +80,11 @@ fn content_processes() -> Vec<u32> {
 
 #[cfg(target_os = "windows")]
 fn content_processes() -> Vec<u32> {
+    // PowerShell is a child of this process too, and its command line holds the word that is
+    // looked for: it does not count itself.
     let question = format!(
         "Get-CimInstance Win32_Process -Filter 'ParentProcessId={}' | \
-         Where-Object {{ $_.CommandLine -like '*--content-process*' }} | \
+         Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*--content-process*' }} | \
          ForEach-Object {{ $_.ProcessId }}",
         std::process::id()
     );
