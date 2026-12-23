@@ -38,6 +38,16 @@ use crate::dom::trustedtypes::trustedscript::TrustedScript;
 use crate::dom::window::Window;
 use crate::tasks::task::TaskOnce;
 
+/// The URL of an ancestor's origin, for `frame-ancestors`. An opaque origin (a sandboxed
+/// document) is written "null", which is no URL: the standard parses it, gets failure, and no
+/// source expression matches it. `null:` is a URL that stands for that here.
+///
+/// <https://w3c.github.io/webappsec-csp/#frame-ancestors-navigation-response>
+fn ancestor_url(serialized_origin: &str) -> Url {
+    Url::parse(serialized_origin)
+        .unwrap_or_else(|_| Url::parse("null:").expect("\"null:\" is a URL"))
+}
+
 pub(crate) trait CspReporting {
     fn is_js_evaluation_allowed(
         &self,
@@ -203,29 +213,26 @@ impl CspReporting for Option<CspList> {
             // Same-origin parents can go via their own script-thread (fast-path)
             if let Some(container_element) = window_proxy.frame_element() {
                 let container_document = container_element.owner_document();
-                let parent_origin = Url::parse(
-                    container_document
-                        .origin()
-                        .immutable()
-                        .ascii_serialization()
-                        .as_ref(),
-                )
-                .expect("Must always be able to parse document origin");
-                parent_navigable_origins.push(parent_origin);
+                parent_navigable_origins.push(ancestor_url(
+                    &container_document.origin().immutable().ascii_serialization(),
+                ));
                 window_proxy = container_document.window().window_proxy();
                 continue;
             }
             // Cross-origin parents go via the constellation (slower)
             if let Some(parent_proxy) = window_proxy.parent() {
-                let Some((parent_origin, _)) =
+                // The first step up is from this document's own frame, whose parent may have
+                // been left by now: `frame-ancestors` is still checked against that parent.
+                let details = if parent_navigable_origins.is_empty() {
+                    window.parent_document_origin_details()
+                } else {
                     parent_proxy.document_origin_and_internal_ancestor_origin_objects_list()
-                else {
+                };
+                let Some((parent_origin, _)) = details else {
                     break;
                 };
                 let parent_origin = parent_origin.immutable().ascii_serialization();
-                let parent_origin = Url::parse(&parent_origin)
-                    .expect("Must always be able to parse document origin");
-                parent_navigable_origins.push(parent_origin);
+                parent_navigable_origins.push(ancestor_url(&parent_origin));
                 window_proxy = DomRoot::from_ref(parent_proxy);
                 continue;
             }

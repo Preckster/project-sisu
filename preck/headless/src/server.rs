@@ -52,6 +52,10 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check of a page that is left while its frames load (issue #659).
+const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
+const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
+const LEFT_AWAY_PAGE: &str = include_str!("../tests/broker/left-away.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -368,6 +372,38 @@ fn handle(
                     sec_fetch_site.as_deref().unwrap_or("absent"),
                 )
                 .as_bytes(),
+        ),
+        "/left-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_FRAMES_PAGE.as_bytes(),
+        ),
+        "/left-away.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_AWAY_PAGE.as_bytes(),
+        ),
+        "/left-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_FRAME.as_bytes(),
+        ),
+        // The same frame, which no page may frame.
+        "/left-frame-refused.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[
+                ("Cache-Control", "no-store"),
+                ("Content-Security-Policy", "frame-ancestors 'none'"),
+            ],
+            LEFT_FRAME.as_bytes(),
         ),
         "/cross-site/pixel.png" => respond(
             &mut stream,
