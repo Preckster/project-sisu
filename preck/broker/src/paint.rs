@@ -205,13 +205,16 @@ const DISPLAY_LIST_WAIT: Duration = Duration::from_secs(5);
 
 /// How many of one process's messages that carry a channel may wait for its `Gate:paint` at a
 /// time: display lists ([`PaintMessage::SendDisplayList`], two channels each) and requests for
-/// keys (one each). Each channel is a descriptor of the first process, and the message at the
-/// head may wait for [`DISPLAY_LIST_WAIT`] twice, or, unfinished, as long as the process lives.
+/// keys (one each). A waiting list holds two descriptors of the first process, and a waiting
+/// request for keys three, because its sender is already replaced (check 39 for font keys,
+/// `interpose` for image keys). The message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
+/// or, unfinished, as long as the process lives.
 ///
 /// The bound is far above what a process that keeps to the rules has waiting: it sends a list for
 /// each of its documents that changed, one after the other, and may be well ahead of the thread.
-/// A list that is refused is lost, and its page shows the old one until it changes again. With
-/// two channels each, this is a quarter of the first process's 8,192 descriptors.
+/// A list that is refused is lost, and its page shows the old one until it changes again. One
+/// process can make the first process hold about 2,850 of its 8,192 descriptors here
+/// (`docs/design/process-broker.md`, 5.7a).
 pub const MOST_WAITING_WITH_CHANNELS: usize = 1024;
 
 fn carries_channels(message: &PaintMessage) -> bool {

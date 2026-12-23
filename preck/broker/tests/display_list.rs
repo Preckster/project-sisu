@@ -488,6 +488,63 @@ fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
     });
 }
 
+/// The most descriptors that `docs/design/process-broker.md` 5.7a says one process's waiting
+/// messages make the first process hold.
+#[cfg(target_os = "linux")]
+const MOST_HELD_BY_WAITING: usize = 2_850;
+
+/// The dearest mix that may wait: as many requests for keys as the rules let wait, which hold
+/// three descriptors each, and lists in the other places.
+#[cfg(target_os = "linux")]
+#[test]
+fn waiting_messages_hold_no_more_descriptors_than_5_7a_says() {
+    let _alone = many_descriptors();
+    let (painting, _painted) = window();
+    let flooding = process(1, &painting);
+    let way = raw(&flooding.api);
+    let announced = announce(&flooding);
+    let before = open_descriptors();
+    let start = Instant::now();
+    let (font_keys, image_keys) = (768, MOST_PENDING_REPLIES);
+    for _ in 0..font_keys {
+        let (reply, _) = generic_channel::channel().expect("a channel");
+        way.send(PaintMessage::GenerateFontKeys(
+            1,
+            1,
+            reply,
+            PainterId::from(flooding.webview),
+        ))
+        .expect("sending");
+    }
+    for _ in 0..image_keys {
+        let (reply, _) = generic_channel::channel().expect("a channel");
+        way.send(PaintMessage::GenerateImageKey(flooding.webview, reply))
+            .expect("sending");
+    }
+    // The silent list has one of the places.
+    for _ in 0..MOST_WAITING_WITH_CHANNELS - 1 - font_keys - image_keys {
+        announce_and_leave(&flooding, &way);
+    }
+    // A message that the rule refuses: once it is, all before it wait.
+    flooding.api.viewport(
+        WebViewId::new(PainterId::from(IdNamespace(2))),
+        ViewportDescription::default(),
+    );
+    refused_within(&flooding.record, 1, AT_ONCE);
+    let after = open_descriptors();
+    assert!(
+        start.elapsed() < DATA_WAIT,
+        "the silent list was given up before the checks were made"
+    );
+    assert_eq!(flooding.record.refused(), 1, "a message did not wait");
+    // The margin is for the tests that run beside.
+    assert!(
+        after <= before + MOST_HELD_BY_WAITING + 200,
+        "{before} descriptors before, {after} after"
+    );
+    drop(announced);
+}
+
 /// The count goes down as the lists are read: a process that keeps to the rules and sends many
 /// lists one after the other loses none.
 #[test]
