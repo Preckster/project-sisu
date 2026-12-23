@@ -446,14 +446,16 @@ pub struct Preferences {
     pub network_http_disk_cache_enabled: bool,
     /// Maximum size of the disk cache file in bytes.
     pub network_http_disk_cache_size: u64,
-    /// A url for a http proxy. We treat an empty string as no proxy.
-    pub network_http_proxy_uri: String,
-    /// A url for a https proxy. We treat an empty string as no proxy.
-    pub network_https_proxy_uri: String,
-    /// The domains for which we will not have a proxy. No effect if `network_http_proxy_uri` is not set.
-    /// The exact behavior is given by
-    /// <https://docs.rs/hyper-util/latest/hyper_util/client/proxy/matcher/struct.Builder.html#method.no>
-    pub network_http_no_proxy: String,
+    /// Which proxy is used (`docs/design/proxy.md`, section 2): `none`, `manual`, `system` (the
+    /// usual value) or `refuse`. A value that is not known refuses every request. Only the first
+    /// process reads this and the two below (`components/net/door.rs`). Empty, the built-in value,
+    /// is `system`.
+    pub network_proxy_mode: String,
+    /// The proxy of the mode `manual`: `[http://][user@]host[:port]`, never with a password.
+    pub network_proxy_url: String,
+    /// The destinations of the mode `manual` that do not use the proxy, separated by commas:
+    /// host names, addresses and ranges of addresses.
+    pub network_proxy_bypass: String,
     /// The weight of the http memory cache
     /// Notice that this is not equal to the number of different urls in the cache.
     pub network_http_cache_size: u64,
@@ -677,9 +679,9 @@ impl Preferences {
             network_http_cache_enabled: true,
             network_http_disk_cache_enabled: false,
             network_http_disk_cache_size: 1024 * 1024 * 100, // Roughly 100MB
-            network_http_proxy_uri: String::new(),
-            network_https_proxy_uri: String::new(),
-            network_http_no_proxy: String::new(),
+            network_proxy_mode: String::new(),
+            network_proxy_url: String::new(),
+            network_proxy_bypass: String::new(),
             network_http_cache_size: 5000,
             network_local_directory_listing_enabled: true,
             network_use_webpki_roots: false,
@@ -745,19 +747,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let mut preferences = Self::const_default();
         preferences.user_agent = UserAgentPlatform::default().to_user_agent_string();
-        if let Ok(proxy_uri) = std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY"))
-        {
-            preferences.network_http_proxy_uri = proxy_uri;
-        }
-        if let Ok(proxy_uri) =
-            std::env::var("https_proxy").or_else(|_| std::env::var("HTTPS_PROXY"))
-        {
-            preferences.network_https_proxy_uri = proxy_uri;
-        }
-        if let Ok(no_proxy) = std::env::var("no_proxy").or_else(|_| std::env::var("NO_PROXY")) {
-            preferences.network_http_no_proxy = no_proxy
-        }
-
+        preferences.network_proxy_mode = "system".into();
         preferences.embedder_name = "unknown-servo-embedder".into();
 
         preferences
@@ -1009,9 +999,9 @@ mod content_process_tests {
     #[test]
     fn a_content_process_is_not_given_the_proxy_or_the_caches() {
         let mut first = Preferences::default();
-        first.network_http_proxy_uri = "http://user:password@proxy.example:3128".into();
-        first.network_https_proxy_uri = "http://user:password@proxy.example:3128".into();
-        first.network_http_no_proxy = "internal.example".into();
+        first.network_proxy_mode = "manual".into();
+        first.network_proxy_url = "http://user:password@proxy.example:3128".into();
+        first.network_proxy_bypass = "internal.example".into();
         first.network_http_cache_size = 1;
         first.network_http_disk_cache_size = 2;
         first.devtools_server_listen_address = "0.0.0.0:6080".into();
@@ -1027,11 +1017,9 @@ mod content_process_tests {
             !text.contains("password") && !text.contains("proxy.example") && !text.contains("6080"),
             "{text}"
         );
+        assert_eq!(Preferences::default().network_proxy_mode, "system");
         let built_in = Preferences::const_default();
-        assert_eq!(
-            given.network_http_proxy_uri,
-            built_in.network_http_proxy_uri
-        );
+        assert_eq!(given.network_proxy_url, built_in.network_proxy_url);
         assert_eq!(
             given.network_http_cache_size,
             built_in.network_http_cache_size
@@ -1105,8 +1093,8 @@ mod content_process_tests {
         let withheld = withheld();
         let document = document();
         assert!(
-            withheld.contains(&"network_http_proxy_uri") &&
-                withheld.contains(&"network_https_proxy_uri") &&
+            withheld.contains(&"network_proxy_url") &&
+                withheld.contains(&"network_proxy_bypass") &&
                 withheld.contains(&"devtools_server_listen_address"),
             "{withheld:?}"
         );

@@ -282,6 +282,11 @@ pub(crate) fn realm_of(ctx: &mut Context, object: &JsObject) -> Realm {
     if let Some(realm) = super::dom::wrapper_realm(object) {
         return realm;
     }
+    // A window proxy's object has the realm of the window it points at.
+    #[cfg(target_pointer_width = "64")]
+    if let Some(global) = super::dom::proxied_global(object) {
+        return realm_of(ctx, &global);
+    }
     if let Some(data) = object.downcast_ref::<ClassData>() {
         return data.realm.clone();
     }

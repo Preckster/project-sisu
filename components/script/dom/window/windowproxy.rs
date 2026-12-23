@@ -16,7 +16,9 @@ use itertools::Either;
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
 #[cfg(not(feature = "spidermonkey"))]
-use js::dom::{MaybeUnreflectedDom, set_window_proxy_target, window_proxy_object};
+use js::dom::{
+    MaybeUnreflectedDom, new_window_proxy_object, set_window_proxy_target, window_proxy_object,
+};
 #[cfg(feature = "spidermonkey")]
 use js::gc::{HandleId, HandleObject, HandleValue, MutableHandleObject};
 #[cfg(feature = "spidermonkey")]
@@ -471,24 +473,42 @@ impl WindowProxy {
     }
 
     /// A `WindowProxy` for a browsing context of another script thread: the window of the browsing context is a
-    /// `DissimilarOriginWindow`, which the proxy has traps for (what a page of another origin may read of it). Both are
-    /// milestone 6e's on Boa. A page with one window and no frame never asks for one: the constellation sends a
-    /// remote proxy's browsing context only for a frame of another process, an opener of another thread, and a
-    /// message from a window of another thread.
+    /// `DissimilarOriginWindow`, and the object is an empty one that points at its global, so that nothing can be
+    /// read from it (decision D5 of `docs/design/boa-swap/milestone-5.md`). What a page of another origin may read
+    /// of it is milestone 6e's.
     #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
     pub(crate) fn new_dissimilar_origin(
-        _cx: &mut JSContext,
-        _global_to_clone_from: &GlobalScope,
-        _browsing_context_id: BrowsingContextId,
-        _webview_id: WebViewId,
-        _parent: Option<&WindowProxy>,
-        _opener: Option<BrowsingContextId>,
-        _creator: CreatorBrowsingContextInfo,
+        cx: &mut JSContext,
+        global_to_clone_from: &GlobalScope,
+        browsing_context_id: BrowsingContextId,
+        webview_id: WebViewId,
+        parent: Option<&WindowProxy>,
+        opener: Option<BrowsingContextId>,
+        creator: CreatorBrowsingContextInfo,
     ) -> DomRoot<WindowProxy> {
-        js::boa_stub!(
-            "a WindowProxy for a browsing context of another script thread",
-            "6e"
-        )
+        // The browsing context is a DOM object in the collector before its window, which holds it, is made.
+        let window_proxy = MaybeUnreflectedDom::from_box(Box::new(WindowProxy::new_inherited(
+            browsing_context_id,
+            webview_id,
+            None,
+            None,
+            parent,
+            opener,
+            creator,
+        )))
+        .into_root();
+
+        let window = DissimilarOriginWindow::new(cx, global_to_clone_from, &window_proxy);
+        let js_proxy = new_window_proxy_object(window.reflector().get_jsobject());
+
+        // SAFETY: the object was just made by the stand-in, and the browsing context has no wrapper yet.
+        unsafe {
+            window_proxy
+                .reflector
+                .init_reflector::<WindowProxy>(js_proxy);
+        }
+        window_proxy
     }
 
     /// <https://html.spec.whatwg.org/multipage/#creating-a-new-top-level-traversable>
