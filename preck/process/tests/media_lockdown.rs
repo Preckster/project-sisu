@@ -380,6 +380,14 @@ fn no_socket_can_be_made_or_connected() {
         ] {
             run.says(name, "EPERM");
         }
+        #[cfg(target_arch = "x86_64")]
+        {
+            run.says("socket x32", "EPERM");
+            run.logged(&format!(
+                "system call {} was refused (EPERM)",
+                0x4000_0000 | libc::SYS_socket
+            ));
+        }
         run.says("socketpair stream", "ok");
         run.says("socketpair seqpacket", "ok");
         run.says("channel", "ok");

@@ -550,6 +550,7 @@ fn calls() -> Vec<(&'static str, bool)> {
         ("file_setattr", true),
         ("utimensat", true),
         ("truncate", true),
+        ("open_tree_attr", true),
     ];
     if cfg!(target_arch = "x86_64") {
         calls.extend(
@@ -557,6 +558,19 @@ fn calls() -> Vec<(&'static str, bool)> {
         );
     }
     calls
+}
+
+/// The calls that the child makes by their x32 numbers, with the number that the log gives.
+fn x32_calls() -> Vec<(&'static str, libc::c_long)> {
+    #[cfg(target_arch = "x86_64")]
+    return [
+        ("x32 chmod", libc::SYS_chmod),
+        ("x32 socket", libc::SYS_socket),
+    ]
+    .map(|(name, call)| (name, 0x4000_0000 | call))
+    .into();
+    #[cfg(not(target_arch = "x86_64"))]
+    Vec::new()
 }
 
 /// What the file system says of a file that the child is to leave alone.
@@ -734,6 +748,13 @@ fn be_the_first_process(secret: &str) {
         let line = open.line(&format!("call {}:", call.0));
         assert!(!line.ends_with("os error 1"), "{line}");
     }
+    // CI's kernels have no x32, so without the filter there is no such call.
+    for (call, _) in x32_calls() {
+        assert_eq!(
+            open.line(&format!("call {call}:")),
+            format!("call {call}: os error {}", libc::ENOSYS)
+        );
+    }
     for call in ["setxattr", "fchmodat", "utimensat", "truncate"] {
         assert_eq!(
             open.line(&format!("call {call}:")),
@@ -801,6 +822,20 @@ fn be_the_first_process(secret: &str) {
             assert!(
                 run.log.contains(&format!("{asked} was refused (EPERM)")),
                 "the log names {asked}:\n{}",
+                run.log
+            );
+        }
+        for (call, number) in x32_calls() {
+            assert_eq!(
+                run.line(&format!("call {call}:")),
+                format!("call {call}: os error {}", libc::EPERM),
+                "under {name}\n{}",
+                run.log
+            );
+            assert!(
+                run.log
+                    .contains(&format!("system call {number} was refused (EPERM)")),
+                "the log names {call}:\n{}",
                 run.log
             );
         }

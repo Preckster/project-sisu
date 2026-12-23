@@ -63,7 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize,
 use libc::{c_int, c_long, c_void};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, TargetArch, apply_filter_all_threads,
+    SeccompRule, TargetArch, apply_filter_all_threads, sock_filter,
 };
 
 use crate::kind::ChildKind;
@@ -367,6 +367,7 @@ fn paths_for(groups: &[u8], cores: &[String]) -> Vec<PathBuf> {
         .chain(&["/proc/self/task"])
         .map(PathBuf::from)
         .collect();
+    let fixed = paths.len();
     for core in cores {
         let number = core.strip_prefix("cpu").unwrap_or("");
         if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -407,7 +408,17 @@ fn paths_for(groups: &[u8], cores: &[String]) -> Vec<PathBuf> {
             }
         }
     }
+    // A group can be named like a file (`cpu.max`), and a directory on the list would let every
+    // file under it be read.
+    let worked_out = paths.split_off(fixed);
+    paths.extend(without_directories(worked_out));
     paths
+}
+
+/// `paths` without those that are directories. One that is not there stays; it is left out when
+/// the rule is set.
+fn without_directories(paths: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
+    paths.into_iter().filter(|path| !path.is_dir())
 }
 
 /// The system calls that change a file's mode, owner, size, times or attributes. Landlock holds
@@ -445,11 +456,17 @@ const METADATA_CALLS: &[(c_long, &str, Option<u8>)] = &[
     (libc::SYS_futimesat, "futimesat", Some(1)),
 ];
 
-/// Calls of Linux 6.13 and 6.17 that the `libc` crate does not have; the numbers are the same on
-/// every architecture.
+/// Calls of Linux 6.13, 6.15 and 6.17 that the `libc` crate does not have; the numbers are the same
+/// on every architecture.
 const SYS_SETXATTRAT: c_long = 463;
 const SYS_REMOVEXATTRAT: c_long = 466;
 const SYS_FILE_SETATTR: c_long = 469;
+const SYS_OPEN_TREE_ATTR: c_long = 467;
+
+/// The bit that a system call number of the x32 interface has. Such a call has the architecture
+/// of x86-64, so that a filter that compares exact numbers lets it through.
+#[cfg(target_arch = "x86_64")]
+const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 fn kind_code(kind: ChildKind) -> u8 {
     match kind {
@@ -471,6 +488,7 @@ fn refused_calls() -> Vec<c_long> {
         libc::SYS_openat2,
         libc::SYS_open_by_handle_at,
         libc::SYS_open_tree,
+        SYS_OPEN_TREE_ATTR,
         libc::SYS_io_uring_setup,
         libc::SYS_socket,
         libc::SYS_execve,
@@ -510,8 +528,35 @@ fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
         .map_err(invalid)?;
 
     let mut programs = vec![BpfProgram::try_from(refusing).map_err(invalid)?];
+    #[cfg(target_arch = "x86_64")]
+    programs.push(trap_x32_calls());
     programs.extend(keep_the_handler_and_hide_clone3()?);
     Ok(programs)
+}
+
+/// Trap every call of the x32 interface, also on a kernel that has none: seccomp sees the number
+/// before the kernel says so. Written by hand, because `seccompiler` compares exact numbers. The
+/// architecture is checked by the other filters.
+#[cfg(target_arch = "x86_64")]
+fn trap_x32_calls() -> BpfProgram {
+    let step = |code: u32, jt, jf, k| sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    vec![
+        // The number is the first field of what the filter is given (`struct seccomp_data`).
+        step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        step(
+            libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K,
+            0,
+            1,
+            X32_SYSCALL_BIT,
+        ),
+        step(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_TRAP),
+        step(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ]
 }
 
 /// The two filters that every lockdown here has beside its own.
@@ -915,6 +960,7 @@ fn describe(line: &mut Line, call: &Registers) {
         n if n == libc::SYS_execve => ("execve", Some(call.first)),
         n if n == libc::SYS_execveat => ("execveat", Some(call.second)),
         n if n == libc::SYS_open_tree => ("open_tree", Some(call.second)),
+        n if n == SYS_OPEN_TREE_ATTR => ("open_tree_attr", Some(call.second)),
         _ => {
             #[cfg(target_arch = "x86_64")]
             if number == libc::SYS_open {
@@ -1003,7 +1049,7 @@ mod tests {
 
     use super::{
         MACHINE_INFORMATION, TIME_ZONE_DATABASES, first_time, is_machine_information, paths_for,
-        readable_paths,
+        readable_paths, without_directories,
     };
 
     /// Issue #621: the list holds no directory but the process's own threads and the time zone
@@ -1131,6 +1177,18 @@ mod tests {
                 .count()
         });
         assert_eq!(new, 1);
+    }
+
+    #[test]
+    fn a_directory_with_the_name_of_a_listed_file_is_left_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let [group, file, missing] = ["cpu.max", "cgroup.controllers", "cpu_capacity"]
+            .map(|name| directory.path().join(name));
+        std::fs::create_dir(&group).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let kept: Vec<PathBuf> =
+            without_directories(vec![group, file.clone(), missing.clone()]).collect();
+        assert_eq!(kept, [file, missing]);
     }
 
     /// Issue #621: what the handler opens, the rule over paths lets through. A core's capacity

@@ -288,6 +288,28 @@ mod linux {
             0
         );
         call!("truncate", libc::SYS_truncate, path, 0i64);
+        call!(
+            "open_tree_attr",
+            467 as libc::c_long,
+            here,
+            path,
+            0,
+            0usize,
+            0usize
+        );
+        // The same calls by their x32 numbers, which have bit 30 set.
+        #[cfg(target_arch = "x86_64")]
+        {
+            const X32: libc::c_long = 0x4000_0000;
+            call!("x32 chmod", X32 | libc::SYS_chmod, path, 0o644);
+            call!(
+                "x32 socket",
+                X32 | libc::SYS_socket,
+                libc::AF_INET,
+                libc::SOCK_STREAM,
+                0
+            );
+        }
         report
     }
 
