@@ -15,7 +15,7 @@ fn a_node_of_another_part_of_the_window_is_no_item_of_settings() {
         side_node(crate::sidebar::Entry::History),
         bookmarks_node(0),
         history_node(0),
-        answer_node(Answer::Allow),
+        answer_node(crate::permission::Answer::Block),
     ] {
         assert_eq!(settings_item_of(node), None, "{node:?}");
     }
