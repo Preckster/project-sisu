@@ -219,8 +219,8 @@ impl Paint {
     }
 
     /// The words and icons that are quieter than the text: the headings, counts and icons of the
-    /// sidebar. `muted` is false for what is chosen, which is in the colour of the text. In high
-    /// contrast nothing is quieter.
+    /// sidebar, and the icons of the menu's entries. `muted` is false for what is chosen or
+    /// greyed, which keeps the colour its words have. In high contrast nothing is quieter.
     pub fn quiet(self, muted: bool) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             text_color: (muted && !self.colours.high_contrast())
@@ -229,7 +229,7 @@ impl Paint {
         }
     }
 
-    /// A dividing line.
+    /// A dividing line, of the sidebar or between two groups of the menu.
     pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             background: Some(Background::Color(self.colour(Role::Edge))),
@@ -284,16 +284,6 @@ impl Paint {
         }
     }
 
-    /// What the icon before an entry's words is in: the quieter colour, or while the entry is
-    /// greyed, and in high contrast, the colour that its words have.
-    pub fn quiet(self, enabled: bool) -> impl Fn(&Theme) -> container::Style {
-        let colour = self.muted().filter(|_| enabled);
-        move |_| container::Style {
-            text_color: colour,
-            ..container::Style::default()
-        }
-    }
-
     /// The box inside the menu that holds the line about an update.
     pub fn inset(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
@@ -306,14 +296,6 @@ impl Paint {
                     ..Border::default()
                 }
             },
-            ..container::Style::default()
-        }
-    }
-
-    /// The line between two groups of the menu.
-    pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
-        move |_| container::Style {
-            background: Some(Background::Color(self.colour(Role::Edge))),
             ..container::Style::default()
         }
     }

@@ -59,7 +59,6 @@ icons! {
     Zoom => "zoom-in",
     ZoomOut => "minus",
     Find => "search",
-    About => "info",
     Blocking => "shield",
     BlockingOff => "shield-off",
     NotSecure => "triangle-exclamation-point",
