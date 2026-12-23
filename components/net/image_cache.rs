@@ -44,6 +44,7 @@ use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
 use crate::image_cache::KeyCacheState::PipelineClosed;
+use crate::svg_circles::without_circles;
 
 const MAX_SVG_DEPTH: u32 = 500;
 
@@ -122,7 +123,10 @@ fn parse_svg_tree(
     };
     let document = usvg::roxmltree::Document::parse_with_options(text, parsing_options)
         .map_err(usvg::Error::ParsingFailed)?;
-    let svg_tree = usvg::Tree::from_xmltree(&document, usvg_options)?;
+    let svg_tree = match without_circles(&document, usvg_options.max_depth) {
+        Some(text) => usvg::Tree::from_str(&text, usvg_options)?,
+        None => usvg::Tree::from_xmltree(&document, usvg_options)?,
+    };
     let natural_size = natural_size_of_svg_document(&document, &svg_tree);
     Ok((svg_tree, natural_size))
 }

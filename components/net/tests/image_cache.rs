@@ -774,15 +774,153 @@ fn test_svg_rasterization_do_not_double_rasterize() {
     assert_eq!(cache.number_of_rasterize_tasks(), 1);
 }
 
+/// Draw an SVG of 40 by 10 pixels, and return the colors in the middle of its four squares.
+fn colors_of_squares(content: &str) -> [[u8; 4]; 4] {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let source = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \
+         width='40' height='10'>{content}</svg>"
+    );
+    let image_id = load_svg_source(&cache, &key_receiver, &url, source.into_bytes());
+    let size = webrender_api::units::DeviceIntSize::new(40, 10);
+    let image = loop {
+        if let RasterizationResult::Image(image) =
+            cache.rasterize_vector_image(image_id, size, None)
+        {
+            break image;
+        }
+        handle_pending_key_requests(&cache, &key_receiver);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    [5, 15, 25, 35].map(|x| {
+        let start = (5 * 40 + x) * 4;
+        image.bytes[start..start + 4].try_into().unwrap()
+    })
+}
+
+const NOTHING: [u8; 4] = [0, 0, 0, 0];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const LIME: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// `first`, `second` and `third` each show a square and use the next one.
+const CIRCLE_OF_THREE: &str = "<defs>\
+    <g id='first'><path fill='red' d='M0 0h10v10h-10z'/><use href='#second'/></g>\
+    <g id='second'><path fill='lime' d='M10 0h10v10h-10z'/><use xlink:href='#third'/></g>\
+    <g id='third'><path fill='blue' d='M20 0h10v10h-10z'/><use href=' #first '/></g>\
+    </defs>";
+
+#[test]
+fn test_svg_circle_of_uses_loses_only_the_last_use() {
+    // Wherever the circle is entered, each of the three is there once.
+    for entry in ["first", "second", "third"] {
+        let content = format!(
+            "{CIRCLE_OF_THREE}<path fill='red' d='M30 0h10v10h-10z'/><use href='#{entry}'/>"
+        );
+        assert_eq!(
+            colors_of_squares(&content),
+            [RED, LIME, BLUE, RED],
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn test_svg_circle_of_uses_is_entered_in_two_places() {
+    // The second one is drawn over the first, and needs all three of them too.
+    let content = format!(
+        "{CIRCLE_OF_THREE}<use href='#second'/><path fill='red' d='M0 0h40v10h-40z'/>\
+         <use href='#third'/>"
+    );
+    assert_eq!(colors_of_squares(&content), [RED, LIME, BLUE, RED]);
+}
+
+#[test]
+fn test_svg_element_that_uses_itself_is_drawn() {
+    let content = "<defs><g id='itself'><path fill='red' d='M0 0h10v10h-10z'/>\
+                   <use href='#itself' x='10'/></g></defs><use href='#itself' x='20'/>";
+    assert_eq!(colors_of_squares(content), [NOTHING, NOTHING, RED, NOTHING]);
+}
+
+#[test]
+fn test_svg_use_of_an_element_around_the_way_to_it_closes_a_circle() {
+    // The way goes over `inner`, so `outer`, which has `inner` in it, cannot be used again.
+    let content = "<defs><g id='outer'><path fill='red' d='M0 0h10v10h-10z'/>\
+                   <g id='inner'><path fill='lime' d='M10 0h10v10h-10z'/>\
+                   <use href='#back'/></g></g>\
+                   <g id='back'><path fill='blue' d='M20 0h10v10h-10z'/>\
+                   <use href='#outer'/></g></defs><use href='#inner'/>";
+    assert_eq!(colors_of_squares(content), [NOTHING, LIME, BLUE, NOTHING]);
+}
+
+#[test]
+fn test_svg_circle_of_uses_keeps_the_rest_of_the_document() {
+    // What a new source has to keep: styles, gradients, entities and characters with a meaning.
+    // The id of the first copy is taken.
+    let content = "<style>g > .lime { fill: lime }</style><defs>\
+                   <linearGradient id='circle-0'><stop stop-color='blue'/></linearGradient>\
+                   <g id='one'><path class='lime' d='M0 0h10v10h-10z'/><use href='#two'/></g>\
+                   <g id='two'><path fill='url(#circle-0)' d='M10 0h10v10h-10z'/>\
+                   <text>&lt;&amp;&quot;</text><use href='#one'/></g></defs>\
+                   <use href='#one'/><use href='#two' x='20'/>";
+    assert_eq!(colors_of_squares(content), [LIME, BLUE, LIME, BLUE]);
+}
+
+#[test]
+fn test_svg_with_very_many_ways_through_its_circles_comes_to_an_end() {
+    // Each of 40 elements uses all of them. There are more ways through these than atoms.
+    let uses: String = (0..40).map(|i| format!("<use href='#g{i}'/>")).collect();
+    let elements: String = (0..40)
+        .map(|i| format!("<g id='g{i}'>{uses}</g>"))
+        .collect();
+    let source = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'>\
+         <defs>{elements}</defs><use href='#g0'/></svg>"
+    );
+    let (cache, _key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    request_svg(&cache, &url, source.into_bytes());
+    loop {
+        // This drawing is too large in any case. The browser goes on.
+        match cache.get_cached_image_status(url.clone(), &mock_origin(), None) {
+            ImageCacheResult::Pending(_) => std::thread::sleep(Duration::from_millis(10)),
+            ImageCacheResult::FailedToLoadOrDecode => break,
+            _ => panic!("Expected a drawing that is too large"),
+        }
+    }
+}
+
 /// Load an SVG at `url`, and wait until it is there.
 fn load_svg(
     cache: &Arc<dyn ImageCache>,
     key_receiver: &Receiver<PipelineId>,
     url: &ServoUrl,
 ) -> PendingImageId {
-    let origin = mock_origin();
+    load_svg_source(cache, key_receiver, url, svg_image_bytes())
+}
+
+/// Load an SVG with this source at `url`, and wait until it is there.
+fn load_svg_source(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    url: &ServoUrl,
+    source: Vec<u8>,
+) -> PendingImageId {
+    let id = request_svg(cache, url, source);
+    loop {
+        handle_pending_key_requests(cache, key_receiver);
+        if cache.get_image(url.clone(), mock_origin(), None).is_some() {
+            return id;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Give the cache an SVG with this source at `url`.
+fn request_svg(cache: &Arc<dyn ImageCache>, url: &ServoUrl, source: Vec<u8>) -> PendingImageId {
     let ImageCacheResult::ReadyForRequest(id) =
-        cache.get_cached_image_status(url.clone(), &origin, None)
+        cache.get_cached_image_status(url.clone(), &mock_origin(), None)
     else {
         panic!("Expected ReadyForRequest");
     };
@@ -795,19 +933,13 @@ fn load_svg(
     );
     cache.notify_pending_response(
         id,
-        FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_image_bytes().into()),
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), source.into()),
     );
     cache.notify_pending_response(
         id,
         FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
     );
-    loop {
-        handle_pending_key_requests(cache, key_receiver);
-        if cache.get_image(url.clone(), origin.clone(), None).is_some() {
-            return id;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    id
 }
 
 /// Rasterize an SVG for the inline SVG with the given id, and wait until that is done.
