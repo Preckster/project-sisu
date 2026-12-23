@@ -38,6 +38,7 @@ use js::dom::interface::{
     define_legacy_window_aliases as define_legacy_window_aliases_of, define_members,
     define_unscopables as define_unscopables_of, prototype_of_new_target,
 };
+use js::dom::create_window_checked_handler as create_window_checked_handler_object;
 use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
 use js::dom::{
     ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
@@ -328,6 +329,12 @@ pub fn create_unforgeable_holder(
 /// interface's `CreateInterfaceObjects`, after `create_interface`, so before a wrapper of the interface can exist.
 pub fn create_proxy_handler(cx: &mut JSContext, id: PrototypeList::ID, traps: &'static ProxyTraps) {
     create_proxy_handler_object(cx, id as u16, traps);
+}
+
+/// Makes the handler of the interface `id` in the current realm, whose objects refuse a realm that may not reach
+/// the window that they are of (`Location`): every object of the interface that is made after it is a proxy.
+pub fn create_window_checked_handler(cx: &mut JSContext, id: PrototypeList::ID) {
+    create_window_checked_handler_object(cx, id as u16);
 }
 
 /// Makes the global object of a global interface: SpiderMonkey's `create_global_object` and what the generated `Wrap`

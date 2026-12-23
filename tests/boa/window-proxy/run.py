@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issue #625).
+"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issues #625 and #626).
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell
 
@@ -19,8 +19,8 @@ import sys
 import threading
 from pathlib import Path
 
-PASSES = 48
-TIMEOUT = 120
+PASSES = 79
+TIMEOUT = 240
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
