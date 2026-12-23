@@ -591,6 +591,9 @@ pub struct Constellation<STF, SWF> {
     /// A list of URLs that can access privileged internal APIs.
     pub(crate) privileged_urls: Vec<ServoUrl>,
 
+    /// Whether no proxy is set, which every content process is told (XP12).
+    pub(crate) connection_is_direct: bool,
+
     /// The [`ImageCacheFactory`] to use for all `ScriptThread`s when we are running in
     /// single-process mode. In multi-process mode, each process will create its own
     /// [`ImageCacheFactoryImpl`].
@@ -666,6 +669,9 @@ pub struct InitialConstellationState {
 
     /// A list of URLs that can access privileged internal APIs.
     pub privileged_urls: Vec<ServoUrl>,
+
+    /// Whether no proxy is set.
+    pub connection_is_direct: bool,
 
     /// The async runtime.
     pub async_runtime: Box<dyn AsyncRuntime>,
@@ -839,6 +845,7 @@ where
                     async_runtime: state.async_runtime,
                     event_loop_join_handles: Default::default(),
                     privileged_urls: state.privileged_urls,
+                    connection_is_direct: state.connection_is_direct,
                     image_cache_factory: Arc::new(ImageCacheFactoryImpl::new(
                         state.image_codec.clone(),
                         broken_image_icon_data,
@@ -3689,6 +3696,19 @@ where
 
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
+        // The network keeps the answers of the page's preloads; no request will use them now.
+        // Every way a page goes ends here, the loss of its process too.
+        let resource_threads = if pipeline.event_loop.is_private() {
+            &self.private_resource_threads
+        } else {
+            &self.public_resource_threads
+        };
+        if let Err(error) = resource_threads.send(
+            net_traits::CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id),
+        ) {
+            warn!("Failed to forget the preloads of {pipeline_id}: {error}");
+        }
+
         // Let the embedding layer release resources it is holding on this pipeline's behalf.
         self.constellation_to_embedder_proxy
             .send(ConstellationToEmbedderMsg::PipelineExited(pipeline_id));
@@ -3832,6 +3852,7 @@ where
             return warn!("failed browsing context is missing");
         };
         let viewport_details = browsing_context.viewport_details;
+        let is_private = browsing_context.is_private;
         let pipeline_id = browsing_context.pipeline_id;
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -3868,7 +3889,6 @@ where
             ..old_load_data.clone()
         };
 
-        let is_private = false;
         self.new_pipeline(
             new_pipeline_id,
             browsing_context_id,
@@ -6671,7 +6691,7 @@ where
             // A document that history loads again was asked for by no `<iframe>`, so none waits for
             // it: told as a navigation, the parent would drop it and keep the old document's id.
             let reason = match change.replace {
-                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Traversal,
+                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Reload,
                 _ => UpdatePipelineIdReason::Navigation,
             };
             let msg = ScriptThreadMessage::UpdatePipelineId(

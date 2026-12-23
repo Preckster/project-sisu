@@ -65,8 +65,11 @@ impl CSSMethods<crate::DomTypeHolder> for CSS {
     }
 
     /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
-    fn PaintWorklet(cx: &mut JSContext, win: &Window) -> DomRoot<Worklet> {
-        win.paint_worklet(cx)
+    fn GetPaintWorklet(cx: &mut JSContext, win: &Window) -> Fallible<DomRoot<Worklet>> {
+        #[cfg(feature = "boa")]
+        crate::dom::workerglobalscope::check_that_workers_start()?;
+
+        Ok(win.paint_worklet(cx))
     }
 
     /// <https://drafts.css-houdini.org/css-properties-values-api/#the-registerproperty-function>

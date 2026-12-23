@@ -30,7 +30,7 @@ use net_traits::{CookieOperationId, CookieSource, CoreResourceMsg};
 use preck_broker::{ProcessRecord, Refused, resource, storage};
 use profile_traits::mem::{ProcessReports, ReportsChan};
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel, oneshot};
-use servo_base::id::TEST_WEBVIEW_ID;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -575,6 +575,10 @@ fn network_arms_of_the_first_process() -> Vec<(&'static str, CoreResourceMsg)> {
             CoreResourceMsg::DeleteCookie(url("http://www.own.example/"), "a".to_owned()),
         ),
         (
+            "ForgetPreloadsOfPage",
+            CoreResourceMsg::ForgetPreloadsOfPage(TEST_PIPELINE_ID),
+        ),
+        (
             "DeleteCookiesForSites",
             CoreResourceMsg::DeleteCookiesForSites(Vec::new(), sender()),
         ),
@@ -696,8 +700,8 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     }
 
     let network = network_arms_of_the_first_process();
-    // 14 of the 35 messages of the network.
-    assert_eq!(network.len(), 14);
+    // 15 of the 36 messages of the network.
+    assert_eq!(network.len(), 15);
     for (name, message) in &network {
         let refused = resource::check(&record, message)
             .expect_err(&format!("network::{name} must be refused"));

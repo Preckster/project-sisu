@@ -180,6 +180,8 @@ pub mod question_view;
 pub mod report_view;
 #[cfg(feature = "window")]
 pub mod resting_view;
+#[cfg(all(test, feature = "window"))]
+mod ring_tests;
 #[cfg(feature = "window")]
 pub mod settings_view;
 #[cfg(feature = "window")]

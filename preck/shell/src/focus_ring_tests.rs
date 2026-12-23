@@ -132,6 +132,15 @@ fn a_text_field_of_settings_keeps_its_ring_after_a_click() {
 }
 
 #[test]
+fn after_a_click_an_empty_list_of_settings_has_no_ring() {
+    let mut page = privacy();
+    page.focus_stop(Stop::Thing("blocking.off_for_sites"));
+    assert!(page.buttons_of("blocking.off_for_sites").is_empty());
+    assert_eq!(in_settings(&page, true), 1);
+    assert_eq!(in_settings(&page, false), 0);
+}
+
+#[test]
 fn after_a_click_history_has_a_ring_on_its_field_only() {
     let mut page = history_page::Page::new(History::default(), None);
     page.now = 1_800_000_000;
