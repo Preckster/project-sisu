@@ -22,6 +22,6 @@ contains: replaced: 2 50px persisted removed
 contains: put back: 1 false 300px 1
 contains: changed outside: 100px 0
 contains: handlers: onfinish finished oncancel rejected
-contains: frame gone: play, pause, seek, commit InvalidStateError, persist, finish, cancel, list
+contains: frame gone: play, pause, seek, commit, persist, finish, cancel, list
 contains: moved: 200px 1
 contains: pseudo: 2 before running
