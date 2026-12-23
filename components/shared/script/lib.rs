@@ -152,6 +152,9 @@ pub enum UpdatePipelineIdReason {
     Navigation,
     /// The pipeline id is being updated due to a history traversal.
     Traversal,
+    /// The pipeline id is being updated due to a history traversal that had to load the
+    /// document again. The `<iframe>` gets a `load` event when that load finishes.
+    Reload,
 }
 
 /// Messages sent to the `ScriptThread` event loop from the `Constellation`, `Paint`, and (for

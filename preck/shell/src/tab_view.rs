@@ -16,6 +16,7 @@
 //! keyboard (`docs/shell.md`), so the window keeps it itself and these functions only draw the
 //! ring round the control that has it.
 
+use iced::advanced::text::{self as core_text, Paragraph as _};
 use iced::advanced::widget;
 use iced::widget::{
     Space, button, center, column, container, image, mouse_area, row, scrollable, stack, text,
@@ -29,7 +30,7 @@ use crate::look::Role;
 use crate::paint::Paint;
 use crate::site_icon::SiteIcon;
 use crate::tab_row::{Row, has_close, line_before};
-use crate::{fonts, look};
+use crate::{ellipsis, fonts, look};
 
 /// The part of the row that scrolls.
 const SCROLL_ID: &str = "tabs";
@@ -68,6 +69,10 @@ pub struct Handlers<M> {
     pub open: M,
     /// The pointer left the tabs.
     pub left: M,
+    /// The right button was pressed on a tab or on the button that opens one. It must be taken
+    /// here: the row behind would take it for a press on the title bar. A menu of a tab can be
+    /// opened from this.
+    pub context: M,
 }
 
 /// What stands on a tab beside its words.
@@ -124,6 +129,23 @@ fn mark<'a, M: 'a>(mark: &Mark, scale: f32) -> Element<'a, M> {
     }
 }
 
+/// How wide some words of a tab are drawn.
+fn width_of(words: &str, font: iced::Font) -> f32 {
+    type Paragraph = <iced::Renderer as core_text::Renderer>::Paragraph;
+    Paragraph::with_text(core_text::Text {
+        content: words,
+        bounds: iced::Size::INFINITE,
+        size: look::SMALL_TEXT.into(),
+        line_height: text::LineHeight::default(),
+        font,
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::default(),
+        wrapping: text::Wrapping::None,
+    })
+    .min_width()
+}
+
 /// One tab: its icon, its words, the camera's mark, and the button that closes it, if it has it
 /// now. In high contrast the shown tab also has a bar along its top.
 fn tab<'a, M: Clone + 'a>(
@@ -139,10 +161,24 @@ fn tab<'a, M: Clone + 'a>(
     let closes = has_close(index, tabs.shown, tabs.pointed, tabs.keyboard);
     // The words are cut at the edge of their own room, so that a long title does not run under
     // what follows them (issue #472, W9). The text itself is not cut by Iced.
+    let label = &tabs.labels[index];
+    let font = if shown { fonts::BOLD } else { fonts::REGULAR };
+    // The room that is left for the words beside what else stands on the tab.
+    let mut room = width - look::TAB_PADDING - look::ICON_TAB - look::TAB_SPACING;
+    if tabs.marks[index].camera {
+        room -= look::ICON_TAB + look::TAB_SPACING;
+    }
+    room -= if closes {
+        look::SMALL_TARGET + look::TAB_SPACING + look::TAB_CLOSE_PADDING
+    } else {
+        look::TAB_PADDING
+    };
+    let cut = ellipsis::cut_once(label, room, shown, |words| width_of(words, font));
+    let is_cut = cut.is_some();
     let words = container(
-        text(tabs.labels[index].clone())
+        text(cut.unwrap_or_else(|| label.clone()))
             .size(look::SMALL_TEXT)
-            .font(if shown { fonts::BOLD } else { fonts::REGULAR })
+            .font(font)
             .wrapping(text::Wrapping::None)
             .width(Fill),
     )
@@ -199,6 +235,19 @@ fn tab<'a, M: Clone + 'a>(
     .height(look::TAB_HEIGHT)
     .clip(true)
     .style(paint.tab(shown, pointed));
+    // A title that is cut is whole in the tooltip.
+    let face: Element<'a, M> = if is_cut {
+        tooltip(
+            face,
+            container(text(label.clone()).size(look::SMALL_TEXT))
+                .padding(look::GAP)
+                .style(paint.panel()),
+            tooltip::Position::Bottom,
+        )
+        .into()
+    } else {
+        face.into()
+    };
     let cell = ring(paint, face, keyboard);
     if !line_before(index, tabs.shown, tabs.pointed) {
         return cell.into();
@@ -245,7 +294,8 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .on_exit(handlers.left.clone())
         .on_press(handlers.pressed.clone())
         .on_release(handlers.released.clone())
-        .on_middle_release(handlers.middle.clone());
+        .on_middle_release(handlers.middle.clone())
+        .on_right_press(handlers.context.clone());
     let open = ring(
         paint,
         container(tooltip(
@@ -269,6 +319,7 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .id(new_tab_id()),
         tabs.button_keyboard,
     );
+    let open = mouse_area(open).on_right_press(handlers.context.clone());
     // The button follows the last tab until the tabs fill the row (rule TB1).
     row![container(strip).width(geometry.seen_width()), open]
         .width(Length::Fill)
