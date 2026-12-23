@@ -27,7 +27,7 @@ use net_traits::{
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
-use servo_base::generic_channel::{self, GenericCallback, GenericSender, lazy_callback};
+use servo_base::generic_channel::{self, GenericCallback, LazyCallback, lazy_callback};
 use servo_config::prefs;
 use servo_url::ServoUrl;
 use tempfile::TempDir;
@@ -197,7 +197,7 @@ fn end(response: &Receiver<FetchResponseMsg>) -> Result<(), NetworkError> {
 struct Socket {
     events: Receiver<WebSocketNetworkEvent>,
     // Without it the page would seem to have closed the socket.
-    _actions: GenericSender<WebSocketDomAction>,
+    _actions: LazyCallback<WebSocketDomAction>,
 }
 
 fn open_websocket(thread: &CoreResourceThread, url: &str) -> Socket {

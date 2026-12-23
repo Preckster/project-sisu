@@ -2584,7 +2584,7 @@ async fn handle_response_stream(
     mut backpressure_state: Option<BackpressureState>,
     timing_ptr: ResourceFetchTimingContainer,
     gate: Option<Gate>,
-    aborted: StdArc<AtomicBool>,
+    aborted: ServoArc<AtomicBool>,
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
     let mut body_stream = response_stream.into_body();
