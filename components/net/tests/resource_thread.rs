@@ -4,7 +4,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -17,14 +17,20 @@ use net::resource_thread::new_core_resource_thread;
 use net::test::parse_hostsfile;
 use net::test_util::{make_frame_body, make_server};
 use net_traits::CoreResourceMsg::{self, Fetch};
+use net_traits::blob_url_store::{BlobBuf, BlobResolver, UrlWithBlobClaim};
+use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
 use net_traits::request::{BackpressureMode, Referrer, RequestBuilder};
-use net_traits::{CookieSource, FetchChannels, FetchResponseMsg, ResourceThreads};
+use net_traits::{
+    BlobTokenRefreshRequest, CookieSource, CoreResourceThread, FetchChannels, FetchResponseMsg,
+    ResourceThreads,
+};
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_base::id::TEST_PIPELINE_ID;
 use servo_url::ServoUrl;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 use crate::create_generic_embedder_proxy;
 
@@ -272,44 +278,215 @@ fn test_backpressure_end_to_end() {
     }
 }
 
-/// The thread of private pages keeps no cookie once their session is over (PV4).
-#[test]
-fn test_end_of_private_session_drops_the_private_state() {
+type NetworkThreads = (CoreResourceThread, CoreResourceThread, TempDir);
+
+/// The (public, private) network threads, and the directory that they write to.
+fn network_threads() -> NetworkThreads {
     let (tx, _rx) = generic_channel::channel().unwrap();
     let (mtx, _mrx) = generic_channel::channel().unwrap();
-    let temporary_directory = TempDir::new().unwrap();
-    let (public_thread, private_thread) = new_core_resource_thread(
+    let directory = TempDir::new().unwrap();
+    let (public, private) = new_core_resource_thread(
         None,
         ProfilerChan(Some(tx)),
         MemProfilerChan(mtx),
         create_generic_embedder_proxy(),
-        temporary_directory.path().to_owned(),
-        temporary_directory.path().to_owned(),
+        directory.path().to_owned(),
+        directory.path().to_owned(),
         CACertificates::Default,
         false, /* ignore_certificate_errors */
         std::sync::Arc::new(ProtocolRegistry::default()),
     );
-    let threads = ResourceThreads::new(private_thread);
-    let url = ServoUrl::parse("http://example.com/").unwrap();
-    let kept = || {
-        threads
-            .cookies_for_url(url.clone(), CookieSource::HTTP)
-            .len()
-    };
-    threads.set_cookie_for_url(
-        url.clone(),
+    (public, private, directory)
+}
+
+fn example_url() -> ServoUrl {
+    ServoUrl::parse("http://example.com/").unwrap()
+}
+
+fn cookies(thread: &CoreResourceThread) -> usize {
+    ResourceThreads::new(thread.clone())
+        .cookies_for_url(example_url(), CookieSource::HTTP)
+        .len()
+}
+
+fn set_cookie(thread: &CoreResourceThread) {
+    ResourceThreads::new(thread.clone()).set_cookie_for_url(
+        example_url(),
         cookie::Cookie::new("kept", "private"),
         CookieSource::HTTP,
     );
-    assert_eq!(kept(), 1);
+}
 
-    threads
-        .core_thread
-        .send(CoreResourceMsg::EndPrivateSession)
+/// Store a blob and return its id.
+fn promote_blob(thread: &CoreResourceThread) -> Uuid {
+    let id = Uuid::new_v4();
+    let blob = BlobBuf {
+        filename: None,
+        type_string: "text/plain".into(),
+        size: 1,
+        bytes: Bytes::from_static(b"x"),
+    };
+    thread
+        .send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::PromoteMemory(id, blob, true, example_url().origin()),
+        ))
         .unwrap();
-    assert_eq!(kept(), 0);
+    id
+}
 
+fn blob_token(thread: &CoreResourceThread, id: Uuid) -> GetTokenForFileReply {
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    thread
+        .send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::GetTokenForFile(id, sender),
+        ))
+        .unwrap();
+    receiver.recv().unwrap()
+}
+
+/// Whether a request sent to `thread` gets a whole answer.
+fn answered(thread: &CoreResourceThread, url: &ServoUrl) -> bool {
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+        Referrer::NoReferrer,
+    )
+    .destination(Destination::Document)
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    net_traits::fetch_async(
+        thread,
+        request,
+        None,
+        Box::new(move |message| {
+            if let FetchResponseMsg::ProcessResponseEOF(_, result, _) = message {
+                let _ = sender.send(result.is_ok());
+            }
+        }),
+    );
+    receiver
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the request got no answer")
+}
+
+/// End the private session of `thread`, tell it to leave, and wait until it has.
+fn retire(thread: &CoreResourceThread) {
+    thread.send(CoreResourceMsg::EndPrivateSession).unwrap();
+    thread.send(CoreResourceMsg::RetirePrivateSession).unwrap();
+    let start = std::time::Instant::now();
+    while thread.send(CoreResourceMsg::DeleteCookies(None, None)).is_ok() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the thread still listens"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn exit(thread: &CoreResourceThread) {
     let (sender, receiver) = generic_channel::oneshot().unwrap();
-    public_thread.send(CoreResourceMsg::Exit(sender)).unwrap();
+    thread.send(CoreResourceMsg::Exit(sender)).unwrap();
     receiver.recv().unwrap();
+}
+
+fn page_server() -> (Server, ServoUrl, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let (server, url) = make_server(
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            count.fetch_add(1, Ordering::SeqCst);
+            *response.body_mut() = make_body(b"page".to_vec());
+        },
+    );
+    (server, url.url(), asked)
+}
+
+/// The thread of private pages keeps nothing once their session is over, not even what is sent
+/// to it afterwards, and it leaves when it is told to (PV4).
+#[test]
+fn test_end_of_private_session_drops_the_private_state() {
+    let (public, private, _directory) = network_threads();
+    let (_server, url, asked) = page_server();
+    set_cookie(&private);
+    assert_eq!(cookies(&private), 1);
+    assert!(answered(&private, &url), "before the end");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    let before = promote_blob(&private);
+    assert!(blob_token(&private, before).token.is_some());
+
+    private.send(CoreResourceMsg::EndPrivateSession).unwrap();
+    assert_eq!(cookies(&private), 0);
+    assert!(blob_token(&private, before).token.is_none());
+
+    set_cookie(&private);
+    assert_eq!(cookies(&private), 0, "a late cookie is kept");
+    let late = promote_blob(&private);
+    assert!(
+        blob_token(&private, late).token.is_none(),
+        "a late blob is kept"
+    );
+    assert!(!answered(&private, &url), "a late request is sent");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    retire(&private);
+    set_cookie(&public);
+    assert_eq!(cookies(&public), 1);
+    exit(&public);
+}
+
+/// A token of a blob that went with its session is asked for again: the one who asks gets a
+/// token that is no good, and the thread goes on.
+#[test]
+fn test_blob_token_refresh_after_the_end_of_a_private_session() {
+    let (public, private, _directory) = network_threads();
+    let id = promote_blob(&private);
+    let reply = blob_token(&private, id);
+    assert!(reply.token.is_some());
+    private.send(CoreResourceMsg::EndPrivateSession).unwrap();
+
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    reply
+        .refresh_sender
+        .send(CoreResourceMsg::RefreshTokenForFile(
+            BlobTokenRefreshRequest {
+                blob_id: id,
+                new_token_sender: sender,
+            },
+        ))
+        .unwrap();
+    assert!(receiver.recv().is_ok());
+    assert_eq!(cookies(&private), 0, "the thread is gone");
+    exit(&public);
+}
+
+/// A claim on a blob can be passed on after the thread of its session has left.
+#[test]
+fn test_blob_claim_passed_on_after_the_thread_of_its_session_left() {
+    let (public, private, _directory) = network_threads();
+    let id = promote_blob(&private);
+    let url = ServoUrl::parse(&format!("blob:http://example.com/{id}")).unwrap();
+    let threads = ResourceThreads::new(private.clone());
+    let guard = BlobResolver {
+        origin: example_url().origin(),
+        resource_threads: &threads,
+    }
+    .acquire_blob_token_for(&url);
+    assert!(guard.is_some());
+    retire(&private);
+    let _transfer = UrlWithBlobClaim::new(url, guard).into_transfer();
+    exit(&public);
+}
+
+/// A request to a network thread that has left fails, and the requests to other threads go on.
+#[test]
+fn test_request_to_a_network_thread_that_has_left() {
+    let (public, private, _directory) = network_threads();
+    let (_server, url, _asked) = page_server();
+    retire(&private);
+    assert!(!answered(&private, &url));
+    assert!(answered(&public, &url));
+    exit(&public);
 }

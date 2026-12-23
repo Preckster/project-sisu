@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue, SET_COOKIE};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
@@ -1080,12 +1080,18 @@ fn test_late_writes_of_an_ended_private_session() {
     let old = Page::open(&servo_test, &url, PRIVATE);
     old.run(
         "setTimeout(() => {
+             const url = URL.createObjectURL(new Blob(['x']));
+             console.log('old script: busy');
              const end = Date.now() + 3000;
              while (Date.now() < end) {}
+             console.log('old script: back');
              localStorage.setItem('late', '1');
              document.cookie = 'late=1; max-age=1000';
              new BroadcastChannel('late').postMessage('late');
              fetch('/late', {keepalive: true});
+             console.log('old script: fetched');
+             new SharedWorker(url);
+             console.log('old script: done');
          }, 0)",
     );
     std::thread::sleep(Duration::from_millis(200));
@@ -1094,6 +1100,7 @@ fn test_late_writes_of_an_ended_private_session() {
     let next = Page::open(&servo_test, &url, PRIVATE);
     let ordinary = Page::open(&servo_test, &url, ORDINARY);
     for page in [&next, &ordinary] {
+        eprintln!("listening");
         page.run(
             "window.heard = 0;
              window.channel = new BroadcastChannel('late');
@@ -1111,6 +1118,11 @@ fn test_late_writes_of_an_ended_private_session() {
         );
     }
     assert_eq!(requests(&seen, "/late"), 0);
+    // The blob of the old script did not end the thread that ordinary pages share.
+    assert_eq!(
+        ordinary.await_string("return (await fetch('/alive')).status"),
+        "200"
+    );
 }
 
 /// What the server of [`holding_server`] noted: each request as `path cookie=...`, and
@@ -1287,7 +1299,8 @@ fn test_downloads_of_a_private_session() {
             .network_manager()
             .fetch_download(DownloadFetch {
                 url: url.join("/stall-body").unwrap(),
-                private,
+                private_session: private
+                    .then(|| servo_test.servo().network_manager().private_session()),
                 referrer: None,
                 from_byte: None,
                 validator: None,
@@ -1333,4 +1346,167 @@ fn test_downloads_of_a_private_session() {
         ordinary_events.try_recv(),
         Err(TryRecvError::Empty)
     ));
+}
+
+/// A server whose pages set a cookie, with a service worker at `/worker.js` and a shared worker
+/// at `/shared.js`. The shared worker answers each connection with the number of connections it
+/// has had and whether it could fetch.
+fn session_server() -> (Server, Url, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            record.lock().unwrap().push(request.uri().path().to_owned());
+            let (content_type, body) = match request.uri().path() {
+                "/worker.js" => ("text/javascript", ""),
+                "/shared.js" => (
+                    "text/javascript",
+                    "let count = 0;
+                     onconnect = async event => {
+                         count++;
+                         let got;
+                         try { got = (await (await fetch('/from-worker')).text()).length > 0; }
+                         catch (error) { got = String(error); }
+                         event.ports[0].postMessage(count + ',' + got);
+                     };",
+                ),
+                _ => ("text/html", "<!DOCTYPE html><title>page</title>"),
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            if request.uri().path() == "/file" {
+                response.headers_mut().insert(
+                    SET_COOKIE,
+                    HeaderValue::from_static("download=1; max-age=1000"),
+                );
+            }
+            *response.body_mut() = make_body(body.as_bytes().to_vec());
+        },
+    );
+    (server, url.url().into_url(), seen)
+}
+
+/// A private download keeps the session that it began in: once that has ended it cannot be
+/// asked for again, and nothing of it reaches the next session.
+#[test]
+fn test_download_of_an_ended_private_session() {
+    let servo_test = servo_test();
+    let (_server, url, seen) = session_server();
+    let download = |session| {
+        let events = servo_test
+            .servo()
+            .network_manager()
+            .fetch_download(DownloadFetch {
+                url: url.join("/file").unwrap(),
+                private_session: Some(session),
+                referrer: None,
+                from_byte: None,
+                validator: None,
+            })
+            .unwrap();
+        loop {
+            match next_event(&servo_test, &events) {
+                Some(DownloadEvent::Done) => return true,
+                Some(DownloadEvent::Failed(..)) => return false,
+                Some(..) => {},
+                None => panic!("the download did not end"),
+            }
+        }
+    };
+
+    let first = Page::open(&servo_test, &url, PRIVATE);
+    let session = servo_test.servo().network_manager().private_session();
+    assert!(download(session), "while the session lasts");
+    assert_eq!(first.string("document.cookie"), "download=1");
+    drop(first);
+    // The close goes through the constellation, which counts the sessions.
+    spin(&servo_test, "the private session to end", || {
+        servo_test.servo().network_manager().private_session() != session
+    });
+    assert!(!download(session), "after the session");
+    assert_eq!(requests(&seen, "/file"), 1);
+
+    let next = Page::open(&servo_test, &url, PRIVATE);
+    assert_eq!(next.string("document.cookie"), "");
+}
+
+/// Shared workers end with their session: the next one gets a new one, which can fetch.
+#[test]
+fn test_shared_worker_of_the_next_private_session() {
+    const ASK: &str = "
+        const worker = new SharedWorker('/shared.js');
+        return await new Promise((resolve, reject) => {
+            worker.onerror = () => reject('worker error');
+            worker.port.onmessage = event => resolve(event.data);
+        })";
+    let servo_test = servo_test();
+    let (_server, url, _seen) = session_server();
+    for round in 1..=3 {
+        let page = Page::open(&servo_test, &url, PRIVATE);
+        assert_eq!(page.await_string(ASK), "1,true", "round {round}");
+    }
+}
+
+/// A service worker registration ends with its session.
+#[test]
+fn test_service_worker_of_the_next_private_session() {
+    const FIND: &str = "const found = await navigator.serviceWorker.getRegistration();
+                        return found ? 'found' : 'none'";
+    let servo_test = servo_test();
+    let (_server, url, _seen) = session_server();
+    for round in 1..=2 {
+        let page = Page::open(&servo_test, &url, PRIVATE);
+        assert_eq!(page.await_string(FIND), "none", "round {round}");
+        assert_eq!(
+            page.await_string(
+                "await navigator.serviceWorker.register('/worker.js'); return 'registered'"
+            ),
+            "registered"
+        );
+        assert_eq!(page.await_string(FIND), "found", "round {round}");
+    }
+}
+
+/// The network and storage threads of ended private sessions end.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_threads_of_ended_private_sessions_end() {
+    // The kernel keeps the first 15 bytes of a name.
+    let count = || {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|task| std::fs::read_to_string(task.unwrap().path().join("comm")).ok())
+            .filter(|name| {
+                [
+                    "ResourceManager",
+                    "WebStorageManag",
+                    "IndexedDBManage",
+                    "CacheStorageThr",
+                    "ClientStorageTh",
+                ]
+                .contains(&name.trim())
+            })
+            .count()
+    };
+    let servo_test = servo_test();
+    let (_server, url, _seen) = session_server();
+    let _ordinary = Page::open(&servo_test, &url, ORDINARY);
+    let session = || drop(Page::open(&servo_test, &url, PRIVATE));
+    session();
+    session();
+    let idle = |time: Duration| {
+        let start = Instant::now();
+        spin(&servo_test, "a while", || start.elapsed() > time);
+    };
+    idle(Duration::from_secs(3));
+    let before = count();
+    assert!(before > 0, "no thread was found by its name");
+    for _ in 0..5 {
+        session();
+    }
+    spin(&servo_test, "the threads of ended sessions to end", || {
+        count() <= before
+    });
 }

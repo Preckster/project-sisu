@@ -4368,8 +4368,11 @@ where
         self.private_session += 1;
         let (resource_threads, storage_threads) =
             (self.new_private_session_threads)(self.private_session);
-        self.private_session_threads
-            .replace(resource_threads.clone(), storage_threads.clone());
+        self.private_session_threads.replace(
+            self.private_session,
+            resource_threads.clone(),
+            storage_threads.clone(),
+        );
         let resource_threads =
             std::mem::replace(&mut self.private_resource_threads, resource_threads);
         let storage_threads = std::mem::replace(&mut self.private_storage_threads, storage_threads);

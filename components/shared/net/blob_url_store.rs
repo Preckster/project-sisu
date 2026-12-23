@@ -343,12 +343,18 @@ impl BlobToken {
             blob_id: self.file_id,
             new_token_sender,
         };
-        self.communicator
+        // The network thread of an ended private session is gone, and with it the blob: the
+        // token is then one that no store knows.
+        let sent = self
+            .communicator
             .lock()
             .refresh_token_sender
             .send(CoreResourceMsg::RefreshTokenForFile(refresh_request))
-            .unwrap();
-        let new_token = new_token_receiver.recv().unwrap();
+            .is_ok();
+        let new_token = sent
+            .then(|| new_token_receiver.recv().ok())
+            .flatten()
+            .unwrap_or_else(Uuid::new_v4);
 
         BlobToken {
             token: new_token,

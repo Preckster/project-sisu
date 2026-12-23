@@ -116,6 +116,8 @@ pub use crate::gamepad_delegate::{
 pub use crate::geolocation_delegate::{
     DefaultGeolocationDelegate, GeolocationDelegate, PositionRequest, PositionWatch, unless_proxied,
 };
+pub use servo_constellation::PrivateSession;
+
 pub use crate::network_manager::{CacheEntry, DownloadFetch, NetworkManager};
 #[cfg(feature = "multiprocess")]
 pub use crate::servo::{ContentProcessParameters, run_content_process};

@@ -14,7 +14,7 @@ use net_traits::request::{
 };
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
 use servo_base::generic_channel::{self, GenericCallback};
-use servo_constellation::PrivateSessionThreads;
+use servo_constellation::{PrivateSession, PrivateSessionThreads};
 use servo_constellation_traits::EmbedderToConstellationMessage;
 use servo_url::ServoUrl;
 use url::Url;
@@ -67,6 +67,13 @@ impl NetworkManager {
             self.public_resource_threads.clone(),
             self.private.resource_threads(),
         )
+    }
+
+    /// The private session of now. A private download is asked for in one session
+    /// ([`DownloadFetch::private_session`]): take this while a private page of the download is
+    /// open, and keep it with the download.
+    pub fn private_session(&self) -> PrivateSession {
+        self.private.session()
     }
 
     /// Returns cache entries currently stored in the HTTP cache.
@@ -122,9 +129,10 @@ impl NetworkManager {
 #[derive(Clone, Debug)]
 pub struct DownloadFetch {
     pub url: Url,
-    /// Whether the file is a private page's: it is then asked for with the private session's
-    /// cookies and cache, and cancelled when that session ends.
-    pub private: bool,
+    /// The private session of the page that the file is from, or `None` for an ordinary page. A
+    /// private file is asked for with that session's cookies and cache, and cancelled when the
+    /// session ends. After that it cannot be asked for: it ends as [`DownloadEvent::Failed`].
+    pub private_session: Option<PrivateSession>,
     /// The page that the file was first asked from, if it is to be said again.
     pub referrer: Option<Url>,
     /// Ask for the file from this byte on (a range request), together with `validator`.
@@ -174,10 +182,17 @@ impl NetworkManager {
         let id = builder.id;
 
         let (events, receiver) = channel();
-        let core = if fetch.private {
-            self.private.resource_threads().core_thread
-        } else {
-            self.public_resource_threads.core_thread.clone()
+        let core = match fetch.private_session {
+            Some(session) => match self.private.resource_threads_of(session) {
+                Some(threads) => threads.core_thread,
+                None => {
+                    let _ = events.send(DownloadEvent::Failed(
+                        "the private session of this download has ended".to_string(),
+                    ));
+                    return Ok(receiver);
+                },
+            },
+            None => self.public_resource_threads.core_thread.clone(),
         };
         let cancel = core.clone();
         let mut answered = false;

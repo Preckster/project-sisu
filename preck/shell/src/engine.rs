@@ -1177,7 +1177,7 @@ impl Engine {
         let events = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
             // The window has no private pages yet (issue #554).
-            private: false,
+            private_session: None,
             referrer,
             from_byte,
             validator: validator.map(str::to_owned),
