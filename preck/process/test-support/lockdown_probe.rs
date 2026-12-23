@@ -24,9 +24,29 @@ pub struct Tries {
     pub path: String,
     /// A program to start.
     pub program: String,
-    /// The first process and the made-up secret that it has, for the child to look for in
-    /// `/proc` (issue #621). With `None` the child makes the other tries.
-    pub look: Option<(u32, String)>,
+    /// What the child is to look for and to do to the first process (issue #621). With `None`
+    /// the child makes the other tries.
+    pub look: Option<Look>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Look {
+    /// The first process.
+    pub first: u32,
+    /// The made-up secret that it has, for the child to look for in `/proc`.
+    pub secret: String,
+    /// Paths next to the listed files, from `/`, for the child to open through the held root.
+    pub beside: Vec<String>,
+    /// A file that is not on the list, whose mode, owner, size, times and attributes the child
+    /// is to change.
+    pub target: std::path::PathBuf,
+}
+
+/// The first version-2 control group of this process, from `/`.
+pub fn group_of_this_process() -> Option<std::path::PathBuf> {
+    let groups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    Some(std::path::Path::new("sys/fs/cgroup").join(group))
 }
 
 /// The `cpu.max` of this process's control group, or of the nearest group above it that has one.

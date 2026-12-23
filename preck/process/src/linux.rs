@@ -45,13 +45,18 @@
 //!
 //! **So a kernel rule over paths holds the process too** (issue #621): before the descriptor is
 //! opened, a mount namespace, or Landlock where that is refused, leaves the process the short list
-//! of [`readable_paths`], to read only, as the media process's lockdown does with its own list.
-//! `/proc` of the first process and of every other process is not on it. Where neither works the
-//! child is not started. See `docs/design/process-lockdown-linux.md`, sections 2.2 and 2.5.
+//! of [`readable_paths`], as the media process's lockdown does with its own list: of the files
+//! that it could name, it can open only those, and only to read. `/proc` of the first process and
+//! of every other process is not on the list. Where neither rule works the child is not started.
+//! The calls that change a file's mode, owner, size, times or attributes are refused, because
+//! Landlock does not hold them. What stays open (signals, the two outputs, among others) is
+//! listed in `docs/design/process-lockdown-linux.md`, section 2.5.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
@@ -136,7 +141,7 @@ pub const TIME_ZONE_DATABASES: &[&str] = &[
 /// or the `stat` file of one of this process's
 /// threads (`/proc/self/task/<number>/stat`); or the file of a control group that says how much
 /// processor time it may use (`/sys/fs/cgroup/.../cpu.max`, and the older `cpu.cfs_quota_us` and
-/// `cpu.cfs_period_us`); or the capacity of one core (`/sys/devices/system/cpu/cpu<number>/
+/// `cpu.cfs_period_us`), or the `cgroup.controllers` of a group; or the capacity of one core (`/sys/devices/system/cpu/cpu<number>/
 /// cpu_capacity`). A path with `..` or `//` in it is none of them.
 fn is_machine_information(path: &[u8]) -> bool {
     if path.windows(3).any(|part| part == b"/..") || path.windows(2).any(|part| part == b"//") {
@@ -169,6 +174,7 @@ fn is_machine_information(path: &[u8]) -> bool {
             &b"/cpu.max"[..],
             b"/cpu.cfs_quota_us",
             b"/cpu.cfs_period_us",
+            b"/cgroup.controllers",
         ]
         .iter()
         .any(|name| path.ends_with(name))
@@ -333,20 +339,117 @@ impl Lockdown for LinuxLockdown {
 }
 
 /// What the kernel rule over paths leaves a content or worker process (issue #621): what the
-/// handler opens for it ([`is_machine_information`]), and nothing of another process. The two
-/// directories of `/sys` stand for the files of them that have a number or a group in their name.
+/// handler opens for it ([`is_machine_information`]), and nothing of another process. The files
+/// that have a control group or the number of a core in their name are worked out here, before
+/// the rule is set, so that the list holds no directory of `/sys`. `/proc/self/task` is the one
+/// directory besides the time zone databases, because the numbers of the threads come later.
 fn readable_paths() -> Vec<PathBuf> {
-    MACHINE_INFORMATION
+    let groups = std::fs::read("/proc/self/cgroup").unwrap_or_default();
+    let cores: Vec<String> = std::fs::read_dir("/sys/devices/system/cpu")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    paths_for(&groups, &cores)
+}
+
+/// [`readable_paths`] for a process whose `/proc/self/cgroup` holds `groups`, on a machine whose
+/// `/sys/devices/system/cpu` holds `cores` (and other names, which are left out).
+///
+/// Of the control groups these are the files that Rust's `available_parallelism` looks at: the
+/// processor limit of the process's own group and of every group above it, and, with the second
+/// version of control groups, the own group's `cgroup.controllers`, by which it tells that
+/// version. A file that is not there is left out when the rule is set.
+fn paths_for(groups: &[u8], cores: &[String]) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = MACHINE_INFORMATION
         .iter()
         .chain(TIME_ZONE_DATABASES)
-        .chain(&[
-            "/proc/self/task",
-            "/sys/devices/system/cpu",
-            "/sys/fs/cgroup",
-        ])
+        .chain(&["/proc/self/task"])
         .map(PathBuf::from)
-        .collect()
+        .collect();
+    for core in cores {
+        let number = core.strip_prefix("cpu").unwrap_or("");
+        if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
+            paths.push(format!("/sys/devices/system/cpu/{core}/cpu_capacity").into());
+        }
+    }
+    // A line is `hierarchy:controllers:/path`; the second version names no controllers.
+    for line in groups.split(|&byte| byte == b'\n') {
+        let mut fields = line.splitn(3, |&byte| byte == b':');
+        let (Some(controllers), Some([b'/', group @ ..])) = (fields.nth(1), fields.next()) else {
+            continue;
+        };
+        let (mounts, names): (&[&str], &[&str]) = if controllers.is_empty() {
+            (&["/sys/fs/cgroup"], &["cpu.max"])
+        } else if controllers
+            .split(|&byte| byte == b',')
+            .any(|name| name == b"cpu")
+        {
+            (
+                &["/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"],
+                &["cpu.cfs_quota_us", "cpu.cfs_period_us"],
+            )
+        } else {
+            continue;
+        };
+        let group = Path::new(OsStr::from_bytes(group));
+        // A group outside this process's own view of the hierarchy.
+        if group.components().any(|part| part == Component::ParentDir) {
+            continue;
+        }
+        for mount in mounts {
+            let own = Path::new(mount).join(group);
+            if controllers.is_empty() {
+                paths.push(own.join("cgroup.controllers"));
+            }
+            for directory in own.ancestors().take_while(|above| above.starts_with(mount)) {
+                paths.extend(names.iter().map(|name| directory.join(name)));
+            }
+        }
+    }
+    paths
 }
+
+/// The system calls that change a file's mode, owner, size, times or attributes. Landlock holds
+/// none of them (`truncate` only since its third version), so the filter refuses them all, as the
+/// media process's allow list does. Each has its name and the argument that holds its path, for
+/// the log; `None` for one that works on a descriptor.
+const METADATA_CALLS: &[(c_long, &str, Option<u8>)] = &[
+    #[cfg(target_arch = "x86_64")]
+    (libc::SYS_chmod, "chmod", Some(0)),
+    (libc::SYS_fchmod, "fchmod", None),
+    (libc::SYS_fchmodat, "fchmodat", Some(1)),
+    (libc::SYS_fchmodat2, "fchmodat2", Some(1)),
+    #[cfg(target_arch = "x86_64")]
+    (libc::SYS_chown, "chown", Some(0)),
+    #[cfg(target_arch = "x86_64")]
+    (libc::SYS_lchown, "lchown", Some(0)),
+    (libc::SYS_fchown, "fchown", None),
+    (libc::SYS_fchownat, "fchownat", Some(1)),
+    (libc::SYS_truncate, "truncate", Some(0)),
+    (libc::SYS_setxattr, "setxattr", Some(0)),
+    (libc::SYS_lsetxattr, "lsetxattr", Some(0)),
+    (libc::SYS_fsetxattr, "fsetxattr", None),
+    (libc::SYS_removexattr, "removexattr", Some(0)),
+    (libc::SYS_lremovexattr, "lremovexattr", Some(0)),
+    (libc::SYS_fremovexattr, "fremovexattr", None),
+    (SYS_SETXATTRAT, "setxattrat", Some(1)),
+    (SYS_REMOVEXATTRAT, "removexattrat", Some(1)),
+    (SYS_FILE_SETATTR, "file_setattr", Some(1)),
+    (libc::SYS_utimensat, "utimensat", Some(1)),
+    #[cfg(target_arch = "x86_64")]
+    (libc::SYS_utime, "utime", Some(0)),
+    #[cfg(target_arch = "x86_64")]
+    (libc::SYS_utimes, "utimes", Some(0)),
+    #[cfg(target_arch = "x86_64")]
+    (libc::SYS_futimesat, "futimesat", Some(1)),
+];
+
+/// Calls of Linux 6.13 and 6.17 that the `libc` crate does not have; the numbers are the same on
+/// every architecture.
+const SYS_SETXATTRAT: c_long = 463;
+const SYS_REMOVEXATTRAT: c_long = 466;
+const SYS_FILE_SETATTR: c_long = 469;
 
 fn kind_code(kind: ChildKind) -> u8 {
     match kind {
@@ -376,6 +479,7 @@ fn refused_calls() -> Vec<c_long> {
     // The older calls that x86-64 still has and aarch64 never had.
     #[cfg(target_arch = "x86_64")]
     calls.extend([libc::SYS_open, libc::SYS_creat]);
+    calls.extend(METADATA_CALLS.iter().map(|&(call, ..)| call));
     calls
 }
 
@@ -794,6 +898,17 @@ fn prepare_stacks() {}
 /// Say what the call was: `openat("/etc/hosts")`, `socket(family AF_INET)`, `execve("/bin/ls")`.
 fn describe(line: &mut Line, call: &Registers) {
     let number = call.number;
+    if let Some(&(_, name, argument)) = METADATA_CALLS.iter().find(|known| known.0 == number) {
+        match argument {
+            Some(0) => describe_path(line, name, call.first),
+            Some(_) => describe_path(line, name, call.second),
+            None => {
+                line.text(name.as_bytes());
+                line.text(b"()");
+            },
+        }
+        return;
+    }
     let (name, path) = match number {
         n if n == libc::SYS_openat => ("openat", Some(call.second)),
         n if n == libc::SYS_openat2 => ("openat2", Some(call.second)),
@@ -883,13 +998,85 @@ fn describe_family(line: &mut Line, family: c_int) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicU64;
 
     use super::{
-        MACHINE_INFORMATION, TIME_ZONE_DATABASES, first_time, is_machine_information,
+        MACHINE_INFORMATION, TIME_ZONE_DATABASES, first_time, is_machine_information, paths_for,
         readable_paths,
     };
+
+    /// Issue #621: the list holds no directory but the process's own threads and the time zone
+    /// databases, so that the descriptor of `/` reads no more than the handler opens.
+    #[test]
+    fn everything_on_the_rule_over_paths_is_machine_information() {
+        let listed = readable_paths();
+        assert!(listed.contains(&PathBuf::from("/proc/self/task")));
+        for path in listed {
+            if path != Path::new("/proc/self/task") {
+                assert!(
+                    is_machine_information(path.as_os_str().as_encoded_bytes()),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_files_of_the_control_groups_and_cores_are_listed_one_by_one() {
+        let cores = ["cpu0", "cpu12", "cpu", "cpufreq", "cpuidle", "online"].map(String::from);
+        let fixed = paths_for(b"", &[]);
+        let added = |groups: &[u8], cores: &[String]| {
+            let mut added: Vec<String> = paths_for(groups, cores)
+                .into_iter()
+                .filter(|path| !fixed.contains(path))
+                .map(|path| path.display().to_string())
+                .collect();
+            added.sort();
+            added
+        };
+
+        assert_eq!(
+            added(b"", &cores),
+            [
+                "/sys/devices/system/cpu/cpu0/cpu_capacity",
+                "/sys/devices/system/cpu/cpu12/cpu_capacity",
+            ]
+        );
+        assert_eq!(
+            added(b"0::/a.slice/b:c.scope\n", &[]),
+            [
+                "/sys/fs/cgroup/a.slice/b:c.scope/cgroup.controllers",
+                "/sys/fs/cgroup/a.slice/b:c.scope/cpu.max",
+                "/sys/fs/cgroup/a.slice/cpu.max",
+                "/sys/fs/cgroup/cpu.max",
+            ]
+        );
+        assert_eq!(
+            added(b"0::/\n", &[]),
+            [
+                "/sys/fs/cgroup/cgroup.controllers",
+                "/sys/fs/cgroup/cpu.max",
+            ]
+        );
+        // The first version, where the controller `cpu` has a hierarchy; `cpuset` is not it.
+        assert_eq!(
+            added(b"5:cpuset:/no\n4:cpu,cpuacct:/a\n", &[]),
+            [
+                "/sys/fs/cgroup/cpu,cpuacct/a/cpu.cfs_period_us",
+                "/sys/fs/cgroup/cpu,cpuacct/a/cpu.cfs_quota_us",
+                "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us",
+                "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us",
+                "/sys/fs/cgroup/cpu/a/cpu.cfs_period_us",
+                "/sys/fs/cgroup/cpu/a/cpu.cfs_quota_us",
+                "/sys/fs/cgroup/cpu/cpu.cfs_period_us",
+                "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+            ]
+        );
+        // Outside the hierarchy that this process sees, and lines that are not lines.
+        assert!(added(b"0::/../other\nnonsense\n0::relative\n", &[]).is_empty());
+    }
 
     #[test]
     fn a_refused_call_is_new_once() {
@@ -950,7 +1137,7 @@ mod tests {
     /// is not on every machine, so the test with a real child cannot say this of it.
     #[test]
     fn the_rule_over_paths_holds_what_the_handler_opens() {
-        let listed = readable_paths();
+        let listed = paths_for(b"0::/user.slice\n", &["cpu3".to_owned()]);
         for path in MACHINE_INFORMATION
             .iter()
             .chain(TIME_ZONE_DATABASES)
@@ -958,6 +1145,7 @@ mod tests {
                 "/proc/self/task/12/stat",
                 "/sys/devices/system/cpu/cpu3/cpu_capacity",
                 "/sys/fs/cgroup/user.slice/cpu.max",
+                "/sys/fs/cgroup/user.slice/cgroup.controllers",
             ])
         {
             assert!(is_machine_information(path.as_bytes()), "{path}");

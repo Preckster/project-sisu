@@ -20,6 +20,7 @@ mod lockdown_probe;
 
 use std::fs::File;
 use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -27,7 +28,7 @@ use std::sync::Arc;
 use ipc_channel::ipc;
 use preck_process::{ChildKind, Confinement, Launcher, Lockdown};
 
-use crate::lockdown_probe::{FORBID_VARIABLE, RULE_VARIABLE, Tries};
+use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Tries};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-lockdown-child");
 
@@ -98,7 +99,7 @@ fn start(
     forbid_new_machine_code: bool,
     stacks: bool,
     rule: &'static str,
-    look: Option<(u32, String)>,
+    look: Option<Look>,
 ) -> Run {
     let standard_error = directory.join("standard-error");
     let (reply, replies) = ipc::channel::<Vec<String>>().unwrap();
@@ -441,6 +442,23 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
         if lockdown_probe::processor_limit_of_this_group().is_some() {
             assert_eq!(run.line("processor limit:"), "processor limit: ok");
         }
+        // The limit of the control group counts as it does here: `cgroup.controllers` is found,
+        // without which the standard library reads no limit.
+        if lockdown_probe::group_of_this_process().is_some_and(|group| {
+            Path::new("/")
+                .join(group)
+                .join("cgroup.controllers")
+                .exists()
+        }) {
+            assert_eq!(run.line("cgroup controllers:"), "cgroup controllers: ok");
+        }
+        assert_eq!(
+            run.line("parallelism:"),
+            format!(
+                "parallelism: {}",
+                std::thread::available_parallelism().unwrap()
+            )
+        );
         // The time zone files, and the allocator's look at the memory setting: opened where the machine
         // has them, not found where it has not, never refused.
         for line in run
@@ -512,6 +530,87 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
 /// Set in the environment of the copy of this program that plays the first process.
 const SECRET_VARIABLE: &str = "PRECK_TEST_MADE_UP_SECRET";
 
+/// The calls that change a file, by the name that the child and the log give each, and whether
+/// it takes a path (the others take a descriptor).
+fn calls() -> Vec<(&'static str, bool)> {
+    let mut calls = vec![
+        ("removexattr", true),
+        ("lremovexattr", true),
+        ("removexattrat", true),
+        ("fremovexattr", false),
+        ("setxattr", true),
+        ("lsetxattr", true),
+        ("setxattrat", true),
+        ("fsetxattr", false),
+        ("fchmod", false),
+        ("fchmodat", true),
+        ("fchmodat2", true),
+        ("fchown", false),
+        ("fchownat", true),
+        ("file_setattr", true),
+        ("utimensat", true),
+        ("truncate", true),
+    ];
+    if cfg!(target_arch = "x86_64") {
+        calls.extend(
+            ["chmod", "chown", "lchown", "utime", "utimes", "futimesat"].map(|call| (call, true)),
+        );
+    }
+    calls
+}
+
+/// What the file system says of a file that the child is to leave alone.
+#[derive(Debug, Eq, PartialEq)]
+struct Metadata {
+    mode: u32,
+    length: u64,
+    accessed: (i64, i64),
+    modified: (i64, i64),
+    changed: (i64, i64),
+    attribute: Option<Vec<u8>>,
+}
+
+fn set_attribute(path: &Path, value: &std::ffi::CStr) {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    let value = value.to_bytes();
+    // SAFETY: two NUL-terminated strings and a value of the length given.
+    let result = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            c"user.preck".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    assert_eq!(result, 0, "{}", io::Error::last_os_error());
+}
+
+fn metadata(path: &Path) -> Metadata {
+    let found = std::fs::metadata(path).unwrap();
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    let mut value = [0u8; 16];
+    // SAFETY: two NUL-terminated strings and a buffer of the length given.
+    let length = unsafe {
+        libc::getxattr(
+            name.as_ptr(),
+            c"user.preck".as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    Metadata {
+        mode: found.mode(),
+        length: found.len(),
+        accessed: (found.atime(), found.atime_nsec()),
+        modified: (found.mtime(), found.mtime_nsec()),
+        changed: (found.ctime(), found.ctime_nsec()),
+        attribute: usize::try_from(length)
+            .ok()
+            .map(|length| value[..length].to_vec()),
+    }
+}
+
 /// Issue #621: a content process finds nothing of the first process in `/proc`, under each rule
 /// over paths, also through the descriptor of `/` that gets round the filter. Without the
 /// lockdown it finds all of it.
@@ -569,16 +668,82 @@ fn be_the_first_process(secret: &str) {
     };
     assert_ne!(mapped, libc::MAP_FAILED);
     let directory = tempfile::tempdir().unwrap();
-    let look = |rule| {
-        let look = Some((std::process::id(), secret.to_owned()));
-        let run = start(directory.path(), "", false, false, rule, look);
-        assert!(run.status.success(), "the child ended with {}", run.status);
-        run
-    };
-    const PLACES: [&str; 5] = ["environ", "maps", "cmdline", "fd", "cwd"];
 
-    // With no lockdown it is all there to be found.
-    let open = look("none");
+    // Next to the listed files: the processes of the control groups, what the cores are doing
+    // and which faults of the processor are left open. The second is not on every machine.
+    let mut beside = vec![
+        "sys/fs/cgroup/cgroup.procs".to_owned(),
+        "sys/devices/system/cpu/cpu0/cpuidle".to_owned(),
+        "sys/devices/system/cpu/vulnerabilities".to_owned(),
+    ];
+    if let Some(group) = lockdown_probe::group_of_this_process() {
+        beside.push(group.join("cgroup.procs").display().to_string());
+    }
+    let there = |path: &str| Path::new("/").join(path).exists();
+    assert!(there(&beside[0]) && there(&beside[2]));
+
+    // A run against a file of its own, which is not on the list; `before` and `after` are
+    // what the file system says of it.
+    let target = std::env::current_dir().unwrap().join("not-on-the-list");
+    let look = |rule| {
+        let _ = std::fs::remove_file(&target);
+        std::fs::write(&target, "unchanged").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        set_attribute(&target, c"before");
+        // An old time: the clock that stamps files is coarse, so a change that follows the
+        // write at once could leave the same time.
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        File::options()
+            .write(true)
+            .open(&target)
+            .and_then(|file| file.set_modified(old))
+            .unwrap();
+        let before = metadata(&target);
+        let look = Look {
+            first: std::process::id(),
+            secret: secret.to_owned(),
+            beside: beside.clone(),
+            target: target.clone(),
+        };
+        let run = start(directory.path(), "", false, false, rule, Some(look));
+        assert!(run.status.success(), "the child ended with {}", run.status);
+        (run, before, metadata(&target))
+    };
+    const PLACES: [&str; 8] = [
+        "environ",
+        "maps",
+        "cmdline",
+        "fd",
+        "cwd",
+        "environ from the root",
+        "maps from the root",
+        "cmdline from the root",
+    ];
+
+    // With no lockdown it is all there to be found, and the file can be changed.
+    let (open, before, after) = look("none");
+    for path in &beside {
+        if there(path) {
+            assert_eq!(
+                open.line(&format!("beside {path}:")),
+                format!("beside {path}: ok")
+            );
+        }
+    }
+    for call in calls() {
+        let line = open.line(&format!("call {}:", call.0));
+        assert!(!line.ends_with("os error 1"), "{line}");
+    }
+    for call in ["setxattr", "fchmodat", "utimensat", "truncate"] {
+        assert_eq!(
+            open.line(&format!("call {call}:")),
+            format!("call {call}: ok")
+        );
+    }
+    assert_ne!(before.mode, after.mode);
+    assert_ne!(before.length, after.length);
+    assert_ne!(before.modified, after.modified);
+    assert_ne!(before.attribute, after.attribute);
     for place in PLACES {
         assert_eq!(
             open.line(&format!("{place}:")),
@@ -590,7 +755,7 @@ fn be_the_first_process(secret: &str) {
 
     let mut held_by = Vec::new();
     for rule in rules() {
-        let run = look(rule);
+        let (run, before, after) = look(rule);
         // The descriptor is there, so the filter alone would have let these through.
         assert_eq!(run.line("held root:"), "held root: true");
         // A path that is not there in a namespace, and one that Landlock refuses.
@@ -609,6 +774,37 @@ fn be_the_first_process(secret: &str) {
                 run.log
             );
         }
+        for path in &beside {
+            let error = if there(path) { error } else { libc::ENOENT };
+            assert_eq!(
+                run.line(&format!("beside {path}:")),
+                format!(
+                    "beside {path}: error {:?} (os error {error})",
+                    io::Error::from_raw_os_error(error).kind()
+                ),
+                "under {name}"
+            );
+        }
+        // Refused by the filter under either rule, and logged; the file is as it was.
+        for (call, takes_a_path) in calls() {
+            assert_eq!(
+                run.line(&format!("call {call}:")),
+                format!("call {call}: os error {}", libc::EPERM),
+                "under {name}\n{}",
+                run.log
+            );
+            let asked = if takes_a_path {
+                format!("{call}(\"{}\")", target.display())
+            } else {
+                format!("{call}()")
+            };
+            assert!(
+                run.log.contains(&format!("{asked} was refused (EPERM)")),
+                "the log names {asked}:\n{}",
+                run.log
+            );
+        }
+        assert_eq!(before, after, "under {name}");
         held_by.push(name);
     }
     // As CI sets it for the media process's tests: this machine is to have both rules.

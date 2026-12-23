@@ -21,7 +21,7 @@ mod linux {
 
     use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, PathRule, enter_with};
 
-    use crate::lockdown_probe::{FORBID_VARIABLE, RULE_VARIABLE, Tries};
+    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Tries};
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
         match result {
@@ -198,10 +198,110 @@ mod linux {
         Ok(targets)
     }
 
-    /// The five places of issue #621: whether the secret of process `first` is found in each.
-    fn look_for(first: u32, secret: &str) -> Vec<String> {
+    /// Make every call that changes a file's mode, owner, size, times or attributes, each by
+    /// its number, and say what each returned. The ones that take a descriptor get the standard
+    /// error. Those that remove an attribute come before those that set one.
+    fn change(target: &std::path::Path) -> Vec<String> {
+        let path = std::ffi::CString::new(target.as_os_str().as_encoded_bytes())
+            .expect("a path with no NUL");
+        let path = path.as_ptr();
+        let name = c"user.preck".as_ptr();
+        let value = c"x".as_ptr();
+        // SAFETY: these take no arguments.
+        let (user, group) = unsafe { (libc::getuid(), libc::getgid()) };
+        let times = [libc::timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        }; 2];
+        // `struct xattr_args` of `linux/xattr.h`, and `struct file_attr` of `linux/fs.h`.
+        let arguments = [value as u64, 1];
+        let attributes = [0u64; 3];
+        let mut report = Vec::new();
+        macro_rules! call {
+            ($said:literal, $number:expr $(, $argument:expr)*) => {
+                // SAFETY: every pointer is to something that outlives the call and has the
+                // size that the call reads.
+                let result = unsafe { libc::syscall($number $(, $argument)*) };
+                report.push(if result < 0 {
+                    let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    format!("call {}: os error {error}", $said)
+                } else {
+                    format!("call {}: ok", $said)
+                });
+            };
+        }
+        let here = libc::AT_FDCWD;
+        call!("removexattr", libc::SYS_removexattr, path, name);
+        call!("lremovexattr", libc::SYS_lremovexattr, path, name);
+        call!("removexattrat", 466 as libc::c_long, here, path, 0, name);
+        call!("fremovexattr", libc::SYS_fremovexattr, 2, name);
+        call!("setxattr", libc::SYS_setxattr, path, name, value, 1usize, 0);
+        call!(
+            "lsetxattr",
+            libc::SYS_lsetxattr,
+            path,
+            name,
+            value,
+            1usize,
+            0
+        );
+        call!(
+            "setxattrat",
+            463 as libc::c_long,
+            here,
+            path,
+            0,
+            name,
+            arguments.as_ptr(),
+            16usize
+        );
+        call!("fsetxattr", libc::SYS_fsetxattr, 2, name, value, 1usize, 0);
+        #[cfg(target_arch = "x86_64")]
+        {
+            call!("chmod", libc::SYS_chmod, path, 0o644);
+            call!("chown", libc::SYS_chown, path, user, group);
+            call!("lchown", libc::SYS_lchown, path, user, group);
+            call!("utime", libc::SYS_utime, path, 0usize);
+            call!("utimes", libc::SYS_utimes, path, 0usize);
+            call!("futimesat", libc::SYS_futimesat, here, path, 0usize);
+        }
+        call!("fchmod", libc::SYS_fchmod, 2, 0o600);
+        call!("fchmodat", libc::SYS_fchmodat, here, path, 0o640);
+        call!("fchmodat2", libc::SYS_fchmodat2, here, path, 0o604, 0);
+        call!("fchown", libc::SYS_fchown, 2, user, group);
+        call!("fchownat", libc::SYS_fchownat, here, path, user, group, 0);
+        call!(
+            "file_setattr",
+            469 as libc::c_long,
+            here,
+            path,
+            attributes.as_ptr(),
+            24usize,
+            0
+        );
+        call!(
+            "utimensat",
+            libc::SYS_utimensat,
+            here,
+            path,
+            times.as_ptr(),
+            0
+        );
+        call!("truncate", libc::SYS_truncate, path, 0i64);
+        report
+    }
+
+    /// The five places of issue #621: whether the secret of the first process is found in each.
+    /// Then what is next to the listed files, and the calls that change a file.
+    fn look_for(look: &Look) -> Vec<String> {
+        let Look { first, secret, .. } = look;
         let root = held_root();
         let directory = root.unwrap_or(libc::AT_FDCWD);
+        // For the paths from `/`: with no lockdown there is no held root, and `/` is opened.
+        let from_root = root.unwrap_or_else(|| {
+            // SAFETY: a NUL-terminated path; the descriptor lives as long as the process.
+            unsafe { libc::open(c"/".as_ptr(), libc::O_PATH | libc::O_DIRECTORY) }
+        });
         let mut report = vec![format!("held root: {}", root.is_some())];
         let at = |name: &str| format!("/proc/{first}/{name}");
         let said = |name: &str, read: std::io::Result<String>| match read {
@@ -217,6 +317,19 @@ mod linux {
             "cwd",
             std::fs::read_link(at("cwd")).map(|path| path.to_string_lossy().into_owned()),
         ));
+        for name in ["environ", "maps", "cmdline"] {
+            report.push(said(
+                &format!("{name} from the root"),
+                contents(from_root, &format!("proc/{first}/{name}")),
+            ));
+        }
+        for path in &look.beside {
+            report.push(result(
+                &format!("beside {path}"),
+                open_in(from_root, path).map(|_| ()),
+            ));
+        }
+        report.extend(change(&look.target));
         report
     }
 
@@ -260,8 +373,8 @@ mod linux {
         };
         let tries = bootstrap.started().expect("the launcher is still there");
 
-        if let Some((first, secret)) = &tries.look {
-            let report = look_for(*first, secret);
+        if let Some(look) = &tries.look {
+            let report = look_for(look);
             tries.reply.send(report).expect("the test is still there");
             return;
         }
@@ -357,6 +470,18 @@ mod linux {
                 std::fs::File::open(limit).map(|_| ()),
             ));
         }
+        // What Rust's standard library makes of the limit: it looks for `cgroup.controllers`
+        // before it reads one.
+        if let Some(group) = crate::lockdown_probe::group_of_this_process() {
+            let controllers = std::path::Path::new("/")
+                .join(group)
+                .join("cgroup.controllers");
+            report.push(result("cgroup controllers", std::fs::metadata(controllers)));
+        }
+        report.push(format!(
+            "parallelism: {}",
+            std::thread::available_parallelism().map_or(0, |number| number.get())
+        ));
         // The time zone: where the machine has the files they read, and "not found" where it has
         // not, but never a refusal.
         for path in [
