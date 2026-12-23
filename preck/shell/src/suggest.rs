@@ -346,6 +346,33 @@ impl Panel {
     }
 }
 
+/// What a screen reader has been told of the panel (rule A5): the Enter line and the number of
+/// rows, said again only when the kind of the line or the number changes.
+#[derive(Debug, Default)]
+pub struct Announced {
+    said: String,
+    of: Option<(std::mem::Discriminant<EnterLine>, usize)>,
+}
+
+impl Announced {
+    /// Empty until typing has paused.
+    pub fn text(&self) -> &str {
+        &self.said
+    }
+
+    /// Typing has paused with this panel open.
+    pub fn pause(&mut self, panel: &Panel) {
+        let now = (
+            std::mem::discriminant(&panel.enter_line()),
+            panel.rows.len(),
+        );
+        if self.of != Some(now) {
+            self.said = panel.announcement();
+            self.of = Some(now);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +470,27 @@ mod tests {
             said.ends_with(&format!(". {}", strings::ONE_SUGGESTION)),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_screen_reader_is_told_again_only_when_the_kind_or_the_number_changes() {
+        let mut told = Announced::default();
+        assert_eq!(told.text(), "");
+        let panel = |typed: &str, rows: Vec<Row>| Panel::new(typed, rows).unwrap();
+        told.pause(&panel("plain", Vec::new()));
+        let first = told.text().to_owned();
+        assert!(first.contains("plain"), "{first}");
+        // Another text, a line of the same kind and as many rows: nothing new is said.
+        told.pause(&panel("plainer", Vec::new()));
+        assert_eq!(told.text(), first);
+        // Another kind of line.
+        told.pause(&panel("example.org", Vec::new()));
+        assert!(told.text().contains("example.org"), "{}", told.text());
+        // The same kind of line, another number of rows.
+        let history = visited(&[("Plain", "https://example.org/", 10)]);
+        let rows = suggest(&[], &Bookmarks::default(), &history, "example", NOW);
+        told.pause(&panel("example.com", rows));
+        assert!(told.text().contains("example.com"), "{}", told.text());
     }
 
     #[test]

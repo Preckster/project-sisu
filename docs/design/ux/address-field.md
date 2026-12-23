@@ -340,7 +340,7 @@ With a history row highlighted, Shift+Delete removes that page from history, and
 - A row has the icon of its site at its start where one is at hand. There is no store of icons on disk yet, so only a row of an open tab has one; every other row has a plain shape, one for each kind (G2, G9).
 - The panel is as wide as the field. The line that Enter is about has a face of its own; a highlighted row has the ring as well (A8).
 
-What is not built: the switch of section 6 and the rows from the engine; Alt+Enter, and a middle click or a click with Ctrl on a row (they open in this tab); the "Remove from history" button (Shift+Delete removes); private windows, which the browser does not have; the direction of the field following the first letter typed. The half second of A5 is counted from the last change of the text. The line that A6 puts under the field is, while the panel is open, the Enter line.
+What is not built: the switch of section 6 and the rows from the engine; the part of test T1 that fails on any local socket path that is not on a short list (the check looks for the two name services only); Alt+Enter, and a middle click or a click with Ctrl on a row (they open in this tab); the "Remove from history" button (Shift+Delete removes); private windows, which the browser does not have; the direction of the field following the first letter typed. The half second of A5 is counted from the last change of the text. The line that A6 puts under the field is, while the panel is open, the Enter line.
 
 ## 5. What Enter does: an address or a search
 
@@ -369,7 +369,7 @@ They are tried in order, and the first that applies decides. None of them uses t
 | a | four numbers with dots between them (`192.168.1.1`), or an IPv6 address in square brackets | An address, loaded with `http://` |
 | b | any other host that the parser reads as a number | A search. The parser reads `2026`, `1.5` and `0x7f.1` as numeric addresses; a person typing them does not mean that. |
 | c | `localhost`, or a name ending in `.localhost`, `.local`, `.internal`, `.test` or `.home.arpa` | An address, loaded with `http://`: such names are on the person's own machine or network, which seldom has a certificate |
-| d | two labels or more, the last of which is a top-level ending on the Public Suffix List, or is `example` or `invalid` | An address, loaded with `https://`. Firefox uses the same list for this.[9] |
+| d | two labels or more, the last of which is a top-level ending on the Public Suffix List (a country that is on it only with a wildcard, such as `*.np`, counts), or is `example` or `invalid` | An address, loaded with `https://`. Firefox uses the same list for this.[9] |
 | e | one word, followed by `/` or by `:` and a port number | An address, loaded with `http://`: this is how to reach a machine by its bare name |
 
 **S9. Everything else is a search.**
@@ -390,6 +390,7 @@ From the same model as section 3.4.
 | `example.org:8443/x` | `https://example.org:8443/x` | S8d |
 | `bücher.example` | `https://xn--bcher-kva.example/`, shown as `bücher.example` | S8d, D6 |
 | `social.example/@ana` | `https://social.example/@ana` | S8d: the `@` comes after a `/` |
+| `www.example.gov.np`, `example.com.bd` | `https://www.example.gov.np/`, `https://example.com.bd/` | S8d: the list has `*.np` and `*.bd` |
 | `localhost:8000` | `http://localhost:8000/` | S8c |
 | `printer.local` | `http://printer.local/` | S8c |
 | `192.168.1.1:8080/admin` | `http://192.168.1.1:8080/admin` | S8a |

@@ -10,7 +10,7 @@
 //! No icon is fetched for a row (rule G2): a row of an open tab has the site's icon that the tab
 //! already holds, and every other row a plain shape of its kind.
 
-use iced::widget::{Id, button, column, container, image, row, text};
+use iced::widget::{Id, button, column, container, image, mouse_area, row, text};
 use iced::{Element, Fill, Length};
 
 use crate::icons::{Icon, Picture};
@@ -76,7 +76,10 @@ fn site<'a, M: 'a>(site: &SiteIcon) -> Element<'a, M> {
         .into()
 }
 
-/// A line of the panel: a button as high as the design draws it.
+/// A line of the panel: a button as high as the design draws it. It acts when the mouse button
+/// goes down, not when it comes up: the same press takes the keyboard from the address field,
+/// which closes the panel before the button could be released. What is in the button takes the
+/// press; the button itself only gives the face under the pointer.
 fn line<'a, M: Clone + 'a>(
     paint: Paint,
     content: impl Into<Element<'a, M>>,
@@ -85,10 +88,15 @@ fn line<'a, M: Clone + 'a>(
     press: M,
     id: Id,
 ) -> Element<'a, M> {
-    let face = button(container(content).height(Fill).center_y(Fill))
+    let inside = container(content)
+        .width(Fill)
+        .height(Fill)
+        .center_y(Fill)
+        .padding([0.0, look::SIDE_PAD]);
+    let face = button(mouse_area(inside).on_press(press.clone()))
         .width(Fill)
         .height(look::SUGGESTION_ROW)
-        .padding([0.0, look::SIDE_PAD])
+        .padding(0)
         .style(paint.suggestion_row(marked, lit))
         .on_press(press);
     container(face).id(id).into()

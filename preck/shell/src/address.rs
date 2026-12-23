@@ -217,7 +217,7 @@ pub fn read_typed(typed: &str) -> Typed {
     // S8d
     if labels.len() >= 2 &&
         labels.iter().all(|label| !label.is_empty()) &&
-        labels.last().is_some_and(|last| is_known_ending(last))
+        is_known_ending(domain)
     {
         return address(without_user(url));
     }
@@ -260,10 +260,12 @@ fn is_four_numbers(host: &str) -> bool {
 }
 
 /// Rule S8d: a top-level ending on the Public Suffix List, or one reserved for documents. The
-/// label is as the parser gives it.
-fn is_known_ending(label: &str) -> bool {
-    matches!(label, "example" | "invalid") ||
-        psl::suffix(label.as_bytes()).is_some_and(|suffix| suffix.is_known())
+/// host is as the parser gives it. The list is asked about the whole of it: some countries are
+/// on it only as `*.np`, which says nothing of `np` alone.
+fn is_known_ending(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or_default();
+    matches!(last, "example" | "invalid") ||
+        psl::suffix(host.as_bytes()).is_some_and(|suffix| suffix.is_known())
 }
 
 fn read(typed: &str) -> Result<Url, AddressError> {
@@ -422,6 +424,11 @@ mod tests {
             ("data:text/html,<p>hi</p>", "data:text/html,<p>hi</p>"),
             ("/home/ana/page.html", "file:///home/ana/page.html"),
             (r"C:\Users\ana\page.html", "file:///C:/Users/ana/page.html"),
+            (
+                "www.example.gov.np",
+                "https://www.example.gov.np/",
+            ),
+            ("example.com.bd", "https://example.com.bd/"),
         ] {
             assert_eq!(loads(typed), url, "{typed:?}");
         }

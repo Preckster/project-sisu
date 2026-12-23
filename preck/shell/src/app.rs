@@ -719,10 +719,8 @@ struct App {
     history_store: Option<HistoryStore>,
     /// The panel under the address field while it is open: what Enter will do, and the rows.
     suggestions: Option<Suggestions>,
-    /// What a screen reader is told of that panel, once typing pauses (rule A5), and the kind of
-    /// line and number of rows that it was told of: it is not told the same again.
-    announced: String,
-    announced_as: Option<(std::mem::Discriminant<address_suggest::EnterLine>, usize)>,
+    /// What a screen reader is told of that panel, once typing pauses (rule A5).
+    announced: address_suggest::Announced,
     /// How many times the text of the field has been typed in, to know when it paused.
     typed_count: u64,
     /// What the tabs that are not shown keep, by their numbers.

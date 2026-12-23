@@ -12,6 +12,19 @@ use crate::address::{Typed, read_typed, search_address};
 /// How long typing must have paused before a screen reader is told (rule A5).
 const ANNOUNCE_AFTER: Duration = Duration::from_millis(500);
 
+/// Ready once `delay` has passed. A thread of its own does the waiting: a thread of Iced's pool
+/// that slept would hold up everything else that the pool does for the window.
+pub(super) fn after(delay: Duration) -> impl Future<Output = ()> + Send + 'static {
+    let (send, wait) = iced::futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let _ = send.send(());
+    });
+    async move {
+        let _ = wait.await;
+    }
+}
+
 impl App {
     /// The host of the page on screen, for the line under the toolbar: the lines that were closed
     /// are remembered by it. A page of the window's own has none.
@@ -90,7 +103,27 @@ impl App {
         tab.address = value;
         tab.address_edited = true;
         tab.notice = None;
-        operation::move_cursor_to_end(ADDRESS_ID).chain(self.survey())
+        // An open panel speaks of the text in the field: it is made again for the new one.
+        let told = if self.suggestions.is_some() {
+            let value = self.tabs.active().address.clone();
+            self.open_panel(&value);
+            self.tell_after_a_pause()
+        } else {
+            Task::none()
+        };
+        Task::batch([
+            told,
+            operation::move_cursor_to_end(ADDRESS_ID).chain(self.survey()),
+        ])
+    }
+
+    /// The text has changed: a screen reader is told once it has stayed for a moment (A5).
+    fn tell_after_a_pause(&mut self) -> Task<Message> {
+        self.typed_count += 1;
+        let count = self.typed_count;
+        Task::perform(after(ANNOUNCE_AFTER), move |()| {
+            Message::TypingPaused(count)
+        })
     }
 
     /// Moves the caret of the address field, or selects part of its text, where an assistive
@@ -163,8 +196,7 @@ impl App {
     /// The panel closes, and what a screen reader was told of it is forgotten.
     pub(super) fn close_panel_of_field(&mut self) {
         self.suggestions = None;
-        self.announced.clear();
-        self.announced_as = None;
+        self.announced = Default::default();
     }
 
     /// The text of the field was typed or pasted. The text is shown at once; the panel follows.
@@ -174,30 +206,15 @@ impl App {
         tab.address = typed;
         tab.address_edited = true;
         tab.notice = None;
-        self.typed_count += 1;
-        let count = self.typed_count;
-        Task::perform(
-            async move { std::thread::sleep(ANNOUNCE_AFTER) },
-            move |()| Message::TypingPaused(count),
-        )
+        self.tell_after_a_pause()
     }
 
-    /// Typing has paused (rule A5): a screen reader is told the Enter line and the number of
-    /// rows, unless it was told of a line of this kind with as many rows already.
+    /// Typing has paused (rule A5).
     pub(super) fn typing_paused(&mut self, count: u64) {
-        if count != self.typed_count {
-            return;
-        }
-        let Some(panel) = &self.suggestions else {
-            return;
-        };
-        let now = (
-            std::mem::discriminant(&panel.enter_line()),
-            panel.rows.len(),
-        );
-        if self.announced_as != Some(now) {
-            self.announced = panel.announcement();
-            self.announced_as = Some(now);
+        if count == self.typed_count &&
+            let Some(panel) = &self.suggestions
+        {
+            self.announced.pause(panel);
         }
     }
 
@@ -345,5 +362,24 @@ impl App {
         }
         let opened = self.submit_address();
         Task::batch([opened, self.set_focus(Focus::Page)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Context, Poll, Waker};
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn waiting_does_not_hold_the_thread_that_asks() {
+        let started = Instant::now();
+        let mut wait = std::pin::pin!(after(Duration::from_secs(2)));
+        let asked = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert_eq!(asked, Poll::Pending);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        iced::futures::executor::block_on(wait);
+        assert!(started.elapsed() >= Duration::from_secs(2));
     }
 }

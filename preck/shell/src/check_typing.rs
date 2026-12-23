@@ -192,6 +192,20 @@ pub fn plan(second: &str, enter: Option<&str>) -> Vec<Step> {
     });
     steps.push(key(false, Key::Escape));
     steps.push(key(false, Key::Escape));
+    // A text that an assistive tool puts in the field makes the open panel again.
+    steps.push(key(true, Key::Char('l')));
+    typing(&mut steps, "tab");
+    steps.push(key(false, Key::Down));
+    steps.push(Step {
+        ask: Some(Action::AccessSetValue("example.org".to_owned())),
+        want: Want::Panel {
+            rows: 0,
+            line: "go to example.org",
+        },
+        said: Some("a text set from outside made the panel again".to_owned()),
+    });
+    steps.push(key(false, Key::Escape));
+    steps.push(key(false, Key::Escape));
     // Time for anything that was put off.
     steps.push(step(Some(Action::Pause), Want::Anything));
     if let Some(text) = enter {

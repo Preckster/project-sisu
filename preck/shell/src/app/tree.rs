@@ -49,7 +49,7 @@ impl App {
                 .as_ref()
                 .map(|panel| access::SuggestionList {
                     enter: panel.enter_line().spoken(),
-                    announced: self.announced.clone(),
+                    announced: self.announced.text().to_owned(),
                     rows: panel.rows.iter().map(|row| row.name()).collect(),
                     highlighted: panel.highlighted,
                 }),

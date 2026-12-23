@@ -186,9 +186,7 @@ impl App {
             Action::PressEnter => self.run(Command::GoToAddress),
             // The thread that sleeps wakes the window, which then looks at the script again.
             Action::Pause => {
-                Task::perform(async { std::thread::sleep(Duration::from_secs(5)) }, |()| {
-                    Message::Wake
-                })
+                Task::perform(address::after(Duration::from_secs(5)), |()| Message::Wake)
             },
             Action::FocusAddress => {
                 self.demo_panel = true;
