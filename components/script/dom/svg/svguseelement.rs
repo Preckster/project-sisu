@@ -60,9 +60,8 @@ impl SVGUseElement {
             element.get_attribute_string_value_with_namespace(namespace, &local_name!("href"))
         })?;
         let href = href.trim();
-        let in_page = |fragment: &str| {
-            decode_id(fragment).map(|id| UseReference::InPage(Atom::from(id)))
-        };
+        let in_page =
+            |fragment: &str| decode_id(fragment).map(|id| UseReference::InPage(Atom::from(id)));
         // This is so whatever the base URL is.
         if let Some(fragment) = href.strip_prefix('#') {
             return in_page(fragment);

@@ -165,7 +165,9 @@ impl SvgFile {
                 _ => {
                     let index = file.elements.len();
                     if let Fate::Kept(parent) = parent {
-                        file.elements[parent].children.push(FileNode::Element(index));
+                        file.elements[parent]
+                            .children
+                            .push(FileNode::Element(index));
                     }
                     if let Some(id) = node.attribute("id") {
                         file.ids.entry(id.to_owned()).or_insert(index);
