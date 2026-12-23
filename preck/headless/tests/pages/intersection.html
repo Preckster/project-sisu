@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Elements on the screen</title>
+<!-- A frame of the page's own origin is told where the screen ends and may widen it with
+     rootMargin, so its text counts as on the screen although the frame lies below it. The two
+     frames of intersection-frame.htm are of another origin. The one below the screen gets no
+     such margin. The one on the screen sees its text, without rootBounds; it has a box that
+     scrolls, with a lazy image just out of the box's sight: its scrollMargin does not count
+     either, a margin around a root of its own does, and the engine still loads the image ahead
+     of the scrolling. -->
+<pre id="out"></pre>
+<iframe src="intersection-frame.htm#screen"></iframe>
+<div style="height: 3000px"></div>
+<iframe id="own"></iframe>
+<iframe src="intersection-frame.htm#below"></iframe>
+<script>
+  const lines = {};
+  function say(name, text) {
+    lines[name] = text;
+    document.getElementById("out").textContent = Object.keys(lines).sort()
+      .map((key) => key + ": " + lines[key]).join("\n");
+  }
+  new IntersectionObserver((entries) => say("page",
+    "intersecting " + entries[0].isIntersecting +
+    ", rootBounds " + (entries[0].rootBounds ? "given" : "null")))
+    .observe(document.getElementById("out"));
+  addEventListener("message", (event) => say(event.data.name, event.data.text));
+  document.getElementById("own").srcdoc = `<p id="target">text</p><script>
+    new IntersectionObserver((entries) => {
+      const entry = entries[0];
+      parent.postMessage({ name: "frame own", text: "intersecting " + entry.isIntersecting +
+        ", rootBounds " + (entry.rootBounds ? "given" : "null") }, "*");
+    }, { rootMargin: "10000px" }).observe(document.getElementById("target"));
+  <\/script>`;
+</script>
