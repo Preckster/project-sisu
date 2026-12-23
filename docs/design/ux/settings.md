@@ -292,7 +292,7 @@ Forty-five things have a place on the page: thirty-one settings, five lists, and
 | Is there a search field? | At the top in three: "Find in Settings" in Firefox, "Search settings" in Chromium and Brave. Edge has "Search settings" with "Most searched" shortcuts, and Vivaldi a search field; where those two stand was not recorded (seen) | At the top, named "Search settings", with no shortcuts (EL5, [EF1](#61-the-rules)) |
 | What comes first? | "Account and synchronisation" in Firefox, "You and Google" in Chromium, "Profiles" with three buttons for signing in in Edge, "Get started" in Brave, "General" in Vivaldi (seen) | What the browser opens when it starts (EL5) |
 | How many categories? | Firefox listed twelve, Chromium and Edge fourteen each, Brave sixteen, Mullvad Browser eleven, and Vivaldi twenty-one and "Display All" (seen) | Seven (EL3) |
-| Can everything be put back? | Chromium, Brave and Edge have a category "Reset settings" (seen). Chrome's help says of its reset that "Your saved bookmarks and passwords won't be deleted or changed."[5] Firefox has "Refresh", which "restores Firefox to its default state while keeping your essential data like bookmarks and passwords".[6] | One button under the list of categories ([section 7](#7-putting-everything-back)) |
+| Can everything be put back? | Chromium, Brave and Edge have a category "Reset settings" (seen). Chrome's help says of its reset that "Your saved bookmarks and passwords won't be deleted or changed."[5] Firefox has "Refresh", which "restores Firefox to its default state while keeping your essential data like bookmarks and passwords".[6] | One button at the end of General ([section 7](#7-putting-everything-back)) |
 | Can an administrator fix a setting? | Firefox reads "a JSON file called policies.json" from a folder beside its program;[7] Chrome's help tells a person to look at the bottom of its menu: "If you see “Managed by your organization,” your browser is managed."[9] | One file, two switches ([section 8](#8-one-file-for-every-account)) |
 
 ## 4. Every setting
@@ -1120,7 +1120,7 @@ Where more than one row for Escape applies, the innermost does.
 
 **EO1. Everything on the page can be done from the keyboard,** with the keys of section 10.1. Nothing needs a pointer, two keys at once beyond the modifiers, or a key held down.
 
-**EO2. The order of focus is the order of reading:** the Library of the sidebar, the search field, the button under it, the list of categories as one stop, then the settings of the category from top to bottom, each with its "Put back" after it when it has one, and at the end of General "Put all settings back".
+**EO2. The order of focus is the order of reading:** the Library of the sidebar, the search field, the button beside it, the list of categories as one stop, then the settings of the category from top to bottom, each with its "Put back" after it when it has one, and at the end of General "Put all settings back".
 
 **EO3. The list of categories is one stop, and so is each of the five lists.** (Five with the proxy; changed with the proxy, #539.) Tab enters the list of categories on the category that is shown and leaves it again; Up and Down move in it. A list of sites, of answers or of commands is entered on its first button and left with Tab; Up and Down move between its buttons in the order of reading: "Remove" for each row, then "Add a site" where there is one, then "Remove all"; for the commands, in each row "Change" and "Remove" for each key, then "Add a key", then "Put back" where the row has it, and, while the row says that the keys belong to another command, "Use it here instead" and "Cancel". An empty list is a stop as well, and what is read there is its one line, so that the line is not passed over ([ED3](#13-what-a-screen-reader-is-given)). That a list is one stop is a judgement; whether the list of commands, which is long, should be walked another way is #73's ([follow-up 1](#17-proposed-follow-ups)).
 
@@ -1140,14 +1140,14 @@ Each row begins on a page as the first column says, and the model fails if a run
 
 | # | Starts | Keys | Ends on | Then | Why |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Settings opened from the menu, Privacy first | Tab, Tab, Down, Tab, Tab | Protection mode, on "Privacy first" | mode: Privacy first | The search field, the button under it, the list of categories, the button under the list, the first setting. Focus lands on the mode that is on (EO4) |
+| 1 | Settings opened from the menu, Privacy first | Tab, Tab, Down, Tab | Protection mode, on "Privacy first" | mode: Privacy first | The search field, the button beside it, the list of categories, the first setting. Focus lands on the mode that is on (EO4) |
 | 2 | On the mode, Privacy first | Up | Protection mode, on "User-friendly" | mode: Privacy first | An arrow moves to the other mode and does not choose it (EO4) |
 | 3 | The same | Up, Space | Protection mode, on "User-friendly" | mode: User-friendly; said: "User-friendly is on. Cookies and site data are kept when you close the browser." | Space chooses. To User-friendly nothing is asked when no setting of the mode was changed by hand (EP2) |
 | 4 | Opened with "Change mode", User-friendly | Down, Space | "Cancel", in the question | mode: User-friendly | To Privacy first a question comes first, with focus on "Cancel" (EP2, EO6) |
 | 5 | The same | Down, Space, Escape | Protection mode, on "User-friendly" | mode: User-friendly | Escape is "Cancel": nothing changed, and focus is back on the mode that is on |
 | 6 | The same | Down, Space, Tab, Enter | Protection mode, on "Privacy first" | mode: Privacy first; said: "Privacy first is on. Cookies and site data are deleted when you close the browser, except for the sites to keep." | The answer that switches |
-| 7 | Opened from the menu | type `dark`, Tab, Tab, Tab, Tab, Space, Down, Down, Enter | Colours, on "Dark" | mode: User-friendly; colours: Dark | A setting is changed where the search shows it (EF5). Space opens the list, the arrows move in it, Enter chooses (EO4) |
-| 8 | The same | type `dark`, Tab, Tab, Tab, Tab, Escape | the search field | mode: User-friendly | Escape clears the search, and focus goes to the field (EF9) |
+| 7 | Opened from the menu | type `dark`, Tab, Tab, Tab, Space, Down, Down, Enter | Colours, on "Dark" | mode: User-friendly; colours: Dark | A setting is changed where the search shows it (EF5). Space opens the list, the arrows move in it, Enter chooses (EO4) |
+| 8 | The same | type `dark`, Tab, Tab, Tab, Escape | the search field | mode: User-friendly | Escape clears the search, and focus goes to the field (EF9) |
 | 9 | Nothing has been changed | Enter | "Put all settings back" | mode: User-friendly; said: "Nothing to put back: no setting has been changed." | No question (ER7) |
 | 10 | Dark colours and suggestions were chosen | Enter | "Cancel", in the question | mode: User-friendly; colours: Dark | The question, with focus on "Cancel" (ER4) |
 | 11 | The same | Enter, Tab, Enter | "Put all settings back" | mode: User-friendly; colours: The same as the system; said: "The settings were put back." | Put back; focus is where the question was asked |
@@ -1157,7 +1157,7 @@ Each row begins on a page as the first column says, and the model fails if a run
 | 15 | Opened with "Open settings"; the file fixes the lists' switch | Tab, Tab, Space | Keep the blocking lists up to date | mode: User-friendly; said: "Fixed in the file fixed-settings.json beside the program. It cannot be changed here." | A fixed switch takes focus, does not change, and says why (EA4) |
 | 16 | Dark colours and suggestions were chosen | Enter, Escape | "Put all settings back" | mode: User-friendly; colours: Dark | Escape in the question is "Cancel": nothing is put back, and there is nothing to undo (EO6) |
 | 17 | The same | Enter, Enter | "Put all settings back" | mode: User-friendly; colours: Dark | Enter on "Cancel", where focus starts, does the same |
-| 18 | The same | Enter, Tab, Enter, Shift+Tab, Space, Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page, the stop before, is turned: "Undo" is gone (ER8) |
+| 18 | The same | Enter, Tab, Enter, Shift+Tab, Space, Tab, Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page, the stop before, is turned: "Undo" is gone, and Tab passes its "Put back" to the button (ER8) |
 
 ## 11. Names and storing
 

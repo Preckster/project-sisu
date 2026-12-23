@@ -55,7 +55,7 @@ fn theme(page: &Page) -> String {
 #[test]
 fn row_1_opened_from_the_menu_in_privacy_first() {
     let mut p = page(fresh().in_mode(Mode::PrivacyFirst), OpenAt::Menu);
-    keys(&mut p, &["Tab", "Tab", "Down", "Tab", "Tab"]);
+    keys(&mut p, &["Tab", "Tab", "Down", "Tab"]);
     assert_eq!(p.focus, Stop::Thing("protection.mode"));
     assert_eq!(p.on.as_deref(), Some("privacy-first"));
     assert_eq!(p.cat, Cat::Privacy);
@@ -112,7 +112,6 @@ fn rows_7_and_8_a_setting_is_changed_where_the_search_shows_it() {
             "Tab",
             "Tab",
             "Tab",
-            "Tab",
             "Space",
             "Down",
             "Down",
@@ -125,7 +124,7 @@ fn rows_7_and_8_a_setting_is_changed_where_the_search_shows_it() {
     assert_eq!(p.mode(), Mode::UserFriendly);
     // Escape clears the search, and focus goes to the field (rule EF9).
     let mut p = page(fresh(), OpenAt::Menu);
-    keys(&mut p, &["type:dark", "Tab", "Tab", "Tab", "Tab", "Escape"]);
+    keys(&mut p, &["type:dark", "Tab", "Tab", "Tab", "Escape"]);
     assert_eq!(p.focus, Stop::Search);
     assert_eq!(p.text, "");
     assert_eq!(p.mode(), Mode::UserFriendly);
@@ -231,7 +230,7 @@ fn row_18_a_change_after_putting_back_takes_undo_away() {
     // The new tab page's switch is the stop before "Put all settings back", which ends General.
     keys(
         &mut p,
-        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab"],
+        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
     );
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
