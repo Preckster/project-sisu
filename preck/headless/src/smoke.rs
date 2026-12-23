@@ -30,6 +30,8 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
+#[cfg(target_os = "linux")]
+use crate::load::collect_text_when;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
 use crate::server::Server;
 #[cfg(target_os = "linux")]
@@ -1417,16 +1419,14 @@ fn check_heavy_frames_of_other_sites(
     };
     let all = format!("{0} of {0} fetched, 0 failed", totals[0]);
     let all_say = |text: &str| text.matches(&all).count() == totals.len();
-    let page = collect_page_when(&mut run, &url, 20 * PAGE_PATIENCE, |page| {
-        all_say(&page.text)
-    });
+    let page = collect_text_when(&mut run, &url, 20 * PAGE_PATIENCE, all_say);
     let content = run.content_processes();
     run.finish();
     match page {
-        Ok(page) if all_say(&page.text) => {},
-        Ok(page) => result.problems.push(format!(
+        Ok(text) if all_say(&text) => {},
+        Ok(text) => result.problems.push(format!(
             "not every frame says that all its fetches arrived: {:?}",
-            page.text.trim()
+            text.trim()
         )),
         Err(error) => result
             .problems
@@ -1495,15 +1495,13 @@ fn check_all_arrive(
     let all = format!("{total} of {total} fetched, 0 failed");
     let all_say = |text: &str| text.matches(&all).count() == frames;
     // Up to 100 rounds, and the work of a debug build.
-    let page = collect_page_when(&mut run, url, 20 * PAGE_PATIENCE, |page| {
-        all_say(&page.text)
-    });
+    let page = collect_text_when(&mut run, url, 20 * PAGE_PATIENCE, all_say);
     run.finish();
     match page {
-        Ok(page) if all_say(&page.text) => {},
-        Ok(page) => result.problems.push(format!(
+        Ok(text) if all_say(&text) => {},
+        Ok(text) => result.problems.push(format!(
             "the page does not say that all arrived: {:?}",
-            page.text.trim()
+            text.trim()
         )),
         Err(error) => result
             .problems
