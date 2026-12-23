@@ -310,6 +310,12 @@ impl ProxyConfig {
         }
     }
 
+    /// Whether the connection is direct in the sense of section 2: both pairs of schemes go
+    /// straight to their destination. A refused one is not direct, and exceptions do not count.
+    pub fn is_direct(&self) -> bool {
+        self.plain == Route::Direct && self.secure == Route::Direct
+    }
+
     /// What happens to a request for `host`. An exception does not open a way for a scheme that
     /// is refused.
     pub fn route(&self, secure: bool, host: &str) -> &Route {

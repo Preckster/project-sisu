@@ -101,6 +101,13 @@ walkdir = { workspace = true }
 webpki-roots = { workspace = true }
 webrender_api = { workspace = true }
 
+# Rule XP14 of docs/design/proxy.md: the roots that the system holds.
+[target.'cfg(windows)'.dependencies]
+schannel = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustls-native-certs = { workspace = true }
+
 [dev-dependencies]
 flate2 = { workspace = true }
 fst = { workspace = true }

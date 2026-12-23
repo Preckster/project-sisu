@@ -2319,6 +2319,7 @@ async fn http_network_fetch(
                 context.ca_certificates.clone(),
                 context.ignore_certificate_errors,
                 context.state.override_manager.clone(),
+                &context.state.proxy,
             );
             tls_config.alpn_protocols = vec!["http/1.1".into()];
 

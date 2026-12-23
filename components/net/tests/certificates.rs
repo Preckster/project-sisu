@@ -1,0 +1,218 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Rule XP14 of `docs/design/proxy.md`: while the connection is not direct, certificates are
+//! checked by a verifier that fetches nothing, and a root that was installed on the system still
+//! works.
+//!
+//! The certificates under `certificates/` were made for these tests. The keys of their root and
+//! intermediate do not exist any more. `root.crt` is installed by the Windows check for the time
+//! of the unit tests, which then sets `PRECK_TEST_ROOT_INSTALLED`.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+
+use net::connector::{
+    CACertificates, VerifierChoice, choose_verifier, create_http_client, create_tls_config,
+    roots_verifier, verifier_for, verifier_of,
+};
+use net::door::ProxyConfig;
+use net_traits::request::{Referrer, RequestBuilder};
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use servo_url::ServoUrl;
+use url::Host;
+
+use crate::{fetch_with_context, mock_origin, new_fetch_context};
+
+const ROOT: &[u8] = include_bytes!("certificates/root.crt");
+const INTERMEDIATE: &[u8] = include_bytes!("certificates/intermediate.crt");
+const LEAF: &[u8] = include_bytes!("certificates/leaf.crt");
+const LEAF_OF_INTERMEDIATE: &[u8] = include_bytes!("certificates/leaf_of_intermediate.crt");
+const KEY: &[u8] = include_bytes!("certificates/leaf.key");
+
+fn certificate(pem: &[u8]) -> CertificateDer<'static> {
+    CertificateDer::from_pem_slice(pem).unwrap()
+}
+
+fn manual(bypass: &str) -> ProxyConfig {
+    ProxyConfig::new("manual", "http://127.0.0.1:1", bypass, |_| None)
+}
+
+#[test]
+fn test_choice_of_the_verifier() {
+    use VerifierChoice::*;
+    for (direct, system_may_fetch, built_in_only, choice) in [
+        (true, true, false, Platform),
+        (true, false, false, Platform),
+        (false, false, false, Platform),
+        (false, true, false, BuiltInAndLocalRoots),
+        (true, true, true, BuiltInRoots),
+        (true, false, true, BuiltInRoots),
+        (false, false, true, BuiltInRoots),
+        (false, true, true, BuiltInAndLocalRoots),
+    ] {
+        assert_eq!(
+            choose_verifier(direct, system_may_fetch, built_in_only),
+            choice,
+            "direct {direct}, system may fetch {system_may_fetch}, built in {built_in_only}"
+        );
+    }
+}
+
+#[test]
+fn test_verifier_of_each_proxy_configuration() {
+    let not_direct = if cfg!(any(windows, target_os = "macos")) {
+        VerifierChoice::BuiltInAndLocalRoots
+    } else {
+        VerifierChoice::Platform
+    };
+    let no_variables = ProxyConfig::new("system", "", "", |_| None);
+    for direct in [ProxyConfig::direct(), no_variables] {
+        assert!(direct.is_direct());
+        assert_eq!(verifier_for(&direct), VerifierChoice::Platform);
+    }
+    // A proxy for one pair of schemes only, a proxy with an exception, and nothing at all.
+    let one_scheme = ProxyConfig::new("system", "", "", |name| {
+        (name == "http_proxy").then(|| "http://127.0.0.1:1".into())
+    });
+    let refused = ProxyConfig::new("refuse", "", "", |_| None);
+    for config in [manual(""), manual("example.org"), one_scheme, refused] {
+        assert!(!config.is_direct());
+        assert_eq!(verifier_for(&config), not_direct, "{config:?}");
+    }
+}
+
+#[test]
+fn test_verifier_that_is_built_for_each_choice() {
+    let built = |choice| format!("{:?}", verifier_of(choice, CACertificates::Default));
+    assert!(!built(VerifierChoice::Platform).starts_with("WebPkiServerVerifier"));
+    for choice in [
+        VerifierChoice::BuiltInRoots,
+        VerifierChoice::BuiltInAndLocalRoots,
+    ] {
+        assert!(
+            built(choice).starts_with("WebPkiServerVerifier"),
+            "{choice:?}"
+        );
+    }
+}
+
+fn check(
+    local: &[&[u8]],
+    added: &[&[u8]],
+    leaf: &[u8],
+    intermediates: &[&[u8]],
+    name: &str,
+) -> bool {
+    let certificates = |list: &[&[u8]]| list.iter().map(|pem| certificate(pem)).collect::<Vec<_>>();
+    roots_verifier(certificates(local), certificates(added))
+        .verify_server_cert(
+            &certificate(leaf),
+            &certificates(intermediates),
+            &ServerName::try_from(name).unwrap(),
+            &[],
+            UnixTime::now(),
+        )
+        .is_ok()
+}
+
+#[test]
+fn test_installed_and_added_roots_are_trusted() {
+    for name in ["localhost", "127.0.0.1"] {
+        assert!(check(&[ROOT], &[], LEAF, &[], name), "local, {name}");
+        assert!(check(&[], &[ROOT], LEAF, &[], name), "added, {name}");
+        assert!(!check(&[], &[], LEAF, &[], name), "neither, {name}");
+    }
+    assert!(!check(&[ROOT], &[], LEAF, &[], "other.invalid"));
+}
+
+/// The cost that XP14 names: a certificate that the server left out is not looked for.
+#[test]
+fn test_incomplete_chain_fails() {
+    assert!(check(
+        &[ROOT],
+        &[],
+        LEAF_OF_INTERMEDIATE,
+        &[INTERMEDIATE],
+        "localhost"
+    ));
+    assert!(!check(&[ROOT], &[], LEAF_OF_INTERMEDIATE, &[], "localhost"));
+}
+
+/// Answers one `https:` request on this computer with the certificate of the test root.
+fn server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = Arc::new(
+        rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate(LEAF)],
+                PrivateKeyDer::from_pem_slice(KEY).unwrap(),
+            )
+            .unwrap(),
+    );
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut connection = rustls::ServerConnection::new(config).unwrap();
+        let mut stream = rustls::Stream::new(&mut connection, &mut socket);
+        let mut request = [0; 4096];
+        // A client that refuses the certificate makes the read fail.
+        if stream.read(&mut request).is_ok() {
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = stream.flush();
+        }
+    });
+    port
+}
+
+/// Whether a page loads from [`server`] under a proxy configuration that the server's address is
+/// an exception of: not direct, and still nothing but this computer is talked to.
+fn loads(ca_certificates: CACertificates<'static>) -> bool {
+    let config = Arc::new(manual("127.0.0.1"));
+    assert!(!config.is_direct());
+    let mut context = new_fetch_context(None, None, None);
+    let state = Arc::get_mut(&mut context.state).unwrap();
+    state.client = create_http_client(
+        create_tls_config(
+            ca_certificates,
+            false,
+            state.override_manager.clone(),
+            &config,
+        ),
+        config.clone(),
+    );
+    state.proxy = config;
+
+    let url = ServoUrl::parse(&format!("https://127.0.0.1:{}/", server())).unwrap();
+    assert!(matches!(url.host(), Some(Host::Ipv4(_))));
+    let request = RequestBuilder::new(
+        None,
+        net_traits::blob_url_store::UrlWithBlobClaim::from_url_without_having_claimed_blob(url),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .build();
+    fetch_with_context(request, &mut context).status.code() == http::StatusCode::OK
+}
+
+#[test]
+fn test_page_loads_under_a_proxy_with_an_added_root() {
+    assert!(loads(CACertificates::Override(vec![certificate(ROOT)])));
+}
+
+#[test]
+fn test_page_loads_under_a_proxy_with_an_installed_root() {
+    if std::env::var_os("PRECK_TEST_ROOT_INSTALLED").is_none() {
+        return;
+    }
+    assert!(net::connector::local_roots().contains(&certificate(ROOT)));
+    assert!(loads(CACertificates::Default));
+}
