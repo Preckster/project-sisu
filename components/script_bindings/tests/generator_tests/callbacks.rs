@@ -1522,28 +1522,9 @@ fn call_a_function_of_the_second_realm() -> (Option<u32>, Option<u32>) {
     result.expect("the test ran")
 }
 
-/// What Boa does today: a function that script made is entered, and its exception reported, in the realm that
-/// is current, which is the caller's (world 0), and not in the function's own (world 1). `AutoRealm::new` on the
-/// function enters the current realm (`realm_of`: Boa keeps `get_function_realm` to itself), so `EnterRealm`
-/// and the realm of the report are the current one, and `call_setup` reports to the wrong global.
-///
-/// The request for the fork is in the pull request and in `script-bindings-callbacks.md`: make
-/// `JsObject::get_function_realm` public. When that is in the pin, this test fails, and `realm_of` is made to use
-/// it; then the test below is run without `--ignored` (and this one is deleted).
-#[test]
-fn a_callback_made_in_a_second_realm_is_entered_and_reported_in_the_current_realm_until_the_fork_says_better()
- {
-    assert_eq!(
-        call_a_function_of_the_second_realm(),
-        (Some(0), Some(0)),
-        "Boa now says the function's realm: take `function-realm` into the pin, and let `realm_of` use it"
-    );
-}
-
 /// What the standard asks for: the call runs in the function's realm (world 1) and its exception is reported to
-/// that realm's global. It fails today (see above), which is the answer to the topic `function-realm`.
+/// that realm's global. `realm_of` in the stand-in asks Boa (`JsObject::get_function_realm`).
 #[test]
-#[ignore = "waits for the topic `function-realm` of the fork: JsObject::get_function_realm public"]
 fn a_callback_made_in_a_second_realm_is_called_in_that_realm_and_reported_to_its_global() {
     assert_eq!(
         call_a_function_of_the_second_realm(),

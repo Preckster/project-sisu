@@ -360,12 +360,9 @@ pub(crate) fn get_element_target(
                 .owner_document()
                 .target_base_element()
                 .and_then(|base_element| {
-                    let element = base_element.upcast::<Element>();
-                    if element.has_attribute(&local_name!("target")) {
-                        Some(element.get_string_attribute(&local_name!("target")))
-                    } else {
-                        None
-                    }
+                    base_element
+                        .upcast::<Element>()
+                        .get_nullable_string_attribute(&local_name!("target"))
                 })
         }
     });
@@ -431,7 +428,8 @@ pub(crate) fn follow_hyperlink(
     };
     let (maybe_chosen, history_handling) = match target_attribute_value {
         Some(name) => {
-            let (maybe_chosen, window_open_type) = source.choose_a_navigable(cx, &name, noopener);
+            let (maybe_chosen, window_open_type) =
+                source.choose_a_navigable(cx, &source, &name, noopener);
             let history_handling = if window_open_type != WindowOpenType::ExistingOrNone {
                 NavigationHistoryBehavior::Replace
             } else {

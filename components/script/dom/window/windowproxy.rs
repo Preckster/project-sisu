@@ -16,7 +16,9 @@ use itertools::Either;
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
 #[cfg(not(feature = "spidermonkey"))]
-use js::dom::{MaybeUnreflectedDom, set_window_proxy_target, window_proxy_object};
+use js::dom::{
+    MaybeUnreflectedDom, new_window_proxy_object, set_window_proxy_target, window_proxy_object,
+};
 #[cfg(feature = "spidermonkey")]
 use js::gc::{HandleId, HandleObject, HandleValue, MutableHandleObject};
 #[cfg(feature = "spidermonkey")]
@@ -471,24 +473,42 @@ impl WindowProxy {
     }
 
     /// A `WindowProxy` for a browsing context of another script thread: the window of the browsing context is a
-    /// `DissimilarOriginWindow`, which the proxy has traps for (what a page of another origin may read of it). Both are
-    /// milestone 6e's on Boa. A page with one window and no frame never asks for one: the constellation sends a
-    /// remote proxy's browsing context only for a frame of another process, an opener of another thread, and a
-    /// message from a window of another thread.
+    /// `DissimilarOriginWindow`, and the object is an empty one that points at its global, so that nothing can be
+    /// read from it (decision D5 of `docs/design/boa-swap/milestone-5.md`). What a page of another origin may read
+    /// of it is milestone 6e's.
     #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
     pub(crate) fn new_dissimilar_origin(
-        _cx: &mut JSContext,
-        _global_to_clone_from: &GlobalScope,
-        _browsing_context_id: BrowsingContextId,
-        _webview_id: WebViewId,
-        _parent: Option<&WindowProxy>,
-        _opener: Option<BrowsingContextId>,
-        _creator: CreatorBrowsingContextInfo,
+        cx: &mut JSContext,
+        global_to_clone_from: &GlobalScope,
+        browsing_context_id: BrowsingContextId,
+        webview_id: WebViewId,
+        parent: Option<&WindowProxy>,
+        opener: Option<BrowsingContextId>,
+        creator: CreatorBrowsingContextInfo,
     ) -> DomRoot<WindowProxy> {
-        js::boa_stub!(
-            "a WindowProxy for a browsing context of another script thread",
-            "6e"
-        )
+        // The browsing context is a DOM object in the collector before its window, which holds it, is made.
+        let window_proxy = MaybeUnreflectedDom::from_box(Box::new(WindowProxy::new_inherited(
+            browsing_context_id,
+            webview_id,
+            None,
+            None,
+            parent,
+            opener,
+            creator,
+        )))
+        .into_root();
+
+        let window = DissimilarOriginWindow::new(cx, global_to_clone_from, &window_proxy);
+        let js_proxy = new_window_proxy_object(window.reflector().get_jsobject());
+
+        // SAFETY: the object was just made by the stand-in, and the browsing context has no wrapper yet.
+        unsafe {
+            window_proxy
+                .reflector
+                .init_reflector::<WindowProxy>(js_proxy);
+        }
+        window_proxy
     }
 
     /// <https://html.spec.whatwg.org/multipage/#creating-a-new-top-level-traversable>
@@ -748,7 +768,17 @@ impl WindowProxy {
 
         // Step 13. Let targetNavigable and windowType be the result of applying the rules for
         // choosing a navigable given target, sourceDocument's node navigable, and noopener.
-        let (chosen, window_type) = match self.choose_a_navigable(cx, &non_empty_target, noopener) {
+
+        let Some(source_browsing_context) = source_document.browsing_context() else {
+            return Ok(None);
+        };
+
+        let (chosen, window_type) = match self.choose_a_navigable(
+            cx,
+            &source_browsing_context,
+            &non_empty_target,
+            noopener,
+        ) {
             (Some(chosen), window_type) => (chosen, window_type),
             // Step 14. If targetNavigable is null, then return null.
             (None, _) => return Ok(None),
@@ -850,12 +880,13 @@ impl WindowProxy {
     pub(crate) fn choose_a_navigable(
         &self,
         cx: &mut JSContext,
+        current_navigable: &WindowProxy,
         name: &DOMString,
         noopener: bool,
     ) -> (Option<DomRoot<WindowProxy>>, WindowOpenType) {
         // Step 3. Let sandboxingFlagSet be currentNavigable's active document's active
         // sandboxing flag set.
-        let sandboxing_flag_set = self
+        let sandboxing_flag_set = current_navigable
             .document()
             .map(|document| document.active_sandboxing_flag_set())
             .unwrap_or_default();
@@ -863,6 +894,7 @@ impl WindowProxy {
         let chosen = if name.is_empty() || name.eq_ignore_ascii_case("_self") {
             // Step 4. If name is the empty string or an ASCII case-insensitive match for
             // "_self", then set chosen to currentNavigable.
+            // <https://github.com/whatwg/html/issues/13484> for why we use `self`.
             Some(DomRoot::from_ref(self))
         } else if name.eq_ignore_ascii_case("_parent") {
             // Step 5. Otherwise, if name is an ASCII case-insensitive match for
@@ -923,11 +955,7 @@ impl WindowProxy {
         let mut window_type = WindowOpenType::NewAndUnrestricted;
 
         // Substep 3. Let currentDocument be currentNavigable's active document.
-        let current_document = self
-            .currently_active
-            .get()
-            .and_then(ScriptThread::find_document)
-            .unwrap();
+        let current_document = current_navigable.document().unwrap();
 
         // Substep 1. Consume user activation of currentNavigable's active window.
         current_document.window().consume_user_activation();
@@ -967,7 +995,7 @@ impl WindowProxy {
             // Substep 7.2. Set chosen to the result of creating a new top-level traversable
             // given null, targetName, and currentNavigable.
             // TODO: pass `null` here instead
-            self.creating_a_new_top_level_traversable(
+            current_navigable.creating_a_new_top_level_traversable(
                 cx,
                 true,
                 target_name,
@@ -979,7 +1007,7 @@ impl WindowProxy {
             // Substep 8.1. Set chosen to the result of creating a new top-level traversable given
             // currentNavigable's active browsing context, targetName, and currentNavigable.
             // TODO: instead of the boolean, pass the browsing context here
-            self.creating_a_new_top_level_traversable(
+            current_navigable.creating_a_new_top_level_traversable(
                 cx,
                 false,
                 target_name,
