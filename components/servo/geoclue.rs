@@ -549,12 +549,14 @@ pub(crate) mod tests {
         let answer = answers
             .recv_timeout(std::time::Duration::from_secs(20))
             .expect("an answer");
-        assert_eq!(answer.unwrap_err().message, ENDED_BY_PROXY);
+        assert_eq!(answer.err().expect("an error").message, ENDED_BY_PROXY);
     }
 
     /// Run by the test of the delegate, which holds the preferences. Called while a proxy is set.
     pub(crate) fn a_proxy_ends_what_is_under_way() {
-        let options = GeolocationRequestOptions::default();
+        let options = GeolocationRequestOptions {
+            high_accuracy: false,
+        };
         let mut state = GeoclueTaskState::default();
 
         // What was under way when the proxy was set.
