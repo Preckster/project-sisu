@@ -1271,8 +1271,38 @@ fn layout_block_level_child(
             state.bfc_relative_block_position = block_position;
             state.current_margin = margin;
         }
-        positioning_context.truncate(&positioning_context_length_before_layout);
-        return None;
+        // The absolutely positioned boxes in it (or the box itself, if it is one) whose
+        // containing block is further out are still shown, as in Firefox. Their
+        // placeholders take the place of the box in the tree.
+        let placeholders =
+            positioning_context.placeholders_since(&positioning_context_length_before_layout);
+        if placeholders.is_empty() {
+            return None;
+        }
+        let rect = LogicalRect {
+            start_corner: LogicalVec2 {
+                inline: Au::zero(),
+                block: placement_state.current_block_direction_position,
+            },
+            size: LogicalVec2::zero(),
+        };
+        positioning_context.adjust_static_position_of_hoisted_fragments(
+            &rect,
+            placement_state.containing_block.style.writing_mode,
+            positioning_context_length_before_layout,
+        );
+        let fragment = Fragment::Positioning(PositioningFragment::new_anonymous(
+            placement_state.containing_block.style.to_arc(),
+            LogicalVec2::zero(),
+            FragmentChildren(
+                placeholders
+                    .into_iter()
+                    .map(|fragment| FragmentAndLogicalRect::new(fragment, LogicalRect::zero()))
+                    .collect(),
+            ),
+            false, /* is_line_box */
+        ));
+        return Some(FragmentAndLogicalRect::new(fragment, rect));
     }
 
     placement_state.place_fragment_and_update_baseline(&mut fragment, sequential_layout_state);

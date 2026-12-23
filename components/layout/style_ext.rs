@@ -41,6 +41,7 @@ use webrender_api as wr;
 use webrender_api::units::LayoutTransform;
 
 use crate::containing_block::{ContainingBlock, IndefiniteContainingBlock};
+use crate::dom::NodeExt;
 use crate::dom_traversal::{Contents, NodeAndStyleInfo};
 use crate::fragment_tree::FragmentFlags;
 use crate::geom::{
@@ -81,6 +82,19 @@ impl DisplayGeneratingBox {
         contents: &Contents,
         info: &NodeAndStyleInfo,
     ) -> Self {
+        // A `<fieldset>` lays its content out as a block also when it is a `-webkit-box`,
+        // as in Firefox.
+        if let Self::OutsideInside { outside, .. } = self &&
+            info.style.get_box().display.inside() == stylo::DisplayInside::WebkitBox &&
+            info.node.is_html_fieldset_element()
+        {
+            return Self::OutsideInside {
+                outside: *outside,
+                inside: DisplayInside::FlowRoot {
+                    is_list_item: false,
+                },
+            };
+        }
         if matches!(contents, Contents::NonReplaced(_)) {
             return *self;
         }

@@ -1266,12 +1266,25 @@ impl InlineFormattingContextLayout<'_> {
     ) {
         let line_fate = self.count_line_for_line_clamp();
         if line_fate == LineFate::Hidden {
+            // Absolutely positioned boxes are still shown, as in Firefox. A line with only
+            // them on it is a phantom line, which takes no space.
+            let mut absolutes = std::mem::take(&mut self.current_line.line_items);
+            absolutes.retain_mut(|item| match item {
+                LineItem::AbsolutelyPositioned(inline_box, _) => {
+                    *inline_box = None;
+                    true
+                },
+                _ => false,
+            });
             self.current_line = LineUnderConstruction::new(LogicalVec2 {
                 inline: Au::zero(),
                 block: self.current_line.start_position.block,
             });
-            self.current_line.for_block_level = for_block_level;
-            return;
+            if absolutes.is_empty() {
+                self.current_line.for_block_level = for_block_level;
+                return;
+            }
+            self.current_line.line_items = absolutes;
         }
 
         let hanging_white_space = self
@@ -1449,9 +1462,13 @@ impl InlineFormattingContextLayout<'_> {
     }
 
     /// Count the line under construction for `-webkit-line-clamp`. The line that only holds
-    /// a block box does not count: the lines inside of that box do.
+    /// a block box does not count: the lines inside of that box do. It is always kept, as
+    /// the clamp point may be inside of the box.
     fn count_line_for_line_clamp(&mut self) -> LineFate {
-        let counts = !self.current_line.for_block_level && !self.current_line.is_phantom();
+        if self.current_line.for_block_level {
+            return LineFate::Kept;
+        }
+        let counts = !self.current_line.is_phantom();
         let Some(line_clamp) = self
             .sequential_layout_state
             .as_mut()
@@ -1491,7 +1508,12 @@ impl InlineFormattingContextLayout<'_> {
         };
 
         let line_end = self.current_line.inline_position - hanging_white_space;
-        let mut excess = line_end + ellipsis.total_advance() - self.available_line_space();
+        // Among floats, the space of a line grows to fit content that cannot break. The
+        // ellipsis must still be inside of the box.
+        let space = self
+            .available_line_space()
+            .min(self.containing_block().inline_size());
+        let mut excess = line_end + ellipsis.total_advance() - space;
         let mut removed = Au::zero();
         for index in (0..self.current_line.line_items.len()).rev() {
             if excess <= Au::zero() {

@@ -605,6 +605,11 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
             .is_some_and(|element| element.local_name() == &local_name!("wbr"))
     }
 
+    fn is_html_fieldset_element(&self) -> bool {
+        self.as_html_element()
+            .is_some_and(|element| element.local_name() == &local_name!("fieldset"))
+    }
+
     fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>)> {
         let (resource, metadata) = self.image_data()?;
         let width = metadata.map(|metadata| metadata.width).unwrap_or_default();

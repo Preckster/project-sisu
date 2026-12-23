@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>-webkit-line-clamp cuts a word that is wider than the line, so that the ellipsis shows</title>
+<link rel="match" href="line-clamp-long-word-ref.html">
+<link rel="stylesheet" href="/fonts/ahem.css">
+<style>
+  .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; width: 100px; font: 20px/20px Ahem; }
+</style>
+<div class="clamp">XXXXXXXXXX XX</div>
