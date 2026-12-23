@@ -15,12 +15,32 @@ use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
 
 use crate::Constellation;
+use crate::ancestors::is_held_or_above;
 use crate::event_loop::EventLoop;
 
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Constellation<STF, SWF> {
     fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool> {
         let named = self.pipelines.get(&pipeline)?;
         self.same_group(source, named.webview_id)
+    }
+
+    fn pipeline_in_process_or_above(
+        &self,
+        source: PipelineId,
+        pipeline: PipelineId,
+    ) -> Option<bool> {
+        self.pipelines.get(&pipeline)?;
+        let process = self.pipelines.get(&source)?.event_loop.id();
+        let held = self
+            .pipelines
+            .iter()
+            .filter(|(_, page)| page.event_loop.id() == process)
+            .map(|(id, _)| *id);
+        // The page that holds the frame, also when it was left and is kept in the history.
+        Some(is_held_or_above(pipeline, held, |page| {
+            let context = self.pipelines.get(&page)?.browsing_context_id;
+            self.browsing_contexts.get(&context)?.parent_pipeline_id
+        }))
     }
 
     fn browsing_context_in_group(

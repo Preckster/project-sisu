@@ -21,7 +21,8 @@
 //!    pages of other processes): **a pipeline or browsing context that a message names must be in
 //!    the browsing context group of the web view that it is sent for**, which is as far as a page
 //!    can reach another by the web platform's own rules (a parent, a child, an opener, a window
-//!    that it opened); an iframe is one that a page of the sender's process embeds; and only a
+//!    that it opened); a page whose origin is asked is one of the sender's process, or is above
+//!    one of them; an iframe is one that a page of the sender's process embeds; and only a
 //!    top-level page closes its web view.
 //!
 //! `check` and `named` have no wildcard arm: a new kind of message in
@@ -414,6 +415,9 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
 pub enum Named {
     /// A pipeline, in the browsing context group of the web view that the message is for.
     Pipeline(PipelineId),
+    /// A pipeline whose origin is asked: a page of the sender's process, or one above such a page
+    /// (a parent, the parent of that one, and so on).
+    OwnOrAncestor(PipelineId),
     /// A browsing context, in that group.
     BrowsingContext(BrowsingContextId),
     /// An iframe's browsing context, whose parent page is in the sender's process.
@@ -437,10 +441,11 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::GetChildBrowsingContextId(context, ..) => vec![Named::BrowsingContext(*context)],
         M::PostMessage { target, .. } => vec![Named::BrowsingContext(*target)],
         M::GetBrowsingContextInfo(pipeline, _) |
-        M::GetDocumentOrigin(pipeline, _) |
         M::IsCurrentlyFullyActive(pipeline, _) |
-        M::GetDocumentOriginDetails(pipeline, _) |
         M::ForwardKeyboardScroll(pipeline, _) => vec![Named::Pipeline(*pipeline)],
+        M::GetDocumentOrigin(pipeline, _) | M::GetDocumentOriginDetails(pipeline, _) => {
+            vec![Named::OwnOrAncestor(*pipeline)]
+        },
         M::RemoveIFrame(context, _) => vec![Named::IFrameOfProcess(*context)],
         M::IFrameSizes(sizes) => sizes
             .iter()
@@ -521,6 +526,13 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
 pub trait Pages {
     /// Whether `pipeline` is in the browsing context group of `source`.
     fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool>;
+    /// Whether `pipeline` is a page of the process of `source`, or is above a page of that
+    /// process: the page that holds its frame, the page that holds that one's, and so on.
+    fn pipeline_in_process_or_above(
+        &self,
+        source: PipelineId,
+        pipeline: PipelineId,
+    ) -> Option<bool>;
     /// Whether browsing context `context` is in the browsing context group of `source`.
     fn browsing_context_in_group(
         &self,
@@ -559,6 +571,12 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
                 pages.pipeline_in_group(*source, pipeline),
                 format!(
                     "the page {pipeline:?}, which is not in the browsing context group of {source:?}"
+                ),
+            ),
+            Named::OwnOrAncestor(pipeline) => (
+                pages.pipeline_in_process_or_above(*source, pipeline),
+                format!(
+                    "the page {pipeline:?} to learn its origin, which is neither a page of the process of {source:?} nor above one"
                 ),
             ),
             Named::BrowsingContext(context) => (

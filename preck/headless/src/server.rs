@@ -62,6 +62,9 @@ const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the check of frames of other sites on several levels (issue #737).
+const LEVELS_TOP_PAGE: &str = include_str!("../tests/broker/levels-top.html");
+const LEVELS_PAGE: &str = include_str!("../tests/broker/levels.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -116,12 +119,16 @@ pub struct Hit {
     pub conditional: bool,
 }
 
+/// A second address of this machine, for a page of a third site (`127.0.0.1` and `localhost` are
+/// the first two).
+pub const THIRD_SITE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+
 pub struct Server {
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
     run: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<(Ipv4Addr, JoinHandle<()>)>,
 }
 
 impl Server {
@@ -131,33 +138,38 @@ impl Server {
             "cannot read the pages directory {}",
             root.display()
         ))?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let port = listener.local_addr()?.port();
+        let (first, third) = listeners()?;
+        let port = first.local_addr()?.port();
         let hits = Arc::new(Mutex::new(Vec::new()));
         let run = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
 
-        let thread = {
-            let (hits, run, stop) = (hits.clone(), run.clone(), stop.clone());
-            thread::spawn(move || {
-                for stream in listener.incoming() {
-                    if stop.load(Ordering::SeqCst) {
-                        break;
+        let threads = [(Ipv4Addr::LOCALHOST, first), (THIRD_SITE, third)]
+            .into_iter()
+            .map(|(address, listener)| {
+                let (root, hits, run, stop) =
+                    (root.clone(), hits.clone(), run.clone(), stop.clone());
+                let thread = thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let Ok(stream) = stream else { continue };
+                        let (root, hits, run) = (root.clone(), hits.clone(), run.clone());
+                        thread::spawn(move || {
+                            let _ = handle(stream, &root, &hits, &run);
+                        });
                     }
-                    let Ok(stream) = stream else { continue };
-                    let (root, hits, run) = (root.clone(), hits.clone(), run.clone());
-                    thread::spawn(move || {
-                        let _ = handle(stream, &root, &hits, &run);
-                    });
-                }
+                });
+                (address, thread)
             })
-        };
+            .collect();
         Ok(Server {
             port,
             hits,
             run,
             stop,
-            thread: Some(thread),
+            threads,
         })
     }
 
@@ -187,10 +199,24 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so that it sees the flag.
-        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
-        if let Some(thread) = self.thread.take() {
+        // Wake each accept loop so that it sees the flag.
+        for (address, thread) in self.threads.drain(..) {
+            let _ = TcpStream::connect((address, self.port));
             let _ = thread.join();
+        }
+    }
+}
+
+/// Listeners on one free port of `127.0.0.1` and of [`THIRD_SITE`]. A port that is free on the
+/// first address can be taken on the second, so a few are tried.
+fn listeners() -> std::io::Result<(TcpListener, TcpListener)> {
+    let mut tries = 0;
+    loop {
+        let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        match TcpListener::bind((THIRD_SITE, first.local_addr()?.port())) {
+            Ok(third) => return Ok((first, third)),
+            Err(error) if tries == 20 => return Err(error),
+            Err(_) => tries += 1,
         }
     }
 }
@@ -438,6 +464,20 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
+        ),
+        "/levels-top.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_TOP_PAGE.as_bytes(),
+        ),
+        "/levels.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_PAGE.as_bytes(),
         ),
         "/left-frame.html" => respond(
             &mut stream,

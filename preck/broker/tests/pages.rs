@@ -801,6 +801,7 @@ fn check_16_an_answer_that_leads_to_a_file_or_another_scheme_is_not_a_final_addr
 /// What the constellation says of its pages, for [`constellation::check_named`].
 struct Known {
     pipelines_in_group: HashSet<PipelineId>,
+    pipelines_in_process_or_above: HashSet<PipelineId>,
     contexts_in_group: HashSet<BrowsingContextId>,
     iframes_of_the_process: HashSet<BrowsingContextId>,
     top_level: bool,
@@ -809,6 +810,9 @@ struct Known {
 impl Pages for Known {
     fn pipeline_in_group(&self, _: PipelineId, pipeline: PipelineId) -> Option<bool> {
         Some(self.pipelines_in_group.contains(&pipeline))
+    }
+    fn pipeline_in_process_or_above(&self, _: PipelineId, pipeline: PipelineId) -> Option<bool> {
+        Some(self.pipelines_in_process_or_above.contains(&pipeline))
     }
     fn browsing_context_in_group(&self, _: PipelineId, context: BrowsingContextId) -> Option<bool> {
         Some(self.contexts_in_group.contains(&context))
@@ -831,6 +835,9 @@ impl Pages for Closed {
     fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
         None
     }
+    fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        None
+    }
     fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
         None
     }
@@ -851,6 +858,9 @@ struct Stranger;
 
 impl Pages for Stranger {
     fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
         None
     }
     fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
@@ -883,6 +893,7 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
     let outside_context = context(1, 20);
     let known = Known {
         pipelines_in_group: HashSet::from([in_group_page, world.page]),
+        pipelines_in_process_or_above: HashSet::from([world.page]),
         contexts_in_group: HashSet::from([in_group_context]),
         iframes_of_the_process: HashSet::from([in_group_context]),
         top_level: false,
@@ -1010,13 +1021,56 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
 
     // And what the table lists as naming nothing names nothing.
     assert!(constellation::named(&M::PipelineExited).is_empty());
-    assert_eq!(
-        constellation::named(&M::GetDocumentOrigin(
-            outside_page,
-            channel().expect("a channel").0
-        )),
-        vec![Named::Pipeline(outside_page)]
-    );
+}
+
+#[test]
+fn check_17_the_origin_of_a_page_is_told_to_its_process_and_to_those_of_the_frames_in_it() {
+    // `constellation::named` (`Named::OwnOrAncestor`) and `constellation::check_named`. Which
+    // pages are above which is `components/constellation/ancestors.rs`, with tests of its own.
+    let world = world();
+    let parent = pipeline(1, 10);
+    let sibling = pipeline(1, 11);
+    let known = Known {
+        // The frame beside the page is in its group, which is enough for the other questions.
+        pipelines_in_group: HashSet::from([world.page, parent, sibling]),
+        pipelines_in_process_or_above: HashSet::from([world.page, parent]),
+        contexts_in_group: HashSet::new(),
+        iframes_of_the_process: HashSet::new(),
+        top_level: false,
+    };
+    let asks = |named: PipelineId| -> Vec<M> {
+        vec![
+            M::GetDocumentOrigin(named, channel().expect("a channel").0),
+            M::GetDocumentOriginDetails(named, channel().expect("a channel").0),
+        ]
+    };
+    let checked = |passes: &dyn Fn(&(WebViewId, PipelineId, M)) -> bool, named: PipelineId| {
+        asks(named)
+            .into_iter()
+            .map(|content| passes(&(world.webview, world.page, content)))
+            .collect::<Vec<bool>>()
+    };
+    let of_known = |message: &_| constellation::check_named(&known, message).is_ok();
+    assert_eq!(checked(&of_known, world.page), [true, true], "its own");
+    assert_eq!(checked(&of_known, parent), [true, true], "its parent's");
+    assert_eq!(checked(&of_known, sibling), [false, false], "a sibling's");
+    // A page that has closed: the question has no effect, as before.
+    let of_closed = |message: &_| constellation::check_named(&Closed, message).is_ok();
+    assert_eq!(checked(&of_closed, sibling), [true, true], "a closed page");
+
+    for content in asks(sibling) {
+        assert_eq!(
+            constellation::named(&content),
+            vec![Named::OwnOrAncestor(sibling)]
+        );
+    }
+    // A refused question is answered as one for a page that nobody knows.
+    let (reply, answer) = channel().expect("a channel");
+    constellation::answer_refusal(M::GetDocumentOrigin(sibling, reply));
+    assert!(matches!(answer.recv(), Ok(None)));
+    let (reply, answer) = channel().expect("a channel");
+    constellation::answer_refusal(M::GetDocumentOriginDetails(sibling, reply));
+    assert!(matches!(answer.recv(), Ok(None)));
 }
 
 #[test]

@@ -9,6 +9,8 @@
 #[macro_use]
 mod tracing;
 
+#[cfg(any(feature = "multiprocess", test))]
+mod ancestors;
 mod broadcastchannel;
 mod browsingcontext;
 mod constellation;
