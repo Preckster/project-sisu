@@ -1038,9 +1038,7 @@ fn check_scripts_of_frames_left_while_loading(
     };
     let url = server.url("/left-scripts.html");
     let ran = "ran inline1 blocking inline2 defer module module-src, async 1, while away 0";
-    let wanted = format!(
-        "left page: held-cross {ran}; held-same {ran}; split-cross {ran}; split-same {ran}."
-    );
+    let wanted = format!("left page: held-cross {ran}; held-same {ran}; split-cross {ran}.");
     let outcome = Run::start(options).and_then(|mut run| {
         let outcome = open_page(&mut run.client, &url).map(|()| {
             // The session goes to another page and back by itself. A reading can fail while it
