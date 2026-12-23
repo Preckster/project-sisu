@@ -133,12 +133,12 @@ use crate::context::LayoutContext;
 use crate::dom::WeakLayoutBox;
 use crate::dom_traversal::NodeAndStyleInfo;
 use crate::flow::float::{FloatBox, SequentialLayoutState};
-use crate::flow::line_clamp::LineFate;
 use crate::flow::inline::line::{LineItemLayout, LineMetrics, LineRelativeBlockOffset};
 use crate::flow::inline::shaping_queue::ShapingQueue;
 use crate::flow::inline::text_run::{
     CaretPlaceholder, FontAndScriptInfo, SharedTextRunData, TextRunItem, TextRunSegment,
 };
+use crate::flow::line_clamp::LineFate;
 use crate::flow::{
     BlockLevelBox, CollapsibleWithParentStartMargin, FloatSide, PlacementState,
     compute_inline_content_sizes_for_block_level_boxes, layout_block_level_child,
@@ -146,8 +146,8 @@ use crate::flow::{
 };
 use crate::formatting_contexts::{Baselines, IndependentFormattingContext};
 use crate::fragment_tree::{
-    BaseFragmentInfo, CollapsedMargin, Fragment, FragmentChildren, FragmentFlags, PositioningFragment,
-    WithLogicalRect,
+    BaseFragmentInfo, CollapsedMargin, Fragment, FragmentChildren, FragmentFlags,
+    PositioningFragment, WithLogicalRect,
 };
 use crate::geom::{LogicalRect, LogicalSides, LogicalSides1D, LogicalVec2};
 use crate::layout_box_base::LayoutBoxBase;

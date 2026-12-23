@@ -1272,7 +1272,11 @@ impl ComputedValuesExt for ComputedValues {
         {
             return None;
         }
-        let lines = box_style.clone_line_clamp().max_lines.lines_value().map(|lines| lines.0)?;
+        let lines = box_style
+            .clone_line_clamp()
+            .max_lines
+            .lines_value()
+            .map(|lines| lines.0)?;
         u32::try_from(lines).ok()
     }
 

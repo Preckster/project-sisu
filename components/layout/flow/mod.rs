@@ -32,10 +32,10 @@ use crate::containing_block::{
 use crate::context::LayoutContext;
 use crate::dom::WeakLayoutBox;
 use crate::dom_traversal::NodeAndStyleInfo;
-use crate::flow::line_clamp::LineClamp;
 use crate::flow::float::{Clear, FloatBox, FloatSide, PlacementAmongFloats, SequentialLayoutState};
 use crate::flow::inline::text_run::get_font_for_first_font_for_style;
 use crate::flow::inline::{InlineContainerStateFlags, line_height};
+use crate::flow::line_clamp::LineClamp;
 use crate::flow::same_formatting_context_block::SameFormattingContextBlock;
 use crate::formatting_contexts::{Baselines, IndependentFormattingContext};
 use crate::fragment_tree::{
@@ -57,8 +57,8 @@ use crate::style_ext::{
 };
 mod construct;
 pub mod float;
-pub(crate) mod line_clamp;
 pub mod inline;
+pub(crate) mod line_clamp;
 mod root;
 mod same_formatting_context_block;
 
@@ -540,14 +540,13 @@ impl BlockFormattingContext {
     ) -> IndependentFormattingContextLayoutResult {
         // Lines can only be counted when the blocks are laid out in tree order.
         let max_lines = base.and_then(|base| base.style.webkit_line_clamp());
-        let mut sequential_layout_state = if self.contains_floats ||
-            !layout_context.allow_parallel_layout ||
-            max_lines.is_some()
-        {
-            Some(SequentialLayoutState::new(containing_block.inline_size()))
-        } else {
-            None
-        };
+        let mut sequential_layout_state =
+            if self.contains_floats || !layout_context.allow_parallel_layout || max_lines.is_some()
+            {
+                Some(SequentialLayoutState::new(containing_block.inline_size()))
+            } else {
+                None
+            };
         if let Some(state) = sequential_layout_state.as_mut() {
             state.line_clamp = max_lines.map(LineClamp::counting);
         }
