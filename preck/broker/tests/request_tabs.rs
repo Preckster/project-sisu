@@ -244,7 +244,7 @@ fn check_42_a_frame_of_another_site_asks_for_the_tab_that_it_is_in() {
     let [framed_in, elsewhere] = tabs();
     let record = ProcessRecord::quiet("frame");
     record.hold_url(&url(OWN));
-    record.hold_pipeline_as(page(1), framed_in, &url(OWN), true);
+    record.hold_pipeline_as(page(1), framed_in, &url(OWN), true, true);
     record.name_page(page(1), &url(OWN));
     let navigation = |tab| fetch(request(Some(tab), Some(page(1)), RequestMode::Navigate));
     assert!(passed_for(&record, navigation(elsewhere)).is_err());
@@ -260,19 +260,17 @@ fn check_42_a_frame_of_another_site_asks_for_the_tab_that_it_is_in() {
     }
 }
 
-/// The process hears a little later that a page was closed, and names its tab until then.
+/// The process hears a little later that a page was closed, and names its tab until then. (Its
+/// navigations are another matter: `..._of_a_page_that_was_just_closed_goes_on_for_no_tab`.)
 #[test]
 fn check_42_a_tab_that_was_just_closed_is_still_named() {
     let [closed, open] = tabs();
     let record = process_with_a_page_in(closed);
     record.hold_pipeline(page(2), open, &url(OWN));
-    record.name_page(page(1), &url(OWN));
     record.release_pipeline(page(1));
     for (name, message) in requests_for(Some(closed)) {
         assert_eq!(passed_for(&record, message), Ok(Some(closed)), "{name}");
     }
-    let navigation = fetch(request(Some(closed), Some(page(1)), RequestMode::Navigate));
-    assert_eq!(passed_for(&record, navigation), Ok(Some(closed)));
 }
 
 /// A tab that the process left long ago may show another site by now. A request that names it goes
@@ -388,7 +386,7 @@ fn check_42_a_frame_keeps_the_tab_only_while_its_page_is_shown() {
     let long_ago = Instant::now() - RELEASED_GRACE - Duration::from_secs(1);
     // The tab went on to a page of another site, which has a frame of this one.
     record.leave_tab_at(page(1), long_ago);
-    record.hold_pipeline_as(page(2), tab, &url(OWN), true);
+    record.hold_pipeline_as(page(2), tab, &url(OWN), true, true);
     for (name, message) in requests_for(Some(tab)) {
         assert_eq!(passed_for(&record, message), Ok(Some(tab)), "{name}");
     }
@@ -401,8 +399,7 @@ fn check_42_a_frame_keeps_the_tab_only_while_its_page_is_shown() {
 
     record.leave_tab_at(page(2), long_ago);
     // A page that was left makes a frame: it does not get the tab back so, nor by closing it.
-    record.hold_pipeline_as(page(4), tab, &url(OWN), true);
-    record.made_out_of_tab(page(4));
+    record.hold_pipeline_as(page(4), tab, &url(OWN), true, false);
     record.leave_tab(page(4));
     for (name, message) in requests_for(Some(tab)) {
         assert_eq!(passed_for(&record, message), Ok(None), "{name}");
@@ -433,26 +430,29 @@ fn navigation_goes_on_for(
 
 /// The question for a password is asked in the tab of a navigation. A process may hold a redirect
 /// back until the tab shows another site, so a navigation is for the tab only while its own page
-/// belongs there: then for none, and never for another tab of the process.
+/// belongs there: from the moment it leaves for none, and never for another tab of the process.
 #[test]
 fn check_42_a_navigation_of_a_page_that_was_left_goes_on_for_no_tab() {
     let [tab, other] = tabs();
-    let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+    let long_ago = Instant::now() - RELEASED_GRACE - Duration::from_secs(1);
+    let subresource = || fetch(request(Some(tab), Some(page(1)), RequestMode::NoCors));
     let record = process_with_a_page_in(tab);
     assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
 
-    record.leave_tab_at(page(1), ago(9));
-    assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
+    // There are no 10 seconds for a navigation. What the page asks for otherwise while it is
+    // unloaded (a `keepalive` request) has them.
+    record.leave_tab(page(1));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
+    assert_eq!(passed_for(&record, subresource()), Ok(Some(tab)));
     record.enter_tab(page(1));
-    record.leave_tab_at(page(1), ago(11));
+    record.leave_tab_at(page(1), long_ago);
     assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
     // The process has a page in another tab. Another request would go on for that one.
     record.hold_pipeline(page(2), other, &url(OWN));
     assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
-    let subresource = fetch(request(Some(tab), Some(page(1)), RequestMode::NoCors));
-    assert_eq!(passed_for(&record, subresource), Ok(Some(other)));
+    assert_eq!(passed_for(&record, subresource()), Ok(Some(other)));
     // The tab shows a frame of the process, in a page of another site. That is not this page.
-    record.hold_pipeline_as(page(3), tab, &url(OWN), true);
+    record.hold_pipeline_as(page(3), tab, &url(OWN), true, true);
     assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
     assert_eq!(navigation_goes_on_for(&record, page(3), tab), Some(tab));
 
@@ -460,34 +460,58 @@ fn check_42_a_navigation_of_a_page_that_was_left_goes_on_for_no_tab() {
     record.enter_tab(page(1));
     assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
 
-    // It was left long ago and is closed now: closing it gives it no new grace.
-    record.leave_tab_at(page(1), ago(11));
+    // It was left long ago and is closed now.
+    record.leave_tab_at(page(1), long_ago);
     record.release_pipeline(page(1));
     assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
     assert_eq!(record.refused(), 0);
 }
 
-/// A frame that was made in a page that was left has no tab, until that page is shown again.
+/// The same for a page that was closed just now while its tab showed it, also when another page
+/// of the process is in the tab.
 #[test]
-fn check_42_a_navigation_of_a_frame_made_in_a_page_that_was_left_has_no_tab() {
+fn check_42_a_navigation_of_a_page_that_was_just_closed_goes_on_for_no_tab() {
     let [tab] = tabs();
     let record = process_with_a_page_in(tab);
-    record.leave_tab(page(1));
-    record.hold_pipeline_as(page(2), tab, &url(OWN), true);
-    record.made_out_of_tab(page(2));
-    assert_eq!(navigation_goes_on_for(&record, page(2), tab), None);
-    // The page that made it was left just now, and has its time.
-    assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
-    record.enter_tab(page(2));
+    record.release_pipeline(page(1));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
+    record.hold_pipeline(page(2), tab, &url(OWN));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
     assert_eq!(navigation_goes_on_for(&record, page(2), tab), Some(tab));
     assert_eq!(record.refused(), 0);
 }
 
+/// A frame that is made in a page that was left has no tab from its first moment, until that page
+/// is shown again: the process may ask for something for the frame as soon as it hears of it.
+#[test]
+fn check_42_a_frame_made_in_a_page_that_was_left_has_no_tab() {
+    let [tab] = tabs();
+    let record = process_with_a_page_in(tab);
+    leave(&record, page(1));
+    // The constellation says it when it puts the frame into the process, and nothing afterwards.
+    record.hold_pipeline_as(page(2), tab, &url(OWN), true, false);
+    assert_eq!(navigation_goes_on_for(&record, page(2), tab), None);
+    let subresource = || fetch(request(Some(tab), Some(page(2)), RequestMode::NoCors));
+    assert_eq!(passed_for(&record, subresource()), Ok(None));
+    // `Pipeline::spawn` holds a page twice. What was said first stays.
+    record.hold_pipeline_as(page(2), tab, &url(OWN), true, true);
+    assert_eq!(navigation_goes_on_for(&record, page(2), tab), None);
+    // Nor does it get 10 seconds when the constellation says that it is not there.
+    record.leave_tab(page(2));
+    assert_eq!(passed_for(&record, subresource()), Ok(None));
+
+    record.enter_tab(page(2));
+    assert_eq!(navigation_goes_on_for(&record, page(2), tab), Some(tab));
+    assert_eq!(passed_for(&record, subresource()), Ok(Some(tab)));
+    assert_eq!(record.refused(), 0);
+}
+
 /// The process makes the number of a frame itself, and may use it before the constellation knows
-/// it. It cannot bring back a tab that no longer shows a page of the process so.
+/// it. It cannot bring back a tab that no longer shows a page of the process so, from the moment
+/// that the page leaves or is closed.
 #[test]
 fn check_42_a_navigation_of_a_number_that_nobody_knows_needs_a_page_in_the_tab() {
-    let [tab] = tabs();
+    let [tab, other] = tabs();
     let record = process_with_a_page_in(tab);
     record.set_own_namespace(PipelineNamespaceId(7));
     let own_number = PipelineId {
@@ -495,10 +519,14 @@ fn check_42_a_navigation_of_a_number_that_nobody_knows_needs_a_page_in_the_tab()
         index: Index::new(1).expect("an index"),
     };
     assert_eq!(navigation_goes_on_for(&record, own_number, tab), Some(tab));
-    record.leave_tab_at(
-        page(1),
-        Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
-    );
+    record.leave_tab(page(1));
+    assert_eq!(navigation_goes_on_for(&record, own_number, tab), None);
+    // A page in another tab does not count.
+    record.hold_pipeline(page(2), other, &url(OWN));
+    assert_eq!(navigation_goes_on_for(&record, own_number, tab), None);
+    record.enter_tab(page(1));
+    assert_eq!(navigation_goes_on_for(&record, own_number, tab), Some(tab));
+    record.release_pipeline(page(1));
     assert_eq!(navigation_goes_on_for(&record, own_number, tab), None);
     assert_eq!(record.refused(), 0);
 }
@@ -542,7 +570,7 @@ fn check_42_a_navigation_says_whether_its_page_is_a_frame() {
                 let said = format!("{name}, a frame: {is_frame}, just closed: {is_closed}");
                 let record = ProcessRecord::quiet("test");
                 record.hold_url(&url(OWN));
-                record.hold_pipeline_as(page(1), tab, &url(OWN), is_frame);
+                record.hold_pipeline_as(page(1), tab, &url(OWN), is_frame, true);
                 record.name_page(page(1), &url(OWN));
                 record.hold_answer(page(1), &url(OWN), Some(&url(NEXT)));
                 if is_closed {
@@ -553,9 +581,10 @@ fn check_42_a_navigation_says_whether_its_page_is_a_frame() {
                     reason.contains("and the constellation made it"),
                     "{said}: {reason}"
                 );
+                // A page that was closed has no tab for a navigation, which is not refused.
                 assert_eq!(
                     passed_for(&record, saying(message(), is_frame)),
-                    Ok(Some(tab)),
+                    Ok((!is_closed).then_some(tab)),
                     "{said}"
                 );
             }

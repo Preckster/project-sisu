@@ -425,7 +425,8 @@ impl EventLoop {
 
     /// The constellation puts pipeline `pipeline` into this event loop, for the page at `url` in
     /// `webview_id`: its process may speak for it to the constellation
-    /// and to painting from now on (docs/design/process-broker.md, F4). This must happen before
+    /// and to painting from now on (docs/design/process-broker.md, F4), and `is_in_its_tab` says
+    /// whether the page belongs to what its web view shows (check 42). This must happen before
     /// the pipeline is sent to the process.
     pub(crate) fn hold_pipeline(
         &self,
@@ -433,13 +434,14 @@ impl EventLoop {
         webview_id: WebViewId,
         url: &ServoUrl,
         is_frame: bool,
+        is_in_its_tab: bool,
     ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.hold_pipeline_as(pipeline, webview_id, url, is_frame);
+            record.hold_pipeline_as(pipeline, webview_id, url, is_frame, is_in_its_tab);
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, webview_id, url, is_frame);
+        let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
     }
 
     /// The constellation put `pipeline` into another event loop: if this process made the number
@@ -515,16 +517,6 @@ impl EventLoop {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
             record.leave_tab(pipeline);
-        }
-        #[cfg(not(feature = "multiprocess"))]
-        let _ = pipeline;
-    }
-
-    /// `pipeline` is a frame that was made in a page which its web view no longer shows.
-    pub(crate) fn made_out_of_tab(&self, pipeline: PipelineId) {
-        #[cfg(feature = "multiprocess")]
-        if let Some(record) = &self.process_record {
-            record.made_out_of_tab(pipeline);
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = pipeline;

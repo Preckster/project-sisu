@@ -844,18 +844,22 @@ impl ProcessRecord {
     /// [`hold_url`](ProcessRecord::hold_url)'s: a page that the process made, an `about:blank`
     /// iframe, is held without naming anything).
     pub fn hold_pipeline(&self, pipeline: PipelineId, webview: WebViewId, url: &ServoUrl) {
-        self.hold_pipeline_as(pipeline, webview, url, false);
+        self.hold_pipeline_as(pipeline, webview, url, false, true);
     }
 
     /// As [`hold_pipeline`](ProcessRecord::hold_pipeline), saying whether the page is an iframe of
     /// another page (the constellation knows: `parent_info`), which a permission request of the
-    /// page must say too.
+    /// page must say too, and whether it belongs to what its web view shows (check 42). A frame
+    /// that is made in a page that was left does not, and has no grace, or such a page could keep
+    /// the web view by making frames. The caller must know it now and cannot say it afterwards:
+    /// the process may ask for something for the page as soon as it hears of it.
     pub fn hold_pipeline_as(
         &self,
         pipeline: PipelineId,
         webview: WebViewId,
         url: &ServoUrl,
         is_frame: bool,
+        is_in_its_tab: bool,
     ) {
         let mut held = self.held();
         held.released.retain(|gone| gone.pipeline != pipeline);
@@ -863,7 +867,11 @@ impl ProcessRecord {
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
                 webview_id: webview,
-                in_tab: InTab::Yes,
+                in_tab: if is_in_its_tab {
+                    InTab::Yes
+                } else {
+                    InTab::Never
+                },
                 is_frame,
                 standing: if is_frame {
                     Standing::Frame
@@ -955,14 +963,6 @@ impl ProcessRecord {
             info.in_tab == InTab::Yes
         {
             info.in_tab = InTab::LeftAt(when);
-        }
-    }
-
-    /// `pipeline` was made in a page that its web view no longer shows. It has no grace, or a page
-    /// that was left could keep its web view by making frames (check 42).
-    pub fn made_out_of_tab(&self, pipeline: PipelineId) {
-        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
-            info.in_tab = InTab::Never;
         }
     }
 
@@ -1288,29 +1288,29 @@ impl ProcessRecord {
     }
 
     /// The web view that a navigation of `page` is for, when it names `named`, the web view of
-    /// `page` (check 42): that one while it shows `page` itself, and for [`RELEASED_GRACE`] after
-    /// that, or none. Another page of the process in that web view does not count, and a
-    /// navigation is never moved to another web view: the question for a password would come up
-    /// there. A number that the process made and the constellation does not know yet is a frame of
-    /// some page in that web view, so one of the process's pages must be there.
+    /// `page` (check 42): that one while it shows `page` itself, or none. Another page of the
+    /// process in that web view does not count, and a navigation is never moved to another web
+    /// view: the question for a password would come up there. A number that the process made and
+    /// the constellation does not know yet is a frame of some page in that web view, so one of the
+    /// process's pages must be there.
+    ///
+    /// There is no [`RELEASED_GRACE`] here, as there is for other requests: the web view may show
+    /// another site a moment after the page left. No honest navigation needs it, because it is for
+    /// the page that is being loaded, which belongs to its web view from the start.
     pub fn webview_for_a_navigation(
         &self,
         page: PipelineId,
         named: WebViewId,
     ) -> Option<WebViewId> {
         let held = self.held();
-        let known = held
-            .pipelines
-            .get(&page)
-            .map(|info| info.in_tab)
-            .or_else(|| {
-                Self::released_within_grace(&held)
-                    .find(|gone| gone.pipeline == page)
-                    .map(|gone| gone.in_tab)
-            });
-        let is_there = match known {
-            Some(in_tab) => in_tab.gives_its_webview(Instant::now()),
-            None => Self::has_a_page_in_the_tab(&held, named),
+        let is_there = if let Some(info) = held.pipelines.get(&page) {
+            info.in_tab == InTab::Yes
+        } else if Self::released_within_grace(&held).any(|gone| gone.pipeline == page) {
+            false
+        } else {
+            held.pipelines
+                .values()
+                .any(|info| info.webview_id == named && info.in_tab == InTab::Yes)
         };
         is_there.then_some(named)
     }
@@ -2550,7 +2550,13 @@ mod tests {
         let frame = pipeline(2);
         let unknown = pipeline(3);
         record.hold_pipeline(top, TEST_WEBVIEW_ID, &url("http://a.example/"));
-        record.hold_pipeline_as(frame, TEST_WEBVIEW_ID, &url("http://a.example/f"), true);
+        record.hold_pipeline_as(
+            frame,
+            TEST_WEBVIEW_ID,
+            &url("http://a.example/f"),
+            true,
+            true,
+        );
         assert_eq!(record.is_frame(top), Some(false));
         assert_eq!(record.is_frame(frame), Some(true));
         assert_eq!(record.is_frame(unknown), None);
@@ -2579,7 +2585,7 @@ mod tests {
         let nothing = || record.speaks_for_the_top_of(webview);
         assert!(!nothing());
         // An iframe has no say, however the constellation names it.
-        record.hold_pipeline_as(frame, webview, &url("http://a.example/f"), true);
+        record.hold_pipeline_as(frame, webview, &url("http://a.example/f"), true, true);
         record.activate_top_level(frame, Epoch(1));
         assert!(!nothing());
         assert!(!record.may_update_accessibility_tree(webview, tree(frame), Epoch(1)));

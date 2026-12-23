@@ -204,7 +204,7 @@ use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
 use crate::sharedworker::{SharedWorkerManagerHost, SharedWorkerUnprivilegedContent};
-use crate::tab_pages::{Place, Standing, belongs_to_its_tab};
+use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
 use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
@@ -1147,16 +1147,20 @@ where
             target_snapshot_params,
             frame_name: name,
         };
-        let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
+        let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
+        let pipeline = match Pipeline::spawn(
+            new_pipeline_info,
+            event_loop,
+            self,
+            webview_hidden,
+            is_in_its_tab,
+        ) {
             Ok(pipeline) => pipeline,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
-        if let Some(parent_pipeline_id) = parent_pipeline_id {
-            self.note_frame_of_a_page_that_was_left(parent_pipeline_id, new_pipeline_id);
-        }
     }
 
     /// Get an iterator for the fully active browsing contexts in a subtree.
@@ -2586,11 +2590,13 @@ where
                     .browsing_contexts
                     .get(&pipeline.browsing_context_id)
                     .is_some_and(|context| context.parent_pipeline_id.is_some());
-                let record = &channels.admitted.record;
-                record.hold_pipeline_as(pipeline_id, webview_id, &pipeline.load_data.url, is_frame);
-                if !self.belongs_to_its_tab(pipeline_id) {
-                    record.made_out_of_tab(pipeline_id);
-                }
+                channels.admitted.record.hold_pipeline_as(
+                    pipeline_id,
+                    webview_id,
+                    &pipeline.load_data.url,
+                    is_frame,
+                    self.belongs_to_its_tab(pipeline_id),
+                );
             }
             return channels.script_to_constellation.clone();
         }
@@ -4452,11 +4458,11 @@ where
             load_info.load_data,
             // An iframe that a page of the process made.
             true,
+            self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
-        self.note_frame_of_a_page_that_was_left(parent_pipeline_id, new_pipeline_id);
 
         // Per <https://html.spec.whatwg.org/multipage/#initialize-the-navigable>
         // we want to set the session history entry directly instead of adding
@@ -4559,8 +4565,9 @@ where
             // followup message will arrive to the Constellation to hide it.
             false, /* hidden */
             load_data,
-            // A window that a page opened is the top of its own web view.
+            // A window that a page opened is the top of its own web view, and belongs to it.
             false,
+            true,
         );
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
@@ -5421,8 +5428,15 @@ where
             }
         }
 
-        let pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
+        // The pages that are still alive go first, and then the ones that must load again. Such a
+        // page may be a frame of a live one, and it is in its tab only if that one is shown when it
+        // is made (docs/design/process-broker.md, check 42). The map has no order of its own.
+        let (alive, to_load_again): (Vec<_>, Vec<_>) = browsing_context_changes
             .drain()
+            .partition(|(_, reloader)| matches!(reloader, NeedsToReload::No(_)));
+        let pipelines_awaiting_activation: FxHashSet<_> = alive
+            .into_iter()
+            .chain(to_load_again)
             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
                 if let NeedsToReload::Yes(pipeline_id, ref mut load_data) = pipeline_reloader &&
                     let Some(url) = url_to_load.get(&pipeline_id)
@@ -7233,19 +7247,11 @@ where
         }
     }
 
-    /// The frame `pipeline_id` was made in the page `parent_pipeline_id`. If that page does not
-    /// belong to what the web view shows, the frame does not give its process the web view (check
-    /// 42).
-    fn note_frame_of_a_page_that_was_left(
-        &self,
-        parent_pipeline_id: PipelineId,
-        pipeline_id: PipelineId,
-    ) {
-        if !self.belongs_to_its_tab(parent_pipeline_id) &&
-            let Some(pipeline) = self.pipelines.get(&pipeline_id)
-        {
-            pipeline.event_loop.made_out_of_tab(pipeline_id);
-        }
+    /// Whether a page that is made in the page `parent_pipeline_id`, or at the top of its web view,
+    /// gives its process the web view (check 42). Ask before the page's process is told of the
+    /// page: its first request may be there right after.
+    fn a_new_page_belongs_to_its_tab(&self, parent_pipeline_id: Option<PipelineId>) -> bool {
+        a_page_made_in_belongs_to_its_tab(parent_pipeline_id, |page| self.place_in_tab(page))
     }
 
     /// Send the frame tree for the given webview to `Paint`.

@@ -40,10 +40,18 @@ pub(crate) fn belongs_to_its_tab(
     let Some(place) = place_of(page) else {
         return false;
     };
-    if place.standing == Standing::Past {
-        return false;
-    }
-    let mut above = place.parent;
+    place.standing != Standing::Past && a_page_made_in_belongs_to_its_tab(place.parent, place_of)
+}
+
+/// Whether a page that is made now gives its process the web view: one at the top does
+/// (`parent` is `None`), and a frame does while the page that it is made in, `parent`, is shown,
+/// and every page above that one. The first process must know it before the page's process hears
+/// of the page, so it is asked before the page has a place of its own.
+pub(crate) fn a_page_made_in_belongs_to_its_tab(
+    parent: Option<PipelineId>,
+    place_of: impl Fn(PipelineId) -> Option<Place>,
+) -> bool {
+    let mut above = parent;
     while let Some(parent) = above {
         match place_of(parent) {
             Some(place) if place.standing == Standing::Current => above = place.parent,
@@ -101,6 +109,27 @@ mod tests {
             assert!(!last_belongs(&[Past, Pending, frame]), "{frame:?}");
         }
         assert!(!last_belongs(&[Current, Past]));
+    }
+
+    /// It is asked before the constellation knows the page, so the page has no place yet.
+    #[test]
+    fn check_42_a_page_that_is_made_belongs_to_its_tab_while_the_page_it_is_in_is_shown() {
+        assert!(a_page_made_in_belongs_to_its_tab(None, |_| None));
+        for (standing, is_shown) in [(Current, true), (Pending, false), (Past, false)] {
+            let place_of = |asked: PipelineId| {
+                (asked == page(1)).then_some(Place {
+                    standing,
+                    parent: None,
+                })
+            };
+            assert_eq!(
+                a_page_made_in_belongs_to_its_tab(Some(page(1)), place_of),
+                is_shown,
+                "{standing:?}"
+            );
+        }
+        // The page that it is made in is gone.
+        assert!(!a_page_made_in_belongs_to_its_tab(Some(page(1)), |_| None));
     }
 
     #[test]

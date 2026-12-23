@@ -1474,7 +1474,7 @@ fn process_of_a_frame_of_another_site() -> std::sync::Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("frame");
     record.hold_url(&other());
     for page in [PAGE, pipeline(2)] {
-        record.hold_pipeline_as(page, TEST_WEBVIEW_ID, &other(), true);
+        record.hold_pipeline_as(page, TEST_WEBVIEW_ID, &other(), true, true);
     }
     record.name_page(PAGE, &other());
     record
