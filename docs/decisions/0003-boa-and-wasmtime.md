@@ -542,6 +542,8 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 
 **The pin after it, `098b1f191436ae5c85f35aa00fbf735eaa96fe55`, adds for [#705](https://github.com/preck-dev/project-sisu/issues/705):** the cleanup job of a `FinalizationRegistry` is a type that the host can ask whether it is ready, and `Job` names every kind of job, so that a new kind does not compile in `preck/js/src/boa/jobs.rs`. The other topics that came with it are in the fork's `PRECK.md`.
 
+**The pin `3dbbac5c7f5e18cc900b1108704688b52ef42daa` adds for [#625](https://github.com/preck-dev/project-sisu/issues/625):** a getter, a setter and a proxy trap that are reached through the global object get the realm's `this`, so that script holds no global object of a window (Preckster/boa#59). The window proxy also needs a native function that can run in its caller's realm (Preckster/boa#48), which an earlier pin brought. Test262 with this pin: 44786 passed, 1546 ignored, 7246 failed, no panic.
+
 ### What `Intl` tells a page: locale and time zone
 
 Both are fingerprinting surface, so they are the host's to choose and not the engine's.

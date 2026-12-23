@@ -1089,7 +1089,7 @@ dependencies = [
 [[package]]
 name = "boa_ast"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1105,7 +1105,7 @@ dependencies = [
 [[package]]
 name = "boa_engine"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -1178,7 +1178,7 @@ dependencies = [
 [[package]]
 name = "boa_gc"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "arrayvec",
  "boa_macros",
@@ -1192,7 +1192,7 @@ dependencies = [
 [[package]]
 name = "boa_icu_provider"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "icu_calendar",
  "icu_casemap",
@@ -1217,7 +1217,7 @@ dependencies = [
 [[package]]
 name = "boa_interner"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "boa_gc",
  "boa_macros",
@@ -1232,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "boa_macros"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "cfg-if",
  "cow-utils",
@@ -1245,7 +1245,7 @@ dependencies = [
 [[package]]
 name = "boa_parser"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "bitflags 2.13.2",
  "boa_ast",
@@ -1263,7 +1263,7 @@ dependencies = [
 [[package]]
 name = "boa_string"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "fast-float2",
  "itoa",
@@ -7688,7 +7688,7 @@ dependencies = [
 [[package]]
 name = "peek-poke"
 version = "0.3.0"
-source = "git+https://github.com/Preckster/webrender?rev=f0049d39239bb609088a6125000c536fca74ead4#f0049d39239bb609088a6125000c536fca74ead4"
+source = "git+https://github.com/Preckster/webrender?rev=7fdbdda39621db3446f1c8e4d15cfaad4d6a425d#7fdbdda39621db3446f1c8e4d15cfaad4d6a425d"
 dependencies = [
  "euclid",
  "peek-poke-derive",
@@ -7697,7 +7697,7 @@ dependencies = [
 [[package]]
 name = "peek-poke-derive"
 version = "0.3.0"
-source = "git+https://github.com/Preckster/webrender?rev=f0049d39239bb609088a6125000c536fca74ead4#f0049d39239bb609088a6125000c536fca74ead4"
+source = "git+https://github.com/Preckster/webrender?rev=7fdbdda39621db3446f1c8e4d15cfaad4d6a425d#7fdbdda39621db3446f1c8e4d15cfaad4d6a425d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8256,6 +8256,7 @@ dependencies = [
  "euclid",
  "iced",
  "image",
+ "jiff 1.0.3",
  "preck-blocker",
  "psl",
  "resvg",
@@ -10573,6 +10574,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "rustls-webpki",
  "schannel",
  "sea-query",
  "sea-query-rusqlite",
@@ -11601,7 +11603,7 @@ dependencies = [
 [[package]]
 name = "small_btree"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 dependencies = [
  "arrayvec",
 ]
@@ -12151,7 +12153,7 @@ dependencies = [
 [[package]]
 name = "tag_ptr"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=5167f338fc4f48d5f1ad4cb4571829cb6f6be279#5167f338fc4f48d5f1ad4cb4571829cb6f6be279"
+source = "git+https://github.com/Preckster/boa?rev=3dbbac5c7f5e18cc900b1108704688b52ef42daa#3dbbac5c7f5e18cc900b1108704688b52ef42daa"
 
 [[package]]
 name = "tap"
@@ -13754,7 +13756,7 @@ dependencies = [
 [[package]]
 name = "webrender"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=f0049d39239bb609088a6125000c536fca74ead4#f0049d39239bb609088a6125000c536fca74ead4"
+source = "git+https://github.com/Preckster/webrender?rev=7fdbdda39621db3446f1c8e4d15cfaad4d6a425d#7fdbdda39621db3446f1c8e4d15cfaad4d6a425d"
 dependencies = [
  "allocator-api2",
  "bincode",
@@ -13789,7 +13791,7 @@ dependencies = [
 [[package]]
 name = "webrender_api"
 version = "0.70.0"
-source = "git+https://github.com/Preckster/webrender?rev=f0049d39239bb609088a6125000c536fca74ead4#f0049d39239bb609088a6125000c536fca74ead4"
+source = "git+https://github.com/Preckster/webrender?rev=7fdbdda39621db3446f1c8e4d15cfaad4d6a425d#7fdbdda39621db3446f1c8e4d15cfaad4d6a425d"
 dependencies = [
  "app_units",
  "bitflags 2.13.2",
@@ -13808,7 +13810,7 @@ dependencies = [
 [[package]]
 name = "webrender_build"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=f0049d39239bb609088a6125000c536fca74ead4#f0049d39239bb609088a6125000c536fca74ead4"
+source = "git+https://github.com/Preckster/webrender?rev=7fdbdda39621db3446f1c8e4d15cfaad4d6a425d#7fdbdda39621db3446f1c8e4d15cfaad4d6a425d"
 dependencies = [
  "bitflags 2.13.2",
  "lazy_static",
@@ -14568,7 +14570,7 @@ dependencies = [
 [[package]]
 name = "wr_glyph_rasterizer"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=f0049d39239bb609088a6125000c536fca74ead4#f0049d39239bb609088a6125000c536fca74ead4"
+source = "git+https://github.com/Preckster/webrender?rev=7fdbdda39621db3446f1c8e4d15cfaad4d6a425d#7fdbdda39621db3446f1c8e4d15cfaad4d6a425d"
 dependencies = [
  "core-foundation 0.9.4",
  "core-graphics",
@@ -14595,7 +14597,7 @@ dependencies = [
 [[package]]
 name = "wr_malloc_size_of"
 version = "0.2.2"
-source = "git+https://github.com/Preckster/webrender?rev=f0049d39239bb609088a6125000c536fca74ead4#f0049d39239bb609088a6125000c536fca74ead4"
+source = "git+https://github.com/Preckster/webrender?rev=7fdbdda39621db3446f1c8e4d15cfaad4d6a425d#7fdbdda39621db3446f1c8e4d15cfaad4d6a425d"
 dependencies = [
  "app_units",
  "euclid",

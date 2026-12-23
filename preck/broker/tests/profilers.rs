@@ -987,7 +987,7 @@ fn check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
             .unwrap_or_else(|_| panic!("an answer"));
     }
     gated
-        .send(PipelineNamespaceRequest(reply.clone()))
+        .send(PipelineNamespaceRequest(reply))
         .expect("the gate takes it");
     assert!(
         answers

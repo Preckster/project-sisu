@@ -531,7 +531,7 @@ pub fn read(
 
     Ok(Accepted {
         file: ListsFile {
-            date: layout.contents.date.clone(),
+            date: layout.contents.date,
             sha256,
             notices,
             lists,

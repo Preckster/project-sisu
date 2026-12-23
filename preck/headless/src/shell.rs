@@ -380,13 +380,13 @@ impl Shell {
     fn wait_until_ready(&mut self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(child) = self.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    return Err(Error::new(format!(
-                        "servoshell ended before its WebDriver server was ready ({status}). Its output:\n{}",
-                        self.log_tail()
-                    )));
-                }
+            if let Some(child) = self.child.as_mut() &&
+                let Ok(Some(status)) = child.try_wait()
+            {
+                return Err(Error::new(format!(
+                    "servoshell ended before its WebDriver server was ready ({status}). Its output:\n{}",
+                    self.log_tail()
+                )));
             }
             if TcpStream::connect(self.address()).is_ok() {
                 // The port is open. Ask for the status to be sure the server answers.
