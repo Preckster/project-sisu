@@ -2257,8 +2257,8 @@ impl HTMLMediaElement {
         }
         // A player that stopped at its end is at the start already and answers no seek there:
         // that seek is done without it, and playing starts the player again.
-        let there_already = self.player_use.stopped_at_start.take() &&
-            time == self.earliest_possible_position();
+        let there_already =
+            self.player_use.stopped_at_start.take() && time == self.earliest_possible_position();
         if !catching_up &&
             !there_already &&
             let Some(ref player) = *self.player.borrow() &&
@@ -2276,8 +2276,14 @@ impl HTMLMediaElement {
                 .media_element_task_source()
                 .queue(task!(seek_without_player: move |cx| {
                     let this = this.root();
-                    if generation_id == this.generation_id.get() {
-                        this.playback_seek_done(cx, time);
+                    if generation_id != this.generation_id.get() {
+                        return;
+                    }
+                    this.playback_seek_done(cx, time);
+                    // The end left the element blocked, and a stopped player reports nothing
+                    // that would end this. One that was told to play starts its player again.
+                    if !this.Paused() {
+                        this.change_ready_state(cx, ReadyState::HaveEnoughData);
                     }
                 }));
         }
