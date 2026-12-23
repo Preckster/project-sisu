@@ -20,7 +20,7 @@ use js::jsapi::{CompilationType, JSObject, OnNewGlobalHookOption};
 use js::jsval::UndefinedValue;
 use js::realm::AutoRealm;
 use js::rooted;
-use js::rust::wrappers2::JS_NewGlobalObject;
+use js::rust::wrappers2::{JS_NewGlobalObject, JS_SetProperty};
 use js::rust::{
     JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, compile_script,
     execute_script,
@@ -206,5 +206,52 @@ fn eval_compiles_the_text_that_the_host_gives_for_an_object() {
                 r#"indirect [] [] "6 * 7" "6 * 7" true"#,
             ]
         );
+    });
+}
+
+/// Says yes, and records the realm that it is asked in, by that realm's variable `which`.
+fn allows_and_notes_the_realm(cx: &mut JSContext, _strings: &StringsToCompile) -> bool {
+    let script = compile_script(cx, "which", "policy.js", 1);
+    rooted!(&in(cx) let mut which = UndefinedValue());
+    execute_script(cx, &script, Some(which.handle_mut())).expect("the realm has a `which`");
+    ASKED.with_borrow_mut(|asked| asked.push(which.get().to_int32().to_string()));
+    true
+}
+
+#[test]
+fn the_host_is_asked_in_the_realm_of_the_eval_or_the_constructor() {
+    in_a_realm(|cx| {
+        check_compiled_strings_with(cx, allows_and_notes_the_realm, code_of);
+        let options = RealmOptions::default();
+        // SAFETY: the global is rooted at once.
+        rooted!(&in(cx) let other = unsafe {
+            JS_NewGlobalObject(
+                cx,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook,
+                &*options,
+            )
+        });
+        rooted!(&in(cx) let mut other_this = UndefinedValue());
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, other.handle());
+            let script = compile_script(&mut realm, "var which = 2; globalThis", "test.js", 1);
+            execute_script(&mut realm, &script, Some(other_this.handle_mut()))
+                .expect("the script runs");
+        }
+        let script = compile_script(cx, "var which = 1; globalThis", "test.js", 1);
+        rooted!(&in(cx) let mut this = UndefinedValue());
+        execute_script(cx, &script, Some(this.handle_mut())).expect("the script runs");
+        rooted!(&in(cx) let this = this.get().to_object());
+        // SAFETY: a valid name, a live object and a live value.
+        assert!(unsafe { JS_SetProperty(cx, this.handle(), c"B".as_ptr(), other_this.handle()) });
+        assert!(holds(
+            cx,
+            "B.eval('1') === 1 && B.Function('return 1')() === 1 \
+             && Reflect.construct(Function, ['return 1'], B.Function)() === 1"
+        ));
+        // The last one is this realm's constructor, with the other realm's only as `new.target`.
+        assert_eq!(asked(), ["2", "2", "1"]);
     });
 }
