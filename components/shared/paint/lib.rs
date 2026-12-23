@@ -740,6 +740,8 @@ pub enum ImageUpdate {
         SerializableImageData,
         bool, /* is_animated_image */
     ),
+    /// Register many new images at once.
+    AddImages(ImageBundle),
     /// Delete a previously registered image registration.
     DeleteImage(ImageKey),
     /// Update an existing image registration.
@@ -763,6 +765,10 @@ impl Debug for ImageUpdate {
                 .field(image_desc)
                 .field(is_animated_image)
                 .finish(),
+            Self::AddImages(bundle) => f
+                .debug_tuple("AddImages")
+                .field(&bundle.images.len())
+                .finish(),
             Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
             Self::UpdateImage(image_key, image_desc, _, epoch) => f
                 .debug_tuple("UpdateImage")
@@ -776,6 +782,48 @@ impl Debug for ImageUpdate {
                 .field(image_desc)
                 .finish(),
         }
+    }
+}
+
+/// New images whose pixels share one piece of memory.
+///
+/// Between processes every [`GenericSharedMemory`] takes a file descriptor, and the receiving
+/// process holds it until the message is handled. A message cannot have more than 64 of them,
+/// and a process often not more than 1024, so many small images must not take one each.
+#[derive(Deserialize, Serialize)]
+pub struct ImageBundle {
+    /// The images with the number of their bytes, in the order in which these are in `bytes`.
+    images: Vec<(ImageKey, ImageDescriptor, usize)>,
+    bytes: GenericSharedMemory,
+}
+
+impl ImageBundle {
+    pub fn new(images: Vec<(ImageKey, ImageDescriptor, Vec<u8>)>) -> Self {
+        let mut bytes = Vec::with_capacity(images.iter().map(|(.., data)| data.len()).sum());
+        let images = images
+            .into_iter()
+            .map(|(key, descriptor, data)| {
+                bytes.extend_from_slice(&data);
+                (key, descriptor, data.len())
+            })
+            .collect();
+        Self {
+            images,
+            bytes: GenericSharedMemory::from_vec(bytes),
+        }
+    }
+
+    /// The images with their pixels. This ends early if there are fewer bytes than the sender
+    /// says, which may be a process that is not trusted.
+    pub fn iter(&self) -> impl Iterator<Item = (ImageKey, ImageDescriptor, &[u8])> {
+        let mut remaining_bytes = &self.bytes[..];
+        self.images
+            .iter()
+            .map_while(move |(key, descriptor, length)| {
+                let (data, rest) = remaining_bytes.split_at_checked(*length)?;
+                remaining_bytes = rest;
+                Some((*key, *descriptor, data))
+            })
     }
 }
 
@@ -846,5 +894,50 @@ impl PinchZoomInfos {
             zoom_factor: Scale::identity(),
             rect: Rect::from_size(size),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
+
+    use super::*;
+
+    fn image(id: u32, data: &[u8]) -> (ImageKey, ImageDescriptor, Vec<u8>) {
+        let descriptor = ImageDescriptor::new(
+            data.len() as i32,
+            1,
+            ImageFormat::R8,
+            ImageDescriptorFlags::empty(),
+        );
+        (ImageKey::new(IdNamespace(1), id), descriptor, data.to_vec())
+    }
+
+    fn contents(bundle: &ImageBundle) -> Vec<(u32, i32, Vec<u8>)> {
+        bundle
+            .iter()
+            .map(|(key, descriptor, data)| (key.1, descriptor.size.width, data.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn bundled_images_keep_their_pixels() {
+        let bundle = ImageBundle::new(vec![
+            image(1, &[1, 2, 3]),
+            image(2, &[4]),
+            image(3, &[5, 6]),
+        ]);
+        assert_eq!(
+            contents(&bundle),
+            [(1, 3, vec![1, 2, 3]), (2, 1, vec![4]), (3, 2, vec![5, 6])]
+        );
+        assert!(contents(&ImageBundle::new(vec![])).is_empty());
+    }
+
+    #[test]
+    fn bundle_with_too_few_bytes_ends_early() {
+        let mut bundle = ImageBundle::new(vec![image(1, &[1, 2]), image(2, &[3]), image(3, &[4])]);
+        bundle.images[1].2 = usize::MAX;
+        assert_eq!(contents(&bundle), [(1, 2, vec![1, 2])]);
     }
 }

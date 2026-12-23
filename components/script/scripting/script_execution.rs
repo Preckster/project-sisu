@@ -11,51 +11,52 @@ use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use js::context::JSContext;
 #[cfg(feature = "spidermonkey")]
 use js::gc::Handle;
+#[cfg(feature = "spidermonkey")]
 use js::jsapi::Heap;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     ExceptionStackBehavior, HadFrontendErrors, JSObject, JSScript, ModuleErrorBehaviour,
     SetScriptPrivate,
 };
-use js::jsval::JSVal;
+use js::jsval::UndefinedValue;
 #[cfg(feature = "spidermonkey")]
-use js::jsval::{PrivateValue, UndefinedValue};
+use js::jsval::{JSVal, PrivateValue};
 #[cfg(feature = "spidermonkey")]
 use js::offthread::CompilationResult;
-#[cfg(feature = "spidermonkey")]
 use js::panic::maybe_resume_unwind;
+use js::realm::CurrentRealm;
+#[cfg(feature = "boa")]
+use js::rust::HandleValue;
 use js::rust::MutableHandleValue;
+use js::rust::wrappers2::JS_ClearPendingException;
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{
-    Compile1, ConvertFrontendErrorsToRuntimeErrors, InstantiateGlobalStencil,
-    JS_ClearPendingException, JS_ExecuteScript, JS_GetScriptPrivate, ModuleEvaluate,
-    ThrowOnModuleEvaluationFailure,
+    Compile1, ConvertFrontendErrorsToRuntimeErrors, InstantiateGlobalStencil, JS_ExecuteScript,
+    JS_GetScriptPrivate, ModuleEvaluate, ThrowOnModuleEvaluationFailure,
 };
 #[cfg(feature = "spidermonkey")]
 use js::rust::{CompileOptionsWrapper, HandleValue, transform_str_to_source_text};
 #[cfg(feature = "spidermonkey")]
 use script_bindings::cformat;
+use script_bindings::js::JS_IsExceptionPending;
 #[cfg(feature = "spidermonkey")]
-use script_bindings::js::{JS_IsExceptionPending, JS_SetPendingException};
-#[cfg(feature = "spidermonkey")]
+use script_bindings::js::JS_SetPendingException;
 use script_bindings::settings_stack::run_a_script;
 use script_bindings::trace::RootedTraceableBox;
 use servo_url::ServoUrl;
 
-#[cfg(feature = "spidermonkey")]
 use crate::DomTypeHolder;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
-use crate::dom::bindings::error::ErrorResult;
-#[cfg(feature = "spidermonkey")]
-use crate::dom::bindings::error::{Error, ErrorInfo, report_pending_exception};
+use crate::dom::bindings::error::{Error, ErrorInfo, ErrorResult, report_pending_exception};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
-#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::fetching_options::BaseScript;
 use crate::scripting::fetching_options::ScriptFetchOptions;
+#[cfg(feature = "boa")]
+use crate::scripting::fetching_options::{BaseScript, while_running};
 use crate::scripting::script_module::ModuleTree;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_module::RethrowError;
@@ -85,10 +86,20 @@ pub(crate) struct ClassicScript {
     #[ignore_malloc_size_of = "mozjs"]
     /// <https://html.spec.whatwg.org/multipage/#concept-script-record>
     record: Option<Heap<*mut JSScript>>,
+    #[cfg(feature = "spidermonkey")]
     #[ignore_malloc_size_of = "mozjs"]
     /// <https://html.spec.whatwg.org/multipage/#concept-script-error-to-rethrow>
     /// For classic scripts the error to rethrow is always the parse error
     error_to_rethrow: Option<Heap<JSVal>>,
+    /// The script record, or the parse error.
+    #[cfg(feature = "boa")]
+    #[ignore_malloc_size_of = "Boa"]
+    compiled: js::rust::CompiledScript,
+    /// The base URL and the fetch options.
+    #[cfg(feature = "boa")]
+    #[no_trace]
+    #[ignore_malloc_size_of = "shared with the list of running scripts for as long as the script runs"]
+    base: Rc<BaseScript>,
     /// The options that were used when compiling this script.
     options: ScriptOptions,
 }
@@ -111,7 +122,59 @@ impl ClassicScript {
     }
 
     pub(crate) fn has_rethrow_error(&self) -> bool {
-        self.error_to_rethrow.is_some()
+        #[cfg(feature = "spidermonkey")]
+        return self.error_to_rethrow.is_some();
+        #[cfg(feature = "boa")]
+        return self.compiled.parse_error().is_some();
+    }
+
+    /// Steps 6-7 of <https://html.spec.whatwg.org/multipage/#run-a-classic-script>: throws the script's error to
+    /// rethrow, or runs its record. An exception is left pending; `false` without one is a script that was aborted.
+    #[cfg(feature = "spidermonkey")]
+    #[expect(unsafe_code)]
+    fn evaluate(&self, cx: &mut JSContext, return_value: Option<MutableHandleValue>) -> bool {
+        // Step 6. If script's error to rethrow is not null, then set evaluationStatus
+        // to ThrowCompletion(script's error to rethrow).
+        if let Some(error) = self.error_to_rethrow() {
+            JS_SetPendingException(cx, error, ExceptionStackBehavior::Capture);
+        } else if let Some(record) = self.record() {
+            // Step 7. Otherwise, set evaluationStatus to ScriptEvaluation(script's record).
+            rooted!(&in(cx) let mut fallback_value = UndefinedValue());
+            let return_value = return_value.unwrap_or_else(|| fallback_value.handle_mut());
+            return unsafe { JS_ExecuteScript(cx, record, return_value) };
+        }
+        false
+    }
+
+    #[cfg(feature = "boa")]
+    fn evaluate(&self, cx: &mut JSContext, return_value: Option<MutableHandleValue>) -> bool {
+        while_running(self.base.clone(), || {
+            js::rust::execute_script(cx, &self.compiled, return_value).is_ok()
+        })
+    }
+
+    #[cfg(feature = "spidermonkey")]
+    fn report_the_error(&self, cx: &mut CurrentRealm) {
+        report_pending_exception(cx);
+    }
+
+    /// Reports the pending exception. The place of a parse error is the script's to tell: Boa's `SyntaxError`
+    /// does not carry it.
+    #[cfg(feature = "boa")]
+    fn report_the_error(&self, cx: &mut CurrentRealm) {
+        let Some(parse_error) = self.compiled.parse_error() else {
+            return report_pending_exception(cx);
+        };
+        rooted!(&in(cx) let mut value = UndefinedValue());
+        if js::rust::error_info_from_exception_stack(cx, value.handle_mut()).is_some() {
+            let error_info = ErrorInfo {
+                message: parse_error.message.clone(),
+                filename: parse_error.filename.clone(),
+                lineno: parse_error.line,
+                column: parse_error.col,
+            };
+            GlobalScope::from_current_realm(cx).report_an_error(cx, error_info, value.handle());
+        }
     }
 
     #[cfg(feature = "spidermonkey")]
@@ -255,7 +318,6 @@ impl GlobalScope {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#run-a-classic-script>
-    #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
     pub(crate) fn run_a_classic_script(
         &self,
@@ -287,18 +349,8 @@ impl GlobalScope {
         // Once dropped this will run "Step 9. Clean up after running script" steps
         run_a_script::<DomTypeHolder, _, _>(cx, self, |cx| {
             // Step 5. Let evaluationStatus be null.
-            let mut result = false;
-
-            // Step 6. If script's error to rethrow is not null, then set evaluationStatus
-            // to ThrowCompletion(script's error to rethrow).
-            if let Some(error) = script.error_to_rethrow() {
-                JS_SetPendingException(cx, error, ExceptionStackBehavior::Capture);
-            } else if let Some(record) = script.record() {
-                // Step 7. Otherwise, set evaluationStatus to ScriptEvaluation(script's record).
-                rooted!(&in(cx) let mut fallback_value = UndefinedValue());
-                let return_value = return_value.unwrap_or_else(|| fallback_value.handle_mut());
-                result = unsafe { JS_ExecuteScript(cx, record, return_value) };
-            }
+            // Steps 6-7, in `ClassicScript::evaluate`.
+            let result = script.evaluate(cx, return_value);
 
             // Step 8. If evaluationStatus is an abrupt completion, then:
             if JS_IsExceptionPending(cx) {
@@ -323,7 +375,7 @@ impl GlobalScope {
                     // Report an exception given by evaluationStatus.[[Value]] for script's
                     // settings object's global object.
                     (RethrowErrors::No, false) => {
-                        report_pending_exception(cx);
+                        script.report_the_error(cx);
                         return Err(Error::JSFailed);
                     },
                     (RethrowErrors::No, true) => {
@@ -445,34 +497,32 @@ impl GlobalScope {
     }
 }
 
-/// On Boa a classic script and a module script are stubs: creating and running one is milestone 5's (an event
-/// handler or a classic script) and 6c's (a module). A page with no script reaches none of them.
-#[cfg(not(feature = "spidermonkey"))]
+/// On Boa a classic script is compiled by the stand-in; a module script is a stub, 6c's.
+#[cfg(feature = "boa")]
 impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#creating-a-classic-script>
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_a_classic_script(
         &self,
-        _cx: &mut JSContext,
-        _source: Cow<'_, str>,
-        _url: ServoUrl,
-        _options: ScriptOptions,
-        _fetch_options: ScriptFetchOptions,
+        cx: &mut JSContext,
+        source: Cow<'_, str>,
+        url: ServoUrl,
+        options: ScriptOptions,
+        fetch_options: ScriptFetchOptions,
         _introduction_type: Option<&'static CStr>,
-        _line_number: u32,
+        line_number: u32,
     ) -> RootedTraceableBox<ClassicScript> {
-        js::boa_stub!("creating a classic script", "5")
-    }
+        // The script belongs to the realm that it is compiled in.
+        let mut realm = enter_auto_realm(cx, self);
+        let cx = &mut realm.current_realm();
 
-    /// <https://html.spec.whatwg.org/multipage/#run-a-classic-script>
-    pub(crate) fn run_a_classic_script(
-        &self,
-        _cx: &mut JSContext,
-        _script: RootedTraceableBox<ClassicScript>,
-        _rethrow_errors: RethrowErrors,
-        _return_value: Option<MutableHandleValue>,
-    ) -> ErrorResult {
-        js::boa_stub!("running a classic script", "5")
+        // Steps 10-11. A parse error is kept in the compiled script, as its error to rethrow.
+        let compiled = js::rust::compile_script(cx, &source, url.as_str(), line_number);
+        RootedTraceableBox::new(ClassicScript {
+            compiled,
+            base: Rc::new(BaseScript::new(url, fetch_options)),
+            options,
+        })
     }
 
     /// <https://html.spec.whatwg.org/multipage/#run-a-module-script>

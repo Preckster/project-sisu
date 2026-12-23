@@ -1,0 +1,30 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# A measuring program of docs/design/boa-speed.md. It is evidence, not part of the browser: it is its
+# own workspace, so it never touches the browser's Cargo.lock, and nothing in the browser depends on it.
+
+[package]
+name = "function-overlap"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
+[dependencies]
+boa_ast = { git = "https://github.com/Preckster/boa", rev = "a15823b0cb586748bb4b6c2ddf7de6658af05286" }
+boa_interner = { git = "https://github.com/Preckster/boa", rev = "a15823b0cb586748bb4b6c2ddf7de6658af05286" }
+boa_parser = { git = "https://github.com/Preckster/boa", rev = "a15823b0cb586748bb4b6c2ddf7de6658af05286", features = [
+    "annex-b",
+] }

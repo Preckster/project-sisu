@@ -10,6 +10,7 @@
 //! possible belong to a tab, not to the window. The window holds a list of tabs that is one long
 //! for now, and the toolbar shows the active one. Nothing here assumes a tab has a width.
 
+use crate::icons::Icon;
 use crate::page::PageState;
 use crate::report_page::ReportPage;
 use crate::start_page::StartPage;
@@ -69,11 +70,16 @@ impl Content {
 /// of the window, so a place in the row is not a name for it.
 pub type TabId = u32;
 
+/// The number of a group of tabs. Nothing makes a group yet (issue #538).
+pub type GroupId = u32;
+
 /// One page, and what is in the address field for it.
 #[derive(Clone, Debug, Default)]
 pub struct Tab {
     /// Its number, given when the tab is put in the list ([`Tabs::open`]).
     pub id: TabId,
+    /// The group that the tab is in, if it is in one.
+    pub group: Option<GroupId>,
     pub content: Content,
     pub page: PageState,
     /// What is in the address field.
@@ -119,6 +125,30 @@ pub enum Visited {
 pub const REPORT_ADDRESS: &str = "about:report";
 
 impl Tab {
+    /// The icon that stands on the tab where no site's icon does: the page's own, for a page of
+    /// the window, and the plain shape for a page of the web.
+    pub fn own_icon(&self) -> Icon {
+        match self.content {
+            Content::Start(StartPage::NewTab) => Icon::NewTab,
+            Content::Settings => Icon::Settings,
+            Content::Bookmarks => Icon::Bookmarks,
+            Content::History => Icon::History,
+            Content::Downloads => Icon::Downloads,
+            Content::Web if self.page.failure.is_some() || self.page.crashed.is_some() => {
+                Icon::Failed
+            },
+            Content::Web | Content::Report | Content::Start(_) => Icon::Page,
+        }
+    }
+
+    /// The site's own icon, if it is what stands on the tab: the tab shows a page of the web that
+    /// loaded.
+    pub fn site_icon(&self) -> Option<&crate::site_icon::SiteIcon> {
+        (self.content == Content::Web && self.own_icon() == Icon::Page)
+            .then_some(self.page.icon.as_ref())
+            .flatten()
+    }
+
     /// Says why the address that was typed was refused, at the address field (issue #472, W5).
     pub fn refuse_address(&mut self, error: &crate::address::AddressError) {
         let said = error.to_string();
@@ -485,6 +515,46 @@ mod tests {
         }
         assert!(!Content::Web.leaves_the_page_behind());
         assert!(!Content::Start(StartPage::NewTab).leaves_the_page_behind());
+    }
+
+    #[test]
+    fn each_page_of_the_window_has_its_own_icon() {
+        for (content, icon) in [
+            (Content::Start(StartPage::NewTab), Icon::NewTab),
+            (Content::Start(StartPage::Welcome), Icon::Page),
+            (Content::Settings, Icon::Settings),
+            (Content::Bookmarks, Icon::Bookmarks),
+            (Content::History, Icon::History),
+            (Content::Downloads, Icon::Downloads),
+            (Content::Report, Icon::Page),
+            (Content::Web, Icon::Page),
+        ] {
+            let tab = Tab {
+                content,
+                ..Tab::default()
+            };
+            assert_eq!(tab.own_icon(), icon, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_sites_icon_stands_only_on_a_page_of_the_web_that_loaded() {
+        let icon = crate::site_icon::SiteIcon::new(1, 1, &[1, 2, 3, 4]);
+        let mut tab = Tab {
+            content: Content::Web,
+            ..Tab::default()
+        };
+        assert!(tab.site_icon().is_none());
+        tab.page.icon = icon.clone();
+        assert_eq!(tab.site_icon(), icon.as_ref());
+        // A page of the window stands in front of it: its own icon.
+        tab.content = Content::Settings;
+        assert!(tab.site_icon().is_none());
+        // A page that failed or crashed has the mark of that.
+        tab.content = Content::Web;
+        tab.page.crashed = Some("gone".to_string());
+        assert!(tab.site_icon().is_none());
+        assert_eq!(tab.own_icon(), Icon::Failed);
     }
 
     #[test]

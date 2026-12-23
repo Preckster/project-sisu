@@ -4,6 +4,8 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
+#[cfg(feature = "spidermonkey")]
+use std::slice;
 
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
@@ -23,9 +25,9 @@ use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
 };
 use crate::dom::bindings::codegen::UnionTypes::ElementOrText;
 use crate::dom::bindings::inheritance::Castable;
-use crate::dom::bindings::root::{Dom, DomRoot};
 #[cfg(not(feature = "spidermonkey"))]
-use crate::dom::bindings::root::{LayoutDom, LayoutRow};
+use crate::dom::bindings::root::LayoutRow;
+use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
@@ -438,13 +440,37 @@ impl HTMLSlotElement {
         Ref::map(self.assigned_nodes.borrow(), Vec::as_slice)
     }
 
-    /// The slot's assigned nodes as the references that layout reads (Boa only; on SpiderMonkey
-    /// layout reads [`Self::assigned_nodes`] itself, whose handles are pointers to the nodes).
+    /// The slot's assigned nodes as the references that style and layout read (SpiderMonkey).
+    ///
+    /// Style threads read a slot at the same time, so this does not use
+    /// [`Self::assigned_nodes`]: the borrow count of a `RefCell` is not atomic.
     ///
     /// # Safety
     ///
-    /// Layout reads while script does not run (so nothing changes `assigned_nodes` or borrows
-    /// the row mutably), and no garbage collection runs while the references are held.
+    /// Only for style and layout, which run while the script thread waits for them, and the
+    /// result must not be held after the reflow.
+    #[cfg(feature = "spidermonkey")]
+    #[expect(unsafe_code)]
+    pub(crate) unsafe fn assigned_nodes_for_layout(&self) -> &[LayoutDom<'_, Node>] {
+        // SAFETY: no writer can run while this reference is alive. The only place that borrows
+        // `assigned_nodes` mutably is `assign_slottables`, which the script thread runs as part
+        // of a change to the DOM, and the script thread waits for the reflow (as the caller
+        // promises). This is the read that `DomRefCell::borrow_for_layout` is.
+        let row = unsafe { &*self.assigned_nodes.as_ptr() };
+        // SAFETY: `Slottable` is `#[repr(transparent)]` over `Dom<Node>`.
+        let row = unsafe { slice::from_raw_parts(row.as_ptr().cast::<Dom<Node>>(), row.len()) };
+        // SAFETY: the slot element holds these handles, so it keeps the nodes alive.
+        unsafe { LayoutDom::to_layout_slice(row) }
+    }
+
+    /// The slot's assigned nodes as the references that style and layout read (Boa). A handle
+    /// of Boa is not a pointer to the node, so these are a row of their own.
+    ///
+    /// # Safety
+    ///
+    /// Only for style and layout, which run while the script thread waits for them (so nothing
+    /// changes `assigned_nodes` or borrows the row mutably), and no garbage collection runs
+    /// while the references are held.
     #[cfg(not(feature = "spidermonkey"))]
     #[expect(unsafe_code)]
     pub(crate) unsafe fn assigned_nodes_for_layout(&self) -> &[LayoutDom<'_, Node>] {

@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The edges of a rotated box are masked as well</title>
+<link rel="help" href="https://drafts.fxtf.org/css-masking-1/#the-mask-image">
+<link rel="match" href="about:blank">
+<style>
+div {
+  width: 100px;
+  height: 100px;
+  margin: 50px;
+  background: red;
+  transform: rotate(20deg);
+}
+#one-tile {
+  mask-image: linear-gradient(transparent, transparent);
+}
+#two-layers {
+  mask-image: linear-gradient(transparent, transparent), linear-gradient(transparent, transparent);
+}
+</style>
+<div id="one-tile"></div>
+<div id="two-layers"></div>

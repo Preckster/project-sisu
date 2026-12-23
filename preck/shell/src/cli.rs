@@ -28,7 +28,8 @@ Options:
                        and F6 between the interface and the page, and compare what the engine
                        and the window report with what each step should cause. Prints one line
                        per step. Exit code 0: every step did what it should; 1: one did not, or
-                       the check timed out.
+                       the check timed out. Each step is printed when it starts, and a check in
+                       the window that hangs is ended after 180 seconds, with the step it was in.
   --check-start-pages  Run the check that opening the window's own pages causes no network
                        request: open the welcome page, press Tab three times and Space to reach
                        and press Continue, which opens the new tab page. Exit code 0 only if the
@@ -183,6 +184,18 @@ impl Default for Options {
             check_system_location: false,
             check_place: false,
         }
+    }
+}
+
+impl Options {
+    /// Whether the run is a check in the window, which has a time limit (`limit.rs`).
+    pub fn is_window_check(&self) -> bool {
+        self.check ||
+            self.check_start_pages ||
+            self.check_tabs ||
+            self.check_tabs_again ||
+            self.check_downloads ||
+            self.check_place
     }
 }
 
@@ -579,6 +592,30 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn the_checks_in_the_window_are_those_that_have_its_time_limit() {
+        for args in [
+            &["--check"][..],
+            &["--check-start-pages"],
+            &["--check-tabs", "--profile", "folder"],
+            &["--check-tabs-again", "--profile", "folder"],
+            &[
+                "--check-downloads",
+                "--profile",
+                "folder",
+                "--downloads-folder",
+                "files",
+            ],
+            &["--check-place", "--profile", "folder"],
+        ] {
+            let Ok(Command::Run(options)) = parse_all(args) else {
+                panic!("{args:?} is a run");
+            };
+            assert!(options.is_window_check(), "{args:?}");
+        }
+        assert!(!Options::default().is_window_check());
     }
 
     #[test]

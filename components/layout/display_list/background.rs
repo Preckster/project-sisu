@@ -29,6 +29,16 @@ pub(super) struct BackgroundLayer {
     pub blend_mode: BackgroundBlendMode,
 }
 
+/// Where the tiles of a background or mask layer are.
+pub(super) struct TileLayout {
+    /// The area that is tiled. The first tile is at its top left corner.
+    pub bounds: units::LayoutRect,
+    pub tile_size: units::LayoutSize,
+    pub tile_spacing: units::LayoutSize,
+    /// Whether there may be more than one tile.
+    pub repeat: bool,
+}
+
 #[derive(Debug)]
 struct Layout1DResult {
     repeat: bool,
@@ -183,6 +193,43 @@ pub(super) fn layout_layer(
     let common =
         painter.common_properties(fragment_builder, builder, state, layer_index, painting_area);
 
+    let b = painter.style.get_background();
+    let TileLayout {
+        bounds,
+        tile_size,
+        tile_spacing,
+        repeat,
+    } = layout_tiles(
+        painting_area,
+        positioning_area,
+        natural_sizes,
+        get_cyclic(&b.background_size.0, layer_index),
+        get_cyclic(&b.background_repeat.0, layer_index),
+        get_cyclic(&b.background_position_x.0, layer_index),
+        get_cyclic(&b.background_position_y.0, layer_index),
+    )?;
+
+    Some(BackgroundLayer {
+        common,
+        bounds,
+        tile_size,
+        tile_spacing,
+        repeat,
+        blend_mode: *get_cyclic(&b.background_blend_mode.0, layer_index),
+    })
+}
+
+/// Size, position and repeat the image of a background or mask layer. Returns `None` if the
+/// image has no size and nothing is painted.
+pub(super) fn layout_tiles(
+    painting_area: units::LayoutRect,
+    positioning_area: units::LayoutRect,
+    natural_sizes: NaturalSizes,
+    size: &Size,
+    &RepeatXY(repeat_x, repeat_y): &RepeatXY,
+    position_x: &LengthPercentage,
+    position_y: &LengthPercentage,
+) -> Option<TileLayout> {
     // https://drafts.csswg.org/css-backgrounds/#background-size
     enum ContainOrCover {
         Contain,
@@ -208,8 +255,7 @@ pub(super) fn layout_layer(
         tile_size
     };
 
-    let b = painter.style.get_background();
-    let mut tile_size = match get_cyclic(&b.background_size.0, layer_index) {
+    let mut tile_size = match size {
         Size::Contain => size_contain_or_cover(ContainOrCover::Contain),
         Size::Cover => size_contain_or_cover(ContainOrCover::Cover),
         Size::ExplicitSize { width, height } => {
@@ -261,11 +307,10 @@ pub(super) fn layout_layer(
         return None;
     }
 
-    let RepeatXY(repeat_x, repeat_y) = *get_cyclic(&b.background_repeat.0, layer_index);
     let result_x = layout_1d(
         &mut tile_size.width,
         repeat_x,
-        get_cyclic(&b.background_position_x.0, layer_index),
+        position_x,
         painting_area.min.x - positioning_area.min.x,
         painting_area.size().width,
         positioning_area.size().width,
@@ -273,7 +318,7 @@ pub(super) fn layout_layer(
     let result_y = layout_1d(
         &mut tile_size.height,
         repeat_y,
-        get_cyclic(&b.background_position_y.0, layer_index),
+        position_y,
         painting_area.min.y - positioning_area.min.y,
         painting_area.size().height,
         positioning_area.size().height,
@@ -284,14 +329,11 @@ pub(super) fn layout_layer(
     );
     let tile_spacing = units::LayoutSize::new(result_x.tile_spacing, result_y.tile_spacing);
 
-    let blend_mode = *get_cyclic(&b.background_blend_mode.0, layer_index);
-    Some(BackgroundLayer {
-        common,
+    Some(TileLayout {
         bounds,
         tile_size,
         tile_spacing,
         repeat: result_x.repeat || result_y.repeat,
-        blend_mode,
     })
 }
 
