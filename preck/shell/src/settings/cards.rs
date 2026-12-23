@@ -45,6 +45,17 @@ pub fn opens(item: &Item) -> bool {
     item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
 }
 
+/// The item that a press anywhere on a row acts on, when nothing in the row took it: the
+/// chevron of a row that opens a page, the switch of a setting, or a mode. A row that holds a
+/// list or a field has none.
+pub fn taps(row: &[Item]) -> Option<&Item> {
+    if stacked(row) {
+        return None;
+    }
+    row.iter()
+        .find(|item| opens(item) || matches!(item.kind, Kind::Switch { .. } | Kind::Mode { .. }))
+}
+
 /// Whether a row begins with a line of text that names its setting. A line that is a stop of the
 /// keyboard (the version) is said by itself.
 pub fn named_by_text(row: &[Item]) -> bool {
@@ -351,6 +362,31 @@ mod tests {
             ("Your place", Some("No place chosen"))
         );
         assert_eq!(name_and_rest("Search engine"), ("Search engine", None));
+    }
+
+    #[test]
+    fn a_press_on_a_row_is_for_its_switch_its_mode_or_its_chevron() {
+        let mode = Kind::Mode {
+            chosen: false,
+            moved: false,
+        };
+        let switch = Kind::Switch { on: true };
+        for row in [
+            vec![main(1, switch), main(2, Kind::Text)],
+            vec![main(1, Kind::Text), main(2, switch)],
+            vec![main(2, mode)],
+        ] {
+            let found = taps(&row).expect("an item");
+            assert!(matches!(
+                found.kind,
+                Kind::Switch { .. } | Kind::Mode { .. }
+            ));
+        }
+        let mut button = main(1, Kind::Button);
+        button.stop = Some(Stop::Thing("clear data"));
+        assert!(taps(std::slice::from_ref(&button)).is_some());
+        assert!(taps(&[main(1, Kind::Choice { open: false })]).is_none());
+        assert!(taps(&[main(1, switch), main(2, Kind::List)]).is_none());
     }
 
     #[test]
