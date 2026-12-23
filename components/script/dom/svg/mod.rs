@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 pub(crate) mod picture_style;
+pub(crate) mod svg_file;
 pub(crate) mod svgaelement;
 pub(crate) mod svgcircleelement;
 pub(crate) mod svgdefselement;
