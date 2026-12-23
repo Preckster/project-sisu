@@ -87,9 +87,9 @@ pub(super) enum Place {
 /// How readily a player is taken back; the lower, the sooner.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Readiness {
-    PausedOutOfView,
+    HiddenAndPaused,
     /// Still loading what nobody has asked to see.
-    LoadingOutOfView,
+    HiddenAndLoading,
     PausedInView,
 }
 
@@ -209,22 +209,22 @@ impl HTMLMediaElement {
                 if element.in_view(cx) {
                     Readiness::PausedInView
                 } else {
-                    Readiness::PausedOutOfView
+                    Readiness::HiddenAndPaused
                 }
             } else if element.can_be_postponed() && !element.in_view(cx) {
-                Readiness::LoadingOutOfView
+                Readiness::HiddenAndLoading
             } else {
                 continue;
             };
             // What loads out of view takes only from what has loaded and is out of view.
-            if background && readiness != Readiness::PausedOutOfView {
+            if background && readiness != Readiness::HiddenAndPaused {
                 continue;
             }
             candidates.push((readiness, element.player_use.last_used.get(), element));
         }
         candidates.sort_by_key(|(readiness, last_used, _)| (*readiness, *last_used));
         for (readiness, _, element) in candidates {
-            if readiness == Readiness::LoadingOutOfView {
+            if readiness == Readiness::HiddenAndLoading {
                 element.postpone();
                 return;
             }
