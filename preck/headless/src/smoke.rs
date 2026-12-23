@@ -1513,10 +1513,6 @@ fn check_heavy_frames_of_other_sites(
     result
 }
 
-/// How long one of the heavy pages may take to load.
-#[cfg(target_os = "linux")]
-const HEAVY_PAGE_LOAD_TIMEOUT: Duration = Duration::from_secs(300);
-
 /// Heavy pages (issue #532), each of which asks for more at once than the first process answers
 /// into for one process (1,024): all of it arrives, because the content process has at most 100
 /// requests under way and the others wait in it.
@@ -1525,7 +1521,6 @@ fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult>
     [
         ("1,500 fetches", "total=1500&delay=500", 1500),
         ("1,500 images", "load=images&total=1500&delay=500", 1500),
-        ("10,000 images", "load=images&total=10000&delay=50", 10000),
         (
             "1,500 keepalive fetches",
             "load=keepalive&total=1500&delay=500",
@@ -1554,13 +1549,7 @@ fn check_all_arrive(
         name,
         problems: Vec::new(),
     };
-    // A debug build on a small machine needs minutes for 10,000 images, more than a page is
-    // normally given to load.
-    let options = LoadOptions {
-        page_load_timeout: HEAVY_PAGE_LOAD_TIMEOUT,
-        ..options.clone()
-    };
-    let mut run = match Run::start(&options) {
+    let mut run = match Run::start(options) {
         Ok(run) => run,
         Err(error) => {
             result

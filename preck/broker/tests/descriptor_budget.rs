@@ -569,6 +569,55 @@ fn check_532_the_requests_of_a_process_that_ended_are_cancelled() {
     assert_eq!(cancelled, ids[1..]);
 }
 
+/// What a process sends after its record is closed is never cancelled, so none of its requests
+/// is passed on. A prefetch carries no sender, so the closed answers do not turn it away.
+#[test]
+fn check_532_a_closed_record_passes_no_request() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let (record, gate, target, port) = with_the_rules("closed", &budget);
+    record.cancel_at_close(target);
+    record.close();
+    for _ in 0..200 {
+        gate.send(CoreResourceMsg::Fetch(request(), FetchChannels::Prefetch))
+            .expect("the gate takes it");
+    }
+    assert!(port.try_recv_timeout(Duration::from_secs(2)).is_err());
+    assert_eq!(record.answers().descriptors(), 0);
+    assert_eq!(record.refused(), 0);
+}
+
+/// The record can be closed between the rules and the send: the `Cancel` of the close is then
+/// ahead of the request, and one more follows it.
+#[test]
+fn check_532_a_request_passed_on_while_the_record_closes_is_cancelled() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let (record, _gate, target, port) = with_the_rules("closing", &budget);
+    record.cancel_at_close(target.clone());
+    let gate = resource::gate(&record, target, |record, message| {
+        let passed = resource::rule(record, message);
+        record.close();
+        passed
+    });
+    let (callback, _answers) =
+        GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+    let builder = request();
+    let id = builder.id;
+    gate.send(CoreResourceMsg::Fetch(
+        builder,
+        FetchChannels::ResponseMsg(callback),
+    ))
+    .expect("the gate takes it");
+    let next = || {
+        port.try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("nothing more arrived"))
+    };
+    assert!(matches!(next(), CoreResourceMsg::Cancel(ids) if ids == [id]));
+    assert!(matches!(next(), CoreResourceMsg::Fetch(..)));
+    assert!(matches!(next(), CoreResourceMsg::Cancel(ids) if ids == [id]));
+}
+
 /// A waker that wakes nothing: `admit_with` needs one for the process's way to the embedder.
 struct NoWaker;
 

@@ -12,6 +12,7 @@
 //! `docs/design/process-broker.md` is this match.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
@@ -25,13 +26,14 @@ use net_traits::{
 };
 use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use servo_base::generic_channel::{
-    AnswerJob, GenericCallback, LaterScope, SendError, StreamOf, forward_ipc_stream,
+    AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf, forward_ipc_stream,
     proxy_ipc_stream,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_SENDER, MOST_WEBSOCKETS};
+use crate::gate::gate_answering_notify;
 use crate::orb::OpaqueResponseBlocking;
 use crate::record::{ProcessRecord, navigation_key};
 use crate::{Refused, files};
@@ -1254,8 +1256,43 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
     Some(Box::new(move || answer_refusal(message, &reason)))
 }
 
+/// The gate to the network of the process that `record` stands for: `rule` (the engine's is
+/// [`rule`]; a test can put something around it) and what is owed for a message that was turned
+/// away, in front of `target`.
+///
+/// The record can be closed between `rule` and the send, and the `Cancel` of the close then
+/// arrives before the request that it names. The first message that is passed on after the close
+/// was seen is that one, if any is, so the requests are cancelled once more behind it.
+pub fn gate<R>(
+    record: &Arc<ProcessRecord>,
+    target: GenericSender<CoreResourceMsg>,
+    rule: R,
+) -> GenericSender<CoreResourceMsg>
+where
+    R: Fn(&Arc<ProcessRecord>, CoreResourceMsg) -> Option<CoreResourceMsg> + Send + 'static,
+{
+    let (record_after, network) = (Arc::clone(record), target.clone());
+    let cancelled_again = AtomicBool::new(false);
+    gate_answering_notify(record, CHANNEL, target, rule, turned_away, move || {
+        if record_after.is_closed() && !cancelled_again.swap(true, Ordering::Relaxed) {
+            record_after.cancel_late_requests(&network);
+        }
+    })
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
+    // The requests of a process whose record is closed have been cancelled, and no later one
+    // would be: it is not passed on. (One with a sender is turned away already; a prefetch has
+    // none.) Nothing is counted: the last messages of an honest process arrive here too.
+    if record.is_closed() &&
+        matches!(
+            message,
+            CoreResourceMsg::Fetch(..) | CoreResourceMsg::FetchRedirect(..)
+        )
+    {
+        return None;
+    }
     match check_using(record, &message, Use::UseUp) {
         Ok(()) => {
             number_kept_answers(record, &mut message);

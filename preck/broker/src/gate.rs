@@ -140,6 +140,32 @@ where
     .expect("the content process's own gate")
 }
 
+/// [`gate_answering`], and `passed` runs as in [`gate_direct_notify`].
+pub(crate) fn gate_answering_notify<T, R, N>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    turned_away: TurnedAway<T>,
+    passed: N,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    N: Fn() + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        passed,
+        Some(turned_away),
+    )
+    .expect("the content process's own gate")
+}
+
 /// [`gate_direct_then`], and `passed` runs on the gate's thread after each message that was sent
 /// on to `target`. For a target that sleeps until it is woken (the WebXR registry of the main
 /// thread, check 38): the wake must come after the message is in the target's channel, so that

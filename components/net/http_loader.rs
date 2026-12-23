@@ -2300,6 +2300,7 @@ async fn http_network_fetch(
                 request,
                 tls_config,
                 dom_action_receiver,
+                context.cancellation_listener.clone(),
             )
             .await
             {

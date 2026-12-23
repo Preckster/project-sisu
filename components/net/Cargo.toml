@@ -131,3 +131,8 @@ path = "tests/main.rs"
 [[test]]
 name = "proxy_preferences"
 path = "tests/proxy_preferences.rs"
+
+# Its own program: it puts the whole process into multiprocess mode.
+[[test]]
+name = "websocket_ends"
+path = "tests/websocket_ends.rs"
