@@ -334,10 +334,10 @@ mod tests {
 
     /// The window with its engine, as `preck-shell` with no arguments starts it.
     fn window() -> App {
-        let Ok(cli::Command::Open(options)) = cli::parse(Vec::<String>::new()) else {
+        let Ok(cli::Command::Run(options)) = cli::parse(Vec::<String>::new()) else {
             panic!("the command line of a window");
         };
-        let (app, _) = App::boot(*options);
+        let (app, _) = App::boot(options);
         assert!(app.engine.is_some(), "{:?}", app.problem);
         app
     }

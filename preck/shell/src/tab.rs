@@ -864,10 +864,19 @@ mod tests {
     #[test]
     fn closed_tabs_are_forgotten_by_their_address_and_open_tabs_stay() {
         let mut tabs = Tabs::default();
-        for address in ["https://a.test/", "https://b.test/", "https://c.test/"] {
-            tabs.open(web_tab(&Url::parse(address).expect("an address")));
+        for address in [
+            "https://a.test/",
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+        ] {
+            tabs.open(Tab {
+                content: Content::Web,
+                address: address.to_owned(),
+                ..Tab::default()
+            });
         }
-        tabs.open(web_tab(&Url::parse("https://a.test/").expect("an address")));
+        // The first tab of the window stays; the next three are closed.
         for _ in 0..3 {
             tabs.close(1).expect("closed");
         }
