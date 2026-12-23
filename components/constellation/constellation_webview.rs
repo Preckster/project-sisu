@@ -341,6 +341,15 @@ impl ConstellationWebView {
             .any(|pending_change| pending_change.new_pipeline_id == pipeline_id)
     }
 
+    pub(crate) fn pending_change_for_pipeline(
+        &self,
+        pipeline_id: PipelineId,
+    ) -> Option<&SessionHistoryChange> {
+        self.pending_changes
+            .iter()
+            .find(|change| change.new_pipeline_id == pipeline_id)
+    }
+
     pub(crate) fn add_pending_change(&mut self, change: SessionHistoryChange) {
         debug!(
             "adding pending session history change with {}",

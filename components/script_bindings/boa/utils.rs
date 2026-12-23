@@ -31,7 +31,7 @@ use js::context::JSContext;
 use js::dom::interface::{Arguments, Context, JsResult, JsValue, native_call, value_of};
 use js::dom::{
     ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
-    reflect_dom_object_with_proto, unwrap_dom_value, wrap,
+    check_window_access, reflect_dom_object_with_proto, unwrap_dom_value, wrap,
 };
 use js::interop::object_to_pointer;
 use js::jsapi::{ExceptionStackBehavior, JSObject};
@@ -60,6 +60,13 @@ fn this_or_global(cx: &mut JSContext, this: &JsValue) -> JsValue {
     }
 }
 
+/// Whether the member that is running may be called on `this`: a `Window` of another origin refuses, with the
+/// `SecurityError` pending (`window_access`). The realm that asks is the member's own, as WebIDL says.
+fn may_reach(cx: &mut JSContext, this: &JsValue) -> bool {
+    this.as_object()
+        .is_none_or(|object| check_window_access(cx, &object))
+}
+
 /// The `T` that `this` is, or `None` with the `TypeError` pending: the check that `generic_getter` and
 /// `generic_method` of SpiderMonkey do first.
 fn unwrap_this<T: DomObject + HasPrototype>(
@@ -67,6 +74,9 @@ fn unwrap_this<T: DomObject + HasPrototype>(
     this: &JsValue,
 ) -> Option<DomRoot<T>> {
     let this = this_or_global(cx, this);
+    if !may_reach(cx, &this) {
+        return None;
+    }
     let unwrapped = unwrap_dom_value::<T>(&this);
     if unwrapped.is_none() {
         throw_invalid_this(cx, T::PROTOTYPE_ID);
@@ -124,6 +134,9 @@ fn unwrap_this_leniently<T: DomObject + HasPrototype>(
     this: &JsValue,
 ) -> Option<DomRoot<T>> {
     let this = this_or_global(cx, this);
+    if !may_reach(cx, &this) {
+        return None;
+    }
     let unwrapped = unwrap_dom_value::<T>(&this);
     if unwrapped.is_none() && !this.is_object() {
         throw_invalid_this(cx, T::PROTOTYPE_ID);

@@ -341,13 +341,13 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
 }
 
 #[test]
-fn the_button_that_shows_what_can_send_something_shows_nineteen() {
+fn the_button_that_shows_what_can_send_something_shows_eighteen() {
     let mut p = page(fresh(), OpenAt::Menu);
     p.set_focus(Stop::Filter);
     keys(&mut p, &["Enter"]);
-    assert_eq!(p.shown().len(), 19);
+    assert_eq!(p.shown().len(), 18);
     keys(&mut p, &["Enter"]);
-    assert_ne!(p.shown().len(), 19);
+    assert_ne!(p.shown().len(), 18);
 }
 
 #[test]
@@ -600,4 +600,73 @@ fn put_all_settings_back_ends_general_and_nothing_else() {
     let mut filtered = general();
     filtered.leaves = true;
     assert!(!filtered.puts_all_back_here());
+}
+
+/// The Appearance page, with the keyboard on the palettes.
+fn on_the_palettes() -> Page {
+    let mut p = page(fresh(), OpenAt::Menu);
+    p.show_category(Cat::Appearance);
+    p.focus_stop(Stop::Thing("appearance.palette"));
+    p
+}
+
+fn said_on_the_page(p: &Page, line: &str) -> bool {
+    crate::settings::describe::describe(p)
+        .iter()
+        .any(|item| item.name == line)
+}
+
+#[test]
+fn an_arrow_moves_among_the_palettes_and_space_chooses() {
+    let mut p = on_the_palettes();
+    p.press(Key::Up);
+    assert_eq!(
+        p.value("appearance.palette"),
+        "fjord",
+        "looking changes nothing"
+    );
+    assert_eq!(p.on.as_deref(), Some("kaamos"), "round the end");
+    p.press(Key::Down);
+    p.press(Key::Down);
+    p.press(Key::AltDown);
+    assert!(!p.open, "there is no list to open");
+    p.press(Key::Space);
+    assert_eq!(p.value("appearance.palette"), "birch");
+    assert_eq!(p.on.as_deref(), Some("birch"));
+}
+
+#[test]
+fn light_or_dark_is_greyed_while_kaamos_is_chosen_and_the_page_says_why() {
+    let mut p = on_the_palettes();
+    p.choose("appearance.theme", "light");
+    assert!(!p.is_greyed("appearance.theme"));
+    assert!(!said_on_the_page(&p, words::THEME_KAAMOS));
+    p.choose("appearance.palette", "kaamos");
+    assert!(said_on_the_page(&p, words::THEME_KAAMOS));
+    let greyed: Vec<bool> = crate::settings::describe::describe(&p)
+        .iter()
+        .filter(|item| item.name == words::THEME_NAME)
+        .map(|item| item.disabled)
+        .collect();
+    assert_eq!(greyed, [true]);
+    // Neither a click, nor a key, nor a choice from outside does anything.
+    p.click(Stop::Thing("appearance.theme"));
+    assert!(!p.open);
+    p.press(Key::AltDown);
+    assert!(!p.open);
+    p.press(Key::Enter);
+    assert!(!p.open);
+    p.choose("appearance.theme", "dark");
+    assert_eq!(p.value("appearance.theme"), "light", "the choice is kept");
+    p.choose("appearance.palette", "fjord");
+    p.click(Stop::Thing("appearance.theme"));
+    assert!(p.open);
+}
+
+#[test]
+fn a_contrast_theme_is_said_on_the_appearance_page() {
+    let mut p = on_the_palettes();
+    assert!(!said_on_the_page(&p, words::CONTRAST_THEME));
+    p.facts.contrast_theme = true;
+    assert!(said_on_the_page(&p, words::CONTRAST_THEME));
 }

@@ -28,7 +28,7 @@ use http::header::{
 use http::{HeaderMap, StatusCode};
 use net_traits::FetchTaskTarget;
 use net_traits::http_status::HttpStatus;
-use net_traits::request::Request;
+use net_traits::request::{Request, RequestMode};
 use net_traits::response::Response;
 
 use crate::embedder::NetToEmbedderMsg;
@@ -121,6 +121,23 @@ fn is_attachment(disposition: &str) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
 }
 
+/// Whether a request is for the page of a tab itself: a navigation, for a document, and not one of
+/// a frame.
+///
+/// Only the first process's rules make this true to the letter. A content process writes all three
+/// fields, and the gate holds a navigation to what its page is
+/// (`docs/design/process-broker.md`, check 42). It lets any other request say that it is for a
+/// document, because a service worker's `fetch(event.request)` honestly does, so the destination
+/// alone says nothing.
+pub fn is_navigation_of_a_tab(request: &Request) -> bool {
+    request.mode == RequestMode::Navigate &&
+        request.destination == Destination::Document &&
+        request
+            .client
+            .as_ref()
+            .is_some_and(|client| !client.is_nested_browsing_context)
+}
+
 /// Whether the answer to a navigation is a file to download, and not a page.
 ///
 /// Only the navigations of a tab itself are taken. A navigation of a frame inside the page (its
@@ -128,14 +145,7 @@ fn is_attachment(disposition: &str) -> bool {
 /// that is sandboxed without `allow-downloads`, and the net crate does not know which frames
 /// are, so none is trusted. Files from frames are a follow-up (DL1).
 pub fn is_download(request: &Request, response: &Response) -> bool {
-    if request.destination != Destination::Document || request.target_webview_id.is_none() {
-        return false;
-    }
-    if request
-        .client
-        .as_ref()
-        .is_none_or(|client| client.is_nested_browsing_context)
-    {
+    if !is_navigation_of_a_tab(request) || request.target_webview_id.is_none() {
         return false;
     }
     if response.is_network_error() || !response.status.in_range(200..300) {

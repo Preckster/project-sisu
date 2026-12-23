@@ -742,7 +742,7 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
     let (message, _received) = a_navigation_of(&world, world.page, own());
     let passed = preck_broker::resource::rule(&world.record, message).expect("the named page");
     the_network_answers(&world, passed, world.page, &elsewhere, None);
-    assert_eq!(says(&world, M::SetFinalUrl(elsewhere.clone())), Ok(()));
+    assert_eq!(says(&world, M::SetFinalUrl(elsewhere)), Ok(()));
 
     // The same page's navigation again (the name is used up): refused. The process cannot make
     // the network answer it again, so a bank's address is not one that it can have noted.
@@ -899,7 +899,7 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         (
             "IsCurrentlyFullyActive",
             M::IsCurrentlyFullyActive(in_group_page, active_sender.clone()),
-            M::IsCurrentlyFullyActive(outside_page, active_sender.clone()),
+            M::IsCurrentlyFullyActive(outside_page, active_sender),
         ),
         (
             "ForwardKeyboardScroll",
@@ -922,12 +922,12 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         (
             "GetTopForBrowsingContext",
             M::GetTopForBrowsingContext(in_group_context, top_sender.clone()),
-            M::GetTopForBrowsingContext(outside_context, top_sender.clone()),
+            M::GetTopForBrowsingContext(outside_context, top_sender),
         ),
         (
             "GetChildBrowsingContextCount",
             M::GetChildBrowsingContextCount(in_group_context, count_sender.clone()),
-            M::GetChildBrowsingContextCount(outside_context, count_sender.clone()),
+            M::GetChildBrowsingContextCount(outside_context, count_sender),
         ),
         (
             "PostMessage",
@@ -1463,8 +1463,8 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
 
     for (name, address) in [
         ("the bank's", bank.clone()),
-        ("another origin of its own site", login.clone()),
-        ("another scheme of its own origin", other_scheme.clone()),
+        ("another origin of its own site", login),
+        ("another scheme of its own origin", other_scheme),
     ] {
         for message in [
             M::PushHistoryState(state, address.clone()),
@@ -1482,10 +1482,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         says(&world, M::PushHistoryState(state, later.clone())),
         Ok(())
     );
-    assert_eq!(
-        says(&world, M::ReplaceHistoryState(state, later.clone())),
-        Ok(())
-    );
+    assert_eq!(says(&world, M::ReplaceHistoryState(state, later)), Ok(()));
     assert_eq!(
         says(
             &world,
@@ -1509,7 +1506,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         (
             world.webview,
             world.page,
-            M::PushHistoryState(state, pushed.clone()),
+            M::PushHistoryState(state, pushed),
         ),
     );
     assert!(passed.is_some());
@@ -1539,11 +1536,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     assert!(
         constellation::rule(
             &world_rule,
-            (
-                world.webview,
-                second,
-                M::PushHistoryState(state, at_second.clone())
-            )
+            (world.webview, second, M::PushHistoryState(state, at_second))
         )
         .is_some()
     );
@@ -1572,7 +1565,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         .record
         .hold_answer_for_pipeline(world.page, &redirected);
     assert_eq!(
-        says(&world, M::ReplaceHistoryState(state, redirected.clone())),
+        says(&world, M::ReplaceHistoryState(state, redirected)),
         Ok(())
     );
     // A page at `about:blank` (an iframe's first page) or `data:`, which have no origin to compare,
@@ -1609,7 +1602,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             blank,
-            M::PushHistoryState(state, bank.clone())
+            M::PushHistoryState(state, bank)
         )
         .is_err()
     );

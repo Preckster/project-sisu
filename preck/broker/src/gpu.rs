@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What the first process has given a content process of the things that draw: 2D canvases,
-//! WebGL contexts, WebXR layer managers and GL video players (checks 33 to 35, F6 of
+//! WebGL contexts and WebXR layer managers (checks 33 and 34, F6 of
 //! `docs/design/process-broker.md`).
 //!
 //! Each of these lives in a thread of the first process, which names it by a number that it makes
@@ -32,7 +32,7 @@ use crate::Refused;
 use crate::record::ProcessRecord;
 
 /// How many answers from the first process's threads (a new canvas, a new WebGL context, a layer
-/// manager, a player id) a process may be waiting for at once. Each has a thread of the first
+/// manager) a process may be waiting for at once. Each has a thread of the first
 /// process that waits for the answer, as a request for a storage bottle has (check 30); a page
 /// waits for one answer at a time on each of its threads.
 pub const MOST_PENDING_REPLIES: usize = 32;
@@ -68,10 +68,6 @@ pub const MOST_WEBGL_PIXELS: u64 = 1 << 27;
 /// How many WebXR layer managers a process may have at once (check 34). A session has one.
 pub const MOST_LAYER_MANAGERS: usize = 16;
 
-/// How many GL video players one process may have at once (check 35). Each has a thread of the
-/// first process.
-pub const MOST_PLAYERS: usize = 64;
-
 /// How many image keys the first process records as given to one process (check 33). A key is
 /// one number of 8 bytes in the first process's memory; a page keeps one for each image, canvas
 /// and video frame that it shows, and keys that the process is given after this many are not
@@ -88,6 +84,9 @@ pub(crate) struct Gpu {
     /// sent to its pages. A canvas or a WebGL context may be given only one of these (checks 33
     /// and 34): a key of the same window that is another process's is that process's image.
     image_keys: HashSet<ImageKey>,
+    /// What `image_keys` held when the process ended, for a message that names one and is read
+    /// afterwards: it is late, not a fault. At most [`MOST_IMAGE_KEYS`].
+    image_keys_at_end: HashSet<ImageKey>,
     /// How many threads of the first process wait for an answer for this process.
     pending_replies: usize,
     /// The 2D canvases that the canvas thread made for this process, with the pixels of each
@@ -105,10 +104,6 @@ pub(crate) struct Gpu {
     webgl_gate: Option<GenericSender<WebGLMsg>>,
     /// The WebXR layer managers that the WebGL thread made for this process.
     layer_managers: HashSet<u32>,
-    /// The GL video players that the GL player thread made for this process (check 35).
-    players: HashSet<u64>,
-    /// Players that were asked for and have no number yet.
-    players_asked: usize,
 }
 
 impl ProcessRecord {
@@ -120,7 +115,8 @@ impl ProcessRecord {
     pub(crate) fn close_gpu(&self) {
         let mut gpu = self.gpu();
         gpu.closed = true;
-        gpu.image_keys = HashSet::new();
+        let keys = std::mem::take(&mut gpu.image_keys);
+        gpu.image_keys_at_end.extend(keys);
         gpu.canvas_gate = None;
         gpu.webgl_gate = None;
     }
@@ -169,6 +165,11 @@ impl ProcessRecord {
     /// Whether the first process gave the process `key`.
     pub fn holds_image_key(&self, key: ImageKey) -> bool {
         self.gpu().image_keys.contains(&key)
+    }
+
+    /// Whether the process held `key` when it ended.
+    pub(crate) fn held_image_key_at_end(&self, key: ImageKey) -> bool {
+        self.gpu().image_keys_at_end.contains(&key)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -407,57 +408,6 @@ impl ProcessRecord {
 
     pub(crate) fn take_layer_managers(&self) -> Vec<u32> {
         self.gpu().layer_managers.drain().collect()
-    }
-
-    // -----------------------------------------------------------------------------------------
-    // GL video players (check 35).
-
-    /// Whether another player may be asked for: not more than [`MOST_PLAYERS`], counting those
-    /// that have no number yet.
-    pub(crate) fn may_have_player(&self) -> Result<(), String> {
-        let gpu = self.gpu();
-        if gpu.players.len() + gpu.players_asked >= MOST_PLAYERS {
-            return Err(format!("it has {MOST_PLAYERS} video players already"));
-        }
-        Ok(())
-    }
-
-    /// Say that one more player was asked for, if the process may have it.
-    pub(crate) fn begin_player(&self) -> Result<(), String> {
-        let mut gpu = self.gpu();
-        if gpu.players.len() + gpu.players_asked >= MOST_PLAYERS {
-            return Err(format!("it has {MOST_PLAYERS} video players already"));
-        }
-        gpu.players_asked += 1;
-        Ok(())
-    }
-
-    /// The player thread made the player `id` for this process (answering one of its requests).
-    pub(crate) fn grant_player(&self, id: u64) -> bool {
-        let mut gpu = self.gpu();
-        gpu.players_asked = gpu.players_asked.saturating_sub(1);
-        if gpu.closed {
-            return false;
-        }
-        gpu.players.insert(id)
-    }
-
-    /// A request for a player that was never answered (the thread gave no number).
-    pub(crate) fn forget_player_request(&self) {
-        let mut gpu = self.gpu();
-        gpu.players_asked = gpu.players_asked.saturating_sub(1);
-    }
-
-    pub fn holds_player(&self, id: u64) -> bool {
-        self.gpu().players.contains(&id)
-    }
-
-    pub(crate) fn release_player(&self, id: u64) -> bool {
-        self.gpu().players.remove(&id)
-    }
-
-    pub(crate) fn take_players(&self) -> Vec<u64> {
-        self.gpu().players.drain().collect()
     }
 }
 

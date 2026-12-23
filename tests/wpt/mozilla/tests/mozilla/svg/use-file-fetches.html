@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Which files are fetched for the use elements of a page</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<!-- The symbol refers to itself with the address that the file has after the redirect. -->
+<svg viewBox="0 0 10 10"><use href="/common/redirect.py?location=/_mozilla/mozilla/svg/resources/icons.svg#itself"/></svg>
+<svg viewBox="0 0 10 10"><use href="resources/red.svg#red"/></svg>
+<svg viewBox="0 0 10 10"><use href="resources/red.svg#not-there"/><use xlink:href="resources/red.svg"/></svg>
+<script>
+  const loaded = new Promise(resolve => window.addEventListener("load", resolve));
+  const fetched = end =>
+    performance.getEntriesByType("resource").filter(entry => entry.name.endsWith(end)).length;
+  promise_test(async () => {
+    await loaded;
+    assert_equals(fetched("svg/resources/red.svg"), 1);
+  }, "A file is fetched once for all use elements");
+  promise_test(async () => {
+    await loaded;
+    // The one that was asked for, whose address ends like that of the file itself.
+    assert_equals(fetched("/icons.svg"), 1);
+    assert_equals(fetched("/more-icons.svg"), 1, "The file that the first one uses");
+  }, "A file that came by way of a redirect is not fetched again for what it takes from itself");
+</script>
