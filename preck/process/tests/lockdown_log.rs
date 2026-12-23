@@ -137,7 +137,10 @@ fn a_call_that_is_not_listed_is_written_once_and_goes_on() {
     // The argument that matters: `PR_GET_DUMPABLE` is 3.
     assert_eq!(count("prctl(option=0x3) is not on the list"), 1, "{log}");
     // A `clone` for a process is written, the one for the thread before it is not.
-    let clones = calls.iter().filter(|call| call.starts_with("clone(")).count();
+    let clones = calls
+        .iter()
+        .filter(|call| call.starts_with("clone("))
+        .count();
     assert_eq!(clones, 1, "{log}");
     // Calls on the list are not written.
     for listed in ["write(", "getpid(", "futex(", "prctl(option=0xf)"] {
