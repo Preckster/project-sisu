@@ -23,7 +23,7 @@ The plan replaces SpiderMonkey with Boa for JavaScript and Wasmtime for WebAssem
 | This repository | branch `dev` | `48e19d9` for the final run of [section 9](#9-what-was-run-to-check-this-record); `e61b8e4` for the earlier runs. The two differ by #31, which adds `preck/headless`: `deny.toml` is the same in both, and the lock file differs by that one package. |
 | Boa | 0.22.0, released 28 August 2026 | tag [`v0.22`](https://github.com/boa-dev/boa/tree/v0.22), `337a3668a0dc86dd401ea20906e782249a64a228`. The crate `boa_engine` 0.22.0 on crates.io was packaged from this commit (its `.cargo_vcs_info.json` names it). Boa's `main` was at `4c56bfe` (8 December 2026), 73 commits later. |
 | Wasmtime | 48.0.11 and 51.0.1, both released 4 December 2026 | tags [`v48.0.11`](https://github.com/bytecodealliance/wasmtime/tree/v48.0.11), `4a166e807614dfd4fd21a7deff9b53983e1b7651`, and [`v51.0.1`](https://github.com/bytecodealliance/wasmtime/tree/v51.0.1), `af88975` |
-| SpiderMonkey | `mozjs` 0.28.0, `mozjs_sys` 153.8.0-0 | as pinned in `Cargo.toml` and `Cargo.lock`. Servo's `main` (`b26e81f`, 9 December 2026) pins the same. |
+| SpiderMonkey | `mozjs` 0.28.0, `mozjs_sys` 153.8.0-0 | as pinned in `Cargo.toml` and `Cargo.lock`. Servo's `main` (`b26e81f`, 9 December 2026) pins the same. **Since 23 December 2026: `mozjs` 0.29.2, `mozjs_sys` 153.9.0-1** ([#921](https://github.com/preck-dev/project-sisu/issues/921), security fixes); nothing below changes, because `icu_capi` is still `=2.1.2`. |
 | Tools | Rust 1.99.1 (`rust-toolchain.toml`), `cargo-deny` 0.20.2 | |
 
 Claims taken from another project's pages carry a number in square brackets that points to the list of sources at the end.
@@ -445,7 +445,7 @@ Sections 1 and 6 say that `intl` cannot be switched on next to SpiderMonkey, and
 | Way | What was found | Result |
 | --- | --- | --- |
 | **Boa's `intl` on ICU4X 2.1 in the fork** | Six obstacles, all small (next table). Cargo resolves the workspace, and `cargo check` and the tests below pass. The fork's own `Cargo.lock` is on 2.1 too, which needed `temporal` out of it. | **Done.** About 220 changed lines of Rust besides tests, one new data file of 29 KB, and no change to what the default (SpiderMonkey) build contains. |
-| SpiderMonkey's ICU4X moved to 2.3 | `mozjs_sys` asks for `icu_capi =2.1.2` with the comment "keep in sync with intl/icu_capi/Cargo.toml", and `servo/mozjs` on `main` still does on 21 December 2026 (newest release on crates.io: 153.9.0-0, 9 December). `mozjs` comes from crates.io unchanged; to move it we would have to fork `mozjs_sys`, whose C++ is written against the `icu_capi` it pins (section "Rejected options"). | **Not feasible**: a second fork, of C++ and Rust that we do not read, to avoid six small changes in the fork that we already have. |
+| SpiderMonkey's ICU4X moved to 2.3 | `mozjs_sys` asks for `icu_capi =2.1.2` with the comment "keep in sync with intl/icu_capi/Cargo.toml", and `servo/mozjs` on `main` still does on 21 December 2026 (newest release on crates.io that day: 153.9.0-0, 9 December; 153.9.0-1 of 23 December, which we pin, asks for the same). `mozjs` comes from crates.io unchanged; to move it we would have to fork `mozjs_sys`, whose C++ is written against the `icu_capi` it pins (section "Rejected options"). | **Not feasible**: a second fork, of C++ and Rust that we do not read, to avoid six small changes in the fork that we already have. |
 | `Intl` only in Boa-only builds | A lock file covers every feature of every member of the workspace (section 1), so there is no build of the workspace in which Boa's `intl` is "off" for Cargo's resolver and on for the compiler; a Boa-only build would be a second workspace with a lock file of its own, which the record rejected for milestone 3 on. And the comparison of the two engines on the same pages, which is what the milestones from 5 on are for, needs both in the same build. | **Not chosen.** |
 
 **What had to change for 2.1** (every one of them is in the one commit of the topic, in the order in which Cargo and the compiler found them):
@@ -644,7 +644,7 @@ The criterion of #708 that a page in such a match can still be stopped is **not 
 
 ## Sources
 
-- [1] https://github.com/servo/mozjs/blob/main/mozjs-sys/Cargo.toml — `servo/mozjs`, `mozjs-sys/Cargo.toml` on `main`, 9 December 2026 (version 153.9.0-0; the same `icu_capi` requirement as 153.8.0-0 on crates.io)
+- [1] https://github.com/servo/mozjs/blob/main/mozjs-sys/Cargo.toml — `servo/mozjs`, `mozjs-sys/Cargo.toml` on `main`, 9 December 2026 (version 153.9.0-0; the same `icu_capi` requirement as 153.8.0-0 and 153.9.0-1 on crates.io)
 - [2] https://crates.io/crates/icu_capi/2.1.2/dependencies — crates.io: dependencies of `icu_capi` 2.1.2
 - [3] https://crates.io/crates/boa_engine/0.22.0/dependencies — crates.io: dependencies of `boa_engine` 0.22.0; for 0.21.1, https://crates.io/crates/boa_engine/0.21.1/dependencies
 - [4] https://github.com/boa-dev/boa/blob/v0.22/core/engine/Cargo.toml — Boa at `v0.22`: `core/engine/Cargo.toml` (features and dependencies); the ICU4X versions are in https://github.com/boa-dev/boa/blob/v0.22/Cargo.toml
