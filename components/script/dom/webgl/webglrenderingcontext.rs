@@ -1753,12 +1753,14 @@ impl WebGLRenderingContext {
         if (offset as u64) + data.len() as u64 > bound_buffer.capacity() as u64 {
             return self.webgl_error(InvalidValue);
         }
-        let buffer = GenericSharedMemory::from_bytes(data);
+        let (sender, receiver) = generic_channel::channel().unwrap();
         self.send_command(WebGLCommand::BufferSubData(
             target,
             offset as isize,
-            buffer.into(),
+            receiver,
         ));
+        let buffer = GenericSharedMemory::from_bytes(data);
+        sender.send(buffer).unwrap();
     }
 
     pub(crate) fn bind_buffer_maybe(

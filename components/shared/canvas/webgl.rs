@@ -288,11 +288,8 @@ pub enum WebGLCommand {
     AttachShader(WebGLProgramId, WebGLShaderId),
     DetachShader(WebGLProgramId, WebGLShaderId),
     BindAttribLocation(WebGLProgramId, u32, String),
-    // The data comes with the command, as for a texture, and not on a channel that the command
-    // carries: the WebGL thread, which every page shares, would wait for a process that never
-    // sends it (docs/design/process-broker.md, F39 (b)).
-    BufferData(u32, TruncatedDebug<GenericSharedMemory>, u32),
-    BufferSubData(u32, isize, TruncatedDebug<GenericSharedMemory>),
+    BufferData(u32, GenericReceiver<GenericSharedMemory>, u32),
+    BufferSubData(u32, isize, GenericReceiver<GenericSharedMemory>),
     GetBufferSubData(u32, usize, usize, GenericSender<GenericSharedMemory>),
     CopyBufferSubData(u32, u32, i64, i64, i64),
     Clear(u32),
