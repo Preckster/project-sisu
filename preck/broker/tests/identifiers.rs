@@ -861,7 +861,7 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
                     filename: None,
                     type_string: "text/plain".to_owned(),
                     size: 0,
-                    bytes: Vec::new(),
+                    bytes: bytes::Bytes::new(),
                 },
                 true,
                 o(),

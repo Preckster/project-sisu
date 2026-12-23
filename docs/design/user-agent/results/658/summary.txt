@@ -1,0 +1,27 @@
+
+What the servers answer (curl) - seen in both runs
+| Mode | Sites compared | Sites with a difference |
+| --- | --- | --- |
+| `compatgecko` | 196 | 2 |
+
+What the pages do (preck-headless)
+| Mode | Sites compared | Sites with a difference |
+| --- | --- | --- |
+| `compatgecko` | 179 | 4 |
+
+Sites that loaded under both loads of the reference: 179 of 200
+
+Differences, curl:
+- 031 office.com `compatgecko`: status 403 -> 200
+- 031 office.com `compatgecko`: address office.com -> m365.cloud.microsoft
+- 132 uefa.com `compatgecko`: status 403 -> 200
+- 132 uefa.com `compatgecko`: address uefa.com -> www.uefa.com
+
+Differences, engine:
+- 031 office.com `compatgecko`: address office.com -> m365.cloud.microsoft
+- 031 office.com `compatgecko`: title 'Error 403' -> 'Microsoft 365 - Sign into Copilot'
+- 035 canva.com `compatgecko`: title 'Unsupported client – Canva' -> 'Canva: Visual Suite for Everyone'
+- 035 canva.com `compatgecko`: shrunk 321 -> 0 bytes of text
+- 132 uefa.com `compatgecko`: address uefa.com -> www.uefa.com
+- 132 uefa.com `compatgecko`: title 'Request Blocked' -> 'The official website for European football | UEFA.'
+- 172 ulta.com `compatgecko`: lost: preck-headless: GET /session/abdd0cd2-658a-4b72-9f70-18b86c373447/screenshot: ti

@@ -6,7 +6,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Loads the sites with a difference again, all five modes, four sites at a time.
+# Loads the sites with a difference again, four sites at a time, all five modes of
+# the first measurement or those that the variable MODES names.
 #
 # Usage: retest.sh OUT_DIR SITES_CSV POSITION...
 #
@@ -27,4 +28,4 @@ shift 2
 here="$(cd "$(dirname "${0}")" && pwd)"
 mkdir -p "${out}"
 printf '%s\n' "$@" | xargs -P 4 -I{} python3 "${here}/run_sites.py" "${out}" "${sites}" {} {} \
-    --jobs 1 --modes firefox,firefox2,compat,mozilla,bare
+    --jobs 1 --modes "${MODES:-firefox,firefox2,compat,mozilla,bare}"
