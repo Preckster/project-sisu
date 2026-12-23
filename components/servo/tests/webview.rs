@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use embedder_traits::{NamedCursor, RefreshDriver, UrlRequest};
@@ -1500,6 +1500,77 @@ fn test_favicon_fallback_to_favicon_ico() {
     servo_test
         .spin(|| webview.favicon().is_none() || webview.url().as_ref() != Some(&without_icon_url));
     assert!(webview.favicon().is_some());
+
+    let _ = server.close();
+}
+
+/// The bytes of the answers that the network keeps for preloads.
+fn kept_preload_bytes(servo_test: &ServoTest) -> usize {
+    let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
+    let report_from_callback = report.clone();
+    let callback = GenericCallback::new(move |result| {
+        if let Ok(result) = result {
+            *report_from_callback.lock().unwrap() = Some(result);
+        }
+    })
+    .expect("Should be able to create a memory report callback");
+    servo_test.servo().create_memory_report(callback);
+
+    let waiting = report.clone();
+    servo_test.spin(move || waiting.lock().unwrap().is_none());
+
+    let result = report.lock().unwrap().take().expect("a memory report");
+    result
+        .results
+        .iter()
+        .flat_map(|process| process.reports.iter())
+        .filter(|report| report.path == ["preloaded-resources"])
+        .map(|report| report.size)
+        .sum()
+}
+
+#[test]
+fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
+    const SIZE: usize = 100_000;
+    let servo_test = ServoTest::new();
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = match request.uri().path() {
+                "/" => b"<!DOCTYPE html><iframe src=/frame></iframe>".to_vec(),
+                "/frame" => b"<!DOCTYPE html><link rel=preload as=fetch href=/unused>".to_vec(),
+                _ => vec![b'a'; SIZE],
+            };
+            *response.body_mut() = make_body(body);
+        };
+    let (server, url) = make_server(handler);
+
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.as_url().clone())
+        .build();
+    servo_test.spin(move || !delegate.load_status_changed.get());
+
+    // The answer comes on its own time, after the page has loaded or before.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while kept_preload_bytes(&servo_test) < SIZE {
+        assert!(Instant::now() < deadline, "the preload was not kept");
+    }
+
+    let removed = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('iframe').remove(); true",
+    );
+    assert_eq!(removed, Ok(Boolean(true)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while kept_preload_bytes(&servo_test) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the preload of a page that is gone was kept"
+        );
+    }
 
     let _ = server.close();
 }
