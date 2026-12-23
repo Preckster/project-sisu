@@ -242,7 +242,11 @@ mod tests {
         for palette in ["fjord", "birch"] {
             let items = appearance(palette);
             let card = &cards(&items)[0];
-            assert_eq!(card.len(), 5, "{palette}: four palettes and what is said of them");
+            assert_eq!(
+                card.len(),
+                5,
+                "{palette}: four palettes and what is said of them"
+            );
             let kaamos = &items[card[3].clone()];
             assert_eq!(kaamos.len(), 1, "{palette}");
             assert_eq!(kaamos[0].name, words::PALETTE_KAAMOS);
