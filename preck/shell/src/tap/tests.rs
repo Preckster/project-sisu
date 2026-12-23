@@ -242,10 +242,7 @@ fn a_lift_that_a_layer_above_keeps_does_not_leave_a_finger_down() {
         .on_press(Said::Button);
     let layers = stack![
         scrollable(row).width(200).height(100),
-        column![
-            Space::new().height(70),
-            row![Space::new().width(150), card]
-        ],
+        column![Space::new().height(70), row![Space::new().width(150), card]],
     ];
     let mut window = Window::of(layers.into());
     window.down(1, 50.0, 10.0);

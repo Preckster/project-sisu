@@ -277,9 +277,8 @@ fn a_row_of_downloads_acts_at_the_lift() {
         });
     }
     let screen = Screen::page(&list);
-    let make = || {
-        crate::download_view::page(paint(), &screen, None, |stop| format!("{stop:?}"), None)
-    };
+    let make =
+        || crate::download_view::page(paint(), &screen, None, |stop| format!("{stop:?}"), None);
     check(make, WIDE, any);
 }
 
