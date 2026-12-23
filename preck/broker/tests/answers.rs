@@ -160,7 +160,8 @@ fn check_f31_a_process_that_never_reads_does_not_stop_the_thread_that_answers() 
     // The process reads, at last: it gets the answers in the order they were made. Some may be
     // missing in the middle: each request carried a copy of the sender, which is closed by itself,
     // and an answer that finds the queue full is dropped while a later one may fit, once the
-    // writer has written the first few.
+    // writer has written the first few. Only a process that has stopped reading sees this (F31 of
+    // `docs/design/process-broker.md`, "Copies of one sender").
     let mut read = 0;
     let mut last = None;
     loop {
