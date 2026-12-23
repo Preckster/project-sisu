@@ -1268,12 +1268,12 @@ impl ComputedValuesExt for ComputedValues {
     fn webkit_line_clamp(&self) -> Option<u32> {
         let box_style = self.get_box();
         if box_style.original_display.inside() != stylo::DisplayInside::WebkitBox ||
-            box_style.clone__moz_box_orient() != BoxOrient::Vertical
+            box_style._moz_box_orient != BoxOrient::Vertical
         {
             return None;
         }
         let lines = box_style
-            .clone_line_clamp()
+            .line_clamp
             .max_lines
             .lines_value()
             .map(|lines| lines.0)?;

@@ -55,7 +55,7 @@ impl FlexContainerConfig {
         let is_webkit_box = container_style.get_box().display.inside() == DisplayInside::WebkitBox;
         let flex_direction = if !is_webkit_box {
             container_style.slow_clone_flex_direction()
-        } else if container_style.get_box().clone__moz_box_orient() == BoxOrient::Vertical {
+        } else if container_style.get_box()._moz_box_orient == BoxOrient::Vertical {
             FlexDirection::Column
         } else {
             FlexDirection::Row

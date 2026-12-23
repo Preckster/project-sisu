@@ -560,7 +560,7 @@ impl BlockFormattingContext {
         // adjust the static positions of the abspos within this BFC.
         let previous_positioning_context_len = positioning_context.len();
 
-        let mut layout_contents =
+        let layout_contents =
             |positioning_context: &mut PositioningContext,
              sequential_layout_state: Option<&mut SequentialLayoutState>| {
                 self.contents.layout(

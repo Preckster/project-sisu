@@ -20,6 +20,7 @@ pub(crate) enum LineFate {
 }
 
 /// The state of a clamped block formatting context during its layout.
+#[derive(Clone)]
 pub(crate) struct LineClamp {
     max_lines: u32,
     lines_seen: u32,
