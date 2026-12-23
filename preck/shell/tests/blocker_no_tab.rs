@@ -40,7 +40,12 @@ struct Server {
 
 impl Server {
     fn reached(&self, path: &str) -> bool {
-        self.reached.lock().unwrap().iter().any(|seen| seen == path)
+        self.times(path) > 0
+    }
+
+    fn times(&self, path: &str) -> usize {
+        let reached = self.reached.lock().unwrap();
+        reached.iter().filter(|seen| *seen == path).count()
     }
 }
 
@@ -126,14 +131,15 @@ fn answer(mut stream: TcpStream, port: u16, server: Arc<Server>) {
             )
         },
         // The second tab: it connects to the shared worker of `/leave`, and asks it for a
-        // request when the test says so (the server changes what `/go` answers).
+        // request when the test says so (the server changes what `/go` answers). Its title
+        // names the run: until this page has loaded, its tab shows the title of the run before.
         "/stay" => {
             kind = "text/html";
             format!(
                 "<!doctype html><title>stay</title><script>\
                  const shared = new SharedWorker('/shared.js?{run}', 'kept-{run}');\
                  shared.port.onmessage = () => {{\
-                   document.title = 'connected';\
+                   document.title = 'connected-{run}';\
                    const wait = () => fetch('/go?{run}', {{ cache: 'no-store' }})\
                      .then(answer => answer.text())\
                      .then(text => text == 'go' ? shared.port.postMessage('go') \
@@ -368,8 +374,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         let title = |engine: &Engine| engine.page().title.unwrap_or_default();
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) &&
-            !(title(&engine) == "connected" &&
-                server.reached(&format!("/held-beacon-{run}")))
+            !(title(&engine) == "connected" && server.reached(&format!("/held-beacon-{run}")))
         {
             pump(&engine, &mut seen);
             thread::sleep(Duration::from_millis(10));
@@ -379,12 +384,20 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         // The second tab joins the shared worker before the first is closed.
         engine.select_tab(stay);
         engine.load(address(&format!("/stay?{run}")));
+        let joined = format!("connected-{run}");
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(60) && title(&engine) != "connected" {
+        while started.elapsed() < Duration::from_secs(60) && title(&engine) != joined {
             pump(&engine, &mut seen);
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(title(&engine), "connected", "the page that stays");
+        assert_eq!(title(&engine), joined, "the page that stays");
+        // One worker for both tabs: the script of a second one would have been asked for too.
+        assert_eq!(
+            server.times(&format!("/shared.js?{run}")),
+            1,
+            "the shared worker is not shared: {:?}",
+            server.reached.lock().unwrap()
+        );
         assert!(engine.close_tab(leave), "the tab is closed");
         work(&engine, &mut seen, Duration::from_secs(1), || false);
         seen.clear();
