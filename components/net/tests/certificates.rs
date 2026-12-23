@@ -43,6 +43,8 @@ const D_INTERMEDIATE: &[u8] = include_bytes!("certificates/distrust_intermediate
 const D_LEAF: &[u8] = include_bytes!("certificates/distrust_leaf.crt");
 /// The name and key of `D_ROOT` in a certificate that another root issued.
 const D_CROSS: &[u8] = include_bytes!("certificates/distrust_cross.crt");
+/// The root that issued `D_CROSS`.
+const D_OTHER_ROOT: &[u8] = include_bytes!("certificates/distrust_other_root.crt");
 /// The twins of three of these: the same signed part, and the ECDSA signature `(r, n - s)`
 /// instead of `(r, s)`, which is as valid. Anybody can make one without a key.
 const D_INTERMEDIATE_TWIN: &[u8] = include_bytes!("certificates/distrust_intermediate_twin.crt");
@@ -143,7 +145,7 @@ fn check(
     name: &str,
 ) -> bool {
     let certificates = |list: &[&[u8]]| list.iter().map(|pem| certificate(pem)).collect::<Vec<_>>();
-    roots_verifier(certificates(local), certificates(added), Vec::new())
+    roots_verifier(certificates(local), certificates(added), Some(Vec::new()))
         .verify_server_cert(
             &certificate(leaf),
             &certificates(intermediates),
@@ -200,7 +202,7 @@ fn test_chain_with_a_distrusted_certificate_is_refused() {
             accepts(roots_verifier(
                 local.into_iter().map(certificate).collect(),
                 added.into_iter().map(certificate).collect(),
-                distrusted.iter().map(|pem| certificate(pem)).collect(),
+                Some(distrusted.iter().map(|pem| certificate(pem)).collect()),
             ))
         };
         assert!(with(&[]));
@@ -222,7 +224,7 @@ fn test_twin_of_a_distrusted_certificate_is_refused() {
         roots_verifier(
             vec![certificate(D_ROOT)],
             Vec::new(),
-            distrusted.iter().map(|pem| certificate(pem)).collect(),
+            Some(distrusted.iter().map(|pem| certificate(pem)).collect()),
         )
         .verify_server_cert(
             &certificate(leaf),
@@ -241,6 +243,45 @@ fn test_twin_of_a_distrusted_certificate_is_refused() {
     assert!(accepted(&[], D_LEAF, D_INTERMEDIATE_TWIN));
     assert!(!accepted(&[D_LEAF], D_LEAF_TWIN, D_INTERMEDIATE));
     assert!(!accepted(&[D_INTERMEDIATE], D_LEAF, D_INTERMEDIATE_TWIN));
+}
+
+/// A distrusted root stays distrusted where another root has certified its name and key.
+#[test]
+fn test_cross_certificate_of_a_distrusted_root_is_refused() {
+    // Installs the crypto provider of the tests.
+    let _context = new_fetch_context(None, None, None);
+    let accepted = |local: &[&[u8]], distrusted: &[&[u8]]| {
+        roots_verifier(
+            local.iter().map(|pem| certificate(pem)).collect(),
+            Vec::new(),
+            Some(distrusted.iter().map(|pem| certificate(pem)).collect()),
+        )
+        .verify_server_cert(
+            &certificate(D_LEAF),
+            &[certificate(D_INTERMEDIATE), certificate(D_CROSS)],
+            &ServerName::try_from("localhost").unwrap(),
+            &[],
+            UnixTime::now(),
+        )
+        .is_ok()
+    };
+    // The path through the other root works.
+    assert!(accepted(&[D_OTHER_ROOT], &[]));
+    assert!(!accepted(&[D_OTHER_ROOT], &[D_ROOT]));
+    assert!(!accepted(&[D_ROOT, D_OTHER_ROOT], &[D_ROOT]));
+    // A distrusted cross-certificate cuts its own path only.
+    assert!(!accepted(&[D_OTHER_ROOT], &[D_CROSS]));
+    assert!(accepted(&[D_ROOT, D_OTHER_ROOT], &[D_CROSS]));
+}
+
+/// What cannot be read is refused (XP3): without the list, not even a good chain is accepted.
+#[test]
+fn test_nothing_is_accepted_without_the_distrusted_list() {
+    // Installs the crypto provider of the tests.
+    let _context = new_fetch_context(None, None, None);
+    let verifier = |distrusted| roots_verifier(vec![certificate(D_ROOT)], Vec::new(), distrusted);
+    assert!(accepts(verifier(Some(Vec::new()))));
+    assert!(!accepts(verifier(None)));
 }
 
 #[test]
