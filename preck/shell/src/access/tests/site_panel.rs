@@ -31,7 +31,7 @@ fn the_site_button_has_its_name_and_its_description_and_nothing_beside_it() {
         );
     }
     // The toolbar's order: Back, Forward, Reload, the site button, the address field, the star,
-    // and at the right end the buttons to the bookmarks, the history and the settings.
+    // and at the right end the menu button.
     let toolbar = update
         .nodes
         .iter()
@@ -46,9 +46,7 @@ fn the_site_button_has_its_name_and_its_description_and_nothing_beside_it() {
             SITE_BUTTON,
             ADDRESS,
             STAR,
-            BOOKMARKS_BUTTON,
-            HISTORY_BUTTON,
-            SETTINGS_BUTTON
+            MENU_BUTTON
         ]
     );
     // Whatever the page, the tree is one AccessKit's reader accepts.

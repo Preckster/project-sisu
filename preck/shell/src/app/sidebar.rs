@@ -94,6 +94,7 @@ impl App {
     /// it names is shown, with the keyboard on it.
     pub(super) fn press_side(&mut self, entry: Entry) -> Task<Message> {
         self.site.close_panel();
+        self.leave_menu();
         if self.sidebar().is_some_and(|side| side.is_current(entry)) {
             return self.set_focus(Focus::Page);
         }
