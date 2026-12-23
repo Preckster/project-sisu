@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
-use net_traits::request::{PreloadId, RequestId};
+use net_traits::request::{PreloadId, PreloadedResources, RequestId};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
@@ -35,7 +35,7 @@ use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 
 use crate::answers::{AnswerBounds, Answers};
-use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, KEPT_ANSWERS, Owner};
+use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -188,6 +188,37 @@ pub const MOST_REQUESTS: usize = 65_536;
 /// How many file tokens a record remembers that the process was given. A token that is never
 /// revoked (the one that a transfer disowns) is forgotten when this many newer ones were given.
 pub const MOST_FILE_TOKENS: usize = 65_536;
+
+/// How many kept answers (preloads) a record remembers that the process asked for. The oldest is
+/// forgotten first: a request that names it goes on without the name, and the network fetches the
+/// address again.
+pub const MOST_KEPT_ANSWERS: usize = 1024;
+
+/// The answers that the network keeps for a process: the number that the process made for each, and
+/// the one that the first process made in its place, which is the one that the network knows. The
+/// oldest is forgotten first.
+#[derive(Default)]
+struct KeptAnswers {
+    order: VecDeque<PreloadId>,
+    in_the_network: HashMap<PreloadId, PreloadId>,
+}
+
+impl KeptAnswers {
+    fn insert(&mut self, of_the_process: PreloadId, in_the_network: PreloadId) {
+        if self
+            .in_the_network
+            .insert(of_the_process.clone(), in_the_network)
+            .is_none()
+        {
+            self.order.push_back(of_the_process);
+        }
+        if self.order.len() > MOST_KEPT_ANSWERS &&
+            let Some(oldest) = self.order.pop_front()
+        {
+            self.in_the_network.remove(&oldest);
+        }
+    }
+}
 
 /// The file tokens that the first process gave a process, as pairs of the blob and the token.
 /// The oldest is forgotten first.
@@ -539,6 +570,8 @@ struct Held {
     /// (check 19).
     requests: VecDeque<RequestId>,
     request_set: HashSet<RequestId>,
+    /// The answers that the network keeps for the process (check 12).
+    kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
     file_tokens: FileTokens,
     /// The gates for the tokens of this process, made when the first one is given.
@@ -1745,14 +1778,15 @@ impl ProcessRecord {
         self.held().client_storage_gate.clone()
     }
 
-    /// The process is gone, or going: let go of what keeps its gates alive, and of the cookie
-    /// listeners that it registered (they went with it).
+    /// The process is gone, or going: let go of what keeps its gates alive, of the cookie
+    /// listeners that it registered (they went with it), and of the numbers of its kept answers.
     pub fn close(&self) {
         {
             let mut held = self.held();
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
+            held.kept_answers = KeptAnswers::default();
         }
         self.process_id_known.notify_all();
         self.answers.close();
@@ -1813,20 +1847,42 @@ impl ProcessRecord {
         COOKIE_LISTENERS.release(id, self.owner);
     }
 
-    /// The process has the network keep an answer under the number `id`. Says whether the number
-    /// was free: it is not if any process has used it before, this one included.
-    pub fn claim_kept_answer(&self, id: &PreloadId) -> bool {
-        KEPT_ANSWERS.claim_unused(id.clone(), self.owner)
+    /// The process has the network keep an answer, and calls it `id`. Returns the number that the
+    /// network is to keep it under, which the first process makes: no number that a process chose
+    /// reaches the network's store, which is one for all processes. An `id` that the process used
+    /// before means the new answer from now on. A record that is closed notes nothing any more.
+    pub fn keep_answer(&self, id: &PreloadId) -> PreloadId {
+        let in_the_network = PreloadId::default();
+        let mut held = self.held();
+        if !held.closed {
+            held.kept_answers.insert(id.clone(), in_the_network.clone());
+        }
+        in_the_network
     }
 
-    /// Whether any process has had an answer kept under the number `id`.
-    pub fn kept_answer_is_taken(&self, id: &PreloadId) -> bool {
-        KEPT_ANSWERS.is_owned(id)
+    /// Put the network's number in the place of each number in `names`, which the process wrote,
+    /// and take out those that are not of an answer kept for this process (or are forgotten).
+    pub fn translate_kept_answers(&self, names: &mut PreloadedResources) {
+        if names.is_empty() {
+            return;
+        }
+        let held = self.held();
+        names.retain(|_, id| match held.kept_answers.in_the_network.get(id) {
+            Some(in_the_network) => {
+                *id = in_the_network.clone();
+                true
+            },
+            None => false,
+        });
     }
 
-    /// Whether this process had an answer kept under the number `id`.
-    pub fn owns_kept_answer(&self, id: &PreloadId) -> bool {
-        KEPT_ANSWERS.owns(id, self.owner)
+    /// How many kept answers the record remembers.
+    pub fn kept_answers(&self) -> usize {
+        let held = self.held();
+        held.kept_answers
+            .order
+            .len()
+            .max(held.kept_answers.in_the_network.len())
     }
 
     /// The process sets the history state `id`. Says whether it is the process's: it is not if

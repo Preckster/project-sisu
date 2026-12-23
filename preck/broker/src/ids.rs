@@ -13,20 +13,18 @@
 //! it: another process that names it is refused (check 20 and check 21 of
 //! `docs/design/process-broker.md`).
 //!
-//! An answer that the network **keeps** (a preload) is named by a random number that the process
-//! makes, and the network has one store of them for all processes. No process should be safe only
-//! because nobody guesses its numbers, so their owners are kept here too (check 12).
+//! The number of an answer that the network **keeps** (a preload) is not here, although the network
+//! has one store of them for all processes: the first process makes that number itself, and each
+//! record notes its own (`ProcessRecord::keep_answer`, check 12).
 //!
 //! The owners are kept for the whole first process, not for one record, because the question is
 //! asked of a record about the **other** records' numbers.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use net_traits::request::PreloadId;
 use servo_base::id::{CookieStoreId, HistoryStateId};
 
 /// The number of a record, which says whose a thing is. One for each record, never reused.
@@ -61,23 +59,6 @@ impl<T: Eq + Hash> Owners<T> {
         *self.lock().entry(id).or_insert(owner) == owner
     }
 
-    /// `owner` uses `id` for the first time. It becomes the owner only if nobody is, not even
-    /// `owner` itself; says whether it did.
-    pub(crate) fn claim_unused(&self, id: T, owner: Owner) -> bool {
-        match self.lock().entry(id) {
-            Entry::Vacant(free) => {
-                free.insert(owner);
-                true
-            },
-            Entry::Occupied(_) => false,
-        }
-    }
-
-    /// Whether anybody owns `id`.
-    pub(crate) fn is_owned(&self, id: &T) -> bool {
-        self.lock().contains_key(id)
-    }
-
     /// Whether somebody other than `owner` owns `id`.
     pub(crate) fn taken_by_another(&self, id: &T, owner: Owner) -> bool {
         self.lock().get(id).is_some_and(|held_by| *held_by != owner)
@@ -109,8 +90,3 @@ pub(crate) static HISTORY_STATES: LazyLock<Owners<HistoryStateId>> = LazyLock::n
 
 /// The cookie listeners that a process has registered. They go with the process.
 pub(crate) static COOKIE_LISTENERS: LazyLock<Owners<CookieStoreId>> = LazyLock::new(Owners::new);
-
-/// The answers that a process has had kept. They stay with their owner when the process is gone,
-/// because the network does not let go of them then either: a number that was freed could be
-/// registered by another process while the first one's answer is still on its way to it.
-pub(crate) static KEPT_ANSWERS: LazyLock<Owners<PreloadId>> = LazyLock::new(Owners::new);
