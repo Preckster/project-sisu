@@ -372,7 +372,7 @@ impl App {
             self.loaded.forget_tabs();
         } else {
             // Written again at the next change, now that the setting asks for them.
-            self.remembered.clear();
+            self.remembered = SavedTabs::default();
         }
         let text_scale = settings_window::text_scale(profile, &self.context);
         self.rescale_window_width(text_scale);
