@@ -635,9 +635,9 @@ mod tests {
             settings_shown: false,
             ..town_kept
         };
-        assert!(holds(&steps[13], &back, 0));
+        assert!(holds(&steps[14], &back, 0));
         assert!(!holds(
-            &steps[13],
+            &steps[14],
             &Facts {
                 settings_shown: true,
                 ..back.clone()
@@ -647,7 +647,7 @@ mod tests {
         // Told the coordinates that were kept before, or nothing, is not told the town.
         for wrong in [TITLE_TOLD, TITLE_NO_PLACE] {
             assert!(!holds(
-                &steps[13],
+                &steps[14],
                 &Facts {
                     title: Some(wrong.to_owned()),
                     ..back.clone()

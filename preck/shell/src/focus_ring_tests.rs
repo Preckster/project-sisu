@@ -268,6 +268,12 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
 
 #[test]
 fn the_arrows_of_settings_move_the_keyboards_place_and_typing_does_not() {
+    // From one stop to the next.
+    let mut page = settings();
+    let before = page.keyboard_place();
+    page.press(Key::Tab);
+    assert!(page.keyboard_place() != before, "the next stop");
+
     // The categories.
     let mut page = settings();
     page.focus_stop(Stop::Categories);
