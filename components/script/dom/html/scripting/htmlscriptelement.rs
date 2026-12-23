@@ -466,12 +466,7 @@ impl FetchResponseListener for ClassicContext {
         }
 
         // Compiling off the script thread is SpiderMonkey's (a stencil); on Boa a script is compiled on the script
-        // thread, which is milestone 5's.
-        #[cfg(not(feature = "spidermonkey"))]
-        if pref!(dom_script_asynch) {
-            js::boa_stub!("compiling a classic script off the script thread", "5");
-        }
-
+        // thread, whatever `dom_script_asynch` says.
         // Step 5.7. Let script be the result of creating a classic script given
         // sourceText, settingsObject, response's URL, options, mutedErrors, and url.
         let script = global.create_a_classic_script(
@@ -1297,7 +1292,7 @@ impl HTMLScriptElementMethods<crate::DomTypeHolder> for HTMLScriptElement {
             value,
             &format!("HTMLScriptElement {}", local_name),
         )?;
-        element.set_attribute(cx, local_name, AttrValue::String(value.str().to_owned()));
+        element.set_attribute(cx, local_name, AttrValue::String(String::from(value)));
         Ok(())
     }
 

@@ -21,7 +21,7 @@ use iced::{Element, Fill, Length};
 use crate::download_page::{Bar, Screen, Stop};
 use crate::paint::Paint;
 use crate::strings::downloads as words;
-use crate::{fonts, look};
+use crate::{fonts, look, sidebar_view};
 
 /// The ids that the survey finds the places of the button, the panel and the page by.
 pub const BUTTON_ID: &str = "downloads-button";
@@ -41,6 +41,9 @@ pub fn panel_stop_id(index: usize) -> Id {
 }
 
 /// The id of the stop with this number of the page.
+/// The id of the part of the page `about:downloads` that scrolls.
+pub const MAIN_ID: &str = "downloads-main";
+
 pub fn page_stop_id(index: usize) -> Id {
     Id::from(format!("downloads-page-stop-{index}"))
 }
@@ -250,6 +253,7 @@ pub fn page<'a, M: Clone + 'a>(
     screen: &Screen,
     focus: Option<usize>,
     press: fn(usize) -> M,
+    rows: Option<Element<'a, M>>,
 ) -> Element<'a, M> {
     let mut body = column![
         text(screen.heading()).size(look::HEADING).font(fonts::BOLD),
@@ -259,8 +263,18 @@ pub fn page<'a, M: Clone + 'a>(
     if !screen.rows.is_empty() {
         body = body.push(text(words::CLEAR_NOTE).size(look::SMALL_TEXT));
     }
+    if let Some(rows) = rows {
+        let page = container(
+            container(body)
+                .max_width(look::PAGE_COLUMN)
+                .id(Id::new(PAGE_ID)),
+        )
+        .padding(look::PAGE_PADDING)
+        .width(Fill);
+        return sidebar_view::narrow_page(MAIN_ID, rows, page);
+    }
     container(
-        container(scrollable(body))
+        container(scrollable(body).id(MAIN_ID))
             .max_width(look::PAGE_COLUMN)
             .id(Id::new(PAGE_ID)),
     )

@@ -36,8 +36,8 @@ def serve(name: str) -> int:
         protocol_version = "HTTP/1.1"
 
         def do_CONNECT(self) -> None:
-            # The browser tunnels through its proxy, for `http:` too. What it sends into the
-            # tunnel is answered by this same server.
+            # For a client that tunnels. What it sends into the tunnel is answered by this same
+            # server. The browser sends its `http:` requests here as they are.
             self.send_response(200)
             self.end_headers()
 
@@ -117,7 +117,7 @@ def main() -> int:
     failures = run(binary, "no proxy", f"http://127.0.0.1:{own}/page", {}, [])
     MEDIA = "http://media.invalid/"
     failures += run(binary, "proxy of the environment", "http://page.invalid/page", {"http_proxy": proxy_url}, [])
-    preference = ["--pref", f"network_http_proxy_uri={proxy_url}"]
+    preference = ["--pref", "network_proxy_mode=manual", "--pref", f"network_proxy_url={proxy_url}"]
     failures += run(binary, "proxy preference", "http://page.invalid/page", {}, preference)
 
     for failure in failures:

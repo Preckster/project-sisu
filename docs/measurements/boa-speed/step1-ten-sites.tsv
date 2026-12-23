@@ -1,0 +1,596 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+time	1	before	first	053	5219.389	3597.314	5214.148		1
+time	1	all	first	053	2382.608	1718.928	2379.354		1
+time	1	copies	first	053	4775.118	3177.401	4772.461		1
+time	1	scope	first	053	3752.204	2925.857	3749.327		1
+time	1	walk	first	053	5040.242	3453.934	5037.102		1
+time	1	lexer	first	053	4887.425	3234.019	4887.110		1
+time	1	binary	first	053	4861.542	3284.315	4861.427		1
+time	1	before	first	119	5877.876	3783.075	5876.430		1
+time	1	all	first	119	2725.460	1789.239	2722.063		1
+time	1	copies	first	119	5632.496	3486.602	5628.834		1
+time	1	scope	first	119	3967.763	2934.435	3958.583		1
+time	1	walk	first	119	5792.474	3718.979	5787.167		1
+time	1	lexer	first	119	5604.196	3467.140	5603.987		1
+time	1	binary	first	119	5550.251	3484.559	5550.132		1
+time	1	before	first	129	6709.584	3935.191	6708.414		1
+time	1	all	first	129	2349.540	1541.186	2349.740		1
+time	1	copies	first	129	6672.326	3757.186	6672.511		1
+time	1	scope	first	129	3468.212	2530.332	3464.437		1
+time	1	walk	first	129	6311.314	3668.188	6311.332		1
+time	1	lexer	first	129	6098.939	3383.755	6098.815		1
+time	1	binary	first	129	6074.073	3456.665	6073.864		1
+time	1	before	first	131	6554.490	3009.968	6546.118		1
+time	1	all	first	131	2076.289	1025.557	2074.478		1
+time	1	copies	first	131	6704.938	2928.852	6704.192		1
+time	1	scope	first	131	2766.418	1627.587	2755.051		1
+time	1	walk	first	131	6228.358	2828.825	6226.382		1
+time	1	lexer	first	131	6262.962	2760.452	6262.824		1
+time	1	binary	first	131	6132.127	2747.583	6132.115		1
+time	1	before	first	135	11407.204	3413.525	11406.713		1
+time	1	all	first	135	6745.124	1095.974	6743.380		1
+time	1	copies	first	135	11528.517	3317.241	11525.511		1
+time	1	scope	first	135	7686.933	1791.376	7682.241		1
+time	1	walk	first	135	11554.390	3292.892	11550.799		1
+time	1	lexer	first	135	11539.452	3260.192	11539.130		1
+time	1	binary	first	135	11471.051	3220.588	11466.666		1
+time	1	before	first	167	6461.522	2269.366	6461.155		1
+time	1	all	first	167	2411.695	498.487	2411.583		1
+time	1	copies	first	167	6815.784	2194.182	6814.837		1
+time	1	scope	first	167	2729.967	808.435	2725.758		1
+time	1	walk	first	167	6047.826	1900.137	6047.609		1
+time	1	lexer	first	167	5995.400	1906.938	5995.102		1
+time	1	binary	first	167	5845.906	1848.377	5845.587		1
+time	1	before	first	171	6210.813	2918.005	6210.678		1
+time	1	all	first	171	2451.870	1113.380	2451.740		1
+time	1	copies	first	171	6269.002	2752.326	6268.855		1
+time	1	scope	first	171	3440.727	1876.382	3439.209		1
+time	1	walk	first	171	6896.218	2781.051	6789.264		1
+time	1	lexer	first	171	8193.864	3401.231	7811.856		1
+time	1	binary	first	171	6860.859	3298.253	6772.788		1
+time	1	before	first	173	6027.842	2627.476	5979.431		1
+time	1	all	first	173	1591.862	687.586	1591.879		1
+time	1	copies	first	173	6085.806	2431.460	6085.796		1
+time	1	scope	first	173	2107.047	1141.440	2107.094		1
+time	1	walk	first	173	5491.128	2317.997	5491.050		1
+time	1	lexer	first	173	5584.800	2287.147	5584.623		1
+time	1	binary	first	173	5391.736	2249.873	5387.773		1
+time	1	before	first	175	10307.674	3203.075	10307.483		1
+time	1	all	first	175	7288.172	1488.136	7288.107		1
+time	1	copies	first	175	10601.861	3090.869	10601.752		1
+time	1	scope	first	175	8531.535	2413.761	8530.687		1
+time	1	walk	first	175	10770.230	3233.666	10768.733		1
+time	1	lexer	first	175	10548.888	2934.157	10546.953		1
+time	1	binary	first	175	10232.630	3050.155	10223.027		1
+time	1	before	first	184	9444.981	4662.564	9441.777		1
+time	1	all	first	184	3487.489	1746.208	3484.130		1
+time	1	copies	first	184	9532.776	4378.580	9528.683		1
+time	1	scope	first	184	4624.635	2793.474	4619.715		1
+time	1	walk	first	184	8919.624	4253.701	8914.099		1
+time	1	lexer	first	184	8711.498	4024.286	8710.328		1
+time	1	binary	first	184	8638.083	4012.377	8637.761		1
+time	1	before	kernels	fib(27)	121	0			1
+time	1	before	kernels	sieve(2e6)	1137	0			1
+time	1	before	kernels	objects(3e5)	1195	0			1
+time	1	before	kernels	arrays(2e5)	562	0			1
+time	1	before	kernels	strings(4e4)	5082	0			1
+time	1	before	kernels	json(2e4 x5)	2111	0			1
+time	1	before	kernels	total	10208	0	10207.675		1
+time	1	all	kernels	fib(27)	115	0			1
+time	1	all	kernels	sieve(2e6)	1212	0			1
+time	1	all	kernels	objects(3e5)	1180	0			1
+time	1	all	kernels	arrays(2e5)	569	0			1
+time	1	all	kernels	strings(4e4)	5046	0			1
+time	1	all	kernels	json(2e4 x5)	1646	0			1
+time	1	all	kernels	total	9768	0	9767.890		1
+time	1	copies	kernels	fib(27)	114	0			1
+time	1	copies	kernels	sieve(2e6)	1122	0			1
+time	1	copies	kernels	objects(3e5)	1219	0			1
+time	1	copies	kernels	arrays(2e5)	558	0			1
+time	1	copies	kernels	strings(4e4)	5004	0			1
+time	1	copies	kernels	json(2e4 x5)	2165	0			1
+time	1	copies	kernels	total	10182	0	10181.577		1
+time	1	scope	kernels	fib(27)	118	0			1
+time	1	scope	kernels	sieve(2e6)	1133	0			1
+time	1	scope	kernels	objects(3e5)	1162	0			1
+time	1	scope	kernels	arrays(2e5)	617	0			1
+time	1	scope	kernels	strings(4e4)	2662	0			1
+time	1	scope	kernels	json(2e4 x5)	2176	0			1
+time	1	scope	kernels	total	7868	0	7868.406		1
+time	1	walk	kernels	fib(27)	116	0			1
+time	1	walk	kernels	sieve(2e6)	1165	0			1
+time	1	walk	kernels	objects(3e5)	1266	0			1
+time	1	walk	kernels	arrays(2e5)	569	0			1
+time	1	walk	kernels	strings(4e4)	2684	0			1
+time	1	walk	kernels	json(2e4 x5)	2234	0			1
+time	1	walk	kernels	total	8034	0	8034.836		1
+time	1	lexer	kernels	fib(27)	116	0			1
+time	1	lexer	kernels	sieve(2e6)	1162	0			1
+time	1	lexer	kernels	objects(3e5)	1218	0			1
+time	1	lexer	kernels	arrays(2e5)	550	0			1
+time	1	lexer	kernels	strings(4e4)	2644	0			1
+time	1	lexer	kernels	json(2e4 x5)	1921	0			1
+time	1	lexer	kernels	total	7611	0	7611.276		1
+time	1	binary	kernels	fib(27)	118	0			1
+time	1	binary	kernels	sieve(2e6)	1113	0			1
+time	1	binary	kernels	objects(3e5)	1243	0			1
+time	1	binary	kernels	arrays(2e5)	565	0			1
+time	1	binary	kernels	strings(4e4)	2654	0			1
+time	1	binary	kernels	json(2e4 x5)	2126	0			1
+time	1	binary	kernels	total	7819	0	7819.887		1
+time	2	before	first	053	5576.182	3907.886	5575.637		1
+time	2	all	first	053	2649.030	1877.867	2648.954		1
+time	2	copies	first	053	4992.999	3416.345	4992.657		1
+time	2	scope	first	053	3901.741	3045.633	3901.390		1
+time	2	walk	first	053	5224.631	3534.289	5224.567		1
+time	2	lexer	first	053	5201.199	3442.984	5200.895		1
+time	2	binary	first	053	5321.009	3560.217	5319.521		1
+time	2	before	first	119	7235.073	4690.164	7018.098		1
+time	2	all	first	119	3230.915	2126.121	3205.501		1
+time	2	copies	first	119	7030.140	4317.076	6891.439		1
+time	2	scope	first	119	5319.702	3887.177	5176.453		1
+time	2	walk	first	119	6425.466	4155.738	6360.026		1
+time	2	lexer	first	119	5628.190	3524.620	5628.229		1
+time	2	binary	first	119	5507.102	3468.883	5506.194		1
+time	2	before	first	129	6516.960	3793.538	6516.415		1
+time	2	all	first	129	2340.248	1544.442	2340.494		1
+time	2	copies	first	129	6623.215	3739.600	6622.831		1
+time	2	scope	first	129	3443.365	2507.029	3443.467		1
+time	2	walk	first	129	6181.400	3586.043	6181.286		1
+time	2	lexer	first	129	6100.379	3376.761	6100.697		1
+time	2	binary	first	129	6069.804	3478.594	6069.995		1
+time	2	before	first	131	6451.151	2963.217	6450.355		1
+time	2	all	first	131	2039.352	1003.808	2039.395		1
+time	2	copies	first	131	6737.790	2955.966	6737.535		1
+time	2	scope	first	131	2740.563	1635.706	2740.275		1
+time	2	walk	first	131	6405.429	2803.966	6405.174		1
+time	2	lexer	first	131	6465.767	2840.878	6465.515		1
+time	2	binary	first	131	6200.708	2825.853	6200.425		1
+time	2	before	first	135	12314.496	3520.810	12262.858		1
+time	2	all	first	135	7395.949	1158.558	7393.633		1
+time	2	copies	first	135	12784.461	3667.469	12782.984		1
+time	2	scope	first	135	9143.745	2021.788	9142.067		1
+time	2	walk	first	135	12024.593	3610.732	12021.840		1
+time	2	lexer	first	135	11823.992	3347.300	11816.456		1
+time	2	binary	first	135	11350.037	3196.005	11349.712		1
+time	2	before	first	167	6199.842	2027.598	6199.415		1
+time	2	all	first	167	2350.971	478.550	2350.988		1
+time	2	copies	first	167	6638.177	2086.383	6638.047		1
+time	2	scope	first	167	2762.022	827.739	2761.679		1
+time	2	walk	first	167	6031.774	1938.765	6031.705		1
+time	2	lexer	first	167	6159.863	1930.092	6159.673		1
+time	2	binary	first	167	5968.788	1871.885	5968.648		1
+time	2	before	first	171	6299.536	2906.049	6299.227		1
+time	2	all	first	171	2558.494	1169.310	2558.434		1
+time	2	copies	first	171	6372.854	2801.868	6372.587		1
+time	2	scope	first	171	3440.173	1924.896	3440.125		1
+time	2	walk	first	171	6178.211	2798.390	6177.625		1
+time	2	lexer	first	171	6056.233	2724.633	6056.219		1
+time	2	binary	first	171	5907.492	2680.559	5906.295		1
+time	2	before	first	173	5722.497	2431.073	5722.204		1
+time	2	all	first	173	1632.111	709.699	1632.038		1
+time	2	copies	first	173	6099.420	2462.332	6099.093		1
+time	2	scope	first	173	2076.981	1126.937	2076.852		1
+time	2	walk	first	173	5464.991	2286.801	5464.915		1
+time	2	lexer	first	173	5503.659	2256.918	5503.414		1
+time	2	binary	first	173	5352.893	2236.006	5352.769		1
+time	2	before	first	175	10645.322	3330.978	10645.357		1
+time	2	all	first	175	7286.344	1483.680	7286.065		1
+time	2	copies	first	175	10679.939	3123.210	10679.787		1
+time	2	scope	first	175	8763.545	2426.386	8763.341		1
+time	2	walk	first	175	10703.007	3215.355	10702.869		1
+time	2	lexer	first	175	10476.517	2978.980	10476.419		1
+time	2	binary	first	175	10220.162	2987.225	10219.955		1
+time	2	before	first	184	9340.268	4473.502	9332.619		1
+time	2	all	first	184	3526.013	1767.332	3525.710		1
+time	2	copies	first	184	9531.151	4378.331	9530.630		1
+time	2	scope	first	184	4607.710	2760.600	4607.675		1
+time	2	walk	first	184	8976.852	4307.581	8976.552		1
+time	2	lexer	first	184	8901.164	4072.512	8896.566		1
+time	2	binary	first	184	8805.142	4138.577	8804.811		1
+time	2	before	kernels	fib(27)	120	0			1
+time	2	before	kernels	sieve(2e6)	1129	0			1
+time	2	before	kernels	objects(3e5)	1201	0			1
+time	2	before	kernels	arrays(2e5)	559	0			1
+time	2	before	kernels	strings(4e4)	4999	0			1
+time	2	before	kernels	json(2e4 x5)	2137	0			1
+time	2	before	kernels	total	10145	0	10146.110		1
+time	2	all	kernels	fib(27)	115	0			1
+time	2	all	kernels	sieve(2e6)	1165	0			1
+time	2	all	kernels	objects(3e5)	1155	0			1
+time	2	all	kernels	arrays(2e5)	570	0			1
+time	2	all	kernels	strings(4e4)	4971	0			1
+time	2	all	kernels	json(2e4 x5)	1620	0			1
+time	2	all	kernels	total	9596	0	9595.401		1
+time	2	copies	kernels	fib(27)	113	0			1
+time	2	copies	kernels	sieve(2e6)	1108	0			1
+time	2	copies	kernels	objects(3e5)	1202	0			1
+time	2	copies	kernels	arrays(2e5)	608	0			1
+time	2	copies	kernels	strings(4e4)	5047	0			1
+time	2	copies	kernels	json(2e4 x5)	1919	0			1
+time	2	copies	kernels	total	9997	0	9996.020		1
+time	2	scope	kernels	fib(27)	119	0			1
+time	2	scope	kernels	sieve(2e6)	1127	0			1
+time	2	scope	kernels	objects(3e5)	1158	0			1
+time	2	scope	kernels	arrays(2e5)	564	0			1
+time	2	scope	kernels	strings(4e4)	2633	0			1
+time	2	scope	kernels	json(2e4 x5)	2170	0			1
+time	2	scope	kernels	total	7771	0	7772.597		1
+time	2	walk	kernels	fib(27)	116	0			1
+time	2	walk	kernels	sieve(2e6)	1166	0			1
+time	2	walk	kernels	objects(3e5)	1234	0			1
+time	2	walk	kernels	arrays(2e5)	553	0			1
+time	2	walk	kernels	strings(4e4)	2645	0			1
+time	2	walk	kernels	json(2e4 x5)	2216	0			1
+time	2	walk	kernels	total	7930	0	7929.870		1
+time	2	lexer	kernels	fib(27)	113	0			1
+time	2	lexer	kernels	sieve(2e6)	1155	0			1
+time	2	lexer	kernels	objects(3e5)	1276	0			1
+time	2	lexer	kernels	arrays(2e5)	594	0			1
+time	2	lexer	kernels	strings(4e4)	2687	0			1
+time	2	lexer	kernels	json(2e4 x5)	2064	0			1
+time	2	lexer	kernels	total	7889	0	7888.693		1
+time	2	binary	kernels	fib(27)	118	0			1
+time	2	binary	kernels	sieve(2e6)	1259	0			1
+time	2	binary	kernels	objects(3e5)	1244	0			1
+time	2	binary	kernels	arrays(2e5)	560	0			1
+time	2	binary	kernels	strings(4e4)	2655	0			1
+time	2	binary	kernels	json(2e4 x5)	1959	0			1
+time	2	binary	kernels	total	7795	0	7794.880		1
+time	3	before	first	053	6217.718	4221.953	5935.061		1
+time	3	all	first	053	2593.338	1876.316	2593.320		1
+time	3	copies	first	053	5368.339	3448.119	5188.258		1
+time	3	scope	first	053	4163.126	3261.848	4162.926		1
+time	3	walk	first	053	7849.914	5417.155	6320.095		1
+time	3	lexer	first	053	7174.927	5132.193	6115.992		1
+time	3	binary	first	053	7278.068	4876.331	5807.292		1
+time	3	before	first	119	8747.454	5001.852	7045.794		1
+time	3	all	first	119	3594.427	2494.663	3039.359		1
+time	3	copies	first	119	6081.312	3792.284	5968.389		1
+time	3	scope	first	119	4522.437	3442.743	4241.456		1
+time	3	walk	first	119	5864.840	3735.346	5862.552		1
+time	3	lexer	first	119	5868.932	3673.503	5845.590		1
+time	3	binary	first	119	5805.451	3637.763	5797.624		1
+time	3	before	first	129	7092.091	4117.489	7057.159		1
+time	3	all	first	129	2594.767	1696.346	2593.795		1
+time	3	copies	first	129	7078.190	3969.650	7056.914		1
+time	3	scope	first	129	3357.654	2427.844	3357.463		1
+time	3	walk	first	129	6804.437	4001.562	6773.249		1
+time	3	lexer	first	129	6609.535	3633.718	6451.176		1
+time	3	binary	first	129	6722.070	3941.911	6495.645		1
+time	3	before	first	131	6782.113	3212.338	6699.063		1
+time	3	all	first	131	2139.951	1059.350	2131.546		1
+time	3	copies	first	131	6830.084	3023.260	6822.177		1
+time	3	scope	first	131	2798.264	1649.055	2797.987		1
+time	3	walk	first	131	6357.163	2894.301	6357.108		1
+time	3	lexer	first	131	6323.186	2784.122	6322.915		1
+time	3	binary	first	131	6263.788	2829.269	6263.422		1
+time	3	before	first	135	11956.914	3689.085	11926.941		1
+time	3	all	first	135	7794.051	1178.290	7728.358		1
+time	3	copies	first	135	14643.578	5870.197	12816.547		1
+time	3	scope	first	135	10797.546	1928.600	9387.906		1
+time	3	walk	first	135	12209.885	3568.900	12150.231		1
+time	3	lexer	first	135	13599.915	4623.585	12083.484		1
+time	3	binary	first	135	11684.928	3347.409	11543.441		1
+time	3	before	first	167	6414.867	2071.654	6414.547		1
+time	3	all	first	167	2375.081	486.396	2375.053		1
+time	3	copies	first	167	6946.999	2126.219	6915.016		1
+time	3	scope	first	167	3020.940	926.353	3018.631		1
+time	3	walk	first	167	6319.104	2055.285	6318.933		1
+time	3	lexer	first	167	6548.405	1987.593	6464.513		1
+time	3	binary	first	167	6507.588	2078.207	6499.797		1
+time	3	before	first	171	6844.562	3357.893	6840.171		1
+time	3	all	first	171	3026.511	1519.592	2785.061		1
+time	3	copies	first	171	6336.101	2798.050	6335.470		1
+time	3	scope	first	171	3532.778	2000.965	3532.398		1
+time	3	walk	first	171	6235.998	2889.637	6235.548		1
+time	3	lexer	first	171	6255.215	2856.146	6254.621		1
+time	3	binary	first	171	5990.983	2731.906	5990.423		1
+time	3	before	first	173	5967.898	2654.133	5967.792		1
+time	3	all	first	173	1598.784	694.030	1598.819		1
+time	3	copies	first	173	6181.601	2498.793	6181.379		1
+time	3	scope	first	173	2075.117	1116.877	2075.148		1
+time	3	walk	first	173	5526.112	2334.710	5525.825		1
+time	3	lexer	first	173	5567.186	2251.502	5566.937		1
+time	3	binary	first	173	5377.525	2227.595	5376.308		1
+time	3	before	first	175	10596.156	3287.863	10592.351		1
+time	3	all	first	175	7414.398	1504.243	7414.234		1
+time	3	copies	first	175	10887.346	3132.938	10887.060		1
+time	3	scope	first	175	8578.110	2383.362	8577.848		1
+time	3	walk	first	175	10614.544	3195.063	10614.235		1
+time	3	lexer	first	175	10613.381	2989.625	10613.112		1
+time	3	binary	first	175	10251.161	2992.089	10250.027		1
+time	3	before	first	184	9217.205	4394.986	9215.623		1
+time	3	all	first	184	3517.680	1773.523	3517.668		1
+time	3	copies	first	184	9628.386	4443.888	9624.921		1
+time	3	scope	first	184	4583.263	2749.892	4581.034		1
+time	3	walk	first	184	9072.462	4297.672	9071.705		1
+time	3	lexer	first	184	9026.631	4093.738	9026.398		1
+time	3	binary	first	184	8801.089	4133.777	8800.127		1
+time	3	before	kernels	fib(27)	119	0			1
+time	3	before	kernels	sieve(2e6)	1143	0			1
+time	3	before	kernels	objects(3e5)	1207	0			1
+time	3	before	kernels	arrays(2e5)	553	0			1
+time	3	before	kernels	strings(4e4)	5009	0			1
+time	3	before	kernels	json(2e4 x5)	2184	0			1
+time	3	before	kernels	total	10215	0	10215.499		1
+time	3	all	kernels	fib(27)	119	0			1
+time	3	all	kernels	sieve(2e6)	1185	0			1
+time	3	all	kernels	objects(3e5)	1172	0			1
+time	3	all	kernels	arrays(2e5)	578	0			1
+time	3	all	kernels	strings(4e4)	5002	0			1
+time	3	all	kernels	json(2e4 x5)	1633	0			1
+time	3	all	kernels	total	9689	0	9690.055		1
+time	3	copies	kernels	fib(27)	124	0			1
+time	3	copies	kernels	sieve(2e6)	1151	0			1
+time	3	copies	kernels	objects(3e5)	1223	0			1
+time	3	copies	kernels	arrays(2e5)	567	0			1
+time	3	copies	kernels	strings(4e4)	5176	0			1
+time	3	copies	kernels	json(2e4 x5)	2089	0			1
+time	3	copies	kernels	total	10330	0	10331.413		1
+time	3	scope	kernels	fib(27)	118	0			1
+time	3	scope	kernels	sieve(2e6)	1121	0			1
+time	3	scope	kernels	objects(3e5)	1153	0			1
+time	3	scope	kernels	arrays(2e5)	564	0			1
+time	3	scope	kernels	strings(4e4)	2683	0			1
+time	3	scope	kernels	json(2e4 x5)	2165	0			1
+time	3	scope	kernels	total	7804	0	7804.342		1
+time	3	walk	kernels	fib(27)	121	0			1
+time	3	walk	kernels	sieve(2e6)	1213	0			1
+time	3	walk	kernels	objects(3e5)	1286	0			1
+time	3	walk	kernels	arrays(2e5)	590	0			1
+time	3	walk	kernels	strings(4e4)	2734	0			1
+time	3	walk	kernels	json(2e4 x5)	2224	0			1
+time	3	walk	kernels	total	8168	0	8168.949		1
+time	3	lexer	kernels	fib(27)	112	0			1
+time	3	lexer	kernels	sieve(2e6)	1142	0			1
+time	3	lexer	kernels	objects(3e5)	1197	0			1
+time	3	lexer	kernels	arrays(2e5)	550	0			1
+time	3	lexer	kernels	strings(4e4)	2663	0			1
+time	3	lexer	kernels	json(2e4 x5)	1997	0			1
+time	3	lexer	kernels	total	7661	0	7661.968		1
+time	3	binary	kernels	fib(27)	116	0			1
+time	3	binary	kernels	sieve(2e6)	1129	0			1
+time	3	binary	kernels	objects(3e5)	1228	0			1
+time	3	binary	kernels	arrays(2e5)	565	0			1
+time	3	binary	kernels	strings(4e4)	2638	0			1
+time	3	binary	kernels	json(2e4 x5)	1919	0			1
+time	3	binary	kernels	total	7595	0	7595.677		1
+time	4	before	first	053	5198.410	3579.998	5198.126		1
+time	4	all	first	053	2330.033	1678.788	2329.883		1
+time	4	copies	first	053	4669.392	3109.340	4669.198		1
+time	4	scope	first	053	3758.626	2913.653	3758.494		1
+time	4	walk	first	053	4963.011	3397.972	4962.926		1
+time	4	lexer	first	053	4807.284	3185.163	4807.146		1
+time	4	binary	first	053	4855.614	3263.792	4852.038		1
+time	4	before	first	119	5788.464	3708.285	5788.422		1
+time	4	all	first	119	2649.225	1757.142	2649.180		1
+time	4	copies	first	119	5526.710	3401.436	5526.413		1
+time	4	scope	first	119	4087.044	3023.462	4087.128		1
+time	4	walk	first	119	5981.467	3855.370	5981.479		1
+time	4	lexer	first	119	5520.590	3434.280	5520.645		1
+time	4	binary	first	119	5511.225	3468.247	5511.230		1
+time	4	before	first	129	6571.266	3835.043	6571.293		1
+time	4	all	first	129	2384.366	1573.742	2384.659		1
+time	4	copies	first	129	6644.858	3710.998	6645.086		1
+time	4	scope	first	129	3438.869	2497.943	3439.194		1
+time	4	walk	first	129	6294.608	3674.186	6294.892		1
+time	4	lexer	first	129	6066.962	3370.114	6066.688		1
+time	4	binary	first	129	6139.477	3510.234	6139.750		1
+time	4	before	first	131	6560.778	3019.280	6560.326		1
+time	4	all	first	131	2054.816	1022.351	2054.799		1
+time	4	copies	first	131	6726.004	2913.134	6725.753		1
+time	4	scope	first	131	2784.495	1659.803	2784.555		1
+time	4	walk	first	131	6318.732	2892.733	6318.125		1
+time	4	lexer	first	131	6401.182	2897.275	6401.090		1
+time	4	binary	first	131	6377.242	2926.249	6377.140		1
+time	4	before	first	135	11865.899	3496.931	11865.557		1
+time	4	all	first	135	7491.000	1329.348	7490.932		1
+time	4	copies	first	135	12186.914	3490.619	12186.541		1
+time	4	scope	first	135	8047.383	1840.423	8047.313		1
+time	4	walk	first	135	12324.284	3392.413	12323.522		1
+time	4	lexer	first	135	12498.483	3391.031	12429.031		1
+time	4	binary	first	135	11904.822	3375.486	11831.237		1
+time	4	before	first	167	6625.795	2444.640	6488.111		1
+time	4	all	first	167	2615.065	647.417	2548.276		1
+time	4	copies	first	167	6634.672	2076.807	6634.564		1
+time	4	scope	first	167	2716.750	814.158	2716.760		1
+time	4	walk	first	167	6165.408	1952.084	6165.164		1
+time	4	lexer	first	167	6360.069	1944.200	6359.462		1
+time	4	binary	first	167	5868.229	1865.866	5867.735		1
+time	4	before	first	171	6297.331	2938.128	6297.076		1
+time	4	all	first	171	2480.827	1126.926	2479.899		1
+time	4	copies	first	171	6649.315	2894.296	6646.434		1
+time	4	scope	first	171	3842.031	2028.481	3688.085		1
+time	4	walk	first	171	6439.577	2951.052	6417.508		1
+time	4	lexer	first	171	6890.127	2786.543	6811.208		1
+time	4	binary	first	171	9130.136	4159.169	8469.473		1
+time	4	before	first	173	7937.697	3430.060	7550.982		1
+time	4	all	first	173	2422.393	1056.105	2418.320		1
+time	4	copies	first	173	6599.968	2810.575	6599.492		1
+time	4	scope	first	173	2150.331	1160.032	2150.327		1
+time	4	walk	first	173	5895.605	2334.507	5895.272		1
+time	4	lexer	first	173	5553.397	2307.035	5553.306		1
+time	4	binary	first	173	5473.910	2282.681	5473.621		1
+time	4	before	first	175	11278.284	3370.924	11277.450		1
+time	4	all	first	175	8363.432	1568.095	8361.710		1
+time	4	copies	first	175	11524.881	3291.649	11522.222		1
+time	4	scope	first	175	9601.034	2580.368	9600.108		1
+time	4	walk	first	175	11917.353	3362.652	11916.939		1
+time	4	lexer	first	175	11178.606	3008.770	11178.105		1
+time	4	binary	first	175	11076.786	3174.400	11075.815		1
+time	4	before	first	184	9838.563	4882.927	9838.274		1
+time	4	all	first	184	3952.931	1945.208	3952.769		1
+time	4	copies	first	184	10129.023	4735.482	10127.408		1
+time	4	scope	first	184	4884.359	2935.695	4884.364		1
+time	4	walk	first	184	9669.854	4456.167	9669.317		1
+time	4	lexer	first	184	8932.129	4156.095	8931.980		1
+time	4	binary	first	184	8755.130	4042.643	8754.681		1
+time	4	before	kernels	fib(27)	120	0			1
+time	4	before	kernels	sieve(2e6)	1152	0			1
+time	4	before	kernels	objects(3e5)	1245	0			1
+time	4	before	kernels	arrays(2e5)	562	0			1
+time	4	before	kernels	strings(4e4)	5040	0			1
+time	4	before	kernels	json(2e4 x5)	2146	0			1
+time	4	before	kernels	total	10265	0	10264.113		1
+time	4	all	kernels	fib(27)	123	0			1
+time	4	all	kernels	sieve(2e6)	1224	0			1
+time	4	all	kernels	objects(3e5)	1216	0			1
+time	4	all	kernels	arrays(2e5)	605	0			1
+time	4	all	kernels	strings(4e4)	4999	0			1
+time	4	all	kernels	json(2e4 x5)	1623	0			1
+time	4	all	kernels	total	9790	0	9790.275		1
+time	4	copies	kernels	fib(27)	115	0			1
+time	4	copies	kernels	sieve(2e6)	1129	0			1
+time	4	copies	kernels	objects(3e5)	1212	0			1
+time	4	copies	kernels	arrays(2e5)	565	0			1
+time	4	copies	kernels	strings(4e4)	5166	0			1
+time	4	copies	kernels	json(2e4 x5)	2044	0			1
+time	4	copies	kernels	total	10231	0	10231.139		1
+time	4	scope	kernels	fib(27)	121	0			1
+time	4	scope	kernels	sieve(2e6)	1155	0			1
+time	4	scope	kernels	objects(3e5)	1159	0			1
+time	4	scope	kernels	arrays(2e5)	586	0			1
+time	4	scope	kernels	strings(4e4)	2678	0			1
+time	4	scope	kernels	json(2e4 x5)	2881	0			1
+time	4	scope	kernels	total	8580	0	8580.346		1
+time	4	walk	kernels	fib(27)	117	0			1
+time	4	walk	kernels	sieve(2e6)	1198	0			1
+time	4	walk	kernels	objects(3e5)	1708	0			1
+time	4	walk	kernels	arrays(2e5)	789	0			1
+time	4	walk	kernels	strings(4e4)	3198	0			1
+time	4	walk	kernels	json(2e4 x5)	2166	0			1
+time	4	walk	kernels	total	9176	0	9176.883		1
+time	4	lexer	kernels	fib(27)	114	0			1
+time	4	lexer	kernels	sieve(2e6)	1142	0			1
+time	4	lexer	kernels	objects(3e5)	1204	0			1
+time	4	lexer	kernels	arrays(2e5)	559	0			1
+time	4	lexer	kernels	strings(4e4)	2706	0			1
+time	4	lexer	kernels	json(2e4 x5)	1988	0			1
+time	4	lexer	kernels	total	7713	0	7712.568		1
+time	4	binary	kernels	fib(27)	115	0			1
+time	4	binary	kernels	sieve(2e6)	1152	0			1
+time	4	binary	kernels	objects(3e5)	1251	0			1
+time	4	binary	kernels	arrays(2e5)	558	0			1
+time	4	binary	kernels	strings(4e4)	2663	0			1
+time	4	binary	kernels	json(2e4 x5)	2003	0			1
+time	4	binary	kernels	total	7742	0	7741.822		1
+time	5	before	first	053	5673.023	3925.180	5666.511		1
+time	5	all	first	053	2631.033	1874.244	2630.924		1
+time	5	copies	first	053	4995.572	3344.891	4994.272		1
+time	5	scope	first	053	4181.963	3257.808	4178.045		1
+time	5	walk	first	053	5276.412	3622.014	5275.968		1
+time	5	lexer	first	053	5113.480	3400.168	5113.270		1
+time	5	binary	first	053	5246.613	3599.541	5244.698		1
+time	5	before	first	119	6423.341	4151.913	6421.161		1
+time	5	all	first	119	2855.437	1884.364	2855.481		1
+time	5	copies	first	119	5782.267	3565.260	5781.692		1
+time	5	scope	first	119	4575.617	3366.643	4575.684		1
+time	5	walk	first	119	6027.077	3872.659	6026.934		1
+time	5	lexer	first	119	5923.799	3725.795	5923.245		1
+time	5	binary	first	119	6175.765	3911.924	6174.313		1
+time	5	before	first	129	6863.766	3965.487	6863.383		1
+time	5	all	first	129	2519.768	1658.113	2519.768		1
+time	5	copies	first	129	6965.070	3949.822	6964.667		1
+time	5	scope	first	129	3627.028	2612.251	3627.423		1
+time	5	walk	first	129	6588.384	3853.565	6558.355		1
+time	5	lexer	first	129	6450.214	3581.308	6439.765		1
+time	5	binary	first	129	6300.763	3632.700	6300.888		1
+time	5	before	first	131	6845.445	3228.472	6845.017		1
+time	5	all	first	131	2126.195	1058.608	2126.156		1
+time	5	copies	first	131	6998.406	3111.923	6998.215		1
+time	5	scope	first	131	2863.115	1710.515	2863.145		1
+time	5	walk	first	131	6410.854	2935.949	6410.562		1
+time	5	lexer	first	131	6607.175	2884.752	6607.159		1
+time	5	binary	first	131	6307.292	2837.387	6305.505		1
+time	5	before	first	135	12131.403	3667.662	12131.065		1
+time	5	all	first	135	7440.660	1116.218	7439.911		1
+time	5	copies	first	135	12084.389	3477.759	12084.099		1
+time	5	scope	first	135	8481.483	2032.689	8480.987		1
+time	5	walk	first	135	11458.864	3336.860	11454.178		1
+time	5	lexer	first	135	11497.599	3261.346	11497.380		1
+time	5	binary	first	135	11106.017	3210.213	11105.656		1
+time	5	before	first	167	6229.065	2079.923	6228.294		1
+time	5	all	first	167	2389.952	504.367	2389.977		1
+time	5	copies	first	167	6611.983	2073.152	6611.348		1
+time	5	scope	first	167	2696.731	789.573	2696.657		1
+time	5	walk	first	167	6075.095	1917.491	6070.694		1
+time	5	lexer	first	167	6164.913	1972.713	6164.159		1
+time	5	binary	first	167	6058.521	1925.501	6057.727		1
+time	5	before	first	171	6702.233	3148.746	6701.713		1
+time	5	all	first	171	2571.844	1178.081	2571.762		1
+time	5	copies	first	171	6338.786	2789.395	6338.706		1
+time	5	scope	first	171	3469.536	1919.805	3469.421		1
+time	5	walk	first	171	6279.762	2921.636	6278.521		1
+time	5	lexer	first	171	6209.651	2825.213	6209.375		1
+time	5	binary	first	171	5994.346	2810.922	5993.994		1
+time	5	before	first	173	5889.966	2490.959	5889.896		1
+time	5	all	first	173	1633.465	711.799	1633.507		1
+time	5	copies	first	173	6145.088	2470.972	6145.079		1
+time	5	scope	first	173	2069.961	1124.900	2070.031		1
+time	5	walk	first	173	5575.641	2331.928	5575.552		1
+time	5	lexer	first	173	5607.477	2311.825	5607.219		1
+time	5	binary	first	173	5455.777	2270.963	5455.790		1
+time	5	before	first	175	10626.247	3301.917	10626.045		1
+time	5	all	first	175	7478.999	1517.776	7479.031		1
+time	5	copies	first	175	10920.748	3177.040	10920.503		1
+time	5	scope	first	175	8850.254	2454.908	8850.045		1
+time	5	walk	first	175	10956.725	3216.208	10956.464		1
+time	5	lexer	first	175	10942.935	3059.488	10942.659		1
+time	5	binary	first	175	10429.473	3031.871	10427.301		1
+time	5	before	first	184	9294.587	4470.465	9294.164		1
+time	5	all	first	184	3523.848	1764.105	3523.784		1
+time	5	copies	first	184	9648.396	4439.920	9647.799		1
+time	5	scope	first	184	4682.859	2810.963	4682.530		1
+time	5	walk	first	184	9298.688	4405.512	9297.477		1
+time	5	lexer	first	184	8901.066	4080.712	8900.940		1
+time	5	binary	first	184	8943.021	4172.729	8942.468		1
+time	5	before	kernels	fib(27)	118	0			1
+time	5	before	kernels	sieve(2e6)	1145	0			1
+time	5	before	kernels	objects(3e5)	1227	0			1
+time	5	before	kernels	arrays(2e5)	572	0			1
+time	5	before	kernels	strings(4e4)	5046	0			1
+time	5	before	kernels	json(2e4 x5)	2140	0			1
+time	5	before	kernels	total	10248	0	10248.024		1
+time	5	all	kernels	fib(27)	120	0			1
+time	5	all	kernels	sieve(2e6)	1175	0			1
+time	5	all	kernels	objects(3e5)	1171	0			1
+time	5	all	kernels	arrays(2e5)	579	0			1
+time	5	all	kernels	strings(4e4)	4995	0			1
+time	5	all	kernels	json(2e4 x5)	1661	0			1
+time	5	all	kernels	total	9701	0	9702.413		1
+time	5	copies	kernels	fib(27)	112	0			1
+time	5	copies	kernels	sieve(2e6)	1114	0			1
+time	5	copies	kernels	objects(3e5)	1259	0			1
+time	5	copies	kernels	arrays(2e5)	601	0			1
+time	5	copies	kernels	strings(4e4)	5190	0			1
+time	5	copies	kernels	json(2e4 x5)	2108	0			1
+time	5	copies	kernels	total	10384	0	10384.576		1
+time	5	scope	kernels	fib(27)	123	0			1
+time	5	scope	kernels	sieve(2e6)	1139	0			1
+time	5	scope	kernels	objects(3e5)	1168	0			1
+time	5	scope	kernels	arrays(2e5)	573	0			1
+time	5	scope	kernels	strings(4e4)	2669	0			1
+time	5	scope	kernels	json(2e4 x5)	2187	0			1
+time	5	scope	kernels	total	7859	0	7860.206		1
+time	5	walk	kernels	fib(27)	119	0			1
+time	5	walk	kernels	sieve(2e6)	1182	0			1
+time	5	walk	kernels	objects(3e5)	1266	0			1
+time	5	walk	kernels	arrays(2e5)	569	0			1
+time	5	walk	kernels	strings(4e4)	2723	0			1
+time	5	walk	kernels	json(2e4 x5)	2177	0			1
+time	5	walk	kernels	total	8036	0	8036.141		1
+time	5	lexer	kernels	fib(27)	120	0			1
+time	5	lexer	kernels	sieve(2e6)	1164	0			1
+time	5	lexer	kernels	objects(3e5)	1222	0			1
+time	5	lexer	kernels	arrays(2e5)	552	0			1
+time	5	lexer	kernels	strings(4e4)	2664	0			1
+time	5	lexer	kernels	json(2e4 x5)	2038	0			1
+time	5	lexer	kernels	total	7760	0	7760.786		1
+time	5	binary	kernels	fib(27)	118	0			1
+time	5	binary	kernels	sieve(2e6)	1114	0			1
+time	5	binary	kernels	objects(3e5)	1213	0			1
+time	5	binary	kernels	arrays(2e5)	560	0			1
+time	5	binary	kernels	strings(4e4)	2698	0			1
+time	5	binary	kernels	json(2e4 x5)	1954	0			1
+time	5	binary	kernels	total	7657	0	7656.795		1

@@ -6,7 +6,7 @@
 
 # Design: proxy settings
 
-- **Status:** a specification. Nothing of it is built
+- **Status:** a specification. Of section 8, steps 2 and 3 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581)); what section 1 measured is from before it
 - **Date:** 22 December 2026
 - **Issue:** [#539](https://github.com/Preckster/project-sisu/issues/539), part 1
 - **Builds on:** [settings](ux/settings.md) (the group "Network" of General is its half of this design) and [own requests](own-requests.md), rules UR2 and UC7
@@ -123,7 +123,7 @@ The same holds for the window's own settings file. **A file that is there and ca
 
 | System | Read | Result |
 | --- | --- | --- |
-| Environment, on every system | `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`, either case | No proxy variable: see the next rows. Any variable: `http:` and `ws:` take `http_proxy` or else `all_proxy`, `https:` and `wss:` take `https_proxy` or else `all_proxy`, and a value with neither is `Refuse` |
+| Environment, on every system | `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`, either case | No proxy variable (only `no_proxy` set, or an empty one such as `http_proxy=`, counts as none): see the next rows. Any variable: `http:` and `ws:` take `http_proxy` or else `all_proxy`, `https:` and `wss:` take `https_proxy` or else `all_proxy`, and a value with neither is `Refuse` |
 | Linux, no variable | Nothing more. Desktop settings (GNOME, KDE) are **not** read, and the page says so | Both `Direct`, and the page says that the system names no proxy |
 | Windows, no variable | The user's proxy settings (`WinHttpGetIEProxyConfigForCurrentUser`), watched for changes | A fixed proxy: used, for each scheme it is named for; a scheme it names none for is `Refuse`. A setup script or "detect automatically" switched on: both `Refuse`, with a message that says which, since the browser runs no script and does no discovery. Neither and no proxy: both `Direct`, said on the page |
 | macOS | Not shipped. Not offered | |

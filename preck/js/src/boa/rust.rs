@@ -7,12 +7,16 @@
 //! `js::rust`: handles, the engine and runtime, and the global class, plus
 //! `js::rust::wrappers2`, the functions of SpiderMonkey's interface that this slice offers.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+
+use boa_engine::{JsError, JsNativeError};
+use boa_gc::Finalize;
 
 use super::context::{JSContext, RawJSContext};
 pub use super::gc::{
@@ -261,43 +265,153 @@ impl CompileOptionsWrapper {
     }
 }
 
-/// Runs a script in the realm of `glob` and stores what it gives in `rval`. If it throws, the error is the
-/// pending exception of the context and the result is `Err(())`, as on SpiderMonkey.
+/// A classic script that [`compile_script`] made: Boa's script record, or why the text could not be parsed (the
+/// script's "error to rethrow"). It is bound to the realm that it was compiled in. A holder that is on the
+/// collector's heap traces it, or the script keeps its realm, and with it the window, alive for good.
 ///
-/// Boa gives the value of the last statement, as SpiderMonkey does. A symbol or a big integer is a
+/// Not a name of `mozjs`: there a compiled script is a `JSScript`.
+#[derive(Finalize, boa_gc::Trace)]
+pub struct CompiledScript(Result<boa_engine::Script, ParseError>);
+
+#[derive(Finalize, boa_gc::Trace)]
+struct ParseError {
+    error: JsError,
+    // Text and numbers: nothing of the collector's.
+    #[unsafe_ignore_trace]
+    info: ErrorInfo,
+}
+
+impl CompiledScript {
+    /// The message and the place of the parse error, or `None` if the script was parsed. The place is here
+    /// because a `SyntaxError` of Boa's parser does not carry it.
+    #[must_use]
+    pub fn parse_error(&self) -> Option<&ErrorInfo> {
+        self.0.as_ref().err().map(|error| &error.info)
+    }
+}
+
+/// Parses `source` as a classic script of the current realm. `filename` is the name that errors and the stack of
+/// calls give, and `first_line` the line of that file on which the script begins (0 counts as 1): as many
+/// newlines are put in front of the source, less one. The column of the first line is that of the source alone.
+///
+/// The bytecode is made when the script first runs, and kept in the script.
+pub fn compile_script(
+    cx: &mut JSContext,
+    source: &str,
+    filename: &str,
+    first_line: u32,
+) -> CompiledScript {
+    let first_line = first_line.max(1);
+    let padded = start_on_line(source, first_line);
+    let code =
+        boa_engine::Source::from_bytes(padded.as_bytes()).with_path(std::path::Path::new(filename));
+    CompiledScript(
+        boa_engine::Script::parse(code, None, &mut cx.state().ctx)
+            .map_err(|error| parse_error(error, &padded, filename, first_line)),
+    )
+}
+
+/// `source` behind the newlines that put its first line on line `first_line`.
+fn start_on_line(source: &str, first_line: u32) -> Cow<'_, str> {
+    if first_line <= 1 {
+        return Cow::Borrowed(source);
+    }
+    let mut padded = "\n".repeat(first_line as usize - 1);
+    // A hashbang comment is one only at the very start of the text; behind the newlines it is a line comment.
+    match source.strip_prefix("#!") {
+        Some(rest) => {
+            padded.push_str("//");
+            padded.push_str(rest);
+        },
+        None => padded.push_str(source),
+    }
+    Cow::Owned(padded)
+}
+
+/// The error to keep for a text that Boa could not parse: the `SyntaxError` without the place in its message, and
+/// the place beside it.
+fn parse_error(error: JsError, padded: &str, filename: &str, first_line: u32) -> ParseError {
+    let text = error
+        .as_native()
+        .map_or_else(|| error.to_string(), |native| native.message().to_owned());
+    // Boa's parser ends most messages with "at line L, col C".
+    let placed = text.rsplit_once(" at line ").and_then(|(message, place)| {
+        let (line, col) = place.split_once(", col ")?;
+        Some((message.to_owned(), line.parse().ok()?, col.parse().ok()?))
+    });
+    let (message, line, col) = placed.unwrap_or_else(|| {
+        // The text ended too early: its last line. Anything else without a place: the first.
+        let line = if text == "abrupt end" {
+            u32::try_from(padded.lines().count()).map_or(first_line, |last| last.max(first_line))
+        } else {
+            first_line
+        };
+        (text.clone(), line, 0)
+    });
+    ParseError {
+        error: JsNativeError::syntax().with_message(message.clone()).into(),
+        info: ErrorInfo {
+            message,
+            filename: filename.to_owned(),
+            line,
+            col,
+        },
+    }
+}
+
+/// Runs a compiled script in its realm, which the caller has entered, and stores what it gives in `rval`, if the
+/// caller wants it. If the script throws, or was not parsed, the error is the pending exception of the context and
+/// the result is `Err(())`.
+///
+/// Boa gives the value of the last statement, as SpiderMonkey does. A symbol or a big integer that is wanted is a
 /// `TypeError` (the stand-in has no `JSVal` for them). `rval` must be a rooted slot, as the result of
 /// `rooted!` is.
-// The error is the pending exception of the context, and the signature copies mozjs's `evaluate_script`.
+// The error is the pending exception of the context, as with `evaluate_script`.
 #[allow(clippy::result_unit_err)]
-pub fn evaluate_script(
+pub fn execute_script(
     cx: &mut JSContext,
-    glob: HandleObject,
-    script: &str,
-    mut rval: MutableHandleValue,
-    _options: CompileOptionsWrapper,
+    script: &CompiledScript,
+    rval: Option<MutableHandleValue>,
 ) -> Result<(), ()> {
-    let mut realm = super::realm::AutoRealm::new_from_handle(cx, glob);
-    let result = realm
-        .state()
-        .ctx
-        .eval(boa_engine::Source::from_bytes(script));
+    let result = match &script.0 {
+        Ok(script) => script.evaluate(&mut cx.state().ctx),
+        Err(error) => Err(error.error.clone()),
+    };
     // A Rust panic that a native function of the DOM caught (`js::panic::wrap_panic`) stopped the script as an
     // error that script cannot catch: it goes on here, on the Rust side of the call, as it does after
     // `mozjs`'s `evaluate_script`.
     super::panic::maybe_resume_unwind();
-    match result {
-        Ok(value) => match super::value::to_jsval(&mut realm, &value) {
+    match (result, rval) {
+        (Ok(value), Some(mut rval)) => match super::value::to_jsval(cx, &value) {
             Some(value) => {
                 rval.set(value);
                 Ok(())
             },
             None => Err(()),
         },
-        Err(error) => {
-            super::value::set_pending(&mut realm, error);
+        (Ok(_), None) => Ok(()),
+        (Err(error), _) => {
+            super::value::set_pending(cx, error);
             Err(())
         },
     }
+}
+
+/// Compiles and runs a script in the realm of `glob` and stores what it gives in `rval`. If it throws, or cannot
+/// be parsed, the error is the pending exception of the context and the result is `Err(())`, as on SpiderMonkey.
+/// The rest is as for [`compile_script`] and [`execute_script`].
+// The error is the pending exception of the context, and the signature copies mozjs's `evaluate_script`.
+#[allow(clippy::result_unit_err)]
+pub fn evaluate_script(
+    cx: &mut JSContext,
+    glob: HandleObject,
+    script: &str,
+    rval: MutableHandleValue,
+    options: CompileOptionsWrapper,
+) -> Result<(), ()> {
+    let mut realm = super::realm::AutoRealm::new_from_handle(cx, glob);
+    let script = compile_script(&mut realm, script, options.filename(), options.line());
+    execute_script(&mut realm, &script, Some(rval))
 }
 
 /// `ToString` of ECMAScript (`mozjs::rust::ToString`): the string that `value` converts to, or null with the

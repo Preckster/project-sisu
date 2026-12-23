@@ -21,11 +21,12 @@ use embedder_traits::{
     ClipboardReader, EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource,
 };
 use hyper_serde::Serde;
+use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer, RequestBuilder,
-    RequestClient, RequestMode,
+    BodySource, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer,
+    RequestBody, RequestBuilder, RequestClient, RequestMode,
 };
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg,
@@ -442,6 +443,34 @@ fn check_2_storage_of_an_origin_that_the_process_does_not_hold_is_refused() {
     );
 }
 
+/// Check 2, the handle of a cache: `cache_api_is_on` in `src/storage.rs`. What is sent through the
+/// handle does not come past a gate, so no process is given one while the Cache API is off, not
+/// even for its own origin and a bottle of its own.
+#[test]
+fn check_2_no_handle_to_a_cache_is_given_while_the_cache_api_is_off() {
+    // The default, which no test of this program changes.
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    let record = holding_one_site();
+    record.grant_bottle(41);
+    let (callback, _answers) = GenericCallback::new_blocking().expect("a callback");
+    let open = CacheStorageThreadMessage::OpenCache {
+        cache_name: "c".to_owned(),
+        callback,
+        proxy: proxy(41),
+        origin: origin(&own()),
+    };
+    let refused = storage::check_cache_storage(&record, &open).expect_err("the Cache API is off");
+    assert_eq!(refused.message, "OpenCache");
+    assert!(
+        refused.reason.contains("the Cache API is off"),
+        "{}",
+        refused.reason
+    );
+    // The gate's rule drops it and counts it.
+    assert!(storage::cache_storage_rule(&record, open).is_none());
+    assert_eq!(record.refused(), 1);
+}
+
 /// Check 3, bottles: `bottle_of` in `src/storage.rs`.
 #[test]
 fn check_3_a_bottle_that_the_first_process_did_not_give_is_refused() {
@@ -564,6 +593,105 @@ fn check_4_a_file_request_from_a_page_that_is_not_a_file_page_is_refused() {
     // A process that holds a file: page may ask for file: resources.
     record.hold_url(&url("file:///home/user/page.html"));
     assert!(resource::check(&record, &fetch("file:///home/user/picture.png")).is_ok());
+}
+
+/// Check 40, the browser's own addresses: `no_address_of_the_browser` in `src/resource.rs`.
+///
+/// A process that has been taken over asks for `chrome:allowcert` with a body that it never
+/// writes. The request is not passed on, so the network never asks for the body.
+#[test]
+fn check_40_a_content_process_cannot_ask_for_the_address_that_allows_a_certificate() {
+    let record = holding_one_site();
+    // It does not matter what else the process holds.
+    record.hold_url(&url("file:///home/user/page.html"));
+
+    let builder = |at: &str| {
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url(at)).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        // A mode with which the network would run the handler.
+        .mode(RequestMode::NoCors)
+    };
+    let callback = || {
+        let (sender, receiver) = mpsc::channel();
+        let callback = GenericCallback::new(move |message| {
+            let _ = sender.send(message.expect("an answer that reads"));
+        })
+        .expect("a callback");
+        (callback, receiver)
+    };
+
+    for at in [
+        "chrome:allowcert",
+        "chrome://allowcert",
+        "chrome:allowcert?a#b",
+    ] {
+        let (body_sender, body_receiver) = ipc::channel().expect("a channel");
+        let (callback, received) = callback();
+        let request = builder(at).body(Some(RequestBody::new(
+            body_sender,
+            BodySource::Object,
+            None,
+        )));
+        let passed = resource::rule(
+            &record,
+            CoreResourceMsg::Fetch(request, FetchChannels::ResponseMsg(callback)),
+        );
+        assert!(passed.is_none(), "{at} was passed on to the network");
+        let answer = received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the process is answered");
+        assert!(
+            matches!(
+                &answer,
+                FetchResponseMsg::ProcessResponse(_, Err(NetworkError::ResourceLoadError(reason)))
+                    if reason.contains("refused by the broker") &&
+                        reason.contains("not for a content process")
+            ),
+            "{at}: {answer:?}"
+        );
+        assert!(
+            body_receiver.try_recv().is_err(),
+            "{at}: the first process asked for the body"
+        );
+    }
+
+    // The network fetches the last address of the list, not `url`.
+    let listed = CoreResourceMsg::Fetch(
+        builder("http://www.own.example/").url_list(vec![
+            UrlWithBlobClaim::for_url(url("chrome:allowcert")).expect("not a blob address"),
+        ]),
+        FetchChannels::Prefetch,
+    );
+    let refused = resource::check(&record, &listed).expect_err("chrome: in the address list");
+    assert!(
+        refused.reason.contains("chrome:allowcert"),
+        "{}",
+        refused.reason
+    );
+
+    // The request of a redirect.
+    let (callback, _received) = callback();
+    let redirect = CoreResourceMsg::FetchRedirect(
+        builder("chrome:allowcert"),
+        net_traits::response::ResponseInit {
+            url: url("http://www.own.example/"),
+            headers: http::HeaderMap::new(),
+            status_code: 302,
+            referrer: None,
+            location_url: None,
+        },
+        callback,
+    );
+    let refused = resource::check(&record, &redirect).expect_err("a redirect of a chrome: request");
+    assert!(
+        refused.reason.contains("not for a content process"),
+        "{}",
+        refused.reason
+    );
 }
 
 /// Check 7, on whose behalf a request is made: `made_for_a_held_origin` in `src/resource.rs`.

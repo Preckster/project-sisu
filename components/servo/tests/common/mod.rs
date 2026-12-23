@@ -58,8 +58,7 @@ impl ServoTest {
         let user_event_triggered = Arc::new(AtomicBool::new(false));
         // Set the proxy to null as the tests will all be on localhost, hence, proxy might interfere.
         let mut preferences = Preferences::default();
-        preferences.network_http_proxy_uri = String::new();
-        preferences.network_https_proxy_uri = String::new();
+        preferences.network_proxy_mode = "none".into();
 
         let builder = ServoBuilder::default()
             .preferences(preferences)

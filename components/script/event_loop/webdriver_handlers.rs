@@ -74,7 +74,7 @@ use crate::dom::bindings::error::{
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{BorrowedDOMString, DOMString};
 use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
 use crate::dom::document::Document;
 use crate::dom::domrect::DOMRect;
@@ -331,7 +331,7 @@ fn all_matching_links(
     // Step 7.2. If a DOMException, SyntaxError, XPathException, or other error occurs
     // during the execution of the element location strategy, return error invalid selector.
     root_node
-        .query_selector_all(cx, DOMString::from_static("a"))
+        .query_selector_all(cx, BorrowedDOMString::from("a"))
         .map_err(|_| ErrorStatus::InvalidSelector)
         .map(|nodes| matching_links(cx, &nodes, link_text, partial))
 }
@@ -639,16 +639,6 @@ impl Callback for WebDriverExecuteScriptRejectionHandler {
     }
 }
 
-/// Running the script of a WebDriver command, on Boa: a stub for milestone 5, which runs script (decision D3 of
-/// `docs/design/boa-swap/milestone-4.md`). What reads the result, `jsval_to_webdriver`, is written.
-#[cfg(feature = "boa")]
-fn execute_script_on_boa(
-    _script: String,
-    _rval: js::rust::MutableHandleValue,
-) -> Result<(), JavaScriptEvaluationError> {
-    js::boa_stub!("executing a script for WebDriver", "5")
-}
-
 pub(crate) fn handle_execute_script(
     cx: &mut JSContext,
     window: Option<DomRoot<Window>>,
@@ -670,7 +660,6 @@ pub(crate) fn handle_execute_script(
     let cx = &mut realm;
 
     rooted!(&in(cx) let mut return_value = UndefinedValue());
-    #[cfg(feature = "spidermonkey")]
     let evaluated = global_scope.evaluate_js_on_global(
         cx,
         eval.into(),
@@ -678,8 +667,6 @@ pub(crate) fn handle_execute_script(
         None, // No known `introductionType` for JS code from WebDriver
         Some(return_value.handle_mut()),
     );
-    #[cfg(feature = "boa")]
-    let evaluated = execute_script_on_boa(eval, return_value.handle_mut());
     if let Err(error) = evaluated {
         reply_sender.send(Err(error)).unwrap_or_else(|error| {
             error!("ExecuteAsyncScript Failed to send reply: {error}");
@@ -848,7 +835,7 @@ pub(crate) fn handle_find_elements_css_selector(
         Ok(document) => reply
             .send(
                 document
-                    .QuerySelectorAll(cx, DOMString::from(selector))
+                    .QuerySelectorAll(cx, BorrowedDOMString::from(selector.as_str()))
                     .map_err(|_| ErrorStatus::InvalidSelector)
                     .map(|nodes| {
                         nodes
@@ -996,7 +983,7 @@ pub(crate) fn handle_find_element_elements_css_selector(
             get_known_element(documents, pipeline, element_id).and_then(|element| {
                 element
                     .upcast::<Node>()
-                    .query_selector_all(cx, DOMString::from(selector))
+                    .query_selector_all(cx, BorrowedDOMString::from(selector.as_str()))
                     .map_err(|_| ErrorStatus::InvalidSelector)
                     .map(|nodes| {
                         nodes
@@ -1087,7 +1074,7 @@ pub(crate) fn handle_find_shadow_elements_css_selector(
             get_known_shadow_root(documents, pipeline, shadow_root_id).and_then(|shadow_root| {
                 shadow_root
                     .upcast::<Node>()
-                    .query_selector_all(cx, DOMString::from(selector))
+                    .query_selector_all(cx, BorrowedDOMString::from(selector.as_str()))
                     .map_err(|_| ErrorStatus::InvalidSelector)
                     .map(|nodes| {
                         nodes
@@ -1136,7 +1123,7 @@ pub(crate) fn handle_find_shadow_elements_tag_name(
             get_known_shadow_root(documents, pipeline, shadow_root_id).map(|shadow_root| {
                 shadow_root
                     .upcast::<Node>()
-                    .query_selector_all(cx, DOMString::from(selector))
+                    .query_selector_all(cx, BorrowedDOMString::from(selector.as_str()))
                     .map(|nodes| {
                         nodes
                             .iter(cx)

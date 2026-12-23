@@ -71,6 +71,7 @@ use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::HistoryStateId;
 use servo_config::pref;
+use servo_url::origin::Scheme;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::mpsc::{
@@ -85,8 +86,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CertificateErrorOverrideManager, HandshakeCutOff, ServoClient, TlsHandshakeInfo,
-    create_tls_config,
+    CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, ServoClient,
+    TlsHandshakeInfo, create_tls_config,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -99,6 +100,7 @@ use crate::devtools::{
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
+use crate::door::{ProxyConfig, Refusal};
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::FetchParams;
@@ -140,6 +142,8 @@ pub struct HttpState {
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
     pub client: ServoClient,
+    /// For the connections that `client` does not make: WebSocket.
+    pub proxy: StdArc<ProxyConfig>,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 }
@@ -663,6 +667,20 @@ async fn obtain_response(
     };
     *request.headers_mut() = headers.clone();
 
+    // A proxy that forwards the request reads its own credentials from it (XP9). They are added
+    // here only: the fetch, the cache and the developer tools do not see them.
+    let forwarding_proxy = context.state.proxy.forwarding_proxy(request.uri());
+    let forwarded = forwarding_proxy.is_some();
+    if let Some(proxy) = forwarding_proxy {
+        if let Some(authorization) = &proxy.authorization {
+            request
+                .headers_mut()
+                .insert(header::PROXY_AUTHORIZATION, authorization.clone());
+        }
+        // The request line holds the whole address, and no user name or password belongs in it.
+        without_credentials(request.uri_mut());
+    }
+
     let connect_end = CrossProcessInstant::now();
     fetch_params
         .timing_info
@@ -743,12 +761,23 @@ async fn obtain_response(
         })
         .map_err(move |error| {
             warn!("network error: {error:?}");
-            let mut causes = std::iter::successors(
-                Some(&error as &(dyn std::error::Error + 'static)),
-                |cause| cause.source(),
-            );
-            if causes.any(|cause| cause.is::<HandshakeCutOff>()) {
+            let causes = || {
+                std::iter::successors(
+                    Some(&error as &(dyn std::error::Error + 'static)),
+                    |cause| cause.source(),
+                )
+            };
+            if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
+            }
+            // hyper says no more than that the connection failed. Why the door refused it is
+            // for the person to read. `source()` of a `ConnectionError` skips its own error.
+            let refusal = causes().find_map(|cause| match cause.downcast_ref() {
+                Some(ConnectionError::ProxyError(inner)) => inner.downcast_ref::<Refusal>(),
+                _ => None,
+            });
+            if let Some(refusal) = refusal {
+                return NetworkError::HttpError(refusal.to_string());
             }
             NetworkError::from_hyper_error(
                 &error,
@@ -757,14 +786,36 @@ async fn obtain_response(
         });
 
     #[cfg(feature = "tracing")]
-    {
-        client_future.instrument(trace_span!("HyperRequest")).await
-    }
+    let client_future = client_future.instrument(trace_span!("HyperRequest"));
+    let result = client_future.await;
 
-    #[cfg(not(feature = "tracing"))]
+    // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
+    // is not built, and the one for a site must not take it: what is typed there goes to the site.
+    if forwarded &&
+        matches!(&result, Ok((response, _)) if response.status() ==
+            StatusCode::PROXY_AUTHENTICATION_REQUIRED)
     {
-        client_future.await
+        return Err(NetworkError::HttpError(
+            "The proxy asks for a user name and password, or did not accept them, so the page \
+             was not loaded."
+                .into(),
+        ));
     }
+    result
+}
+
+/// Remove `user:password@` from the address of a request.
+fn without_credentials(uri: &mut http::Uri) {
+    let Some(host_and_port) = uri
+        .authority()
+        .and_then(|authority| authority.as_str().rsplit_once('@'))
+        .and_then(|(_, host_and_port)| host_and_port.parse().ok())
+    else {
+        return;
+    };
+    let mut parts = std::mem::take(uri).into_parts();
+    parts.authority = Some(host_and_port);
+    *uri = http::Uri::from_parts(parts).expect("a part of a valid address is valid");
 }
 
 /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
@@ -2167,7 +2218,7 @@ fn cross_origin_resource_policy_internal_check(
                 // origin’s scheme is "https" or response’s URL’s scheme is not "https"
                 if let Origin::Origin(request_origin) = origin &&
                     is_schemelessy_same_site(request_origin, &response_url.origin()) &&
-                    (request_origin.scheme() == Some("https") ||
+                    (request_origin.scheme() == Some(&Scheme::Https) ||
                         response_url.scheme() != "https")
                 {
                     return CrossOriginResourcePolicy::Allowed;
@@ -2989,13 +3040,15 @@ pub fn serialize_origin(origin: &ImmutableOrigin) -> headers::Origin {
         ImmutableOrigin::Tuple(scheme, host, port) => {
             // Note: This must be kept in sync with `Origin::ascii_serialization()`, which does not
             // use the port number when a default port is used.
-            let port = match (scheme.as_ref(), port) {
-                ("http" | "ws", 80) | ("https" | "wss", 443) | ("ftp", 21) => None,
+            let port = match (scheme, port) {
+                (Scheme::Http | Scheme::Ws, 80) |
+                (Scheme::Https | Scheme::Wss, 443) |
+                (Scheme::Ftp, 21) => None,
                 _ => Some(*port),
             };
 
             // TODO: Ensure that hyper/servo don't disagree about valid origin headers
-            headers::Origin::try_from_parts(scheme, &host.to_string(), port)
+            headers::Origin::try_from_parts(scheme.as_str(), &host.to_string(), port)
                 .unwrap_or(headers::Origin::NULL)
         },
     }
@@ -3037,7 +3090,7 @@ fn append_a_request_origin_header(request: &mut Request) {
                     // If request’s origin is a tuple origin, its scheme is "https", and
                     // request’s current URL’s scheme is not "https", then set serializedOrigin to `null`.
                     if let ImmutableOrigin::Tuple(scheme, _, _) = &request_origin &&
-                        scheme == "https" &&
+                        scheme == &Scheme::Https &&
                         request.current_url().scheme() != "https"
                     {
                         serialized_origin = headers::Origin::NULL;

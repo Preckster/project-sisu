@@ -28,7 +28,6 @@ use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetwork
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
 use servo_url::ServoUrl;
-use tokio::net::TcpStream;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_rustls::TlsConnector;
@@ -40,7 +39,7 @@ use tungstenite::{ClientRequestBuilder, Message};
 use crate::async_runtime::spawn_task;
 use crate::connector::TlsConfig;
 use crate::cookie::ServoCookie;
-use crate::hosts::replace_host;
+use crate::door::Door;
 use crate::http_loader::HttpState;
 
 /// Create a Request object for the initial HTTP request.
@@ -322,24 +321,27 @@ pub(crate) async fn start_websocket(
     let mut dom_receiver = setup_dom_listener(dom_action_receiver, initiated_close.clone());
 
     let url = client.url();
-    let host = replace_host(url.host_str().expect("URL has no host"));
-    let mut net_url = client.url().into_url();
-    net_url
-        .set_host(Some(&host))
-        .map_err(|e| Error::Url(UrlError::UnableToConnect(e.to_string())))?;
-
-    let domain = net_url
-        .host()
+    let host = url
+        .host_str()
         .ok_or_else(|| Error::Url(UrlError::NoHostName))?;
-    let port = net_url
+    let port = url
         .port_or_known_default()
         .ok_or_else(|| Error::Url(UrlError::UnableToConnect("Unknown port".into())))?;
+    // `ws:` and `wss:` arrive here as `http:` and `https:`. The port is always written out, since
+    // a tunnel without one asks the proxy for 443.
+    let destination: http::Uri = format!("{}://{host}:{port}/", url.scheme())
+        .parse()
+        .map_err(|_| Error::Url(UrlError::UnableToConnect("Unreadable address".into())))?;
+    let mut door = Door::new(http_state.proxy.clone());
 
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
-        let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
-        let socket = try_socket.map_err(Error::Io)?;
+        let socket = door
+            .tunnel(destination)
+            .await
+            .map_err(|error| Error::Io(std::io::Error::other(error)))?
+            .into_inner();
         let connector = TlsConnector::from(Arc::new(tls_config));
 
         // TODO(pylbrecht): move request conversion to a separate function
