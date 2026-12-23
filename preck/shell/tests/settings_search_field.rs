@@ -6,7 +6,7 @@
 
 //! The search field and the switches of the settings page (issue #548): a long text stays in
 //! one line, cut off at the edges of the field, with its end (where the caret is) in view; the
-//! mouse and a finger press the field and a switch; the rest of a switch's row takes no press.
+//! mouse and a finger press the field, and a switch and the rest of its row when they lift.
 //! The parts are laid out as the window lays them out; no window is opened.
 
 use iced::advanced::layout::{Layout, Limits, Node};
@@ -99,30 +99,38 @@ fn place<M>(widget: &mut Element<'_, M>, words: &str) -> Rectangle {
         .1
 }
 
-/// How many messages a press of the left button and a press of a finger at `at` each send.
-fn pressed<M>(widget: &mut Element<'_, M>, at: Point) -> [usize; 2] {
+/// How many messages the left button and a finger at `at` each send: by the press, and by the
+/// press and the lift together.
+fn pressed<M>(widget: &mut Element<'_, M>, at: Point) -> [(usize, usize); 2] {
+    let id = touch::Finger(0);
     [
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        Event::Touch(touch::Event::FingerPressed {
-            id: touch::Finger(0),
-            position: at,
-        }),
+        [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        [
+            Event::Touch(touch::Event::FingerPressed { id, position: at }),
+            Event::Touch(touch::Event::FingerLifted { id, position: at }),
+        ],
     ]
-    .map(|event| {
+    .map(|events| {
         let (renderer, mut tree, node) = laid(widget, 600.0);
         let mut sent = Vec::new();
-        let mut shell = Shell::new(&mut sent);
-        widget.as_widget_mut().update(
-            &mut tree,
-            &event,
-            Layout::new(&node),
-            mouse::Cursor::Available(at),
-            &renderer,
-            &mut clipboard::Null,
-            &mut shell,
-            &Rectangle::with_size(Size::new(600.0, 1000.0)),
-        );
-        sent.len()
+        let [by_press, by_both] = events.map(|event| {
+            let mut shell = Shell::new(&mut sent);
+            widget.as_widget_mut().update(
+                &mut tree,
+                &event,
+                Layout::new(&node),
+                mouse::Cursor::Available(at),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(Size::new(600.0, 1000.0)),
+            );
+            sent.len()
+        });
+        (by_press, by_both)
     })
 }
 
@@ -161,11 +169,11 @@ fn a_short_text_is_not_moved() {
 fn the_mouse_and_a_finger_press_the_search_field_on_its_text() {
     let mut field: Element<'_, ()> = search_field(paint(), "cookies|".to_owned(), 1.0, ());
     let text = place(&mut field, "cookies|");
-    assert_eq!(pressed(&mut field, text.center()), [1, 1]);
+    assert_eq!(pressed(&mut field, text.center()), [(1, 1); 2]);
 }
 
 #[test]
-fn a_switch_is_pressed_round_its_drawing_and_not_on_the_rest_of_its_row() {
+fn a_switch_and_the_rest_of_its_row_are_pressed_when_the_press_lifts() {
     let items = [Item {
         depth: 1,
         region: Region::Main,
@@ -186,12 +194,12 @@ fn a_switch_is_pressed_round_its_drawing_and_not_on_the_rest_of_its_row() {
     let mut card: Element<'_, Act> = column(rows).into();
     let name = place(&mut card, "Block ads");
     let word = place(&mut card, "On");
-    assert_eq!(pressed(&mut card, name.center()), [0, 0], "the name");
-    assert_eq!(pressed(&mut card, word.center()), [1, 1], "the word");
+    assert_eq!(pressed(&mut card, name.center()), [(0, 1); 2], "the name");
+    assert_eq!(pressed(&mut card, word.center()), [(0, 1); 2], "the word");
     // The switch stands after the word, the gap and the room of its ring.
     let left = word.x + word.width + look::GAP + look::RING_WIDTH + look::RING_GAP;
     let on_it = Point::new(left + look::SWITCH_HEIGHT, word.center_y());
-    assert_eq!(pressed(&mut card, on_it), [1, 1], "the switch");
+    assert_eq!(pressed(&mut card, on_it), [(0, 1); 2], "the switch");
     let above = Point::new(on_it.x, word.center_y() - look::SWITCH_HEIGHT / 2.0 - 1.0);
-    assert_eq!(pressed(&mut card, above), [1, 1], "above the switch");
+    assert_eq!(pressed(&mut card, above), [(0, 1); 2], "above the switch");
 }

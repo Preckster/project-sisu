@@ -216,7 +216,9 @@ where
                 give(event, shell);
             },
             Phase::Up(finger) => {
-                state.fingers.retain(|id| Some(*id) != finger);
+                // All of them: a button in a layer above keeps the lift of any finger while it
+                // is pressed, and one that stayed counted would end every later tap.
+                state.fingers.clear();
                 let mut said = Vec::new();
                 let mut local = Shell::new(&mut said);
                 give(event, &mut local);
@@ -316,5 +318,7 @@ where
     }
 }
 
+#[cfg(test)]
+mod pages;
 #[cfg(test)]
 mod tests;

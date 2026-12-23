@@ -7,7 +7,7 @@
 //! Finger and mouse events given to a scrolling part with rows in it, as the window gives them.
 
 use iced::advanced::clipboard;
-use iced::widget::{Space, button, column, row, scrollable, toggler};
+use iced::widget::{Space, button, column, row, scrollable, stack, toggler};
 use iced::{Font, Pixels, Theme};
 
 use super::*;
@@ -56,7 +56,10 @@ struct Window {
 
 impl Window {
     fn new() -> Window {
-        let mut page = page();
+        Window::of(page())
+    }
+
+    fn of(mut page: Page) -> Window {
         let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&page);
         let limits = layout::Limits::new(Size::ZERO, Size::new(200.0, 100.0));
@@ -226,6 +229,35 @@ fn two_fingers_act_on_nothing_and_the_next_tap_acts() {
     window.down(3, 150.0, 10.0);
     window.up(3, 150.0, 10.0);
     assert_eq!(window.acts(), [Said::Row]);
+}
+
+/// While it is pressed, a button in a layer above keeps the lift of any finger, and the area
+/// under it never hears of it.
+#[test]
+fn a_lift_that_a_layer_above_keeps_does_not_leave_a_finger_down() {
+    let row = area(Space::new().width(200).height(60), Some(Said::Row));
+    let card = button(Space::new())
+        .width(50)
+        .height(30)
+        .on_press(Said::Button);
+    let layers = stack![
+        scrollable(row).width(200).height(100),
+        column![
+            Space::new().height(70),
+            row![Space::new().width(150), card]
+        ],
+    ];
+    let mut window = Window::of(layers.into());
+    window.down(1, 50.0, 10.0);
+    window.down(2, 175.0, 85.0);
+    window.up(1, 50.0, 10.0);
+    window.up(2, 175.0, 85.0);
+    window.said.clear();
+    for id in 3..6 {
+        window.down(id, 50.0, 10.0);
+        window.up(id, 50.0, 10.0);
+    }
+    assert_eq!(window.acts(), [Said::Row, Said::Row, Said::Row]);
 }
 
 #[test]
