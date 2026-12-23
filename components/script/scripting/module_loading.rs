@@ -109,11 +109,21 @@ pub(crate) struct LoadState {
         DomRefCell<Option<Box<dyn FnOnce(&mut JSContext, Option<Rc<ModuleTree>>)>>>,
 }
 
+impl LoadState {
+    /// Release what this load holds, because it can no longer finish.
+    pub(crate) fn abandon(&self) {
+        let on_complete = self.on_complete.borrow_mut().take();
+        let module_script = self.module_script.borrow_mut().take();
+        // Drop them only once the cells are no longer borrowed.
+        drop((on_complete, module_script));
+    }
+}
+
 #[cfg(feature = "spidermonkey")]
 const LOAD_REACTION_HOST_DEFINED_SLOT: usize = 0;
 
 #[cfg(feature = "spidermonkey")]
-fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Box<LoadState> {
+fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Rc<LoadState> {
     rooted!(&in(cx) let host_defined = unsafe { *GetFunctionNativeReserved(args.callee(), LOAD_REACTION_HOST_DEFINED_SLOT) });
     unsafe {
         SetFunctionNativeReserved(
@@ -123,7 +133,7 @@ fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Box<Loa
         )
     };
     assert!(!host_defined.get().is_undefined());
-    unsafe { Box::from_raw((*host_defined).to_private() as *mut LoadState) }
+    unsafe { Rc::from_raw((*host_defined).to_private() as *const LoadState) }
 }
 
 #[cfg(feature = "spidermonkey")]
@@ -141,7 +151,10 @@ unsafe extern "C" fn on_load_requested_modules_resolved(
 
     let state = take_state_from_reserved_slot(cx, &args);
 
-    let on_complete = state.on_complete.safe_borrow_mut(cx).take().unwrap();
+    // Both are gone if the load was abandoned.
+    let Some(on_complete) = state.on_complete.safe_borrow_mut(cx).take() else {
+        return true;
+    };
     let module_script = state.module_script.safe_borrow_mut(cx).take().unwrap();
 
     let record = module_script.record().unwrap();
@@ -181,7 +194,10 @@ unsafe extern "C" fn on_load_requested_modules_rejected(
 
     let error = unsafe { Handle::from_raw(args.get(0)) };
 
-    let on_complete = state.on_complete.safe_borrow_mut(cx).take().unwrap();
+    // Both are gone if the load was abandoned.
+    let Some(on_complete) = state.on_complete.safe_borrow_mut(cx).take() else {
+        return true;
+    };
     let module_script = state.module_script.safe_borrow_mut(cx).take().unwrap();
 
     // https://html.spec.whatwg.org/multipage/#fetch-the-descendants-of-and-link-a-module-script
@@ -221,7 +237,7 @@ fn load_state_from_handle_value<'a>(reference_private: Handle<'a, JSVal>) -> Opt
 pub(crate) fn load_requested_modules(
     _cx: &mut CurrentRealm,
     _module: Handle<*mut JSObject>,
-    _load_state: Box<LoadState>,
+    _load_state: Rc<LoadState>,
 ) {
     js::boa_stub!("loading the modules that a module requests", "6c")
 }
@@ -230,9 +246,9 @@ pub(crate) fn load_requested_modules(
 pub(crate) fn load_requested_modules(
     cx: &mut CurrentRealm,
     module: Handle<*mut JSObject>,
-    load_state: Box<LoadState>,
+    load_state: Rc<LoadState>,
 ) {
-    rooted!(&in(cx) let host_defined = PrivateValue(Box::into_raw(load_state) as *const _ as *const c_void));
+    rooted!(&in(cx) let host_defined = PrivateValue(Rc::into_raw(load_state) as *const c_void));
 
     unsafe {
         rooted!(&in(cx) let on_resolved = NewFunctionWithReserved(
