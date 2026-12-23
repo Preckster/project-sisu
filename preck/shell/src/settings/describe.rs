@@ -330,11 +330,8 @@ fn main(page: &Page, items: &mut Vec<Item>) {
         ));
     } else {
         items.push(
-            Item::new(1, Region::Main, Kind::Heading(2), page.cat.name()).with(|item| {
-                if page.cat == Cat::Privacy {
-                    item.description = vec![words::PRIVACY_PAGE_SAYS.to_owned()];
-                }
-            }),
+            Item::new(1, Region::Main, Kind::Heading(2), page.cat.name())
+                .with(|item| item.description = vec![page.cat.says().to_owned()]),
         );
     }
     // What follows from the person's own act is said without moving the keyboard (rule ED5).
@@ -1200,6 +1197,32 @@ mod tests {
                 .description
                 .iter()
                 .any(|line| line == "Changed by you")
+        );
+    }
+
+    #[test]
+    fn every_category_has_its_sentence_under_its_title() {
+        let mut p = page(Profile::new(&Context::model()), OpenAt::Menu);
+        let mut said: Vec<String> = Vec::new();
+        for cat in Cat::ALL {
+            p.show_category(cat);
+            let items = describe(&p);
+            let title = items
+                .iter()
+                .find(|item| item.kind == Kind::Heading(2))
+                .expect("the title");
+            assert_eq!(title.name, cat.name());
+            assert_eq!(title.description, [cat.says()], "{cat:?}");
+            said.extend(title.description.clone());
+        }
+        said.sort();
+        said.dedup();
+        assert_eq!(said.len(), Cat::ALL.len(), "no two categories say the same");
+        p.show_category(Cat::Privacy);
+        assert!(
+            describe(&p)
+                .iter()
+                .any(|item| item.description == [words::PRIVACY_PAGE_SAYS])
         );
     }
 

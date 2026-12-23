@@ -19,6 +19,13 @@ pub const FILTER_LEAVES: &str = "Only settings that can send something";
 pub const FILTER_SAYS: &str = "Show the settings that can send something from this computer";
 pub const FILTER_HEADING: &str = "Settings that can send something from this computer";
 pub const PRIVACY_PAGE_SAYS: &str = "What sites may store and see, and what is blocked.";
+pub const GENERAL_PAGE_SAYS: &str =
+    "How the browser starts, what a new tab shows, and where downloads go.";
+pub const SEARCH_PAGE_SAYS: &str = "Which search engine is used, and what is sent to it.";
+pub const APPEARANCE_PAGE_SAYS: &str = "How the browser's own windows look.";
+pub const KEYBOARD_PAGE_SAYS: &str = "Which keys carry out which command.";
+pub const ACCESSIBILITY_PAGE_SAYS: &str = "What makes the browser and web pages easier to see.";
+pub const ABOUT_PAGE_SAYS: &str = "Which version this is, how it is updated, and on what terms.";
 pub const CAT_GENERAL: &str = "General";
 pub const CAT_PRIVACY: &str = "Privacy and protection";
 pub const CAT_SEARCH: &str = "Search";

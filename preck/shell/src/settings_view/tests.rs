@@ -220,3 +220,138 @@ fn the_cards_and_the_lines_outside_them_are_in_by_the_room_of_the_ring() {
     let (_, places) = cards(std::slice::from_ref(&line), None);
     assert_eq!(place(&places, 0).x, ring);
 }
+
+/// Appearance with light or dark changed by hand.
+fn changed() -> Page {
+    let context = Context::model();
+    let profile = Profile::new(&context).with_own(&[("appearance.theme", "dark")]);
+    let mut page = Page::open(
+        context,
+        Keymap::model(),
+        profile,
+        Facts::default(),
+        OpenAt::Menu,
+    );
+    page.show_category(Cat::Appearance);
+    page
+}
+
+/// The places of "Colours": its sentence, the mark and "Put back" (with the room of its ring),
+/// with the widgets of the window, in a page this wide; and what a tap at a point sends.
+fn put_back_places(width: f32, at: Option<Point>) -> (Vec<Act>, [Rectangle; 3]) {
+    let page_state = changed();
+    let items = describe(&page_state);
+    let paint = Paint::new(Colours::new(
+        Scheme::Fjord,
+        Variant::Light,
+        &System::default(),
+    ));
+    let around = Around {
+        sidebar: None,
+        focused: None,
+        narrow: false,
+        scale: 1.0,
+        active: false,
+        sample: Variant::Light,
+        press: |_| Act::None,
+    };
+    let widgets = items
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            (entry.region == Region::Main)
+                .then(|| item(paint, &page_state, index, entry, |act| act, &around))
+                .flatten()
+        })
+        .collect();
+    let mut page: Element<'_, Act> = column(cards_of(paint, &items, widgets, |act| act, None))
+        .width(Fill)
+        .into();
+    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+    let mut tree = Tree::new(&page);
+    let limits = layout::Limits::new(Size::ZERO, Size::new(width, HEIGHT));
+    let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let mut places = Places {
+        items: items.len(),
+        found: Vec::new(),
+    };
+    page.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut places);
+    let button = items
+        .iter()
+        .position(|item| item.stop == Some(Stop::PutBack("appearance.theme")))
+        .expect("Put back");
+    let found = [button - 2, button - 1, button].map(|index| place(&places, index));
+    let mut said = Vec::new();
+    if let Some(position) = at {
+        let id = touch::Finger(1);
+        for event in [
+            touch::Event::FingerPressed { id, position },
+            touch::Event::FingerLifted { id, position },
+        ] {
+            let mut shell = Shell::new(&mut said);
+            page.as_widget_mut().update(
+                &mut tree,
+                &Event::Touch(event),
+                Layout::new(&node),
+                mouse::Cursor::Available(position),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(Size::new(width, HEIGHT)),
+            );
+        }
+    }
+    (said, found)
+}
+
+#[test]
+fn the_mark_and_put_back_stand_on_the_line_of_the_sentence() {
+    let (_, [sentence, mark, button]) = put_back_places(1200.0, None);
+    for place in [mark, button] {
+        assert!(place.x >= sentence.x + sentence.width, "{place:?}");
+        assert!(
+            place.y < sentence.y + sentence.height && sentence.y < place.y + place.height,
+            "{sentence:?} {place:?}"
+        );
+    }
+}
+
+#[test]
+fn without_room_the_mark_and_put_back_go_onto_a_line_of_their_own() {
+    let width = 480.0;
+    let (_, [sentence, mark, button]) = put_back_places(width, None);
+    for place in [mark, button] {
+        assert!(
+            place.y >= sentence.y + sentence.height,
+            "{sentence:?} {place:?}"
+        );
+        assert!(place.x + place.width <= width, "cut off: {place:?}");
+    }
+    // They go together.
+    assert!(mark.y < button.y + button.height && button.y < mark.y + mark.height);
+}
+
+#[test]
+fn a_tap_on_put_back_puts_back_and_its_area_is_large_enough() {
+    let (_, [_, _, button]) = put_back_places(700.0, None);
+    // The place is that of the button with the room of its ring round it.
+    let ring = look::RING_WIDTH + look::RING_GAP;
+    assert!(button.width - 2.0 * ring >= 24.0, "{button:?}");
+    assert!(button.height - 2.0 * ring >= 24.0, "{button:?}");
+    for at in [
+        button.center(),
+        Point::new(button.x + ring + 1.0, button.y + ring + 1.0),
+        Point::new(
+            button.x + button.width - ring - 1.0,
+            button.y + button.height - ring - 1.0,
+        ),
+    ] {
+        let (said, _) = put_back_places(700.0, Some(at));
+        assert_eq!(
+            said,
+            [Act::Press(Stop::PutBack("appearance.theme"))],
+            "{at:?}"
+        );
+    }
+}

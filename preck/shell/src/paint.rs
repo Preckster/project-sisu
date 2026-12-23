@@ -262,6 +262,15 @@ impl Paint {
         }
     }
 
+    /// A link among words: no face and no line, in the colour of the text.
+    pub fn link(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_, _| button::Style {
+            background: None,
+            text_color: self.colour(Role::Text),
+            ..button::Style::default()
+        }
+    }
+
     /// A button of the toolbar or of the row of tabs, which carries its own words or mark: at
     /// rest it has no face and no line of its own. In high contrast it is as every button is.
     pub fn tool_button(self, radius: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
