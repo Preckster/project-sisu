@@ -26,9 +26,7 @@ use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::{Page, Stop};
 use crate::settings::place;
 use crate::sidebar::{Entry, Sidebar};
-use crate::strings::{
-    location as location_words, settings as words, sidebar as sidebar_words,
-};
+use crate::strings::{location as location_words, settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
