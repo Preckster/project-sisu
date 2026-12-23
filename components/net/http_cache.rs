@@ -1064,7 +1064,9 @@ impl HttpCache {
         let lock = cached_resources.read().await;
         let relevant_cached_resources = lock.iter().filter(|resource| {
             if actual_response.is_network_error() {
-                return *resource.body.lock() == ResponseBody::Empty;
+                // An aborted one has a body, or a part of one, and its consumers wait too.
+                return *resource.body.lock() == ResponseBody::Empty ||
+                    resource.aborted.load(Ordering::Acquire);
             }
             resource.status == actual_response.status
         });

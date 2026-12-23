@@ -6,7 +6,7 @@
 
 # Design: proxy settings
 
-- **Status:** a specification. Of section 8, steps 2 to 5 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582)); what section 1 measured is from before them
+- **Status:** a specification. Of section 8, steps 2 to 5 and 9 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582), [#586](https://github.com/Preckster/project-sisu/issues/586)); what section 1 measured is from before them
 - **Date:** 22 December 2026
 - **Issue:** [#539](https://github.com/Preckster/project-sisu/issues/539), part 1
 - **Builds on:** [settings](ux/settings.md) (the group "Network" of General is its half of this design) and [own requests](own-requests.md), rules UR2 and UC7
@@ -80,7 +80,7 @@ The same holds for the window's own settings file. **A file that is there and ca
 
 **XP9. The password is kept in memory only.** The address and user name are stored in the settings file; the password is asked for when the proxy first wants it in a run of the browser. A password written in an environment variable (`http://user:password@host`), which works today, is used from there and not asked for; it is never shown or stored. No password is given to pages, content processes, the developer tools or the log. A `407` asks for it only when it comes from the proxy itself; a `407` from a site is an ordinary failed request.
 
-**XP10. A change closes the old road first.** When the configuration changes, idle connections are dropped, requests in flight and WebSockets are closed, and media stops, before anything is sent under the new one. No restart.
+**XP10. A change closes the old road first.** When the configuration changes, idle connections are dropped, requests in flight and WebSockets are closed, and media stops, before anything is sent under the new one. No restart. A load that is cut off this way fails; the part of it that had arrived is not taken for the whole answer and is not served from the cache. The HTTP client and the certificate verifier are made anew (XP14). A change of the preferences that names the same configuration closes nothing.
 
 **XP11. Content processes are not told.** The configuration stays in the first process, as the three preferences do today. A content process may be told one thing: that the connection is not direct (for XP12). The environment is a second road: today every content process inherits `http_proxy` and the rest, password included. [#570](https://github.com/Preckster/project-sisu/issues/570) closes it with a list of the variables that a content process is given; no proxy variable belongs on that list.
 
