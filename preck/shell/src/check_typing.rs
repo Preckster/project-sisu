@@ -45,6 +45,8 @@ pub enum Want {
         line: &'static str,
     },
     Closed,
+    /// The panel is open and Enter would not switch to a tab.
+    NoSwitch,
     /// This tab is shown.
     Shown(usize),
     Anything,
@@ -179,6 +181,17 @@ pub fn plan(second: &str, enter: Option<&str>) -> Vec<Step> {
         want: Want::Shown(0),
         said: Some("Enter on the row of an open tab went to that tab".to_owned()),
     });
+    // The tab in front is never offered (rule G8).
+    steps.push(key(true, Key::Char('l')));
+    typing(&mut steps, "tab one");
+    steps.push(key(false, Key::Down));
+    steps.push(Step {
+        ask: None,
+        want: Want::NoSwitch,
+        said: Some("the tab in front was not offered".to_owned()),
+    });
+    steps.push(key(false, Key::Escape));
+    steps.push(key(false, Key::Escape));
     // Time for anything that was put off.
     steps.push(step(Some(Action::Pause), Want::Anything));
     if let Some(text) = enter {
@@ -205,6 +218,10 @@ pub fn holds(want: &Want, facts: &Facts, tabs: &[Option<usize>], shown: usize) -
             .as_ref()
             .is_some_and(|(there, said, _)| there >= rows && said.contains(line)),
         Want::Closed => facts.panel.is_none(),
+        Want::NoSwitch => facts
+            .panel
+            .as_ref()
+            .is_some_and(|(_, said, _)| !said.contains("switch to the tab")),
         Want::Shown(index) => *index == shown,
         Want::Anything => true,
     }
@@ -251,5 +268,11 @@ mod tests {
         assert!(!holds(&want(3, "search"), &facts, &[], 0));
         assert!(!holds(&want(2, "go to"), &facts, &[], 0));
         assert!(!holds(&Want::Closed, &facts, &[], 0));
+        assert!(holds(&Want::NoSwitch, &facts, &[], 0));
+        let offered = Facts {
+            panel: Some((1, "Enter: switch to the tab “Tab one”".to_owned(), Some(0))),
+            ..facts
+        };
+        assert!(!holds(&Want::NoSwitch, &offered, &[], 0));
     }
 }
