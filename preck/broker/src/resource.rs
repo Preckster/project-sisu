@@ -592,7 +592,7 @@ fn every_field_is_known(builder: &RequestBuilder) {
         pipeline_id: _,
         body: _,
         // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process, but for the tab (`target_webview_id`, F44).
+        // gave to another process, but for the tab (`target_webview_id`, F47).
         target_webview_id: _,
         // The network keeps the answer under this number, for a later request whose client names
         // it: `may_be_answered_opaquely`.
