@@ -4185,12 +4185,33 @@ impl Window {
             }
         }
 
-        for node in pending_svg_element_for_serialization.into_iter() {
-            let node = unsafe { from_untrusted_node_address(node) };
-            let svg = node.downcast::<SVGSVGElement>().unwrap();
+        let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
             if svg.update_serialized_subtree(cx) {
-                node.dirty(cx.no_gc(), NodeDamage::Other);
+                svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
+        };
+        let restyled_svgs: Vec<_> = pending_svg_element_for_serialization
+            .into_iter()
+            .map(|node| {
+                let node = unsafe { from_untrusted_node_address(node) };
+                DomRoot::downcast::<SVGSVGElement>(node).unwrap()
+            })
+            .collect();
+        for svg in &restyled_svgs {
+            update(cx, svg);
+        }
+
+        // A change in one inline SVG can show in others, which `<use>` a part of it and which
+        // layout has no reason to look at. The same is true of attributes that are not styles.
+        let restyled = restyled_svgs
+            .iter()
+            .map(|svg| svg.upcast::<Node>().to_opaque())
+            .collect();
+        let outdated_svgs = self
+            .Document()
+            .take_outdated_inline_svg_pictures(cx.no_gc(), &restyled);
+        for svg in outdated_svgs {
+            update(cx, &svg);
         }
     }
 

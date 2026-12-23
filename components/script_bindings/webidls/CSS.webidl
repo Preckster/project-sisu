@@ -20,7 +20,7 @@ partial namespace CSS {
 
 // https://drafts.css-houdini.org/css-paint-api/#dom-css-paintworklet
 partial namespace CSS {
-    [SameObject, Pref="dom_worklet_enabled"] readonly attribute Worklet paintWorklet;
+    [SameObject, Throws, Pref="dom_worklet_enabled"] readonly attribute Worklet paintWorklet;
 };
 
 // https://drafts.css-houdini.org/css-properties-values-api/#the-registerproperty-function
