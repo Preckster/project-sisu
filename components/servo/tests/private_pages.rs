@@ -838,48 +838,56 @@ fn test_crashed_page() {
 /// A new service worker is activated when the pages of its origin and its kind have heard of
 /// it. A page of the other kind is not told, so one that is busy does not hold it back.
 ///
-/// One test for each kind: both in one take longer than a test may.
-fn service_worker_install_waits_for_its_kind_only(from: bool) {
+/// One test for each pair of kinds: more rounds in one take longer than a test may.
+fn service_worker_install_waits_for_its_kind_only(from: bool, busy_kind: bool) {
     let servo_test = servo_test();
-    for busy_kind in [!from, from] {
-        let (_server, url) = server();
-        let registrant = Page::open(&servo_test, &url, from);
-        let busy = Page::open(&servo_test, &url, busy_kind);
-        busy.run(
-            "setTimeout(() => {
-                 const end = Date.now() + 5000;
-                 while (Date.now() < end) {}
-             }, 0)",
-        );
-        std::thread::sleep(Duration::from_millis(200));
-        let start = Instant::now();
-        assert_eq!(
-            registrant.await_string(
-                "const reg = await navigator.serviceWorker.register('/worker.js');
-                 window.worker = reg.installing || reg.waiting || reg.active;
-                 return 'registered'"
-            ),
-            "registered"
-        );
-        registrant.wait_for("worker.state === 'activated'");
-        let waited = start.elapsed();
-        // The same kind waits, which shows that the busy page is one that would be told.
-        assert_eq!(
-            waited > Duration::from_secs(3),
-            busy_kind == from,
-            "private: {from}, busy page private: {busy_kind}, waited {waited:?}"
-        );
-        // Let the busy page finish before the next round.
-        assert_eq!(busy.string("'done'"), "done");
-    }
+    let (_server, url) = server();
+    let registrant = Page::open(&servo_test, &url, from);
+    let busy = Page::open(&servo_test, &url, busy_kind);
+    busy.run(
+        "setTimeout(() => {
+             const end = Date.now() + 5000;
+             while (Date.now() < end) {}
+         }, 0)",
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    assert_eq!(
+        registrant.await_string(
+            "const reg = await navigator.serviceWorker.register('/worker.js');
+             window.worker = reg.installing || reg.waiting || reg.active;
+             return 'registered'"
+        ),
+        "registered"
+    );
+    registrant.wait_for("worker.state === 'activated'");
+    let waited = start.elapsed();
+    // The same kind waits, which shows that the busy page is one that would be told.
+    assert_eq!(
+        waited > Duration::from_secs(3),
+        busy_kind == from,
+        "private: {from}, busy page private: {busy_kind}, waited {waited:?}"
+    );
+    // Let the busy page finish before the test ends.
+    assert_eq!(busy.string("'done'"), "done");
 }
 
 #[test]
-fn test_service_worker_install_of_a_private_page() {
-    service_worker_install_waits_for_its_kind_only(true);
+fn test_service_worker_install_of_a_private_page_beside_an_ordinary_one() {
+    service_worker_install_waits_for_its_kind_only(true, false);
 }
 
 #[test]
-fn test_service_worker_install_of_an_ordinary_page() {
-    service_worker_install_waits_for_its_kind_only(false);
+fn test_service_worker_install_of_a_private_page_beside_a_private_one() {
+    service_worker_install_waits_for_its_kind_only(true, true);
+}
+
+#[test]
+fn test_service_worker_install_of_an_ordinary_page_beside_a_private_one() {
+    service_worker_install_waits_for_its_kind_only(false, true);
+}
+
+#[test]
+fn test_service_worker_install_of_an_ordinary_page_beside_an_ordinary_one() {
+    service_worker_install_waits_for_its_kind_only(false, false);
 }
