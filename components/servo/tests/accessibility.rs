@@ -2664,8 +2664,7 @@ fn test_accessibility_actions_after_an_earlier_one_removed_their_target() {
     }
 
     let clicked = || {
-        evaluate_javascript(&servo_test, webview.clone(), "clicked")
-            .expect("The script should run")
+        evaluate_javascript(&servo_test, webview.clone(), "clicked").expect("The script should run")
     };
     servo_test.spin(|| clicked() == servo::JSValue::Number(0.));
     assert_eq!(clicked(), servo::JSValue::Number(21.));
