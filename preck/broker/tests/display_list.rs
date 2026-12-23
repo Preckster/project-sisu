@@ -338,7 +338,7 @@ fn send_list(process: &Process, list: PaintDisplayListInfo, items: &[u8]) {
 }
 
 /// Poll until the record has at least `count` refusals.
-fn refused_within(record: &ProcessRecord, count: u64, within: Duration) {
+fn refused_within(record: &ProcessRecord, count: usize, within: Duration) {
     let start = Instant::now();
     while record.refused() < count {
         assert!(
@@ -388,7 +388,7 @@ fn flood_behind_a_silent_list(send: impl Fn(&Process, &GenericCallback<PaintMess
         send(&flooding, &way);
     }
     // The silent list is one of those that wait.
-    let refused = (sent - (MOST_WAITING_WITH_CHANNELS - 1)) as u64;
+    let refused = sent - (MOST_WAITING_WITH_CHANNELS - 1);
     refused_within(&flooding.record, refused, AT_ONCE);
     // Without a bound there are thousands more. The margin is for the tests that run beside.
     #[cfg(target_os = "linux")]
@@ -445,11 +445,9 @@ fn a_thousand_display_lists_in_a_row_are_all_painted() {
     let (painting, painted) = window();
     let honest = process(1, &painting);
     for epoch in 0..1_000 {
-        honest.api.send_display_list(
-            honest.webview,
-            &info(&honest, epoch),
-            empty_list(&honest),
-        );
+        honest
+            .api
+            .send_display_list(honest.webview, &info(&honest, epoch), empty_list(&honest));
     }
     for epoch in 0..1_000 {
         assert_eq!(
