@@ -31,13 +31,15 @@ use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, channel, lazy_callback, use_ipc,
 };
-use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID};
+use servo_base::id::{
+    Index, PainterId, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId,
+};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
-use webrender_api::ImageKey;
+use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageKey};
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
@@ -321,12 +323,13 @@ fn check_532_what_fifty_processes_wait_for_is_in_the_budget() {
         let (reply, answer) = channel::<ImageKey>().expect("a channel");
         for _ in 0..MOST_PENDING_REPLIES {
             let message = PaintMessage::GenerateImageKey(TEST_WEBVIEW_ID, reply.clone());
-            waiting.push((paint::rule(record, message).expect("it is passed on"), None));
+            // The last processes may be refused some: each costs three descriptors.
+            waiting.extend(paint::rule(record, message));
         }
-        waiting.push((
-            PaintMessage::GenerateImageKey(TEST_WEBVIEW_ID, reply),
-            Some(answer),
-        ));
+        // One more than may wait: it is refused.
+        let over = PaintMessage::GenerateImageKey(TEST_WEBVIEW_ID, reply);
+        assert!(paint::rule(record, over).is_none());
+        drop(answer);
     }
     assert!(budget.used() <= budget.most(), "{}", budget.used());
     let grown = descriptors().saturating_sub(before);
@@ -342,6 +345,85 @@ fn check_532_what_fifty_processes_wait_for_is_in_the_budget() {
     });
     drop(processes);
     wait_until("the processes to be given back", || budget.used() == 0);
+}
+
+/// `message` as the first process has it when the router has read it: what it carries is a
+/// descriptor of its own.
+fn read_from_a_process(message: PaintMessage) -> PaintMessage {
+    let (sender, receiver) = channel::<PaintMessage>().expect("a channel");
+    sender.send(message).expect("it is sent");
+    receiver.recv().expect("it is read")
+}
+
+fn image_key_request(webview: WebViewId) -> PaintMessage {
+    let (reply, _) = channel::<ImageKey>().expect("a channel");
+    read_from_a_process(PaintMessage::GenerateImageKey(webview, reply))
+}
+
+fn font_key_request(painter: PainterId) -> PaintMessage {
+    let (reply, _) = channel::<(Vec<FontKey>, Vec<FontInstanceKey>)>().expect("a channel");
+    read_from_a_process(PaintMessage::GenerateFontKeys(1, 1, reply, painter))
+}
+
+/// The requests for keys that painting has not answered are in the budget: two processes that
+/// send them without end leave the first process its reserve, and a third process its keys (the
+/// figures of the second review of #645). The receivers of display lists are not counted (#744).
+#[test]
+fn check_532_key_requests_that_wait_are_in_the_budget() {
+    let _one = ipc();
+    let painter = PainterId::from(IdNamespace(21));
+    let webview = WebViewId::new(painter);
+    let budget = DescriptorBudget::for_limit(8192);
+    let process = |label: &str| {
+        let record = ProcessRecord::quiet_with_budget(
+            label,
+            AnswerBounds::with_channels(1024),
+            Arc::clone(&budget),
+        );
+        let pipeline = PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(1).expect("an index"),
+        };
+        record.hold_pipeline(pipeline, webview, &own_url());
+        record
+    };
+    let first = process("first");
+    let second = process("second");
+    let third = process("third");
+    // What painting has not taken yet: its queue has no end.
+    let mut waiting = Vec::new();
+
+    let (before, counted) = (descriptors(), budget.used());
+    for record in [&first, &second] {
+        for _ in 0..MOST_PENDING_REPLIES {
+            waiting.push(
+                paint::rule(record, image_key_request(webview)).expect("it is passed on"),
+            );
+        }
+    }
+    let grown = descriptors().saturating_sub(before);
+    let counted = budget.used() - counted;
+    assert!(
+        grown <= counted + 16,
+        "{grown} descriptors more for image keys, and the budget counts {counted}"
+    );
+
+    for record in [&first, &second] {
+        for _ in 0..1024 {
+            waiting.extend(paint::rule(record, font_key_request(painter)));
+        }
+        assert!(record.refused() > 0, "it was not stopped");
+    }
+    let grown = descriptors().saturating_sub(before);
+    assert!(budget.used() <= budget.most(), "{}", budget.used());
+    assert!(
+        grown <= budget.used() + 64,
+        "{grown} descriptors more, and the budget counts {}",
+        budget.used()
+    );
+
+    assert!(paint::rule(&third, image_key_request(webview)).is_some());
+    assert!(paint::rule(&third, font_key_request(painter)).is_some());
 }
 
 /// A process that holds the page at [`own_url`], its gate to the network with the rules of the

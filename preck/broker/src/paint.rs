@@ -222,11 +222,21 @@ pub fn rule(record: &Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintM
     }
     match message {
         PaintMessage::GenerateImageKey(view, reply) => {
+            // The router read the message, so nothing has counted the sender that it carries,
+            // which is held until the answer is there (#532). `interpose` counts its own channel.
+            let held = match record.answers().hold_descriptors(1) {
+                Ok(held) => held,
+                Err(reason) => {
+                    record.refuse(CHANNEL, "GenerateImageKey", reason);
+                    return None;
+                },
+            };
             match interpose(
                 record,
                 "GenerateImageKey",
                 reply,
-                |record, key: ImageKey| {
+                move |record, key: ImageKey| {
+                    let _held = held;
                     record.hold_image_keys([key]);
                     Some(key)
                 },

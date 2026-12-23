@@ -840,13 +840,13 @@ Each rule that the merge added was taken out alone and the tests of its crate ru
 | The callback that watches a navigation or a `no-cors` answer (checks 8 and 12) | The budget, 2 each |
 | The gates of a process and the threads that answer it | The budget, 32 for each process, never refused |
 | The connection or file that the network opens for a request | 1 of the 4; an honest process has at most 100 requests under way |
-| The channel of the first process's own for an answer that it passes through once more (canvas, context, layer manager, image key, WebXR, file token and its refresh, storage bottle, player, permission) | The budget, 2 each, held until the answer or the thread that waits for it is gone; canvas, context, layer manager, image key and WebXR also 32 at once for a process (`MOST_PENDING_REPLIES`), bottles 32 |
+| The channel of the first process's own for an answer that it passes through once more (canvas, context, layer manager, image key, WebXR, file token and its refresh, storage bottle, player, permission) | The budget, 2 each, held until the answer or the thread that waits for it is gone; canvas, context, layer manager, image key and WebXR also 32 at once for a process (`MOST_PENDING_REPLIES`), bottles 32. An image key costs 1 more, for the sender of the request, which nothing replaces: 3 in all, and a waiting request for font keys costs 4 |
 | The shared memory of image bitmaps in messages for a port that is in transfer, which the constellation keeps | **Not bounded** (F48, #728) |
 | The messages that wait for the canvas thread (shared memory of `DrawImage` and `PutImageData`) | 256 messages for all processes together (`MOST_QUEUED_CANVAS_MESSAGES`), from the reserve |
 | The messages that wait for the WebGL thread (shared memory of textures, receivers of buffer data) | 256 messages for all processes together (`MOST_QUEUED_WEBGL_MESSAGES`), from the reserve |
 | Shared memory in a message for painting, which waits in a queue with no end | None held: the bytes are copied out before the message waits. A step in between, until #744 charges every descriptor of such a message to its process |
 | The message that a gate is reading | At most 64 for each thread that reads, from the reserve |
-| The receivers in a message for painting (the two of a display list), while it waits for painting | **Not bounded** (F45) |
+| The receivers in a message for painting (the two of a display list), while it waits for painting | **Not bounded** (F45, #744): the requests for keys that wait there are counted (above), the lists are not |
 | The files of fonts that the font service keeps | Not for each process: one for each system face that was asked for (F33) |
 | The connection of a prefetch, which carries no sender: the first process gives the network one of its own, which drops the answer | The budget, 4 each, at most 16 under way for a process (`MOST_PREFETCHES`); what is over is dropped |
 | A WebSocket: its events pass through a callback of the first process, and the network holds the receiver of what the page sends | The budget, 3 each besides its sender's 4, at most 200 for a process (`MOST_WEBSOCKETS`) |
