@@ -128,7 +128,7 @@ fn head_of(message: WebGLMsg) -> Head {
 /// `gate`, for messages of another type: a sending end has no type while it travels.
 fn retyped<T>(gate: &GenericSender<WebGLMsg>) -> GenericSender<T>
 where
-    T: for<'de> Deserialize<'de> + Serialize,
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
 {
     let (sender, receiver) = ipc::channel::<GenericSender<WebGLMsg>>().expect("a channel");
     sender.send(gate.clone()).expect("sent");
