@@ -29,7 +29,7 @@ use embedder_traits::resources::ResourceBytes;
 use layout::LayoutFactoryImpl;
 use net::image_cache::ImageCacheFactoryImpl;
 use pixels::DefaultImageCodec;
-use script::test::real_window::{RealWindow, Target, with_a_script_thread, with_a_window};
+use script::test::real_window::{RealWindow, Target, Thread, with_a_script_thread, with_a_window};
 
 /// Runs `test` in a real `Window` for `about:blank` (see the module's documentation).
 fn in_a_window(test: impl FnOnce(&mut RealWindow) + Send + 'static) {
@@ -833,4 +833,128 @@ fn a_module_script_is_reported() {
             ",
         );
     });
+}
+
+/// A script thread of its own, with no page loaded yet.
+fn in_a_thread(test: impl FnOnce(&mut Thread) + Send + 'static) {
+    with_a_script_thread(
+        Arc::new(LayoutFactoryImpl()),
+        Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        )),
+        test,
+    );
+}
+
+/// The callback of a `FinalizationRegistry` runs after a collection, in a task of the page (issue #705).
+#[test]
+fn a_finalization_registry_calls_back_in_a_task() {
+    in_a_thread(|thread| {
+        let page = thread.load_about_blank();
+        thread.with_window(page, |window| {
+            window.check(
+                "
+                globalThis.log = [];
+                globalThis.registry = new FinalizationRegistry(held => {
+                    log.push(held);
+                    Promise.resolve().then(() => log.push('microtask'));
+                });
+                registry.register({}, 'object');
+                registry.register(document.body, 'body');
+                const token = {};
+                registry.register({}, 'unregistered', token);
+                return registry.unregister(token);
+                ",
+            );
+            window.collect();
+            window.check("return log.length === 0;");
+        });
+        thread.run_tasks();
+        thread.with_window(page, |window| {
+            window.check("return log.join() === 'object,microtask';");
+            // The registry goes on.
+            window.check("registry.register({}, 'second'); return true;");
+            window.collect();
+        });
+        thread.run_tasks();
+        thread.with_window(page, |window| {
+            window.check("return log.join() === 'object,microtask,second,microtask';");
+        });
+    });
+}
+
+/// An exception of the callback is reported to the window, and the other objects still get their call.
+#[test]
+fn a_finalization_registry_reports_what_its_callback_throws() {
+    in_a_thread(|thread| {
+        let page = thread.load_about_blank();
+        thread.with_window(page, |window| {
+            window.check(
+                "
+                globalThis.seen = [];
+                addEventListener('error', event => seen.push(event.error));
+                globalThis.registry = new FinalizationRegistry(held => { throw held; });
+                registry.register({}, 'a');
+                registry.register({}, 'b');
+                return true;
+                ",
+            );
+            window.collect();
+        });
+        thread.run_tasks();
+        thread.with_window(page, |window| {
+            window.check("return seen.sort().join() === 'a,b';");
+        });
+    });
+}
+
+/// The callback does not run once the page is gone, also when its task was queued before.
+#[test]
+fn a_finalization_registry_does_not_call_back_after_its_page() {
+    for exit_first in [false, true] {
+        in_a_thread(move |thread| {
+            let page = thread.load_about_blank();
+            let other = thread.load_about_blank();
+            thread.with_window(page, |window| {
+                window.check(
+                    "
+                    globalThis.log = [];
+                    globalThis.registry = new FinalizationRegistry(held => log.push(held));
+                    globalThis.target = {};
+                    registry.register(target, 'gone');
+                    return true;
+                    ",
+                );
+            });
+            // The other page keeps the registry and its log alive.
+            thread.share("log", page, other);
+            thread.share("registry", page, other);
+            thread.with_window(page, |window| window.check("target = null; return true;"));
+            if !exit_first {
+                thread.with_window(page, |window| window.collect());
+            }
+            thread.exit(page);
+            thread.with_window(other, |window| window.collect());
+            thread.run_tasks();
+            thread.with_window(other, |window| {
+                window.check("return typeof registry.register === 'function';");
+                window.check("return log.length === 0;");
+            });
+        });
+    }
+}
+
+/// A page has no shared memory, as on SpiderMonkey, and so no `Atomics.waitAsync` (issue #705).
+#[test]
+fn a_window_has_no_shared_memory() {
+    in_a_window(|page| {
+        page.check("return !('SharedArrayBuffer' in globalThis) && !('Atomics' in globalThis);");
+    });
+}
+
+/// `serviceWorker.register()` in a page with no storage key takes no other call's promise off the queue (issue #705).
+#[test]
+fn a_failed_register_leaves_the_call_before_it() {
+    in_a_window(|page| assert!(page.register_leaves_the_call_before_it()));
 }

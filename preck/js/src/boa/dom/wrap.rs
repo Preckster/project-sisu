@@ -46,11 +46,11 @@ use std::cell::OnceCell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-use boa_engine::Context;
 use boa_engine::context::intrinsics::Intrinsics;
 use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::realm::Realm;
 use boa_engine::value::JsValue;
+use boa_engine::{Context, js_string};
 use boa_gc::{Finalize, Trace, Tracer};
 
 use super::handle::{Dom, DomRoot};
@@ -551,6 +551,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             );
         }
         register_realm(ctx, &global, &realm);
+        remove_shared_memory(ctx, &global);
         if let Some(this) = this {
             install_window_this(ctx, this, &global);
         }
@@ -560,6 +561,18 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
         base.set_wrapper(world, object_to_raw(&global));
         self.dom.reflector().count_memory(&*self.dom);
         (self.dom.into(), global)
+    }
+}
+
+/// Takes `SharedArrayBuffer` and `Atomics` off the global object of a new realm, which must be the current one. A page
+/// has no shared memory: on SpiderMonkey `create_global_object` makes the realm without it
+/// (`sharedMemoryAndAtomics_ = false`), and both names are absent. `Atomics.waitAsync` also needs jobs that wait,
+/// which the page's job queue does not run (`js::jobs`).
+fn remove_shared_memory(ctx: &mut Context, global: &JsObject) {
+    for name in [js_string!("SharedArrayBuffer"), js_string!("Atomics")] {
+        global
+            .delete_property_or_throw(name, ctx)
+            .expect("the name of a built-in of a new realm can be deleted");
     }
 }
 
