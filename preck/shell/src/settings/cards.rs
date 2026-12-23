@@ -197,10 +197,7 @@ mod tests {
             let mut button = main(1, Kind::Button);
             button.stop = Some(stop);
             let items = [main(1, Kind::Switch { on: true }), button];
-            assert_eq!(
-                blocks(&items),
-                [Block::Card(vec![0..1]), Block::Alone(1)]
-            );
+            assert_eq!(blocks(&items), [Block::Card(vec![0..1]), Block::Alone(1)]);
         }
     }
 

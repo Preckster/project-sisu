@@ -328,7 +328,7 @@ fn main(page: &Page, items: &mut Vec<Item>) {
         items.push(
             Item::new(1, Region::Main, Kind::Heading(2), page.cat.name()).with(|item| {
                 if page.cat == Cat::Privacy {
-                    item.description = vec![words::PRIVACY_SAYS.to_owned()];
+                    item.description = vec![words::PRIVACY_PAGE_SAYS.to_owned()];
                 }
             }),
         );

@@ -17,6 +17,7 @@ use iced::widget::{
 };
 use iced::{Element, Fill, Padding};
 
+use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
@@ -204,10 +205,10 @@ fn item<'a, M: Clone + 'a>(
                 .align_y(iced::Center),
             )
             .width(look::CHOICE_WIDTH)
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(press(item.act.clone())),
+            .height(look::TARGET)
+            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+            .style(paint.button())
+            .on_press(press(item.act.clone())),
             keyboard,
         ),
         Kind::Option { current, .. } => stop(
