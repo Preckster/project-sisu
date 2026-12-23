@@ -120,7 +120,7 @@ Read in the code on the development branch, 22 December 2026. Nothing was run fo
 | Service workers | Yes: a manager for each origin and kind, with the network threads of that kind (`constellation.rs`). Off by default in every window (`config/prefs.rs`) | Nothing. The kind filter in the install flow (`UpdateWorkerState`) and the kind in the key for `postMessage` to a service worker (`ForwardDOMMessage`) have tests (`servo/tests/private_pages.rs`). |
 | `blob:` addresses | Yes: a store for each kind (`net/resource_thread.rs`) | Nothing. |
 | The page that replaces a crashed one | Yes: it has the old page's kind (`constellation.rs`, since [#604](https://github.com/preck-dev/project-sisu/issues/604)) | Nothing. |
-| Downloads asked again, and resumed | Yes: `DownloadFetch::private` (`servo/network_manager.rs`) | The window asks before it closes (PV5, step 9). |
+| Downloads asked again, and resumed | Yes: `DownloadFetch::private_session` (`servo/network_manager.rs`). A download keeps the session that it began in and fails once that has ended | The window asks before it closes (PV5, step 9). |
 | Clearing and listing site data and cache | Yes: a `PageKind` on the calls (`servo/site_data_manager.rs`) | The window passes the kind (SD7, step 9). Setting a cookie and `cookies_for_url_async` are for ordinary pages only. |
 | Writing at exit | Only the ordinary set is written | Nothing. |
 | Sites' icons | The window keeps and shows none yet | The store of [#537](https://github.com/Preckster/project-sisu/issues/537) is built to the row of PV2. |
