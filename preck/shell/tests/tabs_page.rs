@@ -31,6 +31,7 @@ use preck_shell::settings::profile::change;
 use preck_shell::settings::window::{self, opens_last_tabs};
 use preck_shell::site_state::{PageSite, SiteState};
 use preck_shell::switch::Blocker as SwitchBlocker;
+use preck_shell::tab::saved::SavedTabs;
 use preck_shell::tab::{Content, Tab, Tabs};
 use url::Url;
 
@@ -302,14 +303,16 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     );
     assert_eq!(pixels(&engine, 0), None);
 
-    // 6. The addresses of the tabs are written for the next start, in the order of the row, and
-    // a start that reads the profile again finds all three.
-    let addresses: Vec<String> = tabs.iter().filter_map(Tab::closed_address).collect();
+    // 6. The addresses of the tabs are written for the next start, in the order of the row, with
+    // their groups, and a start that reads the profile again finds all three and the group.
+    let (group, _) = tabs.new_group(1).expect("a group");
+    tabs.rename_group(group, "Research");
+    let written = SavedTabs::of(&tabs);
     assert_eq!(
-        addresses,
+        written.addresses(),
         [address("one"), address("two"), address("three")]
     );
-    loaded.remember_tabs(&addresses);
+    loaded.remember_tabs(&written);
     drop(engine);
 
     let again = window::load(Some(folder.path()), None, &BTreeSet::new());
@@ -320,15 +323,15 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     let store = again.store.expect("the profile has a folder");
     assert_eq!(
         store.last_tabs(),
-        [address("one"), address("two"), address("three")],
-        "all three tabs are there at the next start, in the order they were left"
+        written,
+        "all three tabs and the group are there at the next start, as they were left"
     );
 
     // 7. With the setting off nothing of the tabs is kept.
     let mut off = window::load(Some(folder.path()), None, &BTreeSet::new());
     let not_asked = change(&window::context(), &off.profile, "startup.open", "new_tab").after;
     off.keep(&not_asked);
-    off.remember_tabs(&addresses);
+    off.remember_tabs(&written);
     assert!(
         store.last_tabs().is_empty(),
         "the file of the tabs is taken away while the setting does not ask for them"
