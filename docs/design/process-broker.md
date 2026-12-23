@@ -1208,6 +1208,7 @@ The lockdown of [process-lockdown-linux.md](process-lockdown-linux.md) is a **re
 - **A kernel without `PR_SET_MDWE` (before Linux 6.3) starts no media process.**
 - **Under Landlock** the names and sizes of files that are not listed can still be asked for (`stat`); their contents cannot be read.
 - **The limits** are 16 GiB of address space and 256 threads by default. The kernel does not apply the limit on threads to the user `root`.
+- **Under Landlock the limit on threads is loose, and that is accepted** (issue #677). In a user namespace of its own the kernel counts the media process's threads against `RLIMIT_NPROC`. Without one it counts all threads of the user, so the limit is the 256 plus the threads that the user had when the process locked itself down. The process can therefore start more than 256 threads once other programs of the user have ended some, and fewer, down to none, when they have started more. It still has a ceiling, which the process cannot raise: it can start no thread when the user's threads have reached it. A count of its own threads only would need a user namespace, which is what is missing here, or a control group with `pids.max` that the system lets the browser make, which not every system does; a system call filter cannot count. The limit is there to keep a runaway decoder from taking the machine, not to keep it from any file or socket, and for that the looser figure does.
 - **The watchdog** of the last row is the first process's and comes with step 2.
 
 ### 8.4 The protocol, and how frames reach the compositor
