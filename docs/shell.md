@@ -409,7 +409,7 @@ The specification is sections 8.1, 9, 12 to 14 of [`design/ux/broken-site.md`](d
 
 The address bar's list of suggestions, the site panel, permission prompts and menus all cover part of the page, so the way the page's picture gets into the window must not put the page above the interface. Here it does not: the page is an image inside Iced's own drawing (see below), so any Iced element can be drawn over it.
 
-The window shows one such element, a panel in the bottom left corner of the page. It says "Loading example.org" while a page loads and "Page loaded" for three seconds after it, and the message when an address is refused or when the engine could not start. In the self-check's screenshot it is shown on purpose, with a line saying what it is, so that the screenshot is a record that the interface can draw over a live page. The page under it is the second test page, which the engine drew.
+The window shows one such element, a panel in the bottom left corner of the page. It says "Loading example.org" while a page loads and "Page loaded" for three seconds after it, and the message when an address is refused or when the engine could not start. If the engine's drawing has ended (issue #968) it says, for good, that pages can no longer be drawn and that the browser has to be started again; the engine's drawing is not started anew ([why](design/process-broker.md#57a-painting-paintmessage-23-through-crossprocesspaintapinew_checked--checked-check-18)). In the self-check's screenshot it is shown on purpose, with a line saying what it is, so that the screenshot is a record that the interface can draw over a live page. The page under it is the second test page, which the engine drew.
 
 ## What a screen reader is given
 

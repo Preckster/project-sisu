@@ -256,4 +256,18 @@ fn a_site_no_longer_sees_its_cookie_or_its_storage_after_clearing_and_the_cache_
     run.engine.clear_cache();
     assert_eq!(run.load("/cached"), "data=2", "asked for again");
     assert_eq!(data_asked.load(Ordering::SeqCst), 2);
+
+    // Not about clearing, and last because nothing is drawn after it (issue #968): the window
+    // hears that the engine's drawing has ended, which is what its message stands on.
+    assert!(!run.engine.drawing_stopped());
+    run.engine.break_drawing_for_testing();
+    let started = Instant::now();
+    while !run.engine.drawing_stopped() {
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the window was not told that drawing has ended"
+        );
+        run.engine.spin();
+        thread::sleep(Duration::from_millis(5));
+    }
 }

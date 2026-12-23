@@ -381,6 +381,11 @@ impl ServoInner {
         }
 
         self.paint.borrow_mut().perform_updates();
+        if self.paint.borrow().take_drawing_stopped() {
+            self.delegate
+                .borrow()
+                .notify_error(ServoError::DrawingStopped);
+        }
         self.run_pending_paint_callbacks();
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();
@@ -1219,6 +1224,15 @@ impl Servo {
     ///   - Maybe update the rendered `Paint` output, but *without* swapping buffers.
     pub fn spin_event_loop(&self) {
         self.0.spin_event_loop();
+    }
+
+    /// Ends the drawing thread that draws `webview`, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_thread_for_testing(&self, webview: &WebView) {
+        self.0
+            .paint
+            .borrow()
+            .break_drawing_thread_for_testing(webview.id());
     }
 
     /// Runs the conformance checks of the SQL implementation used for storage on a

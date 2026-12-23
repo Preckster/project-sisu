@@ -6,18 +6,33 @@ use paint_api::{PaintMessage, PaintProxy};
 use servo_base::id::PainterId;
 use webrender_api::{DocumentId, FramePublishId, FrameReadyParams};
 
+use crate::drawing::DrawingWatch;
+
 #[derive(Clone)]
 pub(crate) struct RenderNotifier {
     painter_id: PainterId,
     paint_proxy: PaintProxy,
+    /// The render backend owns a notifier, so this hears of its end (#968).
+    drawing: DrawingWatch,
 }
 
 impl RenderNotifier {
-    pub(crate) fn new(painter_id: PainterId, paint_proxy: PaintProxy) -> RenderNotifier {
+    pub(crate) fn new(
+        painter_id: PainterId,
+        paint_proxy: PaintProxy,
+        drawing: DrawingWatch,
+    ) -> RenderNotifier {
         RenderNotifier {
             painter_id,
             paint_proxy,
+            drawing,
         }
+    }
+}
+
+impl Drop for RenderNotifier {
+    fn drop(&mut self) {
+        self.drawing.end_if_panicking();
     }
 }
 
@@ -26,6 +41,7 @@ impl webrender_api::RenderNotifier for RenderNotifier {
         Box::new(RenderNotifier::new(
             self.painter_id,
             self.paint_proxy.clone(),
+            self.drawing.clone(),
         ))
     }
 

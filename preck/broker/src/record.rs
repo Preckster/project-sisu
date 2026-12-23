@@ -634,6 +634,8 @@ pub struct ProcessRecord {
     held: Mutex<Held>,
     /// What the process was given of the things that draw (checks 33 and 34, `crate::gpu`).
     pub(crate) gpu: Mutex<crate::gpu::Gpu>,
+    /// The fonts that the process has added to painting (#968, `crate::paint`).
+    fonts: Mutex<crate::paint::Fonts>,
     /// Woken when the process's number is set or the record is closed.
     process_id_known: Condvar,
     /// Whether refusals are written to standard error. Tests that refuse on purpose in a
@@ -649,6 +651,10 @@ pub struct ProcessRecord {
 }
 
 impl ProcessRecord {
+    pub(crate) fn fonts(&self) -> MutexGuard<'_, crate::paint::Fonts> {
+        self.fonts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A record for the content process that `label` names. It holds nothing yet.
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
         let label = label.into();
@@ -658,6 +664,7 @@ impl ProcessRecord {
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
+            fonts: Mutex::default(),
             process_id_known: Condvar::new(),
             log: true,
             // A test of the whole engine (`preck-headless smoke`) sets this, so that the first
@@ -686,6 +693,7 @@ impl ProcessRecord {
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
+            fonts: Mutex::default(),
             process_id_known: Condvar::new(),
             log: false,
             announce: std::sync::atomic::AtomicBool::new(false),
