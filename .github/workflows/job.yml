@@ -50,6 +50,10 @@ jobs:
     name: Plan
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # `actions: read` for this job alone: it looks up which jobs of this workflow run or wait.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       runner: ${{ steps.plan.outputs.runner }}
@@ -70,18 +74,20 @@ jobs:
           JOB_SYSTEM: ${{ inputs.system }}
           JOB_MINUTES: ${{ inputs.minutes }}
           JOB_PARTS: ${{ inputs.parts }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 etc/ci/job_run.py plan
 
   part:
-    name: Part ${{ matrix.part }}
+    # Later runs read the place and the time limit from this name (etc/ci/job_run.py, `PART_NAME`).
+    name: Part ${{ matrix.part }} (place ${{ matrix.slot }}, ${{ needs.plan.outputs.job_minutes }} min)
     needs: [plan]
     runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_minutes) }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    # At most ten of these jobs at once, over all runs, so that the checks of pull requests keep their
-    # places: ten groups, one running job in each, and the others wait in the group.
+    # At most 16 of these jobs at once, over all runs, so that the checks of pull requests keep their
+    # places: 16 groups, one running job in each, and the others wait in the group.
     concurrency:
       group: job-slot-${{ matrix.slot }}
       cancel-in-progress: false
