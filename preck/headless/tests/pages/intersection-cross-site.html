@@ -31,7 +31,7 @@
   frame.src = "http://localhost:" + location.port + "/intersection-cross-site-frame.htm#middle";
 
   // Where the frame's viewport begins in this page: below its padding.
-  const top = () => frame.offsetTop + 20;
+  const frameTop = () => frame.offsetTop + 20;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   // Wait until each report named in `wanted` is as given, then write down what they are.
@@ -56,7 +56,7 @@
     await report("start", { "middle margin": none, "middle picture": undefined,
                             "inner picture": undefined });
 
-    scrollTo(0, top() - 100);
+    scrollTo(0, frameTop() - 100);
     await report("scrolled into view", { "middle whole": whole, "inner text": inner,
                                          "middle picture": "loaded", "inner picture": "loaded" });
 
@@ -68,17 +68,17 @@
     scrollTo(0, 0);
     await report("scrolled away", { "middle whole": none, "inner text": hidden });
 
-    scrollTo(0, top() - innerHeight + 100);
+    scrollTo(0, frameTop() - innerHeight + 100);
     await report("top of the frame", {
       "middle whole": "intersecting true, rootBounds null, 300x100 at 0,0" });
     scrollTo(0, 0);
     await report("scrolled away again", { "middle whole": none });
-    scrollTo(0, top() + 300);
+    scrollTo(0, frameTop() + 300);
     await report("bottom of the frame", {
       "middle whole": "intersecting true, rootBounds null, 300x100 at 0,300",
       "inner text": hidden });
 
-    scrollTo(0, top() - 100);
+    scrollTo(0, frameTop() - 100);
     await report("back", { "middle whole": whole, "inner text": inner });
     frame.style.height = "50px";
     await report("frame made low", {
@@ -90,7 +90,7 @@
     scrollTo(0, 0);
     await report("scrolled away once more", { "middle whole": none });
     frame.style.transform = "scale(0.5)";
-    scrollTo(0, top() - 100);
+    scrollTo(0, frameTop() - 100);
     await report("frame at half size", { "middle whole": whole });
     document.getElementById("out").textContent += "done\n";
   })();
