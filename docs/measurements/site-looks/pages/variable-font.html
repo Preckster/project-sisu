@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<title>One web font file for all weights</title>
+<style>
+  @font-face {
+    font-family: "Variable";
+    src: url("/components/fonts/tests/support/open-sans-variable/OpenSans-VF-subset.ttf");
+    font-weight: 300 800;
+  }
+  body { font: 16px sans-serif; }
+  .variable { font-family: "Variable"; font-size: 40px; margin: 0; }
+</style>
+<p>Three lines, each bolder than the one above.
+<p class="variable" style="font-weight: 300">Hamburg 300
+<p class="variable" style="font-weight: 500">Hamburg 500
+<p class="variable" style="font-weight: 800">Hamburg 800

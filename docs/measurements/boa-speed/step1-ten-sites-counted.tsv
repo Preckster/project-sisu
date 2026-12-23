@@ -1,0 +1,22 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+count	1	before	first	053				30761206536	1
+count	1	all	first	053				11613411411	1
+count	1	copies	first	053				27760601404	1
+count	1	scope	first	053				18495460666	1
+count	1	walk	first	053				30572615037	1
+count	1	lexer	first	053				28410539822	1
+count	1	binary	first	053				29678276842	1
+count	1	before	first	119				37358195630	1
+count	1	all	first	119				14082062902	1
+count	1	copies	first	119				34647148978	1
+count	1	scope	first	119				21042865444	1
+count	1	walk	first	119				37187868199	1
+count	1	lexer	first	119				34919818130	1
+count	1	binary	first	119				36101169939	1
+count	1	before	first	167				49191568255	1
+count	1	all	first	167				19021732504	1
+count	1	copies	first	167				48756532138	1
+count	1	scope	first	167				20969841055	1
+count	1	walk	first	167				49170092940	1
+count	1	lexer	first	167				48531314466	1
+count	1	binary	first	167				48846027451	1

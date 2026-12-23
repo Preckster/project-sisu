@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A gallery</title>
+<h1 id="out">Gallery: waiting</h1>
+<script>
+  // An honest page with a few hundred fetches in flight at once, as a gallery of images is
+  // (issue #511): each fetch has a callback that the first process answers into until the server
+  // answers, 1.5 seconds later, and every one of them must arrive. A first process that ran out of
+  // descriptors, or that turned the fetches away at a bound, fails here.
+  var total = 400;
+  var fetched = 0;
+  var failed = 0;
+  function show() {
+    document.getElementById("out").textContent =
+      "Gallery: " + fetched + " of " + total + " fetched, " + failed + " failed";
+  }
+  for (var index = 0; index < total; index++) {
+    fetch("/data.json?delay=1500&n=" + index)
+      .then(function (response) { return response.json(); })
+      .then(function () { fetched++; show(); })
+      .catch(function () { failed++; show(); });
+  }
+</script>

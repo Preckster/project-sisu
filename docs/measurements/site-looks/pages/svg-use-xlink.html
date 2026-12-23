@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<title>SVG use with the older attribute, and of a picture that comes later</title>
+<style>
+  body { font: 16px sans-serif; }
+  .icon { width: 60px; height: 60px; }
+</style>
+<p>Three green squares: <code>href</code>, <code>xlink:href</code>, and a sprite that a script adds after a second.
+<svg width="0" height="0" style="position: absolute"><symbol id="here" viewBox="0 0 10 10"><path fill="#0a0" d="M0 0h10v10H0z"/></symbol></svg>
+<p>
+<svg class="icon"><use href="#here"/></svg>
+<svg class="icon"><use xlink:href="#here"/></svg>
+<svg class="icon"><use href="#later"/></svg>
+<div id="sprite"></div>
+<script>
+  setTimeout(() => {
+    document.getElementById("sprite").innerHTML =
+      '<svg width="0" height="0"><symbol id="later" viewBox="0 0 10 10"><path fill="#0a0" d="M0 0h10v10H0z"/></symbol></svg>';
+  }, 1000);
+</script>

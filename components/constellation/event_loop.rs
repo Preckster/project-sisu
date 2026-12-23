@@ -47,6 +47,15 @@ pub struct EventLoop {
     /// when the event loop is a thread of the first process.
     #[cfg(feature = "multiprocess")]
     process_record: Option<Arc<preck_broker::ProcessRecord>>,
+    /// How the constellation sends into the content process's script port, and its hang monitor's
+    /// control port: through the process's own queue, so that a process that does not read them
+    /// never makes the constellation's thread wait (docs/design/process-broker.md, F31). `None`
+    /// when the event loop is a thread of the first process, whose port is the first process's own.
+    #[cfg(feature = "multiprocess")]
+    queued_script_sender: Option<preck_broker::ProcessSender<ScriptThreadMessage>>,
+    #[cfg(feature = "multiprocess")]
+    queued_hang_monitor_sender:
+        Option<preck_broker::ProcessSender<BackgroundHangMonitorControlMsg>>,
     dont_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -54,7 +63,7 @@ impl Drop for EventLoop {
     fn drop(&mut self) {
         self.send_message_to_background_hang_monitor(&BackgroundHangMonitorControlMsg::Exit);
 
-        if let Err(error) = self.script_chan.send(ScriptThreadMessage::ExitScriptThread) {
+        if let Err(error) = self.send(ScriptThreadMessage::ExitScriptThread) {
             error!("Did not successfully request EventLoop exit: {error}");
         }
 
@@ -299,6 +308,10 @@ impl EventLoop {
             background_hang_monitor_sender: None,
             #[cfg(feature = "multiprocess")]
             process_record: None,
+            #[cfg(feature = "multiprocess")]
+            queued_script_sender: None,
+            #[cfg(feature = "multiprocess")]
+            queued_hang_monitor_sender: None,
             dont_send_or_sync: PhantomData,
         }
     }
@@ -350,14 +363,47 @@ impl EventLoop {
             process_record.clone(),
         );
 
-        Ok(Self {
+        Ok(Self::for_process(
             script_chan,
             id,
             is_private,
-            background_hang_monitor_sender: Some(background_hand_monitor_sender),
+            background_hand_monitor_sender,
             process_record,
+        ))
+    }
+
+    /// The event loop of a content process: what the constellation sends to the process goes
+    /// through the process's own queues, one for the script port and one for the hang monitor's
+    /// control port, because the process may stop reading them (F31, the second review of #511).
+    /// With no record (a process that no gate watches) a send is a plain send.
+    #[cfg(feature = "multiprocess")]
+    fn for_process(
+        script_chan: GenericSender<ScriptThreadMessage>,
+        id: ScriptEventLoopId,
+        is_private: bool,
+        background_hang_monitor_sender: GenericSender<BackgroundHangMonitorControlMsg>,
+        process_record: Option<Arc<preck_broker::ProcessRecord>>,
+    ) -> Self {
+        let queued_script_sender = process_record.as_ref().map(|record| {
+            preck_broker::ProcessSender::new(record, "script-port", script_chan.clone())
+        });
+        let queued_hang_monitor_sender = process_record.as_ref().map(|record| {
+            preck_broker::ProcessSender::new(
+                record,
+                "hang-monitor-port",
+                background_hang_monitor_sender.clone(),
+            )
+        });
+        Self {
+            script_chan,
+            id,
+            is_private,
+            background_hang_monitor_sender: Some(background_hang_monitor_sender),
+            process_record,
+            queued_script_sender,
+            queued_hang_monitor_sender,
             dont_send_or_sync: PhantomData,
-        })
+        }
     }
 
     /// The constellation puts a page at `url` into this event loop: its process now holds the
@@ -568,7 +614,17 @@ impl EventLoop {
     }
 
     /// Send a message to the event loop.
+    ///
+    /// For an event loop in a process of its own this **does not wait for the process**: the message
+    /// is put into the process's queue, and a thread of the first process that serves that process
+    /// only writes it. A process that has not read what waits for it (it is hung, or has been
+    /// taken over) makes this fail, as for a process that is gone, and every later send fails
+    /// too: the process never gets a message that came after one that was dropped.
     pub fn send(&self, msg: ScriptThreadMessage) -> Result<(), SendError> {
+        #[cfg(feature = "multiprocess")]
+        if let Some(queued) = &self.queued_script_sender {
+            return queued.send(msg);
+        }
         self.script_chan.send(msg)
     }
 
@@ -578,6 +634,14 @@ impl EventLoop {
         &self,
         message: &BackgroundHangMonitorControlMsg,
     ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(queued) = &self.queued_hang_monitor_sender {
+            // Through the process's queue, as `send` does.
+            if let Err(error) = queued.send(message.clone()) {
+                error!("Could not send message ({message:?}) to BHM: {error}");
+            }
+            return;
+        }
         if let Some(background_hang_monitor_sender) = &self.background_hang_monitor_sender &&
             let Err(error) = background_hang_monitor_sender.send(message.clone())
         {
@@ -598,4 +662,102 @@ pub struct NewScriptEventLoopProcessInfo {
     pub prefs: Box<Preferences>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
+}
+
+/// What the constellation sends to a content process must never make its own thread wait (F31, the
+/// second review of #511, item 5). The wiring of [`EventLoop`] has a test of its own: an event
+/// loop of a process whose script port and hang monitor's port are never read.
+#[cfg(all(test, feature = "multiprocess"))]
+pub(crate) mod tests {
+    use std::sync::{Once, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use background_hang_monitor_api::BackgroundHangMonitorControlMsg;
+    use preck_broker::ProcessRecord;
+    use script_traits::ScriptThreadMessage;
+    use servo_base::generic_channel::{channel, use_ipc};
+    use servo_base::id::{TEST_SCRIPT_EVENT_LOOP_ID, TEST_WEBVIEW_ID};
+    use servo_config::opts::{self, Opts};
+
+    use super::EventLoop;
+
+    /// Channels between processes, as in the engine with several processes: with crossbeam
+    /// channels there is no socket to fill, and a plain send would never wait.
+    ///
+    /// The options of a program are set once, and the first channel that is made reads them:
+    /// every test of this crate that makes a channel calls this before it does.
+    pub(crate) fn ipc() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            opts::initialize_options(Opts {
+                multiprocess: true,
+                ..Opts::default()
+            });
+        });
+        assert!(use_ipc(), "the channels are between processes");
+    }
+
+    /// What the constellation does to a process that has stopped reading both of its ports: 100
+    /// animation ticks of 100 KiB each, and a message to the hang monitor. The thread that sends
+    /// gets through them at once (a plain send into a port that is full waits for ever), and the
+    /// messages went through the process's own queues, one for each port.
+    #[test]
+    fn an_event_loop_of_a_process_never_waits_for_a_port_that_is_not_read() {
+        ipc();
+        let record = ProcessRecord::quiet("event-loop-that-is-not-read");
+        let (script_chan, _unread_script_port) = channel::<ScriptThreadMessage>().expect("a port");
+        let (hang_monitor, _unread_hang_monitor_port) =
+            channel::<BackgroundHangMonitorControlMsg>().expect("a port");
+        let (done, finished) = mpsc::channel();
+        // An `EventLoop` is not `Send`: it is made, used and dropped in the thread that sends.
+        thread::spawn(move || {
+            let start = Instant::now();
+            let event_loop = EventLoop::for_process(
+                script_chan,
+                TEST_SCRIPT_EVENT_LOOP_ID,
+                false,
+                hang_monitor,
+                Some(record),
+            );
+            let mut failed = 0;
+            for _ in 0..100 {
+                let tick = ScriptThreadMessage::TickAllAnimations(vec![TEST_WEBVIEW_ID; 25_000]);
+                if event_loop.send(tick).is_err() {
+                    failed += 1;
+                }
+            }
+            event_loop
+                .send_message_to_background_hang_monitor(&BackgroundHangMonitorControlMsg::Exit);
+            let script = event_loop
+                .queued_script_sender
+                .as_ref()
+                .expect("a process's script port is written through its queue");
+            let hang_monitor = event_loop
+                .queued_hang_monitor_sender
+                .as_ref()
+                .expect("a process's hang monitor port is written through its queue");
+            let queued = (
+                script.unsent() + script.written() + script.dropped(),
+                hang_monitor.unsent() + hang_monitor.written() + hang_monitor.dropped(),
+            );
+            let _ = done.send((failed, queued, start.elapsed()));
+        });
+        let (failed, (script, hang_monitor), took) = finished
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the thread that sends did not return: it waited for a port that is not read");
+        assert_eq!(
+            failed, 0,
+            "100 messages of 100 KiB fit in the queue's 32 MiB"
+        );
+        assert_eq!(
+            script, 100,
+            "every tick went through the script port's queue"
+        );
+        assert_eq!(
+            hang_monitor, 1,
+            "the hang monitor's message went through its queue"
+        );
+        assert!(took < Duration::from_secs(10), "the sends took {took:?}");
+    }
 }
