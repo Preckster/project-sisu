@@ -47,6 +47,7 @@
     // The player stops at its end and then reports the start; the element stays at the end.
     await sleep(300);
     expect("ended a while later", ended.ended, true);
+    step = "a video that ended, played again";
     end = next(ended, "ended");
     await ended.play();
     await end;

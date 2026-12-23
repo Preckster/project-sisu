@@ -59,6 +59,8 @@ pub(super) struct PlayerUse {
     wants_player: Cell<bool>,
     /// The new player of a resuming element was told where to go on.
     pub(super) resume_seek_sent: Cell<bool>,
+    /// The player stopped at the end of the resource and is back at its start.
+    pub(super) stopped_at_start: Cell<bool>,
     /// Fetching again for a resumed element: the page saw this fetch end already.
     pub(super) quiet_fetch: Cell<bool>,
     /// The buffered and seekable ranges of the player that was given back.
@@ -343,6 +345,7 @@ impl HTMLMediaElement {
         self.stop_player();
         self.video_renderer.lock().unwrap().detach();
         self.give_the_place_back();
+        self.player_use.stopped_at_start.set(false);
         self.player_use.state.set(PlayerState::Suspended);
         self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
     }
@@ -372,6 +375,7 @@ impl HTMLMediaElement {
         self.give_the_place_back();
         self.player_use.state.set(PlayerState::Normal);
         self.player_use.wants_player.set(false);
+        self.player_use.stopped_at_start.set(false);
         *self.player_use.pending.borrow_mut() = None;
         *self.player_use.ranges.borrow_mut() = None;
         if held {

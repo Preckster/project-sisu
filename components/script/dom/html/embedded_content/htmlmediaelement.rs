@@ -2255,7 +2255,12 @@ impl HTMLMediaElement {
         if self.player_use.state.get() == PlayerState::Normal {
             self.player_use.quiet_fetch.set(false);
         }
+        // A player that stopped at its end is at the start already and answers no seek there:
+        // that seek is done without it, and playing starts the player again.
+        let there_already = self.player_use.stopped_at_start.take() &&
+            time == self.earliest_possible_position();
         if !catching_up &&
+            !there_already &&
             let Some(ref player) = *self.player.borrow() &&
             let Err(error) = player.lock().unwrap().seek(time)
         {
@@ -2263,6 +2268,19 @@ impl HTMLMediaElement {
         }
 
         self.current_seek_position.set(time);
+        if there_already {
+            let this = Trusted::new(self);
+            let generation_id = self.generation_id.get();
+            self.owner_global()
+                .task_manager()
+                .media_element_task_source()
+                .queue(task!(seek_without_player: move |cx| {
+                    let this = this.root();
+                    if generation_id == this.generation_id.get() {
+                        this.playback_seek_done(cx, time);
+                    }
+                }));
+        }
         if self.player_use.state.get() == PlayerState::Suspended {
             self.queue_need_player();
         }
@@ -3008,8 +3026,10 @@ impl HTMLMediaElement {
             self.direction_of_playback() == PlaybackDirection::Forwards &&
             self.ended_playback(LoopCondition::Ignored)
         {
+            self.player_use.stopped_at_start.set(true);
             return;
         }
+        self.player_use.stopped_at_start.set(false);
 
         let _ = self
             .played
