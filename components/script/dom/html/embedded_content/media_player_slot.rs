@@ -25,12 +25,21 @@ pub(crate) struct MediaPlayerSlot(());
 impl MediaPlayerSlot {
     /// `None` when the process already holds as many media players as it may.
     pub(crate) fn take() -> Option<Self> {
-        MEDIA_PLAYERS
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < MEDIA_PLAYER_LIMIT).then_some(count + 1)
-            })
-            .ok()
-            .map(|_| Self(()))
+        // A loop of our own: `fetch_update` is deprecated in new compilers, and its successor
+        // `try_update` is newer than the oldest compiler we support.
+        let mut count = MEDIA_PLAYERS.load(Ordering::Relaxed);
+        while count < MEDIA_PLAYER_LIMIT {
+            match MEDIA_PLAYERS.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self(())),
+                Err(current) => count = current,
+            }
+        }
+        None
     }
 }
 
