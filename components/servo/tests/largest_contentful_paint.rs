@@ -342,8 +342,9 @@ fn test_layouts_do_not_keep_replaced_lcp_candidates() {
     let servo_test = lcp_test_with_hooks();
     let webview = open_page_with_one_lcp_entry(&servo_test);
 
-    // 50 candidates, each larger than the one before, and 20 layouts after each.
-    for candidate in 1..=50 {
+    // 10 candidates, each larger than the one before, and 100 layouts after each. The blocks of
+    // text stay on the page, so many more of them would make each layout slow.
+    for candidate in 1..=10 {
         run(
             &servo_test,
             &webview,
@@ -355,7 +356,7 @@ fn test_layouts_do_not_keep_replaced_lcp_candidates() {
             ),
         );
         wait_for_lcp_entries(&servo_test, &webview, candidate + 1);
-        lay_out(&servo_test, &webview, 20);
+        lay_out(&servo_test, &webview, 100);
     }
 
     assert_eq!(
