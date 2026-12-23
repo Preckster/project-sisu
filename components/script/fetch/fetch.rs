@@ -866,6 +866,9 @@ pub(crate) trait CspViolationsProcessor {
 }
 
 /// Convenience function for synchronously loading a whole resource.
+///
+/// The network can end while a worker waits here, because a worker's thread is still running when
+/// the engine shuts down. That is a network error, not a panic.
 pub(crate) fn load_whole_resource(
     request: RequestBuilder,
     core_resource_thread: &CoreResourceThread,
@@ -880,13 +883,16 @@ pub(crate) fn load_whole_resource(
             request,
             FetchChannels::ResponseMsg(action_sender),
         ))
-        .unwrap();
+        .map_err(|_| NetworkError::ConnectionFailure)?;
 
     let mut buf = vec![];
     let mut metadata = None;
     let mut muted_errors = false;
     loop {
-        match action_receiver.recv().unwrap() {
+        match action_receiver
+            .recv()
+            .map_err(|_| NetworkError::ConnectionFailure)?
+        {
             FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessResponse(_, Ok(m)) => {
                 muted_errors = m.cors_status() == CorsStatus::Unsafe;
