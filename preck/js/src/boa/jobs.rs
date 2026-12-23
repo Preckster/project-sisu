@@ -272,8 +272,8 @@ pub fn unhandled(log: &[Rejection]) -> Vec<String> {
     log.iter()
         .enumerate()
         .filter(|(index, entry)| {
-            entry.operation == Operation::Reject
-                && !log[*index..].iter().any(|later| {
+            entry.operation == Operation::Reject &&
+                !log[*index..].iter().any(|later| {
                     later.operation == Operation::Handle && later.reason == entry.reason
                 })
         })
@@ -397,8 +397,8 @@ impl Hooks {
     /// may be the page's own while the function is a muted script's.
     fn runs_muted(&self, context: &Context) -> bool {
         let muted = self.muted.borrow();
-        !muted.is_empty()
-            && context
+        !muted.is_empty() &&
+            context
                 .stack_trace()
                 .map(|frame| frame.position().path.to_string())
                 // A native function and `JSON.parse` are no script.
@@ -437,8 +437,8 @@ pub(crate) fn take_tracked_promises(cx: &mut JSContext) -> Vec<(Operation, JsObj
 /// Tells the hook's record that a promise that was rejected got a handler by another way than the engine's
 /// (`SetAnyPromiseIsHandled`), if the host asked for the promises: SpiderMonkey tells its tracker as well.
 pub(crate) fn record_handled(ctx: &mut Context, promise: &JsObject) {
-    if let Some(hooks) = ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone())
-        && let Some(tracked) = hooks.tracked.borrow_mut().as_mut()
+    if let Some(hooks) = ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone()) &&
+        let Some(tracked) = hooks.tracked.borrow_mut().as_mut()
     {
         tracked.push((Operation::Handle, promise.clone()));
     }
