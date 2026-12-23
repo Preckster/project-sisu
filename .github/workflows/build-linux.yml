@@ -747,7 +747,7 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         # A step of a page test has a limit of its own, so that a page that hangs does not hold the
-        # runner for the job's whole limit. This first one also compiles the test, so it has longer.
+        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
         timeout-minutes: 60
         run: cargo test --locked -p preck-shell --test blocker_page
 
