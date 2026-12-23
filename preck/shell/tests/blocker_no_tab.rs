@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use preck_blocker::hook::Hook;
+use preck_blocker::request::UNKNOWN_PAGE;
 use preck_blocker::{Answer, Blocker, RequestKind};
 use preck_shell::engine::Engine;
 use preck_shell::site_state::Seen;
@@ -379,9 +380,14 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         hook.asked()
     );
 
-    // Part 3, after the tab has been closed, first with blocking off and then on.
+    // Part 3, after the tab has been closed, first with blocking off and then on, and then on
+    // with the history cleared after the tab was closed.
     let stay = 0;
-    for (run, switched_off) in [("late-off", true), ("late-on", false)] {
+    for (run, switched_off, cleared) in [
+        ("late-off", true, false),
+        ("late-on", false, false),
+        ("late-cleared", false, true),
+    ] {
         off.store(switched_off, Ordering::SeqCst);
         server.released.store(false, Ordering::SeqCst);
         let leave = engine.open_tab(address(&format!("/leave?{run}")));
@@ -424,6 +430,9 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         );
         assert!(engine.close_tab(leave), "the tab is closed");
         work(&engine, &mut seen, Duration::from_secs(1), || false);
+        if cleared {
+            engine.forget_closed_tabs();
+        }
         seen.clear();
         switch_asked.lock().unwrap().clear();
         server.released.store(true, Ordering::SeqCst);
@@ -469,19 +478,29 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
                 "these reached the server after their tab was closed: {arrived:?}"
             );
             // The switch is asked about the page of a tab: the closed one, or the one that stays.
+            // Once the history is cleared, the frames' requests have no known page.
             let stays = address(&format!("/stay?{run}")).to_string();
             let switched = switch_asked.lock().unwrap().clone();
             assert!(
-                switched.iter().all(|page| *page == left || *page == stays),
+                switched.iter().all(|page| *page == left ||
+                    *page == stays ||
+                    (cleared && page == UNKNOWN_PAGE)),
                 "{switched:?}"
             );
             assert!(switched.contains(&left), "{switched:?}");
             for name in late {
                 let entries = asked_about(name);
                 assert!(!entries.is_empty(), "{name} was not asked about");
+                // The beacon and the worker were told the page by their document; the frames
+                // were not, and had it only from what the window remembered.
+                let source = if cleared && ["after-framed", "after-boxed"].contains(&name) {
+                    UNKNOWN_PAGE
+                } else {
+                    &left
+                };
                 for entry in entries {
                     assert_eq!(entry.answer, Answer::Stop, "{name}");
-                    assert_eq!(entry.question.page, left, "the source of {name}");
+                    assert_eq!(entry.question.page, source, "the source of {name}");
                 }
                 // Its page is gone: nothing is counted for the page that is open.
                 assert!(

@@ -13,7 +13,8 @@
 //! tab showed last.
 //!
 //! These are addresses of visited pages. They are kept in memory only, at most [`KEPT`] of them
-//! and for [`KEPT_FOR`], and those of private windows go with the last private window.
+//! and for [`KEPT_FOR`], or until the history is cleared; those of private windows go with the last
+//! private window.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -78,6 +79,11 @@ impl<Tab: PartialEq> ClosedTabs<Tab> {
             .retain(|closed| closed.window != WindowKind::Private);
     }
 
+    /// The history was cleared (rule CL2): no address stays, whatever its time.
+    pub fn clear(&mut self) {
+        self.closed.clear();
+    }
+
     fn expire(&mut self, now: Instant) {
         while self
             .closed
@@ -135,6 +141,18 @@ mod tests {
         // Closing another tab drops what has run out, without anybody asking.
         close(&mut closed, 3, WindowKind::Ordinary, later + KEPT_FOR);
         assert_eq!(closed.closed.len(), 1);
+    }
+
+    #[test]
+    fn clearing_the_history_forgets_every_page() {
+        let now = Instant::now();
+        let mut closed = ClosedTabs::default();
+        close(&mut closed, 1, WindowKind::Ordinary, now);
+        close(&mut closed, 2, WindowKind::Private, now);
+        closed.clear();
+        assert_eq!(closed.page_of(&1, now), None);
+        assert_eq!(closed.page_of(&2, now), None);
+        assert!(closed.closed.is_empty());
     }
 
     #[test]
