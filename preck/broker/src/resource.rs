@@ -581,8 +581,8 @@ fn every_field_is_known(builder: &RequestBuilder) {
     let RequestBuilder {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
         // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
-        // its answer is kept under (12, `number_kept_answers`), and the sender in its body (39,
-        // `replace_body_stream`).
+        // its answer is kept under (12, `number_kept_answers`), the sender in its body (39,
+        // `replace_body_stream`), and its tab (42).
         id: _,
         url: _,
         url_list: _,
@@ -593,9 +593,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         pipeline_id: _,
         preload_id: _,
         body: _,
-        // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process, but for the tab (`target_webview_id`, F47).
         target_webview_id: _,
+        // No rule looks at these. None of them holds a sender or a number that the first process
+        // gave to another process.
         method: _,
         headers: _,
         unsafe_request: _,
@@ -628,13 +628,14 @@ fn every_field_is_known(builder: &RequestBuilder) {
     } = builder;
     if let Some(client) = client {
         let RequestClient {
-            // Looked at: the origin (7), and the answers that were kept (12,
+            // Looked at: the origin (7), whether the page is a frame (42), and the answers that
+            // were kept (12,
             // `a_navigation_names_no_kept_answer` and `number_kept_answers`).
             origin: _,
             preloaded_resources: _,
+            is_nested_browsing_context: _,
             // No rule looks at these.
             policy_container: _,
-            is_nested_browsing_context: _,
             insecure_requests_policy: _,
             upgrade_insecure_navigations_set: _,
             has_trustworthy_ancestor_origin: _,
@@ -657,7 +658,115 @@ fn request_rules(
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
-    websocket_mode_is_a_websockets(message, builder, channels)
+    websocket_mode_is_a_websockets(message, builder, channels)?;
+    tab_of_the_process(record, message, builder)
+}
+
+/// **Check 42, the tab that a request is for.** The network tells the window of a request, and
+/// asks it about the request, for the tab that the request names (`target_webview_id`); the
+/// question for a password and a download go to that tab as well.
+///
+/// - A **navigation** names the tab of the page that it is for, and the page is one that the
+///   process holds in that tab. A navigation that names no tab is refused: Servo's own always
+///   name one (`components/script/navigation.rs`). What its client says of the page, that it is a
+///   frame or the tab's own page, must be what the constellation made it: the network hands a file
+///   to the tab as its download, and the window lets a request go as the tab's own document, only
+///   for a navigation that says it is no frame's (`net::download::is_navigation_of_a_tab`).
+/// - Any **other request** may name a tab that the process holds a page of, and one that it held
+///   a page of before: the second is not passed on as it is ([`for_a_tab_of_the_process`]).
+/// - A request that is no navigation may name **no tab**, as Servo's own does for the script of a
+///   service worker. The network asks no password for it, gives it to no tab as a download, and
+///   asks the window about it for no tab.
+fn tab_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    let (tab, page) = (builder.target_webview_id, builder.pipeline_id);
+    if builder.mode == RequestMode::Navigate {
+        if let (Some(tab), Some(page)) = (tab, page) &&
+            record.holds_pipeline_of(page, tab)
+        {
+            return a_navigation_says_what_its_page_is(record, message, builder, page);
+        }
+        return Err(Refused::new(
+            message,
+            format!(
+                "it navigated to {} for the page {page:?} in the tab {tab:?}, which is not a page \
+                 of its own in that tab",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    match tab {
+        Some(tab) if !record.has_held_webview(tab) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} for the tab {tab:?}, of which it never held a page",
+                fetched_address(builder)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The second half of the rule for a navigation, see [`tab_of_the_process`]. A navigation with no
+/// client passes: the network takes it for no tab's own.
+fn a_navigation_says_what_its_page_is(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    page: PipelineId,
+) -> Result<(), Refused> {
+    let Some(client) = &builder.client else {
+        return Ok(());
+    };
+    if record.was_made_as_frame(page) == Some(client.is_nested_browsing_context) {
+        return Ok(());
+    }
+    let (said, made) = if client.is_nested_browsing_context {
+        ("a frame", "the page of its tab")
+    } else {
+        ("the page of its tab", "a frame")
+    };
+    Err(Refused::new(
+        message,
+        format!(
+            "it navigated to {} and said that the page {page:?} is {said}, and the constellation \
+             made it {made}",
+            fetched_address(builder)
+        ),
+    ))
+}
+
+/// **Check 42, a tab that the process has left.** A request that [`tab_of_the_process`] let
+/// through may name a tab that has shown no page of this process for a while: the page was closed,
+/// or stays in the session history, and the tab may show another site by now. It goes on for a tab
+/// whose page is the process's now, or for none ([`ProcessRecord::webview_for_a_request`]). It is
+/// not refused, because a shared worker outlives the page that made it and goes on naming its tab.
+///
+/// A **navigation**, the first request (`Fetch`) and each redirect that the process follows
+/// (`FetchRedirect`), goes by its own page: it is for the tab while the page belongs to what the
+/// tab shows, and else for none, never for another tab
+/// ([`ProcessRecord::webview_for_a_navigation`]). A process could otherwise hold a redirect back
+/// until the tab shows another site, and have its server's question for a password asked there. It
+/// is not refused, because a frame that a page makes while it is unloaded honestly loads.
+fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    let Some(named) = builder.target_webview_id else {
+        return;
+    };
+    builder.target_webview_id = if builder.mode == RequestMode::Navigate {
+        builder
+            .pipeline_id
+            .and_then(|page| record.webview_for_a_navigation(page, named))
+    } else {
+        record.webview_for_a_request(named)
+    };
 }
 
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
@@ -1189,6 +1298,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             number_kept_answers(record, &mut message);
             report_unreadable(record, &mut message);
             note_passed(record, &message);
+            for_a_tab_of_the_process(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");

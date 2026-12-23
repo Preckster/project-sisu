@@ -3,6 +3,8 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::mem::discriminant;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -211,6 +213,10 @@ impl Handler {
         actions_by_tick: ActionsByTick,
         browsing_context: BrowsingContextId,
     ) -> Result<(), ErrorStatus> {
+        // A command that failed inside a tick leaves its unfinished moves behind,
+        // for input sources that may no longer exist.
+        self.pending_actions.clear();
+
         // Step 1. For each item tick actions in actions by tick
         for tick_actions in actions_by_tick.iter() {
             // Step 1.1. If browsing context is no longer open,
@@ -1079,9 +1085,7 @@ impl Handler {
             ActionsType::Null {
                 actions: null_actions,
             } => {
-                self.input_state_table_mut()
-                    .entry(id)
-                    .or_insert(InputSourceState::Null);
+                self.get_or_create_an_input_source(id, InputSourceState::Null)?;
                 // <https://w3c.github.io/webdriver/#dfn-process-a-null-action>
                 null_actions
                     .into_iter()
@@ -1098,12 +1102,13 @@ impl Handler {
             ActionsType::Key {
                 actions: key_actions,
             } => {
-                self.input_state_table_mut()
-                    .entry(id)
-                    .or_insert(InputSourceState::Key {
+                self.get_or_create_an_input_source(
+                    id,
+                    InputSourceState::Key {
                         state: KeyInputState::new(),
                         modifiers: Default::default(),
-                    });
+                    },
+                )?;
                 // <https://w3c.github.io/webdriver/#dfn-process-a-key-action>
                 key_actions
                     .into_iter()
@@ -1129,14 +1134,15 @@ impl Handler {
                 let pointer_ids = self.session().unwrap().pointer_ids();
                 // Get or create a pointer input source with subtype, and other items
                 // set to default values.
-                self.input_state_table_mut()
-                    .entry(id)
-                    .or_insert(InputSourceState::Pointer(PointerInputState::new(
+                self.get_or_create_an_input_source(
+                    id,
+                    InputSourceState::Pointer(PointerInputState::new(
                         parameters.pointer_type,
                         pointer_ids,
                         0.0,
                         0.0,
-                    )));
+                    )),
+                )?;
                 // <https://w3c.github.io/webdriver/#dfn-process-a-pointer-action>
                 pointer_actions
                     .into_iter()
@@ -1173,9 +1179,7 @@ impl Handler {
             ActionsType::Wheel {
                 actions: wheel_actions,
             } => {
-                self.input_state_table_mut()
-                    .entry(id)
-                    .or_insert(InputSourceState::Wheel);
+                self.get_or_create_an_input_source(id, InputSourceState::Wheel)?;
                 // <https://w3c.github.io/webdriver/#dfn-process-a-wheel-action>
                 wheel_actions
                     .into_iter()
@@ -1199,6 +1203,35 @@ impl Handler {
                         }
                     })
                     .collect()
+            },
+        }
+    }
+
+    /// <https://w3c.github.io/webdriver/#dfn-get-or-create-an-input-source>
+    ///
+    /// An id keeps its type, and a pointer its subtype (the check of
+    /// <https://w3c.github.io/webdriver/#dfn-process-an-input-source-action-sequence>).
+    /// Everything that reads the table relies on this.
+    fn get_or_create_an_input_source(
+        &mut self,
+        id: String,
+        new_source: InputSourceState,
+    ) -> Result<(), ErrorStatus> {
+        match self.input_state_table_mut().entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(new_source);
+                Ok(())
+            },
+            Entry::Occupied(entry) => match (entry.get(), &new_source) {
+                (InputSourceState::Pointer(old), InputSourceState::Pointer(new))
+                    if old.subtype != new.subtype =>
+                {
+                    Err(ErrorStatus::InvalidArgument)
+                },
+                (old, new) if discriminant(old) != discriminant(new) => {
+                    Err(ErrorStatus::InvalidArgument)
+                },
+                _ => Ok(()),
             },
         }
     }
@@ -1237,5 +1270,125 @@ impl Handler {
             unreachable!();
         };
         pointer_input_state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use crossbeam_channel::unbounded;
+    use embedder_traits::{EventLoopWaker, WebDriverCommandMsg};
+    use serde_json::{Value, json};
+    use servo_base::id::{TEST_BROWSING_CONTEXT_ID, TEST_WEBVIEW_ID};
+    use webdriver::error::ErrorStatus;
+
+    use crate::Handler;
+    use crate::session::WebDriverSession;
+
+    struct NoWaker;
+
+    impl EventLoopWaker for NoWaker {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(NoWaker)
+        }
+
+        fn wake(&self) {}
+    }
+
+    /// A handler with a session, and a thread that stands in for the browser.
+    fn handler_with_session() -> Handler {
+        let (embedder_sender, embedder_receiver) = unbounded();
+        thread::spawn(move || {
+            for message in embedder_receiver {
+                if let WebDriverCommandMsg::IsBrowsingContextOpen(_, sender) = message {
+                    let _ = sender.send(true);
+                } else if let WebDriverCommandMsg::GetViewportSize(_, sender) = message {
+                    let _ = sender.send((800.0, 600.0).into());
+                }
+            }
+        });
+        let mut handler = Handler::new(embedder_sender, Box::new(NoWaker), Default::default());
+        let mut session = WebDriverSession::new();
+        session.set_webview_id(TEST_WEBVIEW_ID);
+        session.set_browsing_context_id(TEST_BROWSING_CONTEXT_ID);
+        handler.session = Some(session);
+        handler
+    }
+
+    fn extract(handler: &mut Handler, sequences: Value) -> Result<(), ErrorStatus> {
+        let sequences = serde_json::from_value(sequences).expect("Invalid test actions");
+        handler.extract_an_action_sequence(sequences).map(|_| ())
+    }
+
+    fn source(source_type: &str) -> Value {
+        json!({"type": source_type, "id": "a", "actions": []})
+    }
+
+    fn pointer(pointer_type: &str) -> Value {
+        json!({"type": "pointer", "id": "a", "parameters": {"pointerType": pointer_type},
+               "actions": []})
+    }
+
+    #[test]
+    fn test_an_input_source_keeps_its_type() {
+        let sources = [
+            source("none"),
+            source("key"),
+            source("wheel"),
+            pointer("mouse"),
+            pointer("pen"),
+            pointer("touch"),
+        ];
+        for (first_index, first) in sources.iter().enumerate() {
+            for (second_index, second) in sources.iter().enumerate() {
+                let expected = if first_index == second_index {
+                    Ok(())
+                } else {
+                    Err(ErrorStatus::InvalidArgument)
+                };
+
+                // In a later command.
+                let mut handler = handler_with_session();
+                assert_eq!(extract(&mut handler, json!([first])), Ok(()));
+                assert_eq!(
+                    extract(&mut handler, json!([second])),
+                    expected,
+                    "{first} then {second}"
+                );
+
+                // In the same command.
+                let mut handler = handler_with_session();
+                assert_eq!(
+                    extract(&mut handler, json!([first, second])),
+                    expected,
+                    "{first} and {second}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_failed_command_leaves_no_moves_behind() {
+        let mut handler = handler_with_session();
+        let actions = serde_json::from_value(json!([
+            {"type": "pointer", "id": "a",
+             "actions": [{"type": "pointerMove", "x": 10, "y": 10, "duration": 60000}]},
+            {"type": "pointer", "id": "b",
+             "actions": [{"type": "pointerMove", "x": -1, "y": 0}]},
+        ]))
+        .expect("Invalid test actions");
+        let actions = handler.extract_an_action_sequence(actions).unwrap();
+        assert_eq!(
+            handler.dispatch_actions(actions, TEST_BROWSING_CONTEXT_ID),
+            Err(ErrorStatus::MoveTargetOutOfBounds)
+        );
+
+        // As "release actions" does. The unfinished move of "a" must not run after this.
+        handler.session_mut().unwrap().input_state_table.clear();
+        assert_eq!(
+            handler.dispatch_actions(vec![Vec::new()], TEST_BROWSING_CONTEXT_ID),
+            Ok(())
+        );
     }
 }

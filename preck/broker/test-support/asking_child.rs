@@ -27,7 +27,7 @@ use servo_base::Epoch;
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSend, TryReceiveError, channel,
 };
-use servo_base::id::{PainterId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_base::id::{PainterId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID, WebViewId};
 use servo_config::opts::{self, Opts};
 use servo_constellation_traits::ScriptToConstellationMessage;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -214,10 +214,10 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say("it asked the network to clear the cache", "sent".to_owned());
 
     // ---- A file: request ----------------------------------------------------------------
-    let fetch = |url: &str| {
+    let fetch_for = |tab: WebViewId, url: &str| {
         let url = ServoUrl::parse(url).expect("an address");
         let request = RequestBuilder::new(
-            Some(TEST_WEBVIEW_ID),
+            Some(tab),
             UrlWithBlobClaim::for_url(url).expect("not a blob address"),
             Referrer::NoReferrer,
         );
@@ -232,6 +232,7 @@ fn first_part(asks: &Asks) -> Vec<String> {
         .expect("the gate is there");
         receiver
     };
+    let fetch = |url: &str| fetch_for(TEST_WEBVIEW_ID, url);
     let refused = fetch("file:///etc/hostname");
     let described = |message: Result<FetchResponseMsg, TryReceiveError>| match message {
         Ok(FetchResponseMsg::ProcessResponse(_, Err(error))) => {
@@ -256,6 +257,15 @@ fn first_part(asks: &Asks) -> Vec<String> {
     // A request for the page's own site is passed on; the test's network does not answer it.
     let _own = fetch("http://www.own.example/picture.png");
     say("a request for its own site", "sent".to_owned());
+    // The same request, for a tab that another process holds the page of.
+    let foreign = fetch_for(
+        asks.foreign_webview_id,
+        "http://www.own.example/picture.png",
+    );
+    say(
+        "a request for the tab of another process",
+        described(foreign.try_recv_timeout(PATIENCE)),
+    );
 
     // ---- A navigation, and a redirect that leads to another site ---------------------------
     // (The page is the pipeline that the first process was told of, as every navigation of this

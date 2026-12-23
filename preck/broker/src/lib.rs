@@ -37,7 +37,6 @@ pub mod constellation;
 pub mod embedder;
 pub mod files;
 pub mod fonts;
-pub mod glplayer;
 pub mod orb;
 pub mod paint;
 pub mod profilers;
@@ -61,10 +60,9 @@ pub use crate::answers::{
 pub use crate::gate::{
     TurnedAway, gate, gate_answering, gate_direct, gate_direct_notify, gate_direct_then,
 };
-pub use crate::glplayer::admit as admit_gl_players;
 pub use crate::gpu::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
-    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_PLAYERS, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
+    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
     MOST_WEBGL_PIXELS,
 };
 pub use crate::record::{
