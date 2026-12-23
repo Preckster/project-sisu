@@ -40,6 +40,7 @@ use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::root::DomRoot;
 use script_bindings::str::DOMString;
 use servo_arc::Arc as ServoArc;
+use style::logical_geometry::WritingMode;
 use style::parser::{Parse, ParserContext};
 use style::properties::animated_properties::AnimationValue;
 use style::properties::generated::PropertyDeclaration;
@@ -57,6 +58,7 @@ use style_traits::{CssWriter, ParsingMode, ToCss};
 
 use crate::css::css::parser_context_for_document;
 use crate::dom::Document;
+use crate::dom::animation::Animation;
 use crate::dom::animationeffect::AnimationEffect;
 use crate::dom::animations::timing::Timing;
 use crate::dom::bindings::codegen::Bindings::KeyframeEffectBinding::{
@@ -85,6 +87,9 @@ pub(crate) struct KeyframeEffect {
 
     /// <https://drafts.csswg.org/web-animations-1/#keyframe>
     keyframes: DomRefCell<Vec<Keyframe>>,
+
+    /// The animation that has this effect.
+    animation: MutNullableDom<Animation>,
 }
 
 impl KeyframeEffect {
@@ -95,7 +100,28 @@ impl KeyframeEffect {
             pseudo_element: Default::default(),
             composite: Cell::new(CompositeOperation::Replace),
             keyframes: Default::default(),
+            animation: Default::default(),
         }
+    }
+
+    pub(crate) fn set_animation(&self, animation: Option<&Animation>) {
+        self.animation.set(animation);
+    }
+
+    /// The longhands that the keyframes give values to, as `writing_mode` names them.
+    pub(crate) fn properties(&self, writing_mode: WritingMode) -> Vec<OwnedPropertyDeclarationId> {
+        let mut properties = vec![];
+        for keyframe in self.keyframes.borrow().iter() {
+            for declaration in &keyframe.declarations {
+                for longhand in declaration.block.declarations() {
+                    let property = longhand.id().to_physical(writing_mode).to_owned();
+                    if !properties.contains(&property) {
+                        properties.push(property);
+                    }
+                }
+            }
+        }
+        properties
     }
 
     fn new_with_proto(
@@ -179,7 +205,11 @@ impl KeyframeEffect {
         self.pseudo_element.borrow().is_some()
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
+        if let Some(animation) = self.animation.get() {
+            animation.effect_changed();
+            return;
+        }
         let document = self.upcast::<AnimationEffect>().window().Document();
         document.script_animations().note_effect_change(&document);
     }

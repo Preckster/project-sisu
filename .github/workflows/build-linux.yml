@@ -706,6 +706,19 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
 
+      # The page test of what script animations cost (issue #663, docs/checks.md): a page where
+      # nothing moves asks for no rendering updates, and elements that are made, animated and
+      # removed are let go. It needs no display. The engine is built by the step that built the
+      # window above.
+      - name: Script animations on a page where nothing moves (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
+        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
+        timeout-minutes: 60
+        run: cargo test --locked -p preck-shell --test animating_page
+
       # The page test of the content blocker (issue #248, docs/checks.md): a page with a
       # tracker, an icon and a redirect is loaded in the engine, from a server of its own on the
       # loopback address, and the server says what reached it. It needs no display: the engine
@@ -714,9 +727,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
-        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
-        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
-        timeout-minutes: 60
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_page
 
       # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a

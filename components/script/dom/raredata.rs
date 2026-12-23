@@ -111,6 +111,9 @@ pub(crate) struct ElementRareData {
     /// Used for CSP nonce validation (step 3 of "is element nonceable").
     pub(crate) had_duplicate_attributes: bool,
 
+    /// The script animations that the document let go of when the element left it.
+    pub(crate) parked_animations: Vec<Dom<Animation>>,
+
     /// The values that script animations give the element, applied with the CSS animations.
     #[conditional_malloc_size_of]
     #[no_trace]

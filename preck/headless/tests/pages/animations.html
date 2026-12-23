@@ -15,6 +15,9 @@
   #css { animation: slide 100s linear; }
   #fade { opacity: 1; transition: opacity 100s linear; }
   #quick { opacity: 1; transition: opacity 0.1s linear; width: 100px; height: 10px; }
+  @keyframes dim { from { opacity: 0.5 } to { opacity: 1 } }
+  #twins, #twins::before { animation: dim 100s linear; content: "x"; }
+  #twins.alone::before { animation: none; }
 </style>
 <pre id="out"></pre>
 <div id="box"></div>
@@ -26,6 +29,7 @@
 <div id="late"></div>
 <div id="listener"></div>
 <div id="kept"></div>
+<div id="twins"></div>
 <script>
   const lines = {};
   function say(name, text) {
@@ -125,19 +129,22 @@
     const script = element("listener").animate({ opacity: [0, 1] }, { duration: 100000, id: "mine" });
     const kind = (animation) => animation.constructor.name + " " +
       (animation.animationName || animation.transitionProperty || animation.id);
-    const all = document.getAnimations();
+    const all = document.getAnimations()
+      .filter((animation) => animation.animationName !== "dim");
     const result = [
       all.map(kind).join(", "),
       element("css").getAnimations().map(kind).join(", "),
       element("fade").getAnimations().map(kind).join(", "),
       element("box").getAnimations().length,
       document.body.getAnimations().length,
-      document.body.getAnimations({ subtree: true }).length,
+      document.body.getAnimations({ subtree: true })
+        .filter((animation) => animation.animationName !== "dim").length,
     ].join(" | ");
     for (const animation of all) {
       animation.finish();
     }
-    return result + " | " + document.getAnimations().length +
+    return result + " | " + document.getAnimations()
+      .filter((animation) => animation.animationName !== "dim").length +
       " " + style("fade").opacity + " " + script.playState;
   });
 
@@ -170,4 +177,152 @@
   element("quick").style.opacity = "0";
   Promise.all(element("quick").getAnimations().map((animation) => animation.finished))
     .then((ended) => say("transition", `${ended.length} ${style("quick").opacity}`));
+
+  const made = () => {
+    const box = document.createElement("div");
+    box.style.width = "100px";
+    document.body.appendChild(box);
+    return box;
+  };
+  const frames = () => new Promise((done) =>
+    requestAnimationFrame(() => requestAnimationFrame(done)));
+
+  // Of the filled animations that cover one another, one stays; persist() keeps one.
+  (async () => {
+    const box = made();
+    const fill = (width) => {
+      const animation = box.animate({ width }, { duration: 1000, fill: "forwards" });
+      animation.finish();
+      return animation;
+    };
+    const kept = fill("10px");
+    kept.persist();
+    const first = fill("20px");
+    for (let width = 21; width <= 50; width++) {
+      fill(width + "px");
+    }
+    await frames();
+    say("replaced", `${box.getAnimations().length} ${getComputedStyle(box).width} ` +
+      `${kept.replaceState} ${first.replaceState}`);
+    box.remove();
+  })();
+
+  // An element that is taken out keeps its animations, and has their values when it is back.
+  (async () => {
+    const box = made();
+    const animation = box.animate({ width: "300px" }, { duration: 10, fill: "forwards" });
+    await animation.finished;
+    box.remove();
+    await frames();
+    const outside = box.getAnimations().length;
+    const listed = document.getAnimations().includes(animation);
+    document.body.appendChild(box);
+    say("put back", `${outside} ${listed} ${getComputedStyle(box).width} ` +
+      `${box.getAnimations().length}`);
+    box.remove();
+    await frames();
+    // A change of one that the element holds reaches it, shown or not.
+    animation.effect.updateTiming({ fill: "none" });
+    document.body.appendChild(box);
+    say("changed outside", `${getComputedStyle(box).width} ${box.getAnimations().length}`);
+    box.remove();
+  })();
+
+  // Handlers that take the element away.
+  (async () => {
+    const seen = [];
+    for (const way of ["onfinish", "finished", "oncancel", "rejected"]) {
+      const box = made();
+      const animation = box.animate({ width: "300px" }, 50);
+      const remove = () => {
+        box.remove();
+        seen.push(way);
+      };
+      await new Promise((done) => {
+        const then = () => {
+          remove();
+          done();
+        };
+        if (way === "onfinish") {
+          animation.onfinish = then;
+        } else if (way === "finished") {
+          animation.finished.then(then);
+        } else if (way === "oncancel") {
+          animation.oncancel = then;
+          animation.cancel();
+        } else {
+          animation.finished.catch(then);
+          animation.cancel();
+        }
+      });
+    }
+    await frames();
+    say("handlers", seen.join(" "));
+  })();
+
+  // A frame that goes away while its animation runs, and a script that still holds it.
+  (async () => {
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const inside = frame.contentDocument.createElement("div");
+    frame.contentDocument.body.appendChild(inside);
+    const animation = inside.animate({ width: ["1px", "2px"] }, 100000);
+    const transform = inside.animate({ opacity: [0, 1] }, { duration: 100000, fill: "both" });
+    await frames();
+    frame.remove();
+    const done = [];
+    for (const [name, call] of [
+      ["play", () => animation.play()],
+      ["pause", () => animation.pause()],
+      ["seek", () => { animation.currentTime = 500; }],
+      ["commit", () => animation.commitStyles()],
+      ["persist", () => transform.persist()],
+      ["finish", () => animation.finish()],
+      ["cancel", () => animation.cancel()],
+      ["list", () => inside.getAnimations()],
+    ]) {
+      try {
+        call();
+        done.push(name);
+      } catch (error) {
+        done.push(name + " " + error.name);
+      }
+    }
+    await frames();
+    say("frame gone", done.join(", "));
+  })();
+
+  // A target that moves into another document while its animation runs.
+  (async () => {
+    const box = made();
+    const animation = box.animate({ width: ["200px", "200px"] }, 100000);
+    await animation.ready;
+    const other = document.implementation.createHTMLDocument("");
+    other.body.appendChild(box);
+    await frames();
+    animation.pause();
+    animation.play();
+    await frames();
+    document.body.appendChild(box);
+    await frames();
+    say("moved", `${getComputedStyle(box).width} ${box.getAnimations().length}`);
+    animation.cancel();
+    box.remove();
+  })();
+
+  // Canceling the animation of ::before says nothing to the element's own.
+  (async () => {
+    const all = document.getAnimations().filter((a) => a.animationName === "dim");
+    const own = all.find((a) => !a.effect.pseudoElement);
+    const before = all.find((a) => a.effect.pseudoElement === "::before");
+    const told = [];
+    own.finished.catch(() => told.push("element rejected"));
+    own.oncancel = () => told.push("element");
+    before.oncancel = () => told.push("before");
+    await frames();
+    element("twins").className = "alone";
+    await frames();
+    await frames();
+    say("pseudo", `${all.length} ${told.join(" ")} ${own.playState}`);
+  })();
 </script>

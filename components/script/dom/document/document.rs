@@ -5525,11 +5525,13 @@ impl Document {
         cx: &mut JSContext,
         root: &Node,
     ) -> Vec<DomRoot<Animation>> {
-        self.script_animations.get_animations(cx, self, |node, _| {
+        let filter = |node: &Node, _: bool| {
             node.inclusive_ancestors(ShadowIncluding::No)
                 .last()
                 .is_some_and(|top| &*top == root)
-        })
+        };
+        self.script_animations
+            .get_animations(cx, self, filter, vec![])
     }
 
     pub(crate) fn set_has_pending_animated_image_update(&self) {

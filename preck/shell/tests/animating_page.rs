@@ -1,0 +1,329 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The page test of what script animations cost a page (issue #663): an animation that has
+//! ended, is paused, or has no end and is not shown asks for no rendering updates, so that the
+//! processor can sleep; and an element that is made, animated and removed can be collected. A
+//! server on the loopback address serves an empty page, and the test runs scripts in it. It
+//! needs no display.
+//!
+//! Every case is measured and printed; the test fails at the end if one was wrong.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dpi::PhysicalSize;
+use preck_shell::engine::Engine;
+use url::Url;
+
+const PAGE: &str = r#"<!doctype html>
+<html><head><title>Animating page</title>
+<style>div { width: 100px; height: 10px } .gone { display: none }
+@keyframes slide { from { margin-left: 0 } to { margin-left: 100px } }
+.slides { animation: slide 100s linear }</style>
+<script>
+function make(className) {
+    var element = document.createElement('div');
+    element.className = className || '';
+    document.body.appendChild(element);
+    return element;
+}
+// What a case starts, so that it can be canceled after it, in the document or not.
+var made = [];
+function keep(animation) {
+    made.push(animation);
+    return animation;
+}
+function endless(element) {
+    return keep(element.animate(
+        { width: ['100px', '300px'] }, { duration: 1000, iterations: Infinity }));
+}
+</script>
+</head><body></body></html>"#;
+
+fn serve(listener: TcpListener) {
+    for stream in listener.incoming().flatten() {
+        thread::spawn(move || answer(stream));
+    }
+}
+
+fn answer(mut stream: TcpStream) {
+    let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return;
+    }
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+            break;
+        }
+    }
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+        PAGE.len()
+    );
+}
+
+fn spin_for(engine: &Engine, time: Duration) {
+    let started = Instant::now();
+    while started.elapsed() < time {
+        engine.spin();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs a script in the page and answers what it said, as text.
+fn read(engine: &Engine, script: &str) -> String {
+    engine.read(script);
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        engine.spin();
+        if let Some(text) = engine.take_read().into_iter().next() {
+            return text;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the page did not answer {script:?}");
+}
+
+/// Whether the page stops asking for rendering updates within five seconds, and stays so.
+fn comes_to_rest(engine: &Engine) -> bool {
+    let started = Instant::now();
+    let mut still_since = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        engine.spin();
+        if engine.animating() {
+            still_since = Instant::now();
+        } else if still_since.elapsed() > Duration::from_millis(700) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[derive(Default)]
+struct Report(Vec<String>);
+
+impl Report {
+    fn check(&mut self, ok: bool, what: String) {
+        eprintln!("{} {what}", if ok { "ok  " } else { "FAIL" });
+        if !ok {
+            self.0.push(what);
+        }
+    }
+
+    /// Runs `script`, which starts from an empty page at rest, and looks whether the page comes
+    /// to rest again; then takes everything away.
+    fn rests(&mut self, engine: &Engine, name: &str, script: &str, wanted: bool) {
+        read(
+            engine,
+            &format!("(function () {{ {script}; return ''; }})()"),
+        );
+        let rests = comes_to_rest(engine);
+        self.check(rests == wanted, format!("{name}: comes to rest: {rests}"));
+        read(
+            engine,
+            "(function () { document.getAnimations().forEach((a) => a.cancel()); \
+             made.forEach((a) => a.cancel()); made = []; \
+             document.body.replaceChildren(); return ''; })()",
+        );
+        comes_to_rest(engine);
+    }
+}
+
+#[test]
+fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_go() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || serve(listener));
+    let address = format!("http://127.0.0.1:{port}/");
+
+    let engine = Engine::new(
+        || {},
+        PhysicalSize::new(800, 600),
+        1.0,
+        Url::parse(&address).unwrap(),
+    )
+    .expect("the engine starts");
+    let started = Instant::now();
+    while !(engine.page().loaded && engine.page().title.as_deref() == Some("Animating page")) {
+        assert!(
+            started.elapsed() < Duration::from_secs(90),
+            "not loaded: {:?}",
+            engine.page()
+        );
+        spin_for(&engine, Duration::from_millis(50));
+    }
+    let mut report = Report::default();
+    assert!(comes_to_rest(&engine), "the empty page does not rest");
+
+    // The control: the measurement sees an animation that moves.
+    report.rests(&engine, "shown and endless", "endless(make())", false);
+    report.rests(
+        &engine,
+        "not displayed and endless",
+        "endless(make('gone'))",
+        true,
+    );
+    report.rests(
+        &engine,
+        "removed and endless",
+        "var e = make(); endless(e); e.offsetWidth; setTimeout(() => e.remove(), 100)",
+        true,
+    );
+    report.rests(
+        &engine,
+        "never added and endless",
+        "endless(document.createElement('div'))",
+        true,
+    );
+    report.rests(
+        &engine,
+        "play() without a timeline",
+        "keep(new Animation(new KeyframeEffect(make(), { width: ['1px', '2px'] }, 1000), null)).play()",
+        true,
+    );
+    report.rests(&engine, "paused", "endless(make()).pause()", true);
+    report.rests(
+        &engine,
+        "ended with a fill",
+        "make().animate({ width: ['1px', '2px'] }, { duration: 100, fill: 'forwards' })",
+        true,
+    );
+    report.rests(
+        &engine,
+        "a CSS animation on a shown element",
+        "make('slides')",
+        false,
+    );
+
+    // Hidden, the page rests; shown again, the animation goes on.
+    read(
+        &engine,
+        "(function () { window.e = make('gone'); window.a = endless(e); made = []; return ''; })()",
+    );
+    let rests = comes_to_rest(&engine);
+    report.check(rests, format!("hidden: comes to rest: {rests}"));
+    read(&engine, "(function () { e.className = ''; return ''; })()");
+    spin_for(&engine, Duration::from_millis(300));
+    let first = read(&engine, "getComputedStyle(e).width");
+    spin_for(&engine, Duration::from_millis(230));
+    let second = read(&engine, "getComputedStyle(e).width");
+    report.check(
+        engine.animating() && first != second && first != "100px",
+        format!(
+            "shown again: animating {}, widths {first} and {second}",
+            engine.animating()
+        ),
+    );
+    read(
+        &engine,
+        "(function () { a.cancel(); e.remove(); return ''; })()",
+    );
+    comes_to_rest(&engine);
+
+    // A canceled CSS animation rejects `finished` without waiting for another cause.
+    read(
+        &engine,
+        "(function () { window.e = make('slides'); window.said = ''; \
+         var a = e.getAnimations()[0]; a.pause(); \
+         a.finished.catch((error) => said = error.name); \
+         setTimeout(() => a.cancel(), 1000); return ''; })()",
+    );
+    spin_for(&engine, Duration::from_secs(4));
+    let said = read(&engine, "said");
+    report.check(
+        said == "AbortError",
+        format!("canceled CSS animation on a still page: finished rejected with {said:?}"),
+    );
+    read(&engine, "(function () { e.remove(); return ''; })()");
+    comes_to_rest(&engine);
+
+    // Elements that are made, animated and removed are collected. Those without an animation
+    // show that the collection ran.
+    read(
+        &engine,
+        "(function () { window.refs = { plain: [], endless: [], filled: [] }; \
+         window.all = []; \
+         for (var i = 0; i < 200; i++) { \
+           var plain = make(), moving = make(), filled = make(); \
+           moving.animate({ width: ['1px', '2px'] }, { duration: 1000, iterations: Infinity }); \
+           filled.animate({ width: ['1px', '2px'] }, { duration: 1, fill: 'forwards' }); \
+           refs.plain.push(new WeakRef(plain)); \
+           refs.endless.push(new WeakRef(moving)); \
+           refs.filled.push(new WeakRef(filled)); \
+         } return ''; })()",
+    );
+    spin_for(&engine, Duration::from_millis(500));
+    read(
+        &engine,
+        "(function () { document.body.replaceChildren(); return ''; })()",
+    );
+    spin_for(&engine, Duration::from_millis(500));
+    let count = "(function () { \
+        for (var i = 0, keep = []; i < 300; i++) { keep.push(new ArrayBuffer(1 << 20)); } \
+        for (var j = 0; j < 200; j++) { new Array(50000).fill({}); } \
+        return ['plain', 'endless', 'filled'] \
+            .map((k) => refs[k].filter((r) => r.deref()).length).join(' '); })()";
+    let started = Instant::now();
+    let mut alive: Vec<usize>;
+    loop {
+        alive = read(&engine, count)
+            .split(' ')
+            .map(|number| number.parse().expect("a number"))
+            .collect();
+        if alive.iter().all(|&number| number < 20) || started.elapsed() > Duration::from_secs(60) {
+            break;
+        }
+        spin_for(&engine, Duration::from_millis(100));
+    }
+    report.check(
+        alive[0] < 20,
+        format!(
+            "alive of 200 removed elements without an animation: {}",
+            alive[0]
+        ),
+    );
+    report.check(
+        alive[1] < 20,
+        format!(
+            "alive of 200 removed elements with an endless animation: {}",
+            alive[1]
+        ),
+    );
+    report.check(
+        alive[2] < 20,
+        format!(
+            "alive of 200 removed elements with a filled animation: {}",
+            alive[2]
+        ),
+    );
+
+    // A thousand filled animations on one element do not stay.
+    read(
+        &engine,
+        "(function () { window.e = make(); \
+         for (var i = 1; i <= 1000; i++) { \
+           e.animate({ width: i + 'px' }, { duration: 1000, fill: 'forwards' }).finish(); \
+         } return ''; })()",
+    );
+    let rests = comes_to_rest(&engine);
+    let left = read(
+        &engine,
+        "e.getAnimations().length + ' ' + getComputedStyle(e).width",
+    );
+    report.check(
+        rests && left == "1 1000px",
+        format!("1000 filled animations: left and width {left:?}, comes to rest: {rests}"),
+    );
+
+    assert!(report.0.is_empty(), "{:#?}", report.0);
+}

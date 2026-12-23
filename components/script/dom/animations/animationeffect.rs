@@ -11,6 +11,7 @@ use script_bindings::codegen::GenericBindings::AnimationEffectBinding::{
 };
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::error::{Error, Fallible};
+use script_bindings::inheritance::Castable;
 use script_bindings::num::Finite;
 use script_bindings::reflector::Reflector;
 use script_bindings::root::Dom;
@@ -23,6 +24,7 @@ use style_traits::{ParsingMode, ToCss};
 
 use crate::css::css::parser_context_for_document;
 use crate::dom::Window;
+use crate::dom::animations::keyframeeffect::KeyframeEffect;
 use crate::dom::animations::timing::Timing;
 use crate::dom::bindings::codegen::UnionTypes::UnrestrictedDoubleOrString;
 
@@ -112,8 +114,10 @@ impl AnimationEffect {
     }
 
     fn changed(&self) {
-        let document = self.window.Document();
-        document.script_animations().note_effect_change(&document);
+        // Every effect is a `KeyframeEffect`; it knows which animation has it.
+        if let Some(effect) = self.downcast::<KeyframeEffect>() {
+            effect.changed();
+        }
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#update-the-timing-properties-of-an-animation-effect>

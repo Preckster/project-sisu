@@ -6,6 +6,7 @@
 //! transition. The times are in milliseconds.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
@@ -31,9 +32,10 @@ use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
 use crate::dom::bindings::codegen::Bindings::AnimationTimelineBinding::AnimationTimelineMethods;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, MutNullableDom};
+use crate::dom::element::Element;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::node::{Node, NodeDamage};
+use crate::dom::node::{Node, NodeDamage, NodeTraits};
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::types::{AnimationTimeline, Document, KeyframeEffect};
 use crate::dom::window::Window;
@@ -91,6 +93,8 @@ impl MicrotaskRunnable for FinishNotificationMicrotask {
     }
 }
 
+static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 /// <https://drafts.csswg.org/web-animations-1/#animation>
 #[dom_struct]
 pub(crate) struct Animation {
@@ -111,6 +115,12 @@ pub(crate) struct Animation {
     pending: Cell<PendingTask>,
     /// Whether the finish event has been queued since the animation last was unfinished.
     finish_notified: Cell<bool>,
+    /// <https://drafts.csswg.org/web-animations-1/#replace-state>
+    replace_state: Cell<AnimationReplaceState>,
+    /// The place of the animation in the composite order: the order of creation.
+    sequence: u64,
+    /// The element that holds the animation while the document does not.
+    parked_on: MutNullableDom<Element>,
     finished_promise: DomRefCell<Option<TracedPromise>>,
     ready_promise: DomRefCell<Option<TracedPromise>>,
 }
@@ -130,6 +140,9 @@ impl Animation {
             playback_rate: Cell::new(1.),
             pending: Cell::new(PendingTask::None),
             finish_notified: Default::default(),
+            replace_state: Cell::new(AnimationReplaceState::Active),
+            sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+            parked_on: Default::default(),
             finished_promise: Default::default(),
             ready_promise: Default::default(),
         }
@@ -143,7 +156,7 @@ impl Animation {
         reflect_dom_object_with_proto(cx, Box::new(Self::new_inherited(None)), global, proto)
     }
 
-    fn document(&self) -> DomRoot<Document> {
+    pub(crate) fn document(&self) -> DomRoot<Document> {
         self.global().as_window().Document()
     }
 
@@ -166,7 +179,13 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-associated-effect-of-an-animation>
     pub(crate) fn set_the_associated_effect(&self, effect: Option<&AnimationEffect>) {
+        if let Some(old) = self.effect() {
+            old.set_animation(None);
+        }
         self.associated_effect.set(effect);
+        if let Some(new) = self.effect() {
+            new.set_animation(Some(self));
+        }
     }
 
     fn timeline_time(&self) -> Option<f64> {
@@ -226,16 +245,98 @@ impl Animation {
         }
     }
 
-    /// Whether the animation has to be looked at again on the next rendering update.
+    /// Whether the animation has to be looked at again on the next rendering update. One without
+    /// an end only has to be while its target is shown.
     pub(crate) fn needs_ticks(&self) -> bool {
+        self.ticks_until_done() || (self.is_moving() && self.target_is_rendered())
+    }
+
+    /// Whether rendering updates take the animation to a promise or an event, shown or not.
+    fn ticks_until_done(&self) -> bool {
+        // Without a time, no rendering update can do anything for it.
+        if self.timeline_time().is_none() {
+            return false;
+        }
         self.pending.get() != PendingTask::None ||
-            (self.play_state() == AnimationPlayState::Running &&
-                self.timeline.get().is_some() &&
-                self.playback_rate.get() != 0.)
+            (self.is_moving() && (self.playback_rate.get() < 0. || self.end_time().is_finite()))
+    }
+
+    fn is_moving(&self) -> bool {
+        self.play_state() == AnimationPlayState::Running &&
+            self.timeline_time().is_some() &&
+            self.playback_rate.get() != 0.
+    }
+
+    fn target_is_rendered(&self) -> bool {
+        self.effect()
+            .and_then(|effect| effect.element_target())
+            .is_some_and(|target| {
+                let node = target.upcast::<Node>();
+                node.is_connected() && node.is_being_rendered_or_delegates_rendering(None)
+            })
+    }
+
+    pub(crate) fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub(crate) fn is_removed(&self) -> bool {
+        self.replace_state.get() == AnimationReplaceState::Removed
+    }
+
+    pub(crate) fn is_persisted(&self) -> bool {
+        self.replace_state.get() == AnimationReplaceState::Persisted
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#removing-replaced-animations>: whether a later
+    /// animation may take this one's place.
+    pub(crate) fn is_replaceable(&self) -> bool {
+        self.css.is_none() &&
+            !self.is_removed() &&
+            self.pending.get() == PendingTask::None &&
+            self.play_state() == AnimationPlayState::Finished &&
+            self.effect().is_some_and(|effect| {
+                effect
+                    .timing()
+                    .sample(self.current_time(), self.playback_rate.get() < 0.)
+                    .progress
+                    .is_some()
+            })
+    }
+
+    /// Another animation covers every property of this one.
+    pub(crate) fn replace(&self) {
+        self.replace_state.set(AnimationReplaceState::Removed);
+    }
+
+    /// The element whose animations the document may let go, so that both can be collected: the
+    /// target, once it has left the document and nothing is left to tell.
+    pub(crate) fn element_to_park_on(&self, document: &Document) -> Option<DomRoot<Element>> {
+        let target = self.effect()?.element_target()?;
+        let node = target.upcast::<Node>();
+        if node.is_connected() && *node.owner_document() == *document {
+            return None;
+        }
+        (!self.ticks_until_done()).then_some(target)
+    }
+
+    pub(crate) fn park(&self, element: &Element) {
+        self.parked_on.set(Some(element));
+        element.park_animation(self);
+    }
+
+    /// Take the animation from the element that holds it, if one does.
+    pub(crate) fn unpark(&self) {
+        if let Some(element) = self.parked_on.take() {
+            element.unpark_animation(self);
+        }
     }
 
     /// Whether `getAnimations` lists the animation: it is current or in effect.
     pub(crate) fn is_relevant(&self) -> bool {
+        if self.is_removed() {
+            return false;
+        }
         if self.css.is_some() {
             return self
                 .css_status()
@@ -259,7 +360,7 @@ impl Animation {
                 .is_some()
     }
 
-    fn effect_changed(&self) {
+    pub(crate) fn effect_changed(&self) {
         let document = self.document();
         document.script_animations().note_change(&document, self);
     }
@@ -722,7 +823,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     }
 
     fn ReplaceState(&self) -> AnimationReplaceState {
-        AnimationReplaceState::Active
+        self.replace_state.get()
     }
 
     fn Pending(&self) -> bool {
@@ -873,8 +974,17 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         result
     }
 
-    /// Replaced animations are never removed here, so there is nothing to keep.
-    fn Persist(&self) {}
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
+    fn Persist(&self) {
+        if self.css.is_some() {
+            return;
+        }
+        if self.replace_state.replace(AnimationReplaceState::Persisted) ==
+            AnimationReplaceState::Removed
+        {
+            self.effect_changed();
+        }
+    }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-commitstyles>
     fn CommitStyles(&self, cx: &mut JSContext) -> ErrorResult {

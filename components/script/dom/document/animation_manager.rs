@@ -234,6 +234,12 @@ impl AnimationManager {
         // a node.
         sets.retain(|_, state| !state.is_empty());
         let have_running_animations = sets.values().any(|state| state.needs_animation_ticks());
+        drop(sets);
+
+        // After layout: a script animation without an end asks for updates only while its
+        // target is shown, and a canceled CSS animation has to be told of.
+        let document = window.Document();
+        document.script_animations().update_presence(&document);
 
         self.update_running_animations_presence(window, have_running_animations);
 
@@ -471,12 +477,12 @@ impl AnimationManager {
         for transition in &set.transitions {
             if transition.state == AnimationState::Canceled {
                 let name = Atom::from(&*transition.property_animation.property_id().name());
-                script_animations.css_canceled(&node, &name, true);
+                script_animations.css_canceled(&node, key.pseudo_element, &name, true);
             }
         }
         for animation in &set.animations {
             if animation.state == AnimationState::Canceled {
-                script_animations.css_canceled(&node, &animation.name, false);
+                script_animations.css_canceled(&node, key.pseudo_element, &animation.name, false);
             }
         }
     }

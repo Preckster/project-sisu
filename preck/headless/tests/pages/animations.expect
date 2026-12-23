@@ -18,3 +18,10 @@ contains: promise: finished 0.5
 contains: sought: told of an end
 not-contains: back: told
 contains: transition: 1 0
+contains: replaced: 2 50px persisted removed
+contains: put back: 1 false 300px 1
+contains: changed outside: 100px 0
+contains: handlers: onfinish finished oncancel rejected
+contains: frame gone: play, pause, seek, 
+contains: moved: 200px 1
+contains: pseudo: 2 before running

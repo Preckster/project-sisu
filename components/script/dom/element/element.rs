@@ -2069,6 +2069,29 @@ impl Element {
         &self.style_attribute
     }
 
+    /// Hold an animation that the document has let go of.
+    pub(crate) fn park_animation(&self, animation: &Animation) {
+        self.rare_data_mut()
+            .get_or_insert_with(Default::default)
+            .parked_animations
+            .push(Dom::from_ref(animation));
+    }
+
+    pub(crate) fn unpark_animation(&self, animation: &Animation) {
+        if let Some(data) = self.rare_data_mut().as_mut() {
+            data.parked_animations.retain(|other| **other != *animation);
+        }
+    }
+
+    pub(crate) fn parked_animations(&self) -> Vec<DomRoot<Animation>> {
+        self.rare_data().as_ref().map_or_else(Vec::new, |data| {
+            data.parked_animations
+                .iter()
+                .map(|animation| DomRoot::from_ref(&**animation))
+                .collect()
+        })
+    }
+
     pub(crate) fn set_script_animation_values(
         &self,
         no_gc: &NoGC,
@@ -5348,16 +5371,30 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         }
         let document = self.owner_document();
         let this = self.upcast::<Node>();
+        // Outside the document, elements hold their animations themselves.
+        let mut parked = vec![];
+        if !this.is_connected() {
+            if options.subtree {
+                for node in this.traverse_preorder(ShadowIncluding::No) {
+                    if let Some(element) = node.downcast::<Element>() {
+                        parked.extend(element.parked_animations());
+                    }
+                }
+            } else {
+                parked = self.parked_animations();
+            }
+        }
+        let filter = |node: &Node, on_pseudo_element: bool| {
+            if options.subtree {
+                node.inclusive_ancestors(ShadowIncluding::No)
+                    .any(|ancestor| &*ancestor == this)
+            } else {
+                !on_pseudo_element && node == this
+            }
+        };
         document
             .script_animations()
-            .get_animations(cx, &document, |node, on_pseudo_element| {
-                if options.subtree {
-                    node.inclusive_ancestors(ShadowIncluding::No)
-                        .any(|ancestor| &*ancestor == this)
-                } else {
-                    !on_pseudo_element && node == this
-                }
-            })
+            .get_animations(cx, &document, filter, parked)
     }
 }
 
@@ -5593,6 +5630,16 @@ impl VirtualMethods for Element {
     fn bind_to_tree(&self, cx: &mut JSContext, context: &BindContext) {
         if let Some(s) = self.super_type() {
             s.bind_to_tree(cx, context);
+        }
+
+        // Animations that the element held while it was outside the document run again.
+        if context.tree_connected {
+            for animation in self.parked_animations() {
+                let document = animation.document();
+                document
+                    .script_animations()
+                    .take_back(&document, &animation);
+            }
         }
 
         if let Some(f) = self.as_maybe_form_control() {

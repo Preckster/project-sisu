@@ -1166,6 +1166,11 @@ impl Engine {
         self.view().page()
     }
 
+    /// Whether the page in front asks for rendering updates, as for an animation that moves.
+    pub fn animating(&self) -> bool {
+        self.view().webview.animating()
+    }
+
     /// Whether the page has loaded some content that is still being fetched or run.
     pub fn is_loading(&self) -> bool {
         self.view().is_loading()
