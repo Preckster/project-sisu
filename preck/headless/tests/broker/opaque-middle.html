@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A sandboxed frame with a frame</title>
+<script>
+  let answer = "the frame was refused";
+  window.addEventListener("message", function () {
+    answer = "the frame loaded";
+  });
+  // A frame that loaded speaks every 50 ms, so half a second after its load event is enough.
+  function loaded() {
+    setTimeout(() => parent.postMessage(answer, "*"), 500);
+  }
+</script>
+<iframe src="/opaque-frame.html" onload="loaded()"></iframe>

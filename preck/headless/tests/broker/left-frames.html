@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A page that is left while its frames load</title>
+<!-- The smoke test's check of a page that is left while its frames load (issue #659). The server
+     holds each frame's answer back until the page has been left, then the next page goes back.
+     Two frames are of this origin and two of another site (`localhost`); one of each may not be
+     framed (`frame-ancestors 'none'`). The frames that loaded say what they see of their
+     ancestors, and this page shows that. The test reads the text. -->
+<pre id="state">left page: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  const said = new Map();
+  let done = false;
+  window.addEventListener("message", function (event) {
+    said.set(event.data.who, event.data.ancestors.join(" ") || "nothing");
+    // Which frames have spoken so far, for the log of a run that fails.
+    if (!done) {
+      state.textContent = "left page: waiting, heard " + Array.from(said.keys()).sort().join(" ");
+    }
+  });
+  window.addEventListener("load", function () {
+    // A page that was loaded again instead of kept would have new frames, and prove nothing.
+    if (sessionStorage.getItem("left")) {
+      state.textContent = "left page: loaded again";
+      return;
+    }
+    sessionStorage.setItem("left", "yes");
+    const other = "http://localhost:" + location.port;
+    for (const [who, origin, page] of [
+      ["same", location.origin, "left-frame.html"],
+      ["cross", other, "left-frame.html"],
+      ["same-refused", location.origin, "left-frame-refused.html"],
+      ["cross-refused", other, "left-frame-refused.html"],
+    ]) {
+      const frame = document.createElement("iframe");
+      frame.src = origin + "/" + page + "?delay=1000&who=" + who;
+      document.body.appendChild(frame);
+    }
+    setTimeout(() => location.assign("/left-away.html"), 100);
+    // The timers of a page that was left stand still until it is shown again.
+    let ticks = 0;
+    const timer = setInterval(function () {
+      // After both frames that may load have spoken, a refused one gets half a second to speak.
+      if (said.has("same") && said.has("cross") && ++ticks === 10) {
+        clearInterval(timer);
+        done = true;
+        const lines = Array.from(said, ([who, ancestors]) => who + " sees " + ancestors);
+        state.textContent = "left page: " + lines.sort().join("; ") + ".";
+      }
+    }, 50);
+  });
+</script>
