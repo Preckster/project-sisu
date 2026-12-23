@@ -5,9 +5,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! How a WebSocket of a content process ends (issue #532): at a `Cancel`, before and after the
-//! server has answered, and at an action that cannot be read.
+//! server has answered, and at an action that cannot be read. And how a request ends whose
+//! server has sent its headers and holds the body back.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +24,9 @@ use net::resource_thread::new_core_resource_thread;
 use net::test_util::create_embedder_proxy;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestId, RequestMode};
-use net_traits::{CoreResourceMsg, FetchChannels, WebSocketDomAction, WebSocketNetworkEvent};
+use net_traits::{
+    CoreResourceMsg, FetchChannels, FetchResponseMsg, WebSocketDomAction, WebSocketNetworkEvent,
+};
 use profile_traits::generic_callback::GenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
@@ -185,4 +188,58 @@ fn test_an_unreadable_websocket_action_ends_the_websocket_and_not_the_router() {
     );
     sender.send(7).unwrap();
     assert_eq!(arrived.recv_timeout(WAIT), Ok(7));
+}
+
+/// A server that sends its headers and a part of the body holds the request no longer than
+/// whoever cancels it wants.
+#[test]
+fn test_cancel_closes_a_request_whose_body_stalls() {
+    let directory = TempDir::new().unwrap();
+    let network = network(&directory);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = ServoUrl::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    let (answers, received) = unbounded();
+    let callback =
+        generic_channel::GenericCallback::new(move |message: Result<FetchResponseMsg, _>| {
+            let _ = answers.send(message.unwrap());
+        })
+        .unwrap();
+    let request = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(url.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default());
+    let id = request.id;
+    network
+        .send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .unwrap();
+    let (mut connection, _) = server.accept().unwrap();
+    connection.set_read_timeout(Some(WAIT)).unwrap();
+    let mut bytes = [0; 4096];
+    assert!(connection.read(&mut bytes).unwrap() > 0, "the request");
+    connection
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n0123456789")
+        .unwrap();
+    loop {
+        if let FetchResponseMsg::ProcessResponseChunk(..) = received.recv_timeout(WAIT).unwrap() {
+            break;
+        }
+    }
+
+    network.send(CoreResourceMsg::Cancel(vec![id])).unwrap();
+    wait_for_the_close(&mut connection);
+    loop {
+        if let FetchResponseMsg::ProcessResponseEOF(_, result, _) =
+            received.recv_timeout(WAIT).expect("the request ends")
+        {
+            assert!(result.is_err(), "it was cancelled");
+            break;
+        }
+    }
 }

@@ -42,7 +42,7 @@ use webxr_api::Error as WebXRError;
 
 use crate::Refused;
 use crate::canvas::image_key_held;
-use crate::gate::gate_direct_then;
+use crate::gate::gate_direct_inner;
 use crate::gpu::{MOST_WEBGL_AREA, MOST_WEBGL_PIXELS, interpose};
 use crate::record::ProcessRecord;
 
@@ -457,6 +457,10 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
         message => message,
     };
     match check(record, &message) {
+        // Late: the image keys went with the process (check 33).
+        Ok(()) if record.is_closed() && matches!(message, WebGLMsg::SetImageKey(..)) => {
+            return None;
+        },
         Ok(()) => {},
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason);
@@ -510,7 +514,7 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
 /// answer to a request for a context can hold it. When the process is gone, the contexts that it
 /// still held are removed (the thread would keep them until it ends).
 pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeline {
-    let gate = gate_direct_then(
+    let gate = gate_direct_inner(
         record,
         CHANNEL,
         target.0.0.clone(),
@@ -527,7 +531,11 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
                 }
             }
         },
-    );
+        || {},
+        None,
+        Some(Box::new(|record, message| check(record, message).is_ok())),
+    )
+    .expect("the content process's own gate");
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
 }

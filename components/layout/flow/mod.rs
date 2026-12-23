@@ -35,6 +35,7 @@ use crate::dom_traversal::NodeAndStyleInfo;
 use crate::flow::float::{Clear, FloatBox, FloatSide, PlacementAmongFloats, SequentialLayoutState};
 use crate::flow::inline::text_run::get_font_for_first_font_for_style;
 use crate::flow::inline::{InlineContainerStateFlags, line_height};
+use crate::flow::line_clamp::LineClamp;
 use crate::flow::same_formatting_context_block::SameFormattingContextBlock;
 use crate::formatting_contexts::{Baselines, IndependentFormattingContext};
 use crate::fragment_tree::{
@@ -57,6 +58,7 @@ use crate::style_ext::{
 mod construct;
 pub mod float;
 pub mod inline;
+pub(crate) mod line_clamp;
 mod root;
 mod same_formatting_context_block;
 
@@ -536,12 +538,18 @@ impl BlockFormattingContext {
         lazy_block_size: &LazySize,
         base: Option<&LayoutBoxBase>,
     ) -> IndependentFormattingContextLayoutResult {
+        // Lines can only be counted when the blocks are laid out in tree order.
+        let max_lines = base.and_then(|base| base.style.webkit_line_clamp());
         let mut sequential_layout_state =
-            if self.contains_floats || !layout_context.allow_parallel_layout {
+            if self.contains_floats || !layout_context.allow_parallel_layout || max_lines.is_some()
+            {
                 Some(SequentialLayoutState::new(containing_block.inline_size()))
             } else {
                 None
             };
+        if let Some(state) = sequential_layout_state.as_mut() {
+            state.line_clamp = max_lines.map(LineClamp::counting);
+        }
 
         // Since this is an independent formatting context, we don't ignore block margins when
         // resolving a stretch block size of the children.
@@ -552,14 +560,44 @@ impl BlockFormattingContext {
         // adjust the static positions of the abspos within this BFC.
         let previous_positioning_context_len = positioning_context.len();
 
-        let mut flow_layout = self.contents.layout(
-            layout_context,
-            positioning_context,
-            containing_block,
-            sequential_layout_state.as_mut(),
-            CollapsibleWithParentStartMargin(false),
-            ignore_block_margins_for_stretch,
-        );
+        let layout_contents =
+            |positioning_context: &mut PositioningContext,
+             sequential_layout_state: Option<&mut SequentialLayoutState>| {
+                self.contents.layout(
+                    layout_context,
+                    positioning_context,
+                    containing_block,
+                    sequential_layout_state,
+                    CollapsibleWithParentStartMargin(false),
+                    ignore_block_margins_for_stretch,
+                )
+            };
+        let mut flow_layout =
+            layout_contents(positioning_context, sequential_layout_state.as_mut());
+        // Set when lines are hidden, to the block size that the content would have had.
+        let mut unclamped_block_size = None;
+        if let Some(max_lines) = max_lines &&
+            sequential_layout_state.as_ref().is_some_and(|state| {
+                state
+                    .line_clamp
+                    .as_ref()
+                    .is_some_and(LineClamp::has_too_many_lines)
+            })
+        {
+            let float_clearance = sequential_layout_state
+                .as_ref()
+                .and_then(|state| state.calculate_clearance(Clear::Both, &CollapsedMargin::zero()));
+            unclamped_block_size = Some(
+                flow_layout.content_block_size +
+                    flow_layout.collapsible_margins_in_children.end.solve() +
+                    float_clearance.unwrap_or_default(),
+            );
+            positioning_context.truncate(&previous_positioning_context_len);
+            let mut state = SequentialLayoutState::new(containing_block.inline_size());
+            state.line_clamp = Some(LineClamp::clamping(max_lines));
+            flow_layout = layout_contents(positioning_context, Some(&mut state));
+            sequential_layout_state = Some(state);
+        }
         debug_assert!(
             !flow_layout
                 .collapsible_margins_in_children
@@ -568,10 +606,13 @@ impl BlockFormattingContext {
 
         // The content height of a BFC root should include any float participating in that BFC
         // (https://drafts.csswg.org/css2/#root-height), we implement this by imagining there is
-        // an element with `clear: both` after the actual contents.
-        let clearance = sequential_layout_state.and_then(|sequential_layout_state| {
-            sequential_layout_state.calculate_clearance(Clear::Both, &CollapsedMargin::zero())
-        });
+        // an element with `clear: both` after the actual contents. A box that hides lines ends
+        // after its last line instead, as in Firefox.
+        let clearance = sequential_layout_state
+            .filter(|_| unclamped_block_size.is_none())
+            .and_then(|sequential_layout_state| {
+                sequential_layout_state.calculate_clearance(Clear::Both, &CollapsedMargin::zero())
+            });
 
         let content_block_size = flow_layout.content_block_size +
             flow_layout.collapsible_margins_in_children.end.solve() +
@@ -601,6 +642,25 @@ impl BlockFormattingContext {
             _ => None,
         })()
         .unwrap_or(content_block_size);
+
+        // Scripts compare `scrollHeight` with `clientHeight` to find out whether to offer
+        // "show more", so the hidden lines count there.
+        if let Some(block_size) = unclamped_block_size {
+            let size = LogicalVec2 {
+                inline: containing_block.inline_size(),
+                block: block_size,
+            };
+            flow_layout.fragments.0.push(WithLogicalRect::new(
+                Fragment::Positioning(PositioningFragment::new_scrollable_space(
+                    containing_block.style.to_arc(),
+                    size.to_physical_size(containing_block.style.writing_mode),
+                )),
+                LogicalRect {
+                    start_corner: LogicalVec2::zero(),
+                    size,
+                },
+            ));
+        }
 
         let mut apply_align_content = || {
             // Don't handle `align-content` for table cells, since at this point we still
@@ -1190,7 +1250,7 @@ fn layout_block_level_children_sequentially(
     // tracks every float encountered so far (again in tree order).
     let fragments = child_boxes
         .iter()
-        .map(|child_box| {
+        .filter_map(|child_box| {
             layout_block_level_child(
                 layout_context,
                 positioning_context,
@@ -1213,7 +1273,18 @@ fn layout_block_level_child(
     placement_state: &mut PlacementState,
     ignore_block_margins_for_stretch: LogicalSides1D<bool>,
     has_inline_parent: bool,
-) -> FragmentAndLogicalRect {
+) -> Option<FragmentAndLogicalRect> {
+    // A box that starts after the clamp point of `-webkit-line-clamp` is laid out, so that it
+    // is up to date when it shows again, but it takes no space and is left out of the tree.
+    let position_before_clamped_box = sequential_layout_state
+        .as_deref()
+        .filter(|state| {
+            state
+                .line_clamp
+                .as_ref()
+                .is_some_and(LineClamp::is_past_clamp_point)
+        })
+        .map(|state| (state.bfc_relative_block_position, state.current_margin));
     let positioning_context_length_before_layout = positioning_context.len();
     let mut fragment = child_box.layout(
         layout_context,
@@ -1227,6 +1298,45 @@ fn layout_block_level_child(
         has_inline_parent,
     );
 
+    if let Some((block_position, margin)) = position_before_clamped_box {
+        if let Some(state) = sequential_layout_state {
+            state.bfc_relative_block_position = block_position;
+            state.current_margin = margin;
+        }
+        // The absolutely positioned boxes in it (or the box itself, if it is one) whose
+        // containing block is further out are still shown, as in Firefox. Their
+        // placeholders take the place of the box in the tree.
+        let placeholders =
+            positioning_context.placeholders_since(&positioning_context_length_before_layout);
+        if placeholders.is_empty() {
+            return None;
+        }
+        let rect = LogicalRect {
+            start_corner: LogicalVec2 {
+                inline: Au::zero(),
+                block: placement_state.current_block_direction_position,
+            },
+            size: LogicalVec2::zero(),
+        };
+        positioning_context.adjust_static_position_of_hoisted_fragments(
+            &rect,
+            placement_state.containing_block.style.writing_mode,
+            positioning_context_length_before_layout,
+        );
+        let fragment = Fragment::Positioning(PositioningFragment::new_anonymous(
+            placement_state.containing_block.style.to_arc(),
+            LogicalVec2::zero(),
+            FragmentChildren(
+                placeholders
+                    .into_iter()
+                    .map(|fragment| FragmentAndLogicalRect::new(fragment, LogicalRect::zero()))
+                    .collect(),
+            ),
+            false, /* is_line_box */
+        ));
+        return Some(FragmentAndLogicalRect::new(fragment, rect));
+    }
+
     placement_state.place_fragment_and_update_baseline(&mut fragment, sequential_layout_state);
     positioning_context.adjust_static_position_of_hoisted_fragments(
         &fragment.logical_rect,
@@ -1234,7 +1344,7 @@ fn layout_block_level_child(
         positioning_context_length_before_layout,
     );
 
-    fragment
+    Some(fragment)
 }
 
 impl BlockLevelBox {

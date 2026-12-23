@@ -16,9 +16,16 @@
 //! The first half of the budget is for whoever asks. Above it, a process may hold at most **half
 //! of what the others leave**, never more than [`GUARANTEED_DESCRIPTORS`] and never less than
 //! [`LEAST_DESCRIPTORS`]: processes that are at their bounds leave room for the next one.
+//!
+//! What a closed process still holds (requests that its cancel has not ended) counts against the
+//! share of every later process of the same site, so that a site does not start again with a
+//! fresh share while its old requests live.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+
+use servo_url::Host;
 
 /// What one sender of a content process costs the first process: three descriptors for the
 /// channel that answers into it ([`crate::answers`]) and one for what the answer waits for (a
@@ -35,9 +42,10 @@ pub const DESCRIPTORS_OF_A_PROCESS: usize = 32;
 
 /// How many descriptors a process that is over the shared half of the budget may still hold, when
 /// the others leave room for twice as many. An honest page stays below it: a content process has
-/// at most 100 fetches under way (`net_traits::MOST_FETCHES_AT_ONCE`), of 6 descriptors at the
-/// most.
-pub const GUARANTEED_DESCRIPTORS: usize = 768;
+/// at most 100 fetches under way and 16 ahead of them (`net_traits::MOST_FETCHES_AT_ONCE`,
+/// `MOST_FETCHES_AHEAD`), of 6 descriptors at the most, [`MOST_PREFETCHES`] prefetches of 4 and
+/// [`MOST_WEBSOCKETS`] WebSockets of 7.
+pub const GUARANTEED_DESCRIPTORS: usize = 984;
 
 /// What a process may hold above the shared half even when the others have left little.
 pub const LEAST_DESCRIPTORS: usize = 96;
@@ -47,8 +55,10 @@ pub const LEAST_DESCRIPTORS: usize = 96;
 /// that what a page reads ahead does not take the share of the requests that it then makes.
 pub const MOST_PREFETCHES: usize = 16;
 
-/// How many WebSockets one process has at once.
-pub const MOST_WEBSOCKETS: usize = 200;
+/// How many WebSockets one process has at once. A WebSocket takes no turn (it may stay open for
+/// as long as the page does), so this is what keeps a process within
+/// [`GUARANTEED_DESCRIPTORS`].
+pub const MOST_WEBSOCKETS: usize = 32;
 
 /// One of a bounded number of things that a process has at once, given back when dropped.
 #[derive(Debug)]
@@ -79,6 +89,8 @@ pub struct DescriptorBudget {
     /// How much of `most` is for whoever asks.
     shared: usize,
     used: AtomicUsize,
+    /// What the closed processes of each site still hold.
+    left: Mutex<HashMap<Host, Vec<Weak<AtomicUsize>>>>,
 }
 
 impl DescriptorBudget {
@@ -99,7 +111,43 @@ impl DescriptorBudget {
             most,
             shared: most / 2,
             used: AtomicUsize::new(0),
+            left: Mutex::default(),
         })
+    }
+
+    /// A process of `site` has been closed: what `own` still counts is charged to the share of
+    /// the later processes of that site, until it is given back.
+    pub(crate) fn leave(&self, site: &Host, own: &Arc<AtomicUsize>) {
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        // What has been given back whole is forgotten.
+        left.retain(|_, counts| {
+            counts.retain(|count| {
+                count
+                    .upgrade()
+                    .is_some_and(|count| count.load(Ordering::Relaxed) > 0)
+            });
+            !counts.is_empty()
+        });
+        if own.load(Ordering::Relaxed) > 0 {
+            left.entry(site.clone())
+                .or_default()
+                .push(Arc::downgrade(own));
+        }
+    }
+
+    /// What the closed processes of `site` still hold.
+    pub(crate) fn left_by(&self, site: &Host) -> usize {
+        self.left
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(site)
+            .map_or(0, |counts| {
+                counts
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .map(|count| count.load(Ordering::Relaxed))
+                    .sum()
+            })
     }
 
     /// The budget of this process, the first: made from its limit on open descriptors when the
@@ -133,13 +181,15 @@ impl DescriptorBudget {
     }
 
     /// Take `cost` descriptors for a process that holds `own` (which counts them too), or why it
-    /// may not.
+    /// may not. `left` is what closed processes of its site still hold, which counts against its
+    /// share.
     pub(crate) fn take(
         self: &Arc<Self>,
         own: &Arc<AtomicUsize>,
+        left: usize,
         cost: usize,
     ) -> Result<HeldDescriptors, String> {
-        let own_before = own.fetch_add(cost, Ordering::Relaxed);
+        let own_before = own.fetch_add(cost, Ordering::Relaxed) + left;
         // A loop of its own: `fetch_update` is deprecated, and `try_update` is newer than the
         // minimum Rust version.
         let mut used = self.used.load(Ordering::Relaxed);
@@ -203,7 +253,7 @@ mod tests {
     fn fill(budget: &Arc<DescriptorBudget>, most: usize) -> Vec<HeldDescriptors> {
         let own = Arc::new(AtomicUsize::new(0));
         (0..most)
-            .map_while(|_| budget.take(&own, DESCRIPTORS_OF_A_SENDER).ok())
+            .map_while(|_| budget.take(&own, 0, DESCRIPTORS_OF_A_SENDER).ok())
             .collect()
     }
 
@@ -240,13 +290,24 @@ mod tests {
         }
     }
 
+    /// The most that one honest page has under way fits in what a process is guaranteed.
+    #[test]
+    fn a_page_at_every_bound_is_within_its_guarantee() {
+        let requests = (net_traits::MOST_FETCHES_AT_ONCE + net_traits::MOST_FETCHES_AHEAD) *
+            (DESCRIPTORS_OF_A_SENDER + DESCRIPTORS_OF_A_CHANNEL);
+        let prefetches = MOST_PREFETCHES * DESCRIPTORS_OF_A_SENDER;
+        // The sender of its events, the callback they pass through, and the page's receiver.
+        let websockets = MOST_WEBSOCKETS * (DESCRIPTORS_OF_A_SENDER + DESCRIPTORS_OF_A_CHANNEL + 1);
+        assert!(requests + prefetches + websockets <= GUARANTEED_DESCRIPTORS);
+    }
+
     #[test]
     fn what_is_refused_is_not_counted() {
         let budget = DescriptorBudget::for_limit(64);
         let own = Arc::new(AtomicUsize::new(0));
-        assert!(budget.take(&own, 49).is_err());
+        assert!(budget.take(&own, 0, 49).is_err());
         assert_eq!((budget.used(), own.load(Ordering::Relaxed)), (0, 0));
-        let held = budget.take(&own, 48).expect("all of it");
+        let held = budget.take(&own, 0, 48).expect("all of it");
         assert_eq!((budget.used(), own.load(Ordering::Relaxed)), (48, 48));
         drop(held);
         assert_eq!((budget.used(), own.load(Ordering::Relaxed)), (0, 0));

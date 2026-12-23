@@ -69,6 +69,9 @@ pub enum RequestPurpose {
     /// The engine used a kept copy of a file and is fetching a fresh one in the
     /// background (stale-while-revalidate). The page asked once, and was answered.
     BackgroundRefresh,
+    /// The embedder asked for a file of its own accord, to download it or to go on with a
+    /// download (`NetworkManager::fetch_download`). No page causes this request.
+    OwnDownload,
 }
 
 /// A request [destination](https://fetch.spec.whatwg.org/#concept-request-destination)
@@ -537,6 +540,9 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#concept-request-destination>
     pub destination: Destination,
     pub synchronous: bool,
+    /// Whether the sender asks the first process to say that it has passed the request on
+    /// ([`crate::FetchResponseMsg::Accepted`]). Only the fetch thread sets it.
+    pub wants_acceptance: bool,
     pub mode: RequestMode,
 
     /// <https://fetch.spec.whatwg.org/#concept-request-cache-mode>
@@ -619,6 +625,7 @@ impl RequestBuilder {
             service_workers_mode: ServiceWorkersMode::All,
             destination: Destination::None,
             synchronous: false,
+            wants_acceptance: false,
             mode: RequestMode::NoCors,
             cache_mode: CacheMode::Default,
             use_cors_preflight: false,

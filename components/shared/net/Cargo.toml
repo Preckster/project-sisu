@@ -12,7 +12,6 @@ description.workspace = true
 [lib]
 name = "net_traits"
 path = "lib.rs"
-test = false
 doctest = false
 
 [features]

@@ -3,7 +3,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
 
 use app_units::Au;
 use cssparser::Parser;
@@ -751,13 +750,20 @@ impl IntersectionObserver {
     }
 
     /// Step 2.2.1-2.2.21 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
+    ///
+    /// Returns the earliest time at which a target that the `delay` held back, and that has
+    /// something to tell, is due. The [`Document`] has to update the rendering again then:
+    /// a page that stands still would not do so by itself.
     pub(crate) fn update_intersection_observations_steps(
         &self,
         cx: &mut JSContext,
         document: &Document,
         time: CrossProcessInstant,
         root_bounds: Option<Rect<Au, CSSPixel>>,
-    ) {
+    ) -> Option<CrossProcessInstant> {
+        let delay = time::Duration::milliseconds(self.delay.get().max(0).into());
+        let mut held_back_until: Option<CrossProcessInstant> = None;
+
         for target in &*self.observation_targets.borrow() {
             // Step 1
             // > Let registration be the IntersectionObserverRegistration record in target’s internal
@@ -766,17 +772,22 @@ impl IntersectionObserver {
 
             // Step 2
             // > If (time - registration.lastUpdateTime < observer.delay), skip further processing for target.
-            if time - registration.last_update_time.get() <
-                Duration::from_millis(self.delay.get().max(0) as u64)
-            {
-                continue;
-            }
+            // A target that was never looked at has no last update and is not held back.
+            let due = registration
+                .last_update_time
+                .get()
+                .map(|last_update_time| last_update_time + delay)
+                .filter(|due| time < *due);
 
             // Step 3
             // > Set registration.lastUpdateTime to time.
-            registration.last_update_time.set(time);
+            if due.is_none() {
+                registration.last_update_time.set(Some(time));
+            }
 
             // step 4-14
+            // These change nothing, so they also tell whether a held back target has
+            // something to tell.
             let same_origin_domain = self.is_same_origin_domain_target(target);
             let intersection_output =
                 self.maybe_compute_intersection_output(cx, target, root_bounds, same_origin_domain);
@@ -795,10 +806,21 @@ impl IntersectionObserver {
             // > if isVisible does not equal previousIsVisible,
             // > queue an IntersectionObserverEntry, passing in observer, time, rootBounds,
             // > targetRect, intersectionRect, isIntersecting, isVisible, and target.
-            if Some(intersection_output.threshold_index) != previous_threshold_index ||
+            let changed = Some(intersection_output.threshold_index) != previous_threshold_index ||
                 intersection_output.is_intersecting != previous_is_intersecting ||
-                intersection_output.is_visible != previous_is_visible
-            {
+                intersection_output.is_visible != previous_is_visible;
+
+            // The rest of step 2 waits until the target is due. Only a target with
+            // something to tell asks for that: otherwise targets that are due at
+            // different times would keep asking for each other for ever.
+            if let Some(due) = due {
+                if changed {
+                    held_back_until = Some(held_back_until.map_or(due, |other| other.min(due)));
+                }
+                continue;
+            }
+
+            if changed {
                 // > For a same-origin-domain target, this will be the root intersection
                 // > rectangle. Otherwise, this will be null.
                 self.queue_an_intersectionobserverentry(
@@ -829,6 +851,8 @@ impl IntersectionObserver {
                 .previous_is_visible
                 .set(intersection_output.is_visible);
         }
+
+        held_back_until
     }
 
     fn resolve_percentages_with_basis(
@@ -968,7 +992,7 @@ pub(crate) struct IntersectionObserverRegistration {
     previous_threshold_index: Cell<Option<ThresholdIndex>>,
     previous_is_intersecting: Cell<bool>,
     #[no_trace]
-    last_update_time: Cell<CrossProcessInstant>,
+    last_update_time: Cell<Option<CrossProcessInstant>>,
     previous_is_visible: Cell<bool>,
 }
 
@@ -983,7 +1007,7 @@ impl IntersectionObserverRegistration {
             observer: Dom::from_ref(observer),
             previous_threshold_index: Cell::new(None),
             previous_is_intersecting: Cell::new(false),
-            last_update_time: Cell::new(CrossProcessInstant::epoch()),
+            last_update_time: Cell::new(None),
             previous_is_visible: Cell::new(false),
         }
     }

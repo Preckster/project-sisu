@@ -123,11 +123,18 @@ fn admit(
     record: &Arc<ProcessRecord>,
     target: GenericSender<CanvasMsg>,
 ) -> Option<GenericSender<CanvasMsg>> {
-    try_gate_direct_then(record, CHANNEL, target, rule, |record, target| {
-        for id in record.take_canvases() {
-            let _ = target.send((CanvasId(id), CanvasCommand::Destroy));
-        }
-    })
+    try_gate_direct_then(
+        record,
+        CHANNEL,
+        target,
+        rule,
+        |record, target| {
+            for id in record.take_canvases() {
+                let _ = target.send((CanvasId(id), CanvasCommand::Destroy));
+            }
+        },
+        Some(Box::new(|record, message| check(record, message).is_ok())),
+    )
     .map_err(|reason| record.refuse(CHANNEL, "CreateCanvasPaintThread", reason))
     .ok()
 }
@@ -273,7 +280,9 @@ pub fn image_key_held(
     message: &'static str,
     key: ImageKey,
 ) -> Result<(), Refused> {
-    if record.holds_image_key(key) {
+    // A key that the process held until it ended is one that it had the right to name: the rule
+    // drops the message that comes late, and does not count it.
+    if record.holds_image_key(key) || record.held_image_key_at_end(key) {
         return Ok(());
     }
     Err(Refused::new(
@@ -283,6 +292,14 @@ pub fn image_key_held(
             PainterId::from(key.0)
         ),
     ))
+}
+
+fn names_an_image_key(command: &CanvasCommand) -> bool {
+    match command {
+        CanvasCommand::SetImageKey(_) => true,
+        CanvasCommand::ProcessBatchMessages(commands) => commands.iter().any(names_an_image_key),
+        _ => false,
+    }
 }
 
 fn command_name(command: &CanvasCommand) -> &'static str {
@@ -330,6 +347,8 @@ pub fn check(record: &ProcessRecord, message: &CanvasMsg) -> Result<(), Refused>
 /// close (it is the process's own sender: F31).
 pub fn rule(record: &Arc<ProcessRecord>, message: CanvasMsg) -> Option<CanvasMsg> {
     match plan(record, &message) {
+        // Late: the keys went with the process. Nothing is to be updated for it.
+        Ok(_) if record.is_closed() && names_an_image_key(&message.1) => None,
         Ok(plan) => {
             plan.commit(record);
             Some(message)

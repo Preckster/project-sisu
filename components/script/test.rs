@@ -325,6 +325,31 @@ pub mod webgl {
     }
 }
 
+pub mod svg_file {
+    use std::rc::Rc;
+
+    use servo_url::ServoUrl;
+
+    use crate::dom::svg::svg_file::{FileDefinitions, FileReference, SvgFile};
+
+    /// The source of the elements with these ids of an SVG file, as a picture gets it, or `None` if
+    /// the file is refused.
+    pub fn source_of_elements<'a>(
+        file: &str,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let url = ServoUrl::parse("https://example.com/icons.svg").expect("This is a URL");
+        let file = Rc::new(SvgFile::parse(file, url.clone(), url.clone())?);
+        let mut definitions = FileDefinitions::default();
+        for id in ids {
+            let mut url = url.clone();
+            url.set_fragment(Some(id));
+            definitions.name(FileReference::new(url));
+        }
+        Some(definitions.into_source(|_| Some(file.clone())))
+    }
+}
+
 /// A real `Window` on Boa for the tests of the generated glue (issue 18 of `docs/design/boa-swap/milestone-4.md`).
 #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
 pub mod real_window {

@@ -707,3 +707,103 @@ fn check_532_an_admitted_process_takes_its_requests_with_it() {
         Ok(CoreResourceMsg::Cancel(ids)) if ids == [id]
     ));
 }
+
+/// The content process stops counting a request that it hears nothing of, so the first process
+/// says that it has passed a request on, to whoever asks for that, before the network answers.
+#[test]
+fn check_532_a_passed_request_is_acknowledged() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let (_record, gate, _target, port) = with_the_rules("accepted", &budget);
+    let ask = |wants_acceptance: bool| {
+        let (callback, answers) =
+            GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+        let mut builder = request();
+        builder.wants_acceptance = wants_acceptance;
+        let id = builder.id;
+        gate.send(CoreResourceMsg::Fetch(
+            builder,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .expect("the gate takes it");
+        let passed = port
+            .try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("the request was not passed on"));
+        (id, answers, passed)
+    };
+    let (id, answers, _passed) = ask(true);
+    assert!(matches!(
+        answers.try_recv_timeout(Duration::from_secs(10)),
+        Ok(FetchResponseMsg::Accepted(accepted)) if accepted == id
+    ));
+    let (_, answers, _passed) = ask(false);
+    assert!(answers.try_recv_timeout(Duration::from_secs(1)).is_err());
+}
+
+/// A navigation whose answer cannot be watched is answered with an error: passed on unwatched,
+/// its redirect would be refused and the page would load by halves.
+#[test]
+fn check_532_a_navigation_that_cannot_be_watched_is_refused() {
+    let _one = ipc();
+    // Room for the process and the sender of one request, and not for what watches it.
+    let budget = DescriptorBudget::for_limit(48);
+    assert_eq!(
+        budget.most(),
+        DESCRIPTORS_OF_A_PROCESS + DESCRIPTORS_OF_A_SENDER
+    );
+    let (record, gate, _target, port) = with_the_rules("navigates", &budget);
+    let pipeline = PipelineId {
+        namespace_id: PipelineNamespaceId(7),
+        index: Index::new(1).expect("an index"),
+    };
+    record.name_page(pipeline, &own_url());
+    let (callback, answers) =
+        GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+    let builder = request()
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(pipeline));
+    gate.send(CoreResourceMsg::Fetch(
+        builder,
+        FetchChannels::ResponseMsg(callback),
+    ))
+    .expect("the gate takes it");
+    assert!(matches!(
+        answers.try_recv_timeout(Duration::from_secs(10)),
+        Ok(FetchResponseMsg::ProcessResponse(_, Err(_)))
+    ));
+    assert!(port.try_recv().is_err());
+    let refusals = record.refusals();
+    assert!(
+        refusals[0].reason.contains("could not be checked"),
+        "{refusals:?}"
+    );
+}
+
+/// What a closed process leaves at the network counts against the next process of its site, so
+/// that the site does not start again with a share of its own.
+#[test]
+fn check_532_a_site_gets_no_new_share_while_its_old_requests_live() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(2048);
+    let process = |label: &str, url: &str| {
+        let process = Process::new(label, &budget);
+        process
+            .record
+            .hold_url(&ServoUrl::parse(url).expect("an address"));
+        process
+    };
+    let first = process("first", "http://own.example/");
+    assert!(first.ask(768) > 0);
+    first.record.close();
+    let second = process("second", "http://own.example/");
+    assert_eq!(second.ask(64), 0, "the old requests still live");
+    let other = process("other", "http://other.example/");
+    assert!(other.ask(64) > 0, "another site has its share");
+    other.held.lock().unwrap().clear();
+    // The network lets go of what the first process asked for.
+    first.held.lock().unwrap().clear();
+    wait_until("the budget to be given back", || {
+        budget.used() == 3 * DESCRIPTORS_OF_A_PROCESS
+    });
+    assert_eq!(second.ask(64), 64);
+}

@@ -420,6 +420,9 @@ pub fn rule(record: &Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintM
                         first, second, reply, painter,
                     ))
                 },
+                // Late: the message passed the check, and its sender cannot be answered into
+                // because the process has ended.
+                Err(_) if record.is_closed() => None,
                 Err(reason) => {
                     record.refuse(CHANNEL, "GenerateFontKeys", reason);
                     None

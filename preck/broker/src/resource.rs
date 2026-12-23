@@ -627,6 +627,8 @@ fn every_field_is_known(builder: &RequestBuilder) {
         is_internal_request: _,
         backpressure_mode: _,
         purpose: _,
+        // Only asks for one more answer to the process itself (`to_accept`).
+        wants_acceptance: _,
     } = builder;
     if let Some(client) = client {
         let RequestClient {
@@ -869,6 +871,20 @@ fn check_using(
     }
 }
 
+/// Whether the process had the right to send `message`, which was read after its record was
+/// closed ([`crate::gate::Late`]): [`check`]. The number of a request that it had the right to
+/// make is noted, so that the `Cancel` that follows it is not counted either.
+pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
+    let honest = check(record, message).is_ok();
+    if honest &&
+        let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
+            message
+    {
+        record.note_request(builder.id);
+    }
+    honest
+}
+
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for
 /// ever: a request gets a network error, a cookie question gets an empty answer. What has no one
 /// waiting is dropped, and a reply channel in it closes.
@@ -1034,6 +1050,32 @@ fn names_a_kept_answer(builder: &RequestBuilder) -> bool {
         .is_some_and(|client| !client.preloaded_resources.is_empty())
 }
 
+/// Refuse a request whose answer cannot be watched, and answer it.
+fn unwatched(
+    record: &ProcessRecord,
+    name: &'static str,
+    message: CoreResourceMsg,
+    error: impl std::fmt::Debug,
+) -> Option<CoreResourceMsg> {
+    let reason = format!("its answer could not be checked ({error:?})");
+    record.refuse(CHANNEL, name, reason.clone());
+    answer_refusal(message, &reason);
+    None
+}
+
+/// Whom to tell that the request was passed on, if its sender asked for that.
+fn to_accept(message: &CoreResourceMsg) -> Option<(RequestId, GenericCallback<FetchResponseMsg>)> {
+    match message {
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) |
+        CoreResourceMsg::FetchRedirect(builder, _, callback)
+            if builder.wants_acceptance =>
+        {
+            Some((builder.id, callback.clone()))
+        },
+        _ => None,
+    }
+}
+
 /// A request that is passed on is watched where its answer is read: a navigation, for the
 /// address that it was answered with (check 8), and every other request, for what it may be
 /// answered with (check 12).
@@ -1048,9 +1090,9 @@ fn names_a_kept_answer(builder: &RequestBuilder) -> bool {
 /// may name no kept answer ([`a_navigation_names_no_kept_answer`]), and on the channels
 /// `WebSocket` and `Prefetch` the network sends the process no body.
 ///
-/// A navigation whose answer cannot be watched is still passed on: the process then holds no
-/// site that the redirect led to, which costs only the process. Another request whose answer
-/// cannot be watched is **not** passed on: the answer would reach the process whole.
+/// A request whose answer cannot be watched is **not** passed on, and is answered with a network
+/// error: the answer would reach the process whole, or, for a navigation, the process would not
+/// hold the site that a redirect led to and its page would load by halves.
 fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match message {
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
@@ -1058,27 +1100,38 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         {
             // (A navigation that was passed on is for a pipeline: `navigation_to_a_named_address`
             // refuses one that names none.)
-            let callback = match builder.pipeline_id {
-                Some(pipeline) => {
-                    watching(record, callback.clone(), Watching::Navigation(pipeline))
-                        .unwrap_or(callback)
-                },
-                None => callback,
+            let Some(pipeline) = builder.pipeline_id else {
+                return Some(CoreResourceMsg::Fetch(
+                    builder,
+                    FetchChannels::ResponseMsg(callback),
+                ));
             };
-            Some(CoreResourceMsg::Fetch(
-                builder,
-                FetchChannels::ResponseMsg(callback),
-            ))
+            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+                Ok(callback) => Some(CoreResourceMsg::Fetch(
+                    builder,
+                    FetchChannels::ResponseMsg(callback),
+                )),
+                Err(error) => unwatched(
+                    record,
+                    "Fetch",
+                    CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
+                    error,
+                ),
+            }
         },
         CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
-            let callback = match builder.pipeline_id {
-                Some(pipeline) => {
-                    watching(record, callback.clone(), Watching::Navigation(pipeline))
-                        .unwrap_or(callback)
-                },
-                None => callback,
+            let Some(pipeline) = builder.pipeline_id else {
+                return Some(CoreResourceMsg::FetchRedirect(builder, answer, callback));
             };
-            Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
+            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+                Ok(callback) => Some(CoreResourceMsg::FetchRedirect(builder, answer, callback)),
+                Err(error) => unwatched(
+                    record,
+                    "FetchRedirect",
+                    CoreResourceMsg::FetchRedirect(builder, answer, callback),
+                    error,
+                ),
+            }
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) => {
             match watching(record, callback.clone(), Watching::Opaque(Box::default())) {
@@ -1086,15 +1139,12 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
                     builder,
                     FetchChannels::ResponseMsg(callback),
                 )),
-                Err(error) => {
-                    let reason = format!("its answer could not be checked ({error:?})");
-                    record.refuse(CHANNEL, "Fetch", reason.clone());
-                    answer_refusal(
-                        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
-                        &reason,
-                    );
-                    None
-                },
+                Err(error) => unwatched(
+                    record,
+                    "Fetch",
+                    CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
+                    error,
+                ),
             }
         },
         // A prefetch carries no sender, so nothing has counted it. The network is given one of
@@ -1273,27 +1323,37 @@ where
 {
     let (record_after, network) = (Arc::clone(record), target.clone());
     let cancelled_again = AtomicBool::new(false);
-    gate_answering_notify(record, CHANNEL, target, rule, turned_away, move || {
-        if record_after.is_closed() && !cancelled_again.swap(true, Ordering::Relaxed) {
-            record_after.cancel_late_requests(&network);
-        }
-    })
+    gate_answering_notify(
+        record,
+        CHANNEL,
+        target,
+        rule,
+        turned_away,
+        late,
+        move || {
+            if record_after.is_closed() && !cancelled_again.swap(true, Ordering::Relaxed) {
+                record_after.cancel_late_requests(&network);
+            }
+        },
+    )
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
-    // The requests of a process whose record is closed have been cancelled, and no later one
-    // would be: it is not passed on. (One with a sender is turned away already; a prefetch has
-    // none.) Nothing is counted: the last messages of an honest process arrive here too.
-    if record.is_closed() &&
-        matches!(
-            message,
-            CoreResourceMsg::Fetch(..) | CoreResourceMsg::FetchRedirect(..)
-        )
-    {
-        return None;
-    }
     match check_using(record, &message, Use::UseUp) {
+        // The requests of a process whose record is closed have been cancelled, and no later
+        // one would be: it is not passed on. (One with a sender is turned away already; a
+        // prefetch has none.) Nothing is counted: the last messages of an honest process arrive
+        // here too.
+        Ok(())
+            if record.is_closed() &&
+                matches!(
+                    message,
+                    CoreResourceMsg::Fetch(..) | CoreResourceMsg::FetchRedirect(..)
+                ) =>
+        {
+            None
+        },
         Ok(()) => {
             number_kept_answers(record, &mut message);
             note_passed(record, &message);
@@ -1305,7 +1365,16 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
                 return None;
             }
             // `None`: a gate or channel that could not be made, refused and recorded.
-            watch(record, interpose_replies(record, message)?)
+            let message = interpose_replies(record, message)?;
+            // The content process holds back requests over its bound, and stops counting one
+            // that nothing is heard of. So it is told, before the network has the request, that
+            // this one was read and passed on.
+            let accept = to_accept(&message);
+            let message = watch(record, message)?;
+            if let Some((id, callback)) = accept {
+                let _ = callback.send(FetchResponseMsg::Accepted(id));
+            }
+            Some(message)
         },
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason.clone());

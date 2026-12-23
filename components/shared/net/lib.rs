@@ -33,15 +33,15 @@ use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use serde_with::{FromInto, serde_as};
 use servo_base::generic_channel::{
-    self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericSend, GenericSender,
-    SendResult,
+    self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericReceiver, GenericSend,
+    GenericSender, SendResult,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use uuid::Uuid;
 
 use crate::response::RedirectTaint;
-pub use crate::turns::MOST_FETCHES_AT_ONCE;
+pub use crate::turns::{MOST_FETCHES_AHEAD, MOST_FETCHES_AT_ONCE};
 use crate::turns::{Turns, goes_ahead};
 
 /// Identifies a pending asynchronous cookie operation initiated by the embedder.
@@ -270,6 +270,10 @@ impl From<ReferrerPolicy> for ReferrerPolicyHeader {
 #[expect(clippy::large_enum_variant)]
 #[derive(Debug, Deserialize, Serialize)]
 pub enum FetchResponseMsg {
+    /// The first process of a browser with content processes has read the request and passed it
+    /// on. Only a request with [`RequestBuilder::wants_acceptance`] is answered so, and the
+    /// [`FetchThread`] keeps it to itself.
+    Accepted(RequestId),
     // todo: should have fields for transmitted/total bytes
     ProcessRequestBody(RequestId),
     // todo: send more info about the response (or perhaps the entire Response)
@@ -283,6 +287,7 @@ pub enum FetchResponseMsg {
 impl FetchResponseMsg {
     pub fn request_id(&self) -> RequestId {
         match self {
+            FetchResponseMsg::Accepted(id) |
             FetchResponseMsg::ProcessRequestBody(id) |
             FetchResponseMsg::ProcessResponse(id, ..) |
             FetchResponseMsg::ProcessResponseChunk(id, ..) |
@@ -963,13 +968,25 @@ enum ToFetchThreadMessage {
         /* core resource thread channel */ CoreResourceThread,
     ),
     FetchResponse(FetchResponseMsg),
+    /// A thread waits for a turn for a request that it sends itself.
+    WaitForTurn(RequestId, Sender<()>),
+    /// The request of that thread is over.
+    EndTurn(RequestId),
     /// Stop the background thread.
     Exit,
 }
 
 pub type BoxedFetchCallback = Box<dyn FnMut(FetchResponseMsg) + Send + 'static>;
 
-/// What [`FetchThread::start`] sends.
+/// What waits for a turn.
+enum Waiting {
+    /// What [`FetchThread::start`] sends.
+    Fetch(Box<WaitingFetch>),
+    /// A thread that stands still until it may send its request itself
+    /// ([`send_blocking_fetch`]).
+    Blocked(RequestId, Sender<()>),
+}
+
 struct WaitingFetch {
     request_builder: RequestBuilder,
     response_init: Option<ResponseInit>,
@@ -993,7 +1010,7 @@ pub struct FetchThread {
     to_fetch_sender: GenericCallback<FetchResponseMsg>,
     /// In a process whose requests go to another process: how many are under way, and those
     /// that wait for their turn (see [`MOST_FETCHES_AT_ONCE`]).
-    turns: Turns<WaitingFetch>,
+    turns: Turns<Waiting>,
 }
 
 impl FetchThread {
@@ -1051,18 +1068,33 @@ impl FetchThread {
                     callback,
                     core_resource_thread,
                 )) => {
-                    let fetch = WaitingFetch {
+                    let id = request_builder.id;
+                    let ahead = goes_ahead(&request_builder);
+                    let fetch = Waiting::Fetch(Box::new(WaitingFetch {
                         request_builder,
                         response_init,
                         callback,
                         core_resource_thread,
-                    };
-                    let id = fetch.request_builder.id;
-                    let ahead = goes_ahead(&fetch.request_builder);
+                    }));
                     let now = self.turns.arrive(id, fetch, ahead, Instant::now());
                     if let Some(fetch) = now &&
                         !self.start(fetch)
                     {
+                        break;
+                    }
+                },
+                // A thread that stands still goes ahead, as a navigation does.
+                Ok(ToFetchThreadMessage::WaitForTurn(id, go)) => {
+                    let blocked = Waiting::Blocked(id, go);
+                    let now = self.turns.arrive(id, blocked, true, Instant::now());
+                    if let Some(blocked) = now &&
+                        !self.start(blocked)
+                    {
+                        break;
+                    }
+                },
+                Ok(ToFetchThreadMessage::EndTurn(id)) => {
+                    if !self.end_turns(&[id]) {
                         break;
                     }
                 },
@@ -1074,6 +1106,9 @@ impl FetchThread {
                         break;
                     }
                     self.turns.answered(request_id);
+                    if matches!(fetch_response_msg, FetchResponseMsg::Accepted(..)) {
+                        continue;
+                    }
                     let mut active_fetch = match self.active_fetches.entry(request_id) {
                         Entry::Occupied(occupied_entry) => occupied_entry,
                         Entry::Vacant(..) => {
@@ -1101,7 +1136,11 @@ impl FetchThread {
 
                     // A request that still waited for its turn is never sent: its caller, unless
                     // it has forgotten it, is told that it was cancelled.
-                    for (request_id, mut fetch) in self.turns.leave(&request_ids) {
+                    for (request_id, waiting) in self.turns.leave(&request_ids) {
+                        // A thread that waited sees its channel close.
+                        let Waiting::Fetch(mut fetch) = waiting else {
+                            continue;
+                        };
                         if forget {
                             continue;
                         }
@@ -1129,15 +1168,26 @@ impl FetchThread {
         }
     }
 
-    /// Send a request to the network. `false` if the network is gone.
-    fn start(&mut self, fetch: WaitingFetch) -> bool {
+    /// Send a request to the network, or let the thread that waits send its own. `false` if the
+    /// network is gone.
+    fn start(&mut self, waiting: Waiting) -> bool {
+        let fetch = match waiting {
+            Waiting::Fetch(fetch) => *fetch,
+            Waiting::Blocked(id, go) => {
+                // Its answers do not pass through here: it holds the turn until it says so.
+                self.turns.answered(id);
+                let _ = go.send(());
+                return true;
+            },
+        };
         let WaitingFetch {
-            request_builder,
+            mut request_builder,
             response_init,
             callback,
             core_resource_thread,
         } = fetch;
         let request_builder_id = request_builder.id;
+        request_builder.wants_acceptance = generic_channel::use_ipc();
 
         // Only redirects have a `response_init` field.
         let message = match response_init {
@@ -1174,7 +1224,7 @@ impl FetchThread {
     }
 
     /// Start those whose turn it now is. `false` if the network is gone.
-    fn start_all(&mut self, fetches: Vec<WaitingFetch>) -> bool {
+    fn start_all(&mut self, fetches: Vec<Waiting>) -> bool {
         for fetch in fetches {
             if !self.start(fetch) {
                 return false;
@@ -1242,6 +1292,50 @@ pub fn fetch_async(
     callback: BoxedFetchCallback,
 ) {
     FetchThread::fetch_async(core_resource_thread, request, response_init, callback);
+}
+
+/// Ask the resource thread for `request`, for a thread that then waits for the answer on the
+/// channel that is given back.
+///
+/// The resource thread ends while the engine shuts down, and a worker's thread may still be running
+/// then. A request that cannot be sent is a network error.
+///
+/// The thread waits for a turn first, ahead of the requests that wait ([`MOST_FETCHES_AT_ONCE`]),
+/// and holds it until the [`Turn`] that is given back is dropped.
+pub fn send_blocking_fetch(
+    core_resource_thread: &CoreResourceThread,
+    request: RequestBuilder,
+) -> Result<(GenericReceiver<FetchResponseMsg>, Turn), NetworkError> {
+    let fetch_thread = FETCH_THREAD.get_or_init(FetchThread::spawn);
+    let (go, turn_has_come) = unbounded();
+    let _ = fetch_thread
+        .sender
+        .send(ToFetchThreadMessage::WaitForTurn(request.id, go));
+    turn_has_come
+        .recv()
+        .map_err(|_| NetworkError::ConnectionFailure)?;
+    let turn = Turn(request.id);
+    let (action_sender, action_receiver) = GenericCallback::new_blocking().unwrap();
+    core_resource_thread
+        .send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(action_sender),
+        ))
+        .map_err(|_| NetworkError::ConnectionFailure)?;
+    Ok((action_receiver, turn))
+}
+
+/// The turn of a request that its caller sends itself, given back when this is dropped.
+pub struct Turn(RequestId);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(fetch_thread) = FETCH_THREAD.get() {
+            let _ = fetch_thread
+                .sender
+                .send(ToFetchThreadMessage::EndTurn(self.0));
+        }
+    }
 }
 
 /// Instruct the resource thread to cancel an existing request. Does nothing if the

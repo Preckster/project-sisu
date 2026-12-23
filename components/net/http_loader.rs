@@ -2557,16 +2557,26 @@ async fn handle_response_stream(
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
+    // A server may send its headers and then nothing: a cancel does not wait for a chunk.
+    let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
     let _ = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
-            if cancellation_listener.cancelled() {
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = &mut cancelled => None,
+                chunk = body_stream.try_next() => match chunk? {
+                    Some(chunk) => Some(chunk),
+                    None => break,
+                },
+            };
+            let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;

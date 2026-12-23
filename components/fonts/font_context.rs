@@ -1551,6 +1551,7 @@ impl RemoteWebFontDownloader {
                     .reserve(size.saturating_sub(self.response_data.len()));
                 DownloaderResponseResult::InProcess
             },
+            FetchResponseMsg::Accepted(..) => DownloaderResponseResult::InProcess,
         }
     }
 }

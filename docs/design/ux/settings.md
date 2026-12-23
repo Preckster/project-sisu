@@ -30,10 +30,10 @@ It is a specification for a browser that has no settings, no profile, no blocker
 | --- | --- |
 | What is it? | A tab, `about:settings`, with a search field at the top, a list of seven categories, and one category shown at a time ([section 3](#3-the-page)). Opening it, or any part of it, sends nothing. |
 | Which categories? | The seven of the UX direction, in its order: General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. There is no account category, nothing asks for anything, and nothing mentions donations ([EL5](#32-the-rules)). |
-| How many settings? | Thirty-one settings and five lists, with nine lines, buttons and pages beside them: forty-five things in all (changed with the proxy, #539). Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
+| How many settings? | Thirty-two settings and five lists, with nine lines, buttons and pages beside them: forty-six things in all (changed with the proxy, #539, and the palette, #550). Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
 | What does a setting say? | Its name, one sentence about what it does, and its state in words. If the browser sends something because of it, the sentence says what and to whom, in both states ([section 4](#4-every-setting)). |
 | What is the usual value in each mode? | The same in both, except for the three settings that the mode itself sets. The tables of [section 5](#5-the-seven-categories) give both columns for every setting. |
-| What leaves the computer? | Twenty-two of the forty-five things (changed with the proxy, #539) can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
+| What leaves the computer? | Twenty-one of the forty-six things (changed with the proxy, #539, and the palette, #550) can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
 | How does the search work? | As the person types, on the computer. Every word typed has to begin a word of the setting: of its name, its sentence, its values, its category, or of a short list of other words such as "third party" and "IP". Any word of a name or a description therefore finds its setting ([section 6](#6-search)). |
 | What if there is no such setting? | The page says so, and for eight subjects it says why: there is no language setting, no telemetry, no account, and so on ([EF7](#61-the-rules)). |
 | How is everything put back? | One button at the end of General. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, the three lists and your proxy settings (changed with the proxy, #539). "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
@@ -256,8 +256,11 @@ Search
     Search engine  [choice, `search.engine`]
     Show suggestions from Qwant as you type  [switch, `search.suggestions`]
 Appearance
-  Colours  [choice, `appearance.theme`]
-  Text size of the browser's own windows  [choice, `appearance.text_size`]
+  Palette
+    Palette  [choice of one, `appearance.palette`]
+  Colours and text size
+    Colours  [choice, `appearance.theme`]
+    Text size of the browser's own windows  [choice, `appearance.text_size`]
   Show the bookmarks bar  [choice, `appearance.bookmarks_bar`]
 Keyboard
   Commands and their keys  [list, `keys.changed`]
@@ -282,7 +285,7 @@ About
 Put all settings back  [button, at the end of General]
 ```
 
-Forty-five things have a place on the page: thirty-one settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-five that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Forty-six things have a place on the page: thirty-two settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539, and the palette, #550). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-six that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 
@@ -303,7 +306,7 @@ Forty-five things have a place on the page: thirty-one settings, five lists, and
 
 **EE2. One sentence says what it does.** The sentence is in plain words and speaks of what the person will notice. It is shown under the name whatever the state, so that a person can read what a switch would do before turning it; a design should speak "words, phrases, and concepts familiar to the user, rather than internal jargon".[4] The model fails if a sentence of this document is two sentences. One setting has a second line that is always there and states a separate fact ([EG2](#51-general)). Four things show the words of another specification, which are more than one sentence and are not shortened here: the two paragraphs of the modes ([rule FM11 of the first-run screen](../first-run.md#62-the-rules)), the two notes of the checks, which their specification made three and four sentences long on a judgement it states ([its section 10.3](../own-requests.md#103-the-words)), and "What is sent" under the switch for suggestions.
 
-**EE3. If the browser sends something because of it, the sentence says what and to whom,** in both states. [Section 5.9 of the UX direction](../ux-direction.md#59-settings) asks this of the state that sends; this document asks it of both. Three kinds of thing say it elsewhere than in a sentence of their own: for the two checks and "Check now" the note that own requests fixed says it; a report says on its own page to whom it goes (#77); and the question of "Clear browsing data" says that open pages will be reloaded. Where nothing is sent and a page can find something out, the sentence says that: "pages are told whether light or dark is in use", "a page can work out that it is zoomed". Where a thing changes only what a site that the person visits gets back or may keep (the three settings of the mode, the sites to keep, the answers), the sentence says what is decided, in words about what the person will notice, and names no receiver: the site is the one on screen. The table of [section 4.3](#43-what-can-leave) says of which kind each thing is. The column "What leaves the computer" of the tables of section 5 says for every thing what its sentence rests on. It is for the people who build and review; the page shows the sentence.
+**EE3. If the browser sends something because of it, the sentence says what and to whom,** in both states. [Section 5.9 of the UX direction](../ux-direction.md#59-settings) asks this of the state that sends; this document asks it of both. Three kinds of thing say it elsewhere than in a sentence of their own: for the two checks and "Check now" the note that own requests fixed says it; a report says on its own page to whom it goes (#77); and the question of "Clear browsing data" says that open pages will be reloaded. Where nothing is sent and a page can find something out, the sentence says that: "a page can work out that it is zoomed". Where a thing changes only what a site that the person visits gets back or may keep (the three settings of the mode, the sites to keep, the answers), the sentence says what is decided, in words about what the person will notice, and names no receiver: the site is the one on screen. The table of [section 4.3](#43-what-can-leave) says of which kind each thing is. The column "What leaves the computer" of the tables of section 5 says for every thing what its sentence rests on. It is for the people who build and review; the page shows the sentence.
 
 **EE4. One usual value in both modes, except where the mode sets it.** A mode gives values to four settings and to nothing else ([rules FP1 and FP2 of the first-run screen](../first-run.md#73-the-rules)); three of them are on the page. For every other setting the two columns of the tables are the same, and the model fails if they are not. No usual value is chosen in the makers' favour ([principle 7 of the UX direction](../ux-direction.md#51-principles)): where a setting outside the mode's three can send something, its usual value is the one that sends less. (Changed with own requests, #233: this sentence used to except the two checks, which were on in every new profile.) The usual value of each of the two checks is the default of the release that made the profile ([rule UO2 of own requests](../own-requests.md#91-the-rules)). Until a qualified lawyer has answered that specification's question 1 in writing, that is off for both, and the tables and drawings of this document show it so. In a profile made by a release that has a check on by default, on is that check's usual value, and the sentence about sending less has that one exception again. What becomes of such a switch under a later release whose default is off is left open there, and here ([its section 17](../own-requests.md#17-assumptions-and-limits)). In a profile that is older than the checks, off is the usual value (EU2).
 
@@ -346,13 +349,12 @@ Every thing on the page because of which something leaves the computer, or becau
 | Privacy and protection | Your answers to sites | A site gets or can find out | Nothing is sent: the list is on this computer. A site with a row "always allowed" gets the thing without a question |
 | Search | Search engine | The browser sends | The text of a search, to the search engine, when you press Enter, with what any site learns from a visit: the internet address, and what the browser tells every site about itself |
 | Search | Show suggestions from Qwant as you type | The browser sends | Off: nothing. On: the text typed so far, to the search engine's suggestion service, each time it changes, with the internet address and the name and version of the browser |
-| Appearance | Colours | A site gets or can find out | Nothing is sent. A page can find out whether light or dark is in use |
 | Accessibility | Zoom for web pages | A site gets or can find out | Nothing is sent. A page can work out the zoom from the sizes it measures |
 | About | Check now | The browser sends | When pressed: the request for the index and, when there is a newer version, for it, and for newer lists while the lists' switch is on, to the makers' host, which sees the internet address and the time |
 | About | Check for updates automatically | The browser sends | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed |
 | About | Report a problem | The browser sends | Nothing when the button is pressed. A report goes out only when you send it, as #77 specifies |
 
-Twenty-two of forty-five (changed with the proxy, #539). The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
+Twenty-one of forty-six (changed with the proxy, #539, and the palette, #550). The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
 
 ## 5. The seven categories
 
@@ -535,17 +537,20 @@ The drawing shows a person in User-friendly who had turned on, by hand, the aski
 
 | Name | On the page | Its sentence | Usual value in User-friendly | In Privacy first | What leaves the computer | Asked for by |
 | --- | --- | --- | --- | --- | --- | --- |
-| `appearance.theme` | Colours (choice) | Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match. | `system`: The same as the system | `system`: The same as the system | Nothing is sent. A page can find out whether light or dark is in use | [the UX direction](../ux-direction.md#59-settings), section 5.9, "light, dark or the system's" |
+| `appearance.palette` | Palette (four circles, one chosen) | Sets which palette the browser's own windows are drawn in; web pages are not told. | `fjord`: Fjord | `fjord`: Fjord | Nothing | the palette ([palette.md](palette.md#3-the-palettes-and-the-variants), issue #550) |
+| `appearance.theme` | Colours (choice) | Sets the colours of the browser's own windows; web pages are not changed. | `system`: The same as the system | `system`: The same as the system | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "light, dark or the system's" |
 | `appearance.text_size` | Text size of the browser's own windows (choice) | Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages. | `100`: 100% | `100`: 100% | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "text size" |
 | `appearance.bookmarks_bar` | Show the bookmarks bar (choice) | The bookmarks bar is a row of your bookmarks under the toolbar. | `new_tab`: On the new tab page only | `new_tab`: On the new tab page only | Nothing | [the UX direction](../ux-direction.md#52-layout), section 5.2: "unless the person asks for it always". Shown when the browser has bookmarks |
 
-**EV1. Colours: the system's, light or dark.** The usual value follows the system. Pages are told which of the two is in use, so that a page with a dark version shows it in a dark window; the sentence says so (EE3). A preference of this kind is one of the things by which sites tell browsers apart: the W3C's draft says: "Media features that reflect operating system preferences are a fingerprinting risk".[14] Whether Privacy first should one day tell every page "light" belongs with the first protection against fingerprinting ([rule FP6 of the first-run screen](../first-run.md#73-the-rules); [follow-up 19](#17-proposed-follow-ups)). The dark colours themselves are #82's; the window has only a light theme today ([section 15](#15-what-this-needs-from-the-browsers-engine-and-the-window)).
+**EV0. The palette is one of four,** each with its name, one sentence and a small sample of its background, surface, raised and accent colours ([palette.md](palette.md#3-the-palettes-and-the-variants)). A new profile has Fjord. A change shows at once, without a restart. A value in the file that is not one of the four is Fjord. **Pages are not told which palette is on:** nothing of it reaches the engine, so it cannot help to tell one person from another; `etc/ci/check_pages_not_told_palette.py` holds this. While Windows has a contrast theme on, the page says that the system's colours are used.
+
+**EV1. Colours: the system's, light or dark.** The usual value follows the system. Kaamos is dark only: while it is chosen, this choice is greyed, a line says why, and the value that was chosen is kept for the other palettes. **Pages are not told** today: the engine answers every page as before, whatever is chosen, and the sentence says so (EE3). Telling pages light or dark, so that a page with a dark version matches the window, was intended and is not built. A preference of this kind is one of the things by which sites tell browsers apart: the W3C's draft says: "Media features that reflect operating system preferences are a fingerprinting risk".[14] Whether to tell them, and whether Privacy first should then tell every page "light", belongs with the first protection against fingerprinting ([rule FP6 of the first-run screen](../first-run.md#73-the-rules); [follow-up 19](#17-proposed-follow-ups)).
 
 **EV2. Text size is for the browser's own windows.** It makes the text of tabs, menus, panels and the browser's own pages larger, in four sizes up to 200%, on top of what the system's scaling does. It does not change web pages: those have Zoom, under Accessibility. The UX direction names "text size" here and "zoom" there, and this is how this document divides them, which is a judgement.
 
 **EV3. The bookmarks bar** is shown on the new tab page only, unless the person asks for it always ([section 5.2 of the UX direction](../ux-direction.md#52-layout)). The row comes with bookmarks.
 
-There is no setting for where the tabs are (decision 1), and none for a theme of colours beyond these three.
+There is no setting for where the tabs are (decision 1), and none for a theme of colours beyond the four palettes.
 
 ### 5.5 Keyboard
 
@@ -973,6 +978,7 @@ Rows 7, 12 and 14 are the cases in which the question has no rows: only a settin
 | the answers | Left alone |
 | `search.engine` | Put back to its usual value |
 | `search.suggestions` | Put back to its usual value |
+| `appearance.palette` | Put back to its usual value |
 | `appearance.theme` | Put back to its usual value |
 | `appearance.text_size` | Left alone, unless the box is ticked; then put back to its usual value |
 | `appearance.bookmarks_bar` | Put back to its usual value |
@@ -1201,6 +1207,7 @@ The other specifications proposed names "for #79, which owns how settings are na
 | protected video | `on`, `off` | `on` | `on` | permission prompts, rule PV4, which gives it neither a name nor values: the row keeps a place for it |
 | `search.engine` | an engine of the list of engines; today that list has one entry | `qwant` | `qwant` | the address field, section 10 |
 | `search.suggestions` | `off`, `on` | `off` | `off` | the address field, section 10 |
+| `appearance.palette` | `fjord`, `birch`, `aurora`, `kaamos` | `fjord` | `fjord` | [palette.md](palette.md) |
 | `appearance.theme` | `system`, `light`, `dark` | `system` | `system` | this document |
 | `appearance.text_size` | `100`, `125`, `150`, `200` | `100` | `100` | this document |
 | `appearance.bookmarks_bar` | `new_tab`, `always` | `new_tab` | `new_tab` | this document |
@@ -1361,10 +1368,23 @@ The braces mark a place for a value.
 | `q_answers_all_body` | Sites you blocked will be able to ask again, and sites you allowed will have to ask again. | That question |
 | `g_engine` | Search engine | Search: the group, and the name of `search.engine` |
 | `engine_says` | What you type in the address field that is not an address is sent to this search engine when you press Enter. | Its sentence |
+| `palette_name` | Palette | The name of `appearance.palette` |
+| `palette_says` | Sets which palette the browser's own windows are drawn in; web pages are not told. | Its sentence |
+| `palette_fjord` | Fjord | Its first value |
+| `palette_fjord_says` | Cool slate greys with a clear blue. Calm and familiar. | Under it |
+| `palette_birch` | Birch | Its second value |
+| `palette_birch_says` | Warm paper greys with a forest green. Soft and Nordic, easy on the eyes. | Under it |
+| `palette_aurora` | Aurora | Its third value |
+| `palette_aurora_says` | Neutral greys with a violet accent. A little more playful and distinct. | Under it |
+| `palette_kaamos` | Kaamos | Its fourth value |
+| `palette_kaamos_says` | For OLED screens: true black with an ice blue. Named after the Finnish word for the polar night. Dark only. | Under it |
+| `contrast_theme` | Windows has a contrast theme on, so the system's colours are used. The palette is used again when the theme is off. | Above the palettes, while the theme is on |
+| `theme_kaamos` | Kaamos is dark only, so this choice does nothing while Kaamos is chosen. | Under the greyed choice |
+| `g_colours_text` | Colours and text size | Appearance: the group of `appearance.theme` and `appearance.text_size` |
 | `theme_name` | Colours | The name of `appearance.theme` |
 | `theme_light` | Light | Its second value |
 | `theme_dark` | Dark | Its third value |
-| `theme_says` | Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match. | Its sentence |
+| `theme_says` | Sets the colours of the browser's own windows; web pages are not changed. | Its sentence |
 | `text_name` | Text size of the browser's own windows | The name of `appearance.text_size` |
 | `text_says` | Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages. | Its sentence |
 | `bar_name` | Show the bookmarks bar | The name of `appearance.bookmarks_bar` |
@@ -1591,7 +1611,7 @@ The code was read on `dev` at commit `de43d66508`, on 11 December 2026, and the 
 | --- | --- | --- |
 | EN2: a profile, and a file of settings | The window "sets no configuration or storage directory" ([docs/shell.md](../../shell.md#what-is-there-and-what-is-not)); `Opts::storage_directory` in `components/config/opts.rs` says a temporary directory is used when none is given | A profile folder; the settings file, which is the window's own and not the engine's |
 | EE5: a change takes effect at once | `Servo::set_preference` in `components/servo/servo.rs` replaces the engine's preferences while it runs; `ServoBuilder::preferences` sets them at the start | Which settings of this document become a preference of the engine is not settled. The three of the mode need engine work first ([section 14 of the first-run screen](../first-run.md#14-what-this-needs-from-the-browsers-engine-and-the-window)) |
-| EV1: colours, and telling pages | `WebView::notify_theme_change` in `components/servo/webview.rs` takes `Theme`, which is light or dark (`components/shared/embedder/lib.rs`); `set_theme` in `components/layout/layout_impl.rs` makes it the page's colour scheme. The window draws one theme: `look.rs` says "there is no dark theme yet" | A dark palette (#82); reading the system's choice; calling the engine for every tab when the setting changes |
+| EV1: colours, and telling pages | `WebView::notify_theme_change` in `components/servo/webview.rs` takes `Theme`, which is light or dark (`components/shared/embedder/lib.rs`); `set_theme` in `components/layout/layout_impl.rs` makes it the page's colour scheme. The window draws its palettes in light and dark and reads the system's choice (#550) | Telling pages: calling the engine for every tab when the setting changes |
 | EY1, EY3: motion and contrast | The same file of the layout code sets `prefers_contrast: PrefersContrast::NoPreference` and `prefers_reduced_motion: PrefersReducedMotion::NoPreference` for every page | A way to tell pages, if it is decided that they should be told. Until then the two sentences say that web pages are not changed |
 | EY4: zoom | `WebView::set_page_zoom` in `webview.rs`; its comment says it "will adjust the `devicePixelRatio` of the page" | Applying the setting to every tab as it opens |
 | EK: commands and keys | `preck/shell/src/commands.rs` holds the window's commands in one list, each with a name such as `navigation.back`, a label and its keys, and a test that no two share a key. The keys are constants | Keys read from the settings; the list of #73 |

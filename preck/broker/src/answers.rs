@@ -68,6 +68,7 @@ use servo_base::generic_channel::{
     AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard, LaterScope,
     read_answers_through,
 };
+use servo_url::Host;
 
 use crate::budget::{
     DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget, HeldDescriptors,
@@ -321,6 +322,9 @@ pub struct Answers {
     closed: AtomicBool,
     /// What all content processes together may hold.
     budget: Arc<DescriptorBudget>,
+    /// The first site that the process was given: what it leaves behind when it is closed is
+    /// charged to the later processes of that site.
+    site: OnceLock<Host>,
 }
 
 impl Answers {
@@ -342,14 +346,21 @@ impl Answers {
             router: OnceLock::new(),
             closed: AtomicBool::new(false),
             budget,
+            site: OnceLock::new(),
         }
+    }
+
+    /// The process holds `site` (the first one counts, see [`DescriptorBudget`]).
+    pub(crate) fn set_site(&self, site: &Host) {
+        let _ = self.site.set(site.clone());
     }
 
     /// Take `cost` more descriptors from the budget for what the first process holds for this
     /// process besides the senders (what watches an answer), until the value is dropped; or why
     /// not.
     pub(crate) fn hold_descriptors(&self, cost: usize) -> Result<HeldDescriptors, String> {
-        self.budget.take(&self.counters.descriptors, cost)
+        let left = self.site.get().map_or(0, |site| self.budget.left_by(site));
+        self.budget.take(&self.counters.descriptors, left, cost)
     }
 
     /// A place for one more prefetch of this process (see [`crate::budget::MOST_PREFETCHES`]).
@@ -395,6 +406,11 @@ impl Answers {
     /// is in the queue is still written (into senders whose receiving end has gone, which is a
     /// failure that ends the writer's work quickly).
     pub(crate) fn close(&self) {
+        if !self.closed.load(Ordering::Relaxed) &&
+            let Some(site) = self.site.get()
+        {
+            self.budget.leave(site, &self.counters.descriptors);
+        }
         self.closed.store(true, Ordering::Relaxed);
         *self
             .outbox
@@ -525,11 +541,14 @@ impl ChannelAnswers {
     }
 }
 
+/// Why a sender that is read after the process is gone is turned away.
+pub(crate) const PROCESS_HAS_ENDED: &str = "the process has ended";
+
 impl AnswerScope for ChannelScope {
     fn admit(&self) -> Result<AnswerPlace, String> {
         let answers = &self.answers;
         if answers.closed.load(Ordering::Relaxed) {
-            return Err("the process has ended".to_owned());
+            return Err(PROCESS_HAS_ENDED.to_owned());
         }
         // Count first, and undo if it is too many: two senders read at once must not both pass.
         if self.count.fetch_add(1, Ordering::Relaxed) >= answers.bounds.per_channel {

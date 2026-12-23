@@ -229,13 +229,26 @@ fn token_gates(
     revoke: GenericSender<CoreResourceMsg>,
     refresh: GenericSender<CoreResourceMsg>,
 ) -> Result<TokenGates, String> {
-    let make = |target| try_gate_direct_then(record, TOKEN_CHANNEL, target, token_rule, |_, _| {});
+    let make = |target| {
+        try_gate_direct_then(
+            record,
+            TOKEN_CHANNEL,
+            target,
+            token_rule,
+            |_, _| {},
+            Some(Box::new(late_token)),
+        )
+    };
     record.token_gates_or_make(|| {
         Ok(TokenGates {
             revoke: make(revoke)?,
             refresh: make(refresh)?,
         })
     })
+}
+
+fn late_token(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
+    check_token_message(record, message).is_ok()
 }
 
 /// Make the answer to a request for a token go through the first process once more. The answer

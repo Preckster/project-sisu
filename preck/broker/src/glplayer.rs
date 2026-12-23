@@ -33,7 +33,7 @@ use servo_base::generic_channel::{GenericCallback, GenericSender};
 
 use crate::Refused;
 use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
-use crate::gate::gate_direct_then;
+use crate::gate::gate_direct_inner;
 use crate::record::ProcessRecord;
 
 pub const CHANNEL: &str = "glplayer";
@@ -181,17 +181,23 @@ pub fn admit(record: &Arc<ProcessRecord>, context: &WindowGLContext) -> WindowGL
     let mut context = context.clone();
     if let Some(target) = context.glplayer_thread_sender.take() {
         let for_rule = target.clone();
-        context.glplayer_thread_sender = Some(gate_direct_then(
-            record,
-            CHANNEL,
-            target,
-            move |record, message| rule(record, &for_rule, message),
-            |record, target| {
-                for id in record.take_players() {
-                    let _ = target.send(GLPlayerMsg::UnregisterPlayer(id));
-                }
-            },
-        ));
+        context.glplayer_thread_sender = Some(
+            gate_direct_inner(
+                record,
+                CHANNEL,
+                target,
+                move |record, message| rule(record, &for_rule, message),
+                |record, target| {
+                    for id in record.take_players() {
+                        let _ = target.send(GLPlayerMsg::UnregisterPlayer(id));
+                    }
+                },
+                || {},
+                None,
+                Some(Box::new(|record, message| check(record, message).is_ok())),
+            )
+            .expect("the content process's own gate"),
+        );
     }
     context
 }
