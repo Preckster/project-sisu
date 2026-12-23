@@ -283,11 +283,17 @@ impl SVGSVGElement {
         used_elements: &[DomRoot<Element>],
         styles: &[PictureStyle],
     ) -> Result<ServoUrl, ()> {
-        let document_fragment = self.owner_document().CreateDocumentFragment(cx);
+        // The copies are made in a document that is not shown and runs no scripts, like the content
+        // of a `<template>`. Otherwise an `<img onload>` in a `<foreignObject>` would call the page
+        // again for each new picture, and without end if that changes the drawing.
+        let inert_document = self
+            .owner_document()
+            .appropriate_template_contents_owner_document(cx);
+        let document_fragment = inert_document.CreateDocumentFragment(cx);
         let cloned_node = Node::clone(
             cx,
             self.upcast(),
-            None,
+            Some(&inert_document),
             CloneChildrenFlag::CloneChildren,
             None,
         );
@@ -306,13 +312,13 @@ impl SVGSVGElement {
         own_style.apply(cx, &cloned_node);
         if !used_elements.is_empty() {
             // These are shown where they are used and not where they are written.
-            let document = self.owner_document();
-            let definitions = SVGDefsElement::new(cx, local_name!("defs"), None, &document, None);
+            let definitions =
+                SVGDefsElement::new(cx, local_name!("defs"), None, &inert_document, None);
             for (element, style) in used_elements.iter().zip(used_styles) {
                 let used_node = Node::clone(
                     cx,
                     element.upcast(),
-                    None,
+                    Some(&inert_document),
                     CloneChildrenFlag::CloneChildren,
                     None,
                 );
