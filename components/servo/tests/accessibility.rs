@@ -2596,10 +2596,13 @@ fn test_accessibility_actions_after_an_earlier_one_removed_their_target() {
         builder.preferences(Preferences {
             accessibility_enabled: true,
             dom_testbinding_enabled: true,
+            dom_servo_helpers_enabled: true,
             ..Preferences::default()
         })
     });
     let delegate = Rc::new(WebViewDelegateImpl::default());
+    // Removed nodes are kept until the next accessibility update, so the first action
+    // forces one before it collects garbage.
     // Many targets: any one of them may survive a collection by chance.
     let url = "data:text/html,<!DOCTYPE html>\
         <button id=b0>0</button>\
@@ -2616,7 +2619,7 @@ fn test_accessibility_actions_after_an_earlier_one_removed_their_target() {
           document.getElementById('b0').onclick = () => {\
             clicked++;\
             for (let i = 1; i <= 20; i++) document.getElementById('b' + i).remove();\
-            document.body.offsetHeight;\
+            ServoTestUtils.forceAccessibilityUpdate();\
             new TestBinding().getDictionaryWithTypedArray({data: new Uint8Array(1)});\
           };\
         </script>";
