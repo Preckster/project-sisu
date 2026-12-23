@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A page that is left while the scripts of its frames are on their way</title>
+<!-- The smoke test's check of the scripts of frames that arrive while their page is away (issue
+     #736). Two frames are of this origin and two of another site (`localhost`). The answers of two
+     are held back until the page has been left. The two others get the first script of their page
+     at once, and the rest once the page has been left. Then the next page goes back. Each frame
+     says which of its scripts ran and when, and this page shows that. The test reads the text. -->
+<pre id="state">left page: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  const said = new Map();
+  let done = false;
+  window.addEventListener("message", function (event) {
+    said.set(event.data.who, event.data.ran);
+    // Which frames have spoken so far, for the log of a run that fails.
+    if (!done) {
+      state.textContent = "left page: waiting, heard " + Array.from(said.keys()).sort().join(" ");
+    }
+  });
+  window.addEventListener("load", function () {
+    // A page that was loaded again instead of kept would have new frames, and prove nothing.
+    if (sessionStorage.getItem("left")) {
+      state.textContent = "left page: loaded again";
+      return;
+    }
+    sessionStorage.setItem("left", "yes");
+    const other = "http://localhost:" + location.port;
+    for (const [who, origin, page] of [
+      ["held-same", location.origin, "left-scripts-frame.html?delay=1000&"],
+      ["held-cross", other, "left-scripts-frame.html?delay=1000&"],
+      ["split-same", location.origin, "left-scripts-split.html?"],
+      ["split-cross", other, "left-scripts-split.html?"],
+    ]) {
+      const frame = document.createElement("iframe");
+      frame.src = origin + "/" + page + "who=" + who;
+      document.body.appendChild(frame);
+    }
+    setTimeout(() => location.assign("/left-away.html"), 500);
+    // The timers of a page that was left stand still until it is shown again.
+    let ticks = 0;
+    const timer = setInterval(function () {
+      // Half a second more, in which a script that runs a second time would show itself.
+      if (said.size === 4 && ++ticks === 10) {
+        clearInterval(timer);
+        done = true;
+        const away = Number(sessionStorage.getItem("away"));
+        const back = Number(sessionStorage.getItem("back"));
+        const lines = Array.from(said, ([who, ran]) => {
+          // An `async` script has no fixed place among the others.
+          const names = ran.map(([name]) => name);
+          const ordered = names.filter((name) => name !== "async");
+          const whileAway = ran.filter(([, time]) => time > away && time < back);
+          return who + " ran " + ordered.join(" ") +
+            ", async " + (names.length - ordered.length) +
+            ", while away " + whileAway.length;
+        });
+        state.textContent = "left page: " + lines.sort().join("; ") + ".";
+      }
+    }, 50);
+  });
+</script>

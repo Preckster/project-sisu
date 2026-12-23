@@ -181,6 +181,7 @@ use crate::runtime::script_runtime::{
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
 use crate::tasks::task_queue::TaskQueue;
+use crate::tasks::task_source::TaskSourceName;
 
 pub(crate) struct RealmPrerequisites {
     pub(crate) user_scripts: Rc<Vec<UserScript>>,
@@ -1515,6 +1516,9 @@ impl ScriptThread {
 
         debug!("Processing {} messages", sequential.len());
         for message in sequential.drain(..) {
+            let Some(message) = self.hold_unless_runnable(message) else {
+                continue;
+            };
             let result = match message
                 .pipeline_id()
                 .and_then(|id| self.documents.borrow().find_global(id))
@@ -1553,6 +1557,73 @@ impl ScriptThread {
         );
 
         ControlFlow::Continue(())
+    }
+
+    /// Whether a task for this pipeline has to wait before it may run.
+    /// <https://html.spec.whatwg.org/multipage/#event-loop-processing-model:fully-active>
+    fn must_wait_for_fully_active(&self, pipeline_id: PipelineId) -> bool {
+        // Without a document there is nothing to wait for: its response headers create it.
+        self.documents
+            .borrow()
+            .find_document(pipeline_id)
+            .is_some_and(|document| {
+                !document.is_fully_active() ||
+                    // Keep the order: it is fully active again, but what was held is not out yet.
+                    self.task_queue.has_held_tasks(&pipeline_id)
+            })
+    }
+
+    /// A task of a document that is not fully active is not runnable. The queue holds such tasks
+    /// back as they arrive, but a document can stop being fully active between that and their
+    /// turn. A navigation response is the input of a parser, so it is a task of the document
+    /// too: a script that is parsed while the document is not fully active is skipped, and
+    /// nothing runs it later.
+    ///
+    /// Returns the message if it is to be handled now.
+    fn hold_unless_runnable(&self, message: MixedMessage) -> Option<MixedMessage> {
+        let pipeline_id = match &message {
+            MixedMessage::FromScript(MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                _,
+                _,
+                Some(pipeline_id),
+                _,
+            ))) |
+            MixedMessage::FromScript(MainThreadScriptMsg::NavigationResponse {
+                pipeline_id,
+                ..
+            }) => *pipeline_id,
+            _ => return Some(message),
+        };
+        if !self.must_wait_for_fully_active(pipeline_id) {
+            return Some(message);
+        }
+        match message {
+            // Made into a networking task of the document, which the queue can hold.
+            MixedMessage::FromScript(MainThreadScriptMsg::NavigationResponse {
+                message, ..
+            }) => {
+                let task = task!(feed_parser: move |cx| {
+                    with_script_thread(|script_thread| {
+                        script_thread.handle_navigation_response(cx, pipeline_id, *message)
+                    })
+                });
+                self.task_queue.hold(
+                    MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                        ScriptThreadEventCategory::NetworkEvent,
+                        Box::new(task),
+                        Some(pipeline_id),
+                        TaskSourceName::Networking,
+                    )),
+                    &pipeline_id,
+                );
+            },
+            MixedMessage::FromScript(task) => self.task_queue.hold(task, &pipeline_id),
+            _ => unreachable!("Only messages from script have a pipeline above."),
+        }
+        // The document can be fully active again already, with its message about that handled
+        // before this one: wake the loop, so that what was just held does not stay.
+        let _ = self.senders.self_sender.send(MainThreadScriptMsg::Inactive);
+        None
     }
 
     fn handle_message(&self, cx: &mut JSContext, message: MixedMessage) -> ControlFlow<()> {
@@ -3402,6 +3473,11 @@ impl ScriptThread {
             if let Some(parser) = document.get_current_parser() {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
+            // The end of the response may be held back, and is then dropped below.
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|&(id, _)| id != pipeline_id);
 
             document.event_handler().clear_custom_cursors();
             let window = document.window();
@@ -3640,7 +3716,7 @@ impl ScriptThread {
         &self,
         cx: &mut JSContext,
         metadata: &Metadata,
-        incomplete: InProgressLoad,
+        mut incomplete: InProgressLoad,
         origin: MutableOrigin,
         inherited_cookie_url: Option<ServoUrl>,
     ) -> DomRoot<Document> {
@@ -3694,6 +3770,40 @@ impl ScriptThread {
             iframe_in_this_script_thread ||
                 self.documents.borrow().find_document(*parent_id).is_none()
         });
+
+        // The page that holds this frame may have been left while the response was on its way.
+        // The constellation tells a new pipeline of that only after it has been activated, which
+        // is too late for a response that is parsed before. So ask now.
+        // <https://html.spec.whatwg.org/multipage/#fully-active>
+        let parent_is_fully_active = parent_info.map(|parent_pipeline| {
+            if let Some(parent) = self.documents.borrow().find_document(parent_pipeline) {
+                return parent.is_fully_active();
+            }
+            let (result_sender, result_receiver) = generic_channel::channel().unwrap();
+            let msg = ScriptToConstellationMessage::IsCurrentlyFullyActive(
+                parent_pipeline,
+                result_sender,
+            );
+            self.senders
+                .pipeline_to_constellation_sender
+                .send((webview_id, incomplete.pipeline_id, msg))
+                .expect("Failed to send to constellation.");
+            result_receiver
+                .recv()
+                .expect("Failed to get the activity of the parent from constellation.")
+        });
+        // What is not fetched (`about:blank`, `about:srcdoc`, `javascript:`) is parsed here and
+        // now, and would skip its scripts for good in a document that was not fully active.
+        let is_fetched = !matches!(
+            incomplete.load_data.url.as_str(),
+            "about:blank" | "about:srcdoc"
+        ) && incomplete.load_data.js_eval_result.is_none();
+        if is_fetched &&
+            parent_is_fully_active == Some(false) &&
+            incomplete.activity == DocumentActivity::FullyActive
+        {
+            incomplete.activity = DocumentActivity::Active;
+        }
 
         // Create the window and document objects.
         // <https://html.spec.whatwg.org/multipage/#set-up-a-window-environment-settings-object>
@@ -3878,29 +3988,14 @@ impl ScriptThread {
                     incomplete.pipeline_id,
                     UpdatePipelineIdReason::Navigation,
                 );
-            } else {
-                // For any cross-origin iframe, we need to ask the constellation whether the
-                // pipeline is fully active or not. This is required so that during initial
-                // document creation, the parent proxy can be queried for information such
-                // as document origin and document ancestor origin location.
-                let (result_sender, result_receiver) = generic_channel::channel().unwrap();
-                let msg = ScriptToConstellationMessage::IsCurrentlyFullyActive(
-                    parent_pipeline,
-                    result_sender,
-                );
-                self.senders
-                    .pipeline_to_constellation_sender
-                    .send((webview_id, incomplete.pipeline_id, msg))
-                    .expect("Failed to send to constellation.");
-                let is_parent_fully_active = result_receiver
-                    .recv()
-                    .expect("Failed to get top-level id from constellation.");
-                if is_parent_fully_active {
-                    window_proxy
-                        .parent()
-                        .expect("Must either have a frame element or remote proxy")
-                        .set_pipeline_id(parent_pipeline);
-                }
+            } else if parent_is_fully_active == Some(true) {
+                // For any cross-origin iframe, the parent proxy has to know the parent's
+                // pipeline during initial document creation, so that it can be queried for
+                // information such as document origin and document ancestor origin location.
+                window_proxy
+                    .parent()
+                    .expect("Must either have a frame element or remote proxy")
+                    .set_pipeline_id(parent_pipeline);
             }
         }
 

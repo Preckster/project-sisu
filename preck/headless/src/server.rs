@@ -56,6 +56,10 @@ const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-fr
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
 const LEFT_AWAY_PAGE: &str = include_str!("../tests/broker/left-away.html");
+/// The pages of the check of the scripts of frames that arrive while their page is away (issue
+/// #736).
+const LEFT_SCRIPTS_PAGE: &str = include_str!("../tests/broker/left-scripts.html");
+const LEFT_SCRIPTS_FRAME: &str = include_str!("../tests/broker/left-scripts-frame.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
@@ -416,6 +420,32 @@ fn handle(
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
         ),
+        "/left-scripts.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_SCRIPTS_PAGE.as_bytes(),
+        ),
+        "/left-scripts-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_SCRIPTS_FRAME.as_bytes(),
+        ),
+        "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
+        "/left-scripts.js" => {
+            // A script of that frame: it says its name, which the address gives, and the time.
+            let name = target.split_once("name=").map_or("", |(_, name)| name);
+            respond(
+                &mut stream,
+                200,
+                "text/javascript; charset=utf-8",
+                &[("Cache-Control", "no-store")],
+                format!("(window.ran = window.ran || []).push([{name:?}, Date.now()]);").as_bytes(),
+            )
+        },
         "/left-frame.html" => respond(
             &mut stream,
             200,
@@ -557,6 +587,24 @@ fn handle(
             None => respond(&mut stream, 404, "text/plain", &[], b"not found"),
         },
     }
+}
+
+/// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
+/// second and a half.
+fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
+    let (first, rest) = page.split_once("<!-- cut -->").unwrap_or((page, ""));
+    // The engine reads this much of a response before it parses any of it.
+    let padding = " ".repeat(2000);
+    let length = first.len() + padding.len() + rest.len();
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n{first}{padding}"
+    )?;
+    stream.flush()?;
+    thread::sleep(Duration::from_millis(1500));
+    stream.write_all(rest.as_bytes())?;
+    stream.flush()
 }
 
 /// The longest pause a request may ask for with `?delay=`.
