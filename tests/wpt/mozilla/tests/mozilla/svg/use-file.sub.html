@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The use element of an inline SVG with an element of another file</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; color: #00aa00; }
+  .aside { position: absolute; }
+</style>
+<!-- The ids of the page and of the files are apart. -->
+<svg class="aside"><linearGradient id="paint"><stop stop-color="red"/></linearGradient><symbol id="green"><rect width="10" height="10" fill="red"/></symbol></svg>
+
+<svg viewBox="0 0 10 10"><use href="resources/icons.svg#green"/></svg>
+<svg viewBox="0 0 10 10"><use xlink:href="resources/icons.svg#text-color"/></svg>
+<!-- The symbol needs something else of its file, which came by way of another address. -->
+<svg viewBox="0 0 10 10"><use href="/common/redirect.py?location=/_mozilla/mozilla/svg/resources/icons.svg#gradient"/></svg>
+<!-- The symbol uses one in a third file. -->
+<svg viewBox="0 0 10 10"><use href="resources/icons.svg#nested"/></svg>
+<!-- Another origin that allows it, and a whole file. -->
+<svg viewBox="0 0 10 10"><use href="http://{{domains[www1]}}:{{ports[http][0]}}/_mozilla/mozilla/svg/resources/square-cors.svg"/></svg>
+<!-- The address of this page itself. -->
+<svg viewBox="0 0 10 10"><symbol id="here"><rect width="10" height="10" fill="#00aa00"/></symbol><use href="use-file.sub.html#here"/></svg>

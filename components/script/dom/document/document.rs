@@ -217,6 +217,7 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::svg_file::SvgFileEntry;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
@@ -633,6 +634,9 @@ pub(crate) struct Document {
     inline_svg_pictures: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
     /// The version of this document when `inline_svg_pictures` were last looked through.
     inline_svg_pictures_version: Cell<u64>,
+    /// The other files that `<use>` elements in this document refer to, by address.
+    #[no_trace]
+    svg_files: DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>>,
     /// List of registered media controls.
     /// We need to keep this list to allow the media controls to
     /// access the "privileged" document.servoGetMediaControls(id) API,
@@ -4603,6 +4607,7 @@ impl Document {
             shadow_roots_styles_changed: Cell::new(false),
             inline_svg_pictures: Default::default(),
             inline_svg_pictures_version: Default::default(),
+            svg_files: Default::default(),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
             has_pending_animated_image_update: Cell::new(false),
@@ -5263,6 +5268,19 @@ impl Document {
         self.inline_svg_pictures
             .borrow_mut()
             .remove(&Dom::from_ref(svg));
+    }
+
+    pub(crate) fn svg_files(&self) -> &DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>> {
+        &self.svg_files
+    }
+
+    /// Have each `<svg>` whose picture needs this other file laid out, and so drawn, again.
+    pub(crate) fn dirty_inline_svg_pictures_with_file(&self, no_gc: &NoGC, url: &ServoUrl) {
+        for svg in self.inline_svg_pictures.borrow().iter() {
+            if svg.has_picture_with_file(url) {
+                svg.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+            }
+        }
     }
 
     /// The `<svg>` elements whose picture was made from something that has changed since. The
