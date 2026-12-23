@@ -308,12 +308,15 @@ fn wait_for_lcp_entries(servo_test: &ServoTest, webview: &WebView, count: usize)
 
 /// Lay the page out `times` times, each time after a change.
 fn lay_out(servo_test: &ServoTest, webview: &WebView, times: usize) {
+    // Reading `offsetWidth` makes a reflow that builds no display list. Such a reflow has no
+    // new candidate to hand out.
     run(
         servo_test,
         webview,
         &format!(
             "for (let i = 0; i < {times}; i++) {{ \
                  document.body.style.background = i % 2 ? 'white' : 'silver'; \
+                 document.body.offsetWidth; \
                  ServoTestUtils.forceLayout(); \
              }}"
         ),
