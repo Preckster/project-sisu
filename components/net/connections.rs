@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(site_of("a.example.com"), site_of("B.Example.com."));
         assert_ne!(site_of("example.com"), site_of("example.org"));
         assert_ne!(site_of("one.co.uk"), site_of("two.co.uk"));
-        assert_ne!(site_of("127.0.0.1"), site_of("10.0.0.1"));
+        assert_ne!(site_of("127.0.0.1"), site_of("192.0.2.1"));
         assert_eq!(&*site_of("[::1]"), "::1");
     }
 
