@@ -333,6 +333,15 @@ With a history row highlighted, Shift+Delete removes that page from history, and
 | Adding `www.` and `.com` with a key | It guesses a site that the person did not name. | #73 may give the key another meaning |
 | Suggestions from anywhere else: popular sites, the clipboard, an assistant | G1. | Not planned |
 
+### 4.6 As built
+
+**As built (issue [#551](https://github.com/preck-dev/project-sisu/issues/551)).** The panel is made by `preck/shell/src/suggest.rs` and drawn by `suggest_view.rs`; Enter reads the text with `read_typed` of `address.rs`, which has the table of section 5.2 as its test. Test T1 of section 9.1 is `preck-shell --check-typing`, run under `strace` by the Linux check with two controls. The design of the main window changes these points:
+
+- A row has the icon of its site at its start where one is at hand. There is no store of icons on disk yet, so only a row of an open tab has one; every other row has a plain shape, one for each kind (G2, G9).
+- The panel is as wide as the field. The line that Enter is about has a face of its own; a highlighted row has the ring as well (A8).
+
+What is not built: the switch of section 6 and the rows from the engine; Alt+Enter, and a middle click or a click with Ctrl on a row (they open in this tab); the "Remove from history" button (Shift+Delete removes); private windows, which the browser does not have; the direction of the field following the first letter typed. The half second of A5 is counted from the last change of the text. The line that A6 puts under the field is, while the panel is open, the Enter line.
+
 ## 5. What Enter does: an address or a search
 
 ### 5.1 The rules

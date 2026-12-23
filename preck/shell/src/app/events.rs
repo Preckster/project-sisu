@@ -15,7 +15,7 @@ impl App {
             Subscription::run(wake_messages),
             window::events().filter_map(|(_, event)| match event {
                 window::Event::Rescaled(scale) => Some(Message::Scale(scale)),
-                window::Event::Resized(size) => Some(Message::Width(size.width)),
+                window::Event::Resized(size) => Some(Message::Width(size.width, size.height)),
                 _ => None,
             }),
         ];

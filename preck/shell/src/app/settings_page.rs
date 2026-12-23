@@ -355,6 +355,8 @@ impl App {
     pub(super) fn rescale_window_width(&mut self, text_scale: f32) {
         self.window_width =
             crate::toolbar::width_after_rescale(self.window_width, self.text_scale, text_scale);
+        self.window_height =
+            crate::toolbar::width_after_rescale(self.window_height, self.text_scale, text_scale);
         self.text_scale = text_scale;
     }
 

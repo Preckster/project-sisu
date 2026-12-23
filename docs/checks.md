@@ -220,7 +220,7 @@ In every other case everything is built, as before: a push to `dev` or `main`, a
 
 | Linux part | Runs |
 | --- | --- |
-| `Linux part (build, smoke tests, window)` | `crown`; `./mach build --use-crown`; Servo's smoke test; the check that GStreamer fetches nothing by itself; `preck-headless` and its three smoke runs; the browser window (`-p preck-shell`) and every check that runs the window (self-check, start pages, tabs, downloads, place) and the `strace` checks |
+| `Linux part (build, smoke tests, window)` | `crown`; `./mach build --use-crown`; Servo's smoke test; the check that GStreamer fetches nothing by itself; `preck-headless` and its three smoke runs; the browser window (`-p preck-shell`) and every check that runs the window (self-check, start pages, tabs, downloads, place) and the `strace` checks, typing in the address field (issue #551) among them |
 | `Linux part (unit tests)` | `./mach test-scripts`; `./mach test-unit`; the `cargo test` of preck-blocker, preck-broker, preck-fonts-check, preck-headless, preck-media, preck-process, preck-shaping-check and preck-shell |
 | `Linux part (engine tests)` | The tests of the JavaScript engines with Boa (also collecting at every allocation) and with SpiderMonkey, the trial's checks, the check that no new machine code is mapped, and the tests of generated glue with each engine |
 | `Linux part (page tests)` | The 13 `cargo test -p preck-shell --test …` page tests that start a server on the loopback address and load pages in the engine |

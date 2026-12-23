@@ -1,0 +1,245 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Draws the panel under the address field ([`crate::suggest::Panel`]): the line that says what
+//! Enter will do, and the rows, each with its icon, its title, its address and its kind in words.
+//!
+//! No icon is fetched for a row (rule G2): a row of an open tab has the site's icon that the tab
+//! already holds, and every other row a plain shape of its kind.
+
+use iced::widget::{Id, button, column, container, image, row, text};
+use iced::{Element, Fill, Length};
+
+use crate::icons::{Icon, Picture};
+use crate::paint::Paint;
+use crate::resting::{self, Resting};
+use crate::resting_view::RestingText;
+use crate::site_icon::SiteIcon;
+use crate::strings::{self, bookmarks as words};
+use crate::suggest::{EnterLine, Kind, Panel};
+use crate::{fonts, look};
+
+pub const SUGGESTIONS_ID: &str = "suggestions";
+pub const ENTER_LINE_ID: &str = "enter-line";
+
+pub fn suggestion_id(index: usize) -> Id {
+    Id::from(format!("suggestion-{index}"))
+}
+
+/// How many rows fit under the Enter line in a window of this height, in logical pixels
+/// (rule G5: in a window too low for seven, fewer are shown).
+pub fn rows_that_fit(window_height: f32) -> usize {
+    let taken = look::CHROME_HEIGHT as f32 +
+        look::GAP * 2.0 +
+        look::MENU_PADDING * 2.0 +
+        look::SUGGESTION_ROW;
+    ((window_height - taken) / look::SUGGESTION_ROW).max(0.0) as usize
+}
+
+/// Where the panel is drawn, and how.
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub window_width: f32,
+    /// Physical pixels to one logical pixel, which the icons are drawn for.
+    pub scale: f32,
+}
+
+/// Text on one line, cut at its end with `…` where it does not fit (rule G10).
+fn cut<'a, M: 'a>(paint: Paint, address: Resting, dim: bool) -> Element<'a, M> {
+    let dim = match paint.muted() {
+        Some(muted) if dim => muted,
+        // In high contrast nothing is dimmer than the rest.
+        _ => paint.colour(look::Role::Text),
+    };
+    RestingText { address, dim }.into()
+}
+
+fn plain<'a, M: 'a>(paint: Paint, words: &str) -> Element<'a, M> {
+    cut(paint, resting::plain(words), false)
+}
+
+fn icon<'a, M: 'a>(icon: Icon, scale: f32) -> Element<'a, M> {
+    Picture::new(icon, look::MENU_ICON, scale).into()
+}
+
+fn site<'a, M: 'a>(site: &SiteIcon) -> Element<'a, M> {
+    let pixels = &site.0;
+    let handle = pixels
+        .handle
+        .get_or_init(|| image::Handle::from_rgba(pixels.width, pixels.height, pixels.rgba.clone()));
+    image(handle.clone())
+        .width(look::MENU_ICON)
+        .height(look::MENU_ICON)
+        .into()
+}
+
+/// A line of the panel: a button as high as the design draws it.
+fn line<'a, M: Clone + 'a>(
+    paint: Paint,
+    content: impl Into<Element<'a, M>>,
+    marked: bool,
+    lit: bool,
+    press: M,
+    id: Id,
+) -> Element<'a, M> {
+    let face = button(container(content).height(Fill).center_y(Fill))
+        .width(Fill)
+        .height(look::SUGGESTION_ROW)
+        .padding([0.0, look::SIDE_PAD])
+        .style(paint.suggestion_row(marked, lit))
+        .on_press(press);
+    container(face).id(id).into()
+}
+
+fn enter_line<'a, M: Clone + 'a>(
+    paint: Paint,
+    said: &EnterLine,
+    scale: f32,
+) -> Element<'a, M> {
+    let shape = match said {
+        EnterLine::Search(_) => Icon::Find,
+        EnterLine::Go { .. } => Icon::Page,
+        EnterLine::Switch(_) => Icon::Forward,
+        EnterLine::Refused(_) => Icon::NotSecure,
+    };
+    let mut parts = row![icon(shape, scale)]
+        .spacing(look::MENU_ROW_GAP)
+        .align_y(iced::Center);
+    if !matches!(said, EnterLine::Refused(_)) {
+        parts = parts.push(
+            text(strings::ENTER)
+                .size(look::TEXT)
+                .font(fonts::BOLD)
+                .wrapping(text::Wrapping::None),
+        );
+    }
+    let body: Element<'a, M> = match said {
+        EnterLine::Go { url, dropped_user } => {
+            let go = row![
+                text(said.words())
+                    .size(look::TEXT)
+                    .wrapping(text::Wrapping::None),
+                cut(paint, resting::resting(url), true),
+            ]
+            .spacing(look::GAP)
+            .align_y(iced::Center);
+            if *dropped_user {
+                column![go, plain(paint, strings::USER_DROPPED)].into()
+            } else {
+                go.into()
+            }
+        },
+        _ => plain(paint, &said.words()),
+    };
+    parts
+        .push(container(body).width(Fill))
+        .spacing(look::GAP)
+        .into()
+}
+
+/// The panel, as wide as the address field. `icons` has the site icon of each row that has one.
+pub fn panel<'a, M: Clone + 'a>(
+    paint: Paint,
+    open: &Panel,
+    icons: &[Option<SiteIcon>],
+    place: Place,
+    choose: fn(usize) -> M,
+    enter: M,
+) -> Element<'a, M> {
+    let narrow = crate::sidebar::is_narrow(place.window_width);
+    let said = open.enter_line();
+    let lit = open.highlighted.is_none();
+    let mut lines = column![line(
+        paint,
+        enter_line(paint, &said, place.scale),
+        lit,
+        false,
+        enter,
+        Id::new(ENTER_LINE_ID),
+    )];
+    for (index, entry) in open.rows.iter().enumerate() {
+        let shape = match icons.get(index).and_then(Option::as_ref) {
+            Some(own) => site(own),
+            None => icon(
+                match entry.kind {
+                    Kind::Tab => Icon::Page,
+                    Kind::Bookmark => Icon::Bookmarks,
+                    Kind::History => Icon::History,
+                },
+                place.scale,
+            ),
+        };
+        // The design gives the title a column of its own; a narrow window shares what is there.
+        let (title_width, address_width) = if narrow {
+            (Length::FillPortion(2), Length::FillPortion(3))
+        } else {
+            (Length::Fixed(look::SUGGESTION_TITLE), Fill)
+        };
+        let mut address = row![].spacing(look::GAP).align_y(iced::Center);
+        if entry.not_secure {
+            address = address.push(
+                text(words::NOT_SECURE)
+                    .size(look::SMALL_TEXT)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
+        address = address.push(cut(paint, resting::resting(&entry.url), true));
+        let mut kind = text(entry.kind.words())
+            .size(look::SMALL_TEXT)
+            .wrapping(text::Wrapping::None);
+        if let Some(muted) = paint.muted() {
+            kind = kind.color(muted);
+        }
+        let content = row![
+            shape,
+            container(plain(paint, &entry.title)).width(title_width),
+            container(address).width(address_width),
+            kind,
+        ]
+        .spacing(look::MENU_ROW_GAP)
+        .align_y(iced::Center);
+        let lit = open.highlighted == Some(index);
+        lines = lines.push(line(
+            paint,
+            content,
+            lit,
+            lit,
+            choose(index),
+            suggestion_id(index),
+        ));
+    }
+    let card = container(lines)
+        .width(Fill)
+        .padding(look::MENU_PADDING)
+        .style(paint.panel())
+        .id(Id::new(SUGGESTIONS_ID));
+    // Under the field; where the window is too narrow for that, across all of it.
+    let (left, right) = if place.window_width < look::SUGGESTIONS_NARROWEST {
+        (look::GAP, look::GAP)
+    } else {
+        (look::SUGGESTIONS_LEFT, look::SUGGESTIONS_RIGHT)
+    };
+    container(card)
+        .width(Fill)
+        .padding(iced::Padding {
+            left,
+            right,
+            ..iced::Padding::new(look::GAP)
+        })
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_low_window_has_room_for_fewer_rows() {
+        assert!(rows_that_fit(800.0) >= 7);
+        assert!(rows_that_fit(300.0) < 7);
+        assert_eq!(rows_that_fit(100.0), 0);
+    }
+}

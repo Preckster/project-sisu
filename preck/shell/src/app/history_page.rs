@@ -25,7 +25,7 @@ impl App {
             place != self.tabs.active_index()
         {
             self.history.open_clearing();
-            self.suggestions = None;
+            self.close_panel_of_field();
             let shown = self.show_tab(place);
             self.refresh_history();
             return Task::batch([shown, self.set_focus(Focus::Page)]);
@@ -90,7 +90,7 @@ impl App {
         tab.address = strings::history::ADDRESS.to_string();
         tab.address_edited = false;
         tab.notice = None;
-        self.suggestions = None;
+        self.close_panel_of_field();
         self.refresh_history();
     }
 
@@ -103,7 +103,7 @@ impl App {
             place != self.tabs.active_index()
         {
             self.history.open();
-            self.suggestions = None;
+            self.close_panel_of_field();
             return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
         }
         self.show_history();
@@ -171,21 +171,18 @@ impl App {
     /// Shift+Delete on a highlighted row of the address field's suggestions that is a page of the
     /// history takes it out of the list, and the row goes (rule HI7). Answers whether it did.
     pub(super) fn forget_highlighted_suggestion(&mut self) -> bool {
-        let Some((rows, highlighted)) = self.suggestions.as_mut() else {
+        let Some(panel) = self.suggestions.as_mut() else {
             return false;
         };
-        let Some(index) = *highlighted else {
+        let Some(index) = panel.highlighted else {
             return false;
         };
-        let Some(row) = rows.get(index).filter(|row| row.can_forget()) else {
+        let Some(row) = panel.rows.get(index).filter(|row| row.can_forget()) else {
             return false;
         };
         let url = row.url.clone();
-        rows.remove(index);
-        *highlighted = (!rows.is_empty()).then(|| index.min(rows.len() - 1));
-        if rows.is_empty() {
-            self.suggestions = None;
-        }
+        panel.rows.remove(index);
+        panel.highlighted = (!panel.rows.is_empty()).then(|| index.min(panel.rows.len() - 1));
         self.history.forget(&url);
         self.save_history();
         true

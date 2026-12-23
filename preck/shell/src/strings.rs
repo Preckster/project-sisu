@@ -94,7 +94,21 @@ pub const NAVIGATION: &str = "Navigation";
 pub const OVERLAY_DEMO: &str = "This panel is drawn by the window, over the page.";
 
 pub const NOTHING_TYPED: &str = "Type an address.";
-pub const NOT_AN_ADDRESS: &str = "That is not an address. Type a web address such as example.org, or the path of a file. There is no search yet.";
+pub const NOT_AN_ADDRESS: &str = "That is not an address. Type a web address such as example.org, or the path of a file.";
+/// Rule S3 of the address field: what is said of a `javascript:` address.
+pub const NO_SCRIPTS: &str = "The address field does not run scripts.";
+/// The Enter line (section 4.2 of the address field): its bold first word, and what follows.
+pub const ENTER: &str = "Enter:";
+pub const ENTER_SEARCH: &str = "search with {engine} for “{text}”";
+pub const ENTER_GO: &str = "go to";
+pub const ENTER_SWITCH: &str = "switch to the tab “{title}”";
+pub const USER_DROPPED: &str = "The part before @ is a user name, not the site. It will not be sent.";
+/// The kind of a row that goes to a tab that is open (rule G9).
+pub const SWITCH_TO_TAB: &str = "Switch to tab";
+/// How many rows stand under the Enter line, as a screen reader hears it (rule A5).
+pub const NO_SUGGESTIONS: &str = "No suggestions.";
+pub const ONE_SUGGESTION: &str = "1 suggestion.";
+pub const SOME_SUGGESTIONS: &str = "{count} suggestions.";
 
 // The new tab page (section 5.5 of the UX direction).
 pub const NEW_TAB_SITES: &str = "Your sites";
