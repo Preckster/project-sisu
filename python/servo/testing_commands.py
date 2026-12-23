@@ -382,6 +382,11 @@ class MachCommands(CommandBase):
         print("Running try_parser tests...")
         passed = try_parser.run_tests() and passed
 
+        import python.servo.feature_tests as feature_tests
+
+        print("Running tests of --features...")
+        passed = feature_tests.run_tests() and passed
+
         print("Running WPT tests...")
         passed = wpt.run_tests() and passed
 
