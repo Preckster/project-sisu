@@ -2,7 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use crossbeam_channel::{Receiver, unbounded};
 use profile::mem as profile_mem;
+use profile_traits::generic_callback::GenericCallback as IdbCallback;
+use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback, GenericSend};
 use servo_base::id::{
     PIPELINE_NAMESPACE, PipelineNamespace, PipelineNamespaceId, TEST_PAINTER_ID, TEST_WEBVIEW_ID,
@@ -98,6 +101,19 @@ fn bottle(threads: &StorageThreads, identifier: StorageIdentifier) -> StoragePro
 
 fn origin() -> ImmutableOrigin {
     ServoUrl::parse("https://example.com").unwrap().origin()
+}
+
+/// A callback of the kind that IndexedDB takes, and where its answer arrives.
+fn idb_callback<T>() -> (IdbCallback<T>, Receiver<T>)
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    let (sender, receiver) = unbounded();
+    let callback = IdbCallback::new(move |answer| {
+        let _ = sender.send(answer.unwrap());
+    })
+    .unwrap();
+    (callback, receiver)
 }
 
 /// PV4: the end of a private session empties web storage.
@@ -199,7 +215,7 @@ fn test_end_of_private_session_empties_cache_storage() {
 #[test]
 fn test_end_of_private_session_empties_indexeddb() {
     let (_directory, threads, public_threads) = private_threads();
-    let (callback, opened) = GenericCallback::new_blocking().unwrap();
+    let (callback, opened) = idb_callback();
     GenericSend::send(
         &threads,
         IndexedDBThreadMsg::Sync(SyncOperation::OpenDatabase(
@@ -214,7 +230,7 @@ fn test_end_of_private_session_empties_indexeddb() {
     .unwrap();
     opened.recv().unwrap();
     let databases = || {
-        let (callback, receiver) = GenericCallback::new_blocking().unwrap();
+        let (callback, receiver) = idb_callback();
         GenericSend::send(
             &threads,
             IndexedDBThreadMsg::Sync(SyncOperation::GetDatabases(callback, origin())),
