@@ -520,6 +520,9 @@ pub struct InitialScriptState {
     pub player_context: WindowGLContext,
     /// A list of URLs that can access privileged internal APIs.
     pub privileged_urls: Vec<ServoUrl>,
+    /// Whether no proxy is set. It is all that a content process is told of the proxy
+    /// configuration (rules XP11 and XP12 of `docs/design/proxy.md`).
+    pub connection_is_direct: bool,
     /// A copy of constellation's `UserContentManagerId` to `UserContents` map.
     pub user_contents_for_manager_id: FxHashMap<UserContentManagerId, UserContents>,
     /// Whether or not the embedder has indicated that networking is online.

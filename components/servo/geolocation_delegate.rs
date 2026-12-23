@@ -13,6 +13,13 @@ use crate::WebView;
 #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
 use crate::geoclue::Geoclue;
 
+/// What `ask` answers, which is only called while the connection is direct. The system's location
+/// service sends on its own, around any proxy, so everything that asks it comes through here
+/// (rule XP15 of `docs/design/proxy.md`).
+pub fn unless_proxied<T>(ask: impl FnOnce() -> T) -> Option<T> {
+    net::door::configured_as_direct().then(ask)
+}
+
 /// A request for a single geolocation fix, corresponding to one call to
 /// navigator.geolocation.getCurrentPosition()
 pub struct PositionRequest {
@@ -209,7 +216,7 @@ impl DefaultGeolocationDelegate {
             return None;
         }
 
-        Geoclue::singleton()
+        unless_proxied(Geoclue::singleton).flatten()
     }
 }
 
@@ -241,5 +248,34 @@ impl GeolocationDelegate for DefaultGeolocationDelegate {
         if let Some(geoclue) = self.backend() {
             geoclue.stop_watch(_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use servo_config::prefs::{self, Preferences};
+
+    use super::*;
+
+    /// One test, since the preferences belong to the whole process.
+    #[test]
+    fn the_system_is_not_asked_for_a_place_while_a_proxy_is_set() {
+        let before = prefs::get().clone();
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "manual".into();
+        preferences.network_proxy_url = "http://proxy.invalid:3128".into();
+        prefs::set(preferences.clone());
+
+        assert_eq!(
+            unless_proxied(|| panic!("the system was asked")),
+            None::<()>
+        );
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        assert!(DefaultGeolocationDelegate::default().backend().is_none());
+
+        preferences.network_proxy_mode = "none".into();
+        prefs::set(preferences);
+        assert_eq!(unless_proxied(|| 1), Some(1));
+        prefs::set(before);
     }
 }
