@@ -362,7 +362,7 @@ fn first_process(
     }
 
     let admitted = admit_with(
-        record.clone(),
+        record,
         &ResourceThreads::new(core),
         &StorageThreads::new(client_storage, idb, web_storage, cache),
         embedder,

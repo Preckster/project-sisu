@@ -149,7 +149,7 @@ fn worker_messages() -> Vec<(&'static str, M)> {
             M::ScheduleBroadcast(
                 routers,
                 BroadcastChannelMsg {
-                    origin: origin.clone(),
+                    origin,
                     channel_name: "x".into(),
                     data: Default::default(),
                 },
