@@ -654,7 +654,31 @@ fn request_rules(
     file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
+    a_navigation_names_no_kept_answer(message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)
+}
+
+/// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
+/// not filtered, and its address is believed: the process holds its site from then on (check 8).
+/// So a navigation (`Fetch` or `FetchRedirect`) may not name an answer that was kept of another
+/// request (see [`may_be_answered_opaquely`]). The network looks for one only for the modes
+/// `same-origin`, `cors` and `no-cors`; this does not depend on that. Servo's own navigations
+/// name none (`components/script/navigation.rs`).
+fn a_navigation_names_no_kept_answer(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.mode == RequestMode::Navigate && names_a_kept_answer(builder) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it navigated to {} and named an answer that the network kept, which no \
+                 navigation does",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// **Check 12, the other way to read another site's answer whole.** The network gives a request
@@ -927,12 +951,20 @@ fn watching(
 /// `no-cors`, have it kept, and be given it whole as the answer to a request that is not
 /// `no-cors`. So a request whose client names any kept answer is filtered as well. The filter
 /// reads the network's word for whether the answer is opaque, and passes on one that is not.
+///
+/// The other ways to send a request: a navigation (`Fetch` in mode `Navigate`, `FetchRedirect`)
+/// may name no kept answer ([`a_navigation_names_no_kept_answer`]), and on the channels
+/// `WebSocket` and `Prefetch` the network sends the process no body.
 fn may_be_answered_opaquely(builder: &RequestBuilder) -> bool {
-    builder.mode == RequestMode::NoCors ||
-        builder
-            .client
-            .as_ref()
-            .is_some_and(|client| !client.preloaded_resources.is_empty())
+    builder.mode == RequestMode::NoCors || names_a_kept_answer(builder)
+}
+
+/// Whether the request's client names an answer that the network kept (a preload).
+fn names_a_kept_answer(builder: &RequestBuilder) -> bool {
+    builder
+        .client
+        .as_ref()
+        .is_some_and(|client| !client.preloaded_resources.is_empty())
 }
 
 /// A request that is passed on is watched where its answer is read: a navigation, for the

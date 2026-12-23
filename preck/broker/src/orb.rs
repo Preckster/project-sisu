@@ -1084,10 +1084,7 @@ mod tests {
 
         let mut expected = said.clone();
         expected.headers.as_mut().unwrap().0.remove(SET_COOKIE);
-        assert_eq!(
-            format!("{:?}", what_goes_on(said)),
-            format!("{expected:?}")
-        );
+        assert_eq!(format!("{:?}", what_goes_on(said)), format!("{expected:?}"));
     }
 
     #[test]
