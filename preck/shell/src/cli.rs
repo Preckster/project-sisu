@@ -74,6 +74,7 @@ Options:
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
+                       A run that has not ended after 180 seconds ends with an error.
   --after-notification
                        With --screenshot and an address: wait until the page has been allowed
                        to show a notification and the window shows it, then take the picture.

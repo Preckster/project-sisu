@@ -25,8 +25,8 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Folder | Out-Null
 
-function Save-Stacks([int]$Id) {
-    $file = Join-Path $Folder "stacks-$Id.txt"
+function Save-Stacks([int]$Id, [string]$Suffix) {
+    $file = Join-Path $Folder "stacks-$Id$Suffix.txt"
     $debugger = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
     # Which other runs of the programs are alive at this moment.
     Get-Process preck-shell, preck-headless, servoshell -ErrorAction SilentlyContinue |
@@ -54,7 +54,8 @@ while ($true) {
             $key = "$($process.Id) $($process.StartTime.Ticks)"
             if (-not $seen[$key] -and ((Get-Date) - $process.StartTime).TotalSeconds -ge $After) {
                 $seen[$key] = $true
-                Save-Stacks $process.Id
+                # A name of its own: a direct call for the same process may still be writing.
+                Save-Stacks $process.Id -Suffix '-watch'
             }
         } catch {
             # It ended while it was looked at.
