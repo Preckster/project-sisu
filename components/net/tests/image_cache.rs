@@ -772,6 +772,141 @@ fn test_svg_rasterization_do_not_double_rasterize() {
     assert_eq!(cache.number_of_rasterize_tasks(), 1);
 }
 
+/// Load an SVG at `url`, and wait until it is there.
+fn load_svg(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    url: &ServoUrl,
+) -> PendingImageId {
+    let origin = mock_origin();
+    let ImageCacheResult::ReadyForRequest(id) =
+        cache.get_cached_image_status(url.clone(), &origin, None)
+    else {
+        panic!("Expected ReadyForRequest");
+    };
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponse(
+            create_request_id(),
+            Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+        ),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_image_bytes().into()),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+    );
+    loop {
+        handle_pending_key_requests(cache, key_receiver);
+        if cache.get_image(url.clone(), origin.clone(), None).is_some() {
+            return id;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Rasterize an SVG for the inline SVG with the given id, and wait until that is done.
+fn rasterize_svg(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    image_id: PendingImageId,
+    svg_id: Uuid,
+) {
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    while !matches!(
+        cache.rasterize_vector_image(image_id, size, Some(svg_id)),
+        RasterizationResult::Image(_)
+    ) {
+        handle_pending_key_requests(cache, key_receiver);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn test_inline_svg_picture_stays_while_another_svg_shows_it() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let origin = mock_origin();
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+
+    let image_id = load_svg(&cache, &key_receiver, &url);
+    rasterize_svg(&cache, &key_receiver, image_id, first);
+    // The picture is ready by now, so the second one starts no work of its own.
+    rasterize_svg(&cache, &key_receiver, image_id, second);
+
+    assert!(!cache.evict_inline_svg_picture(&url, &origin, &first));
+    assert!(cache.get_image(url.clone(), origin.clone(), None).is_some());
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, Some(second)),
+        RasterizationResult::Image(_)
+    ));
+
+    assert!(cache.evict_inline_svg_picture(&url, &origin, &second));
+    assert!(cache.get_image(url.clone(), origin.clone(), None).is_none());
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::InvalidSvgParameters
+    ));
+}
+
+#[test]
+fn test_inline_svg_keeps_its_picture_while_it_gets_a_new_one() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let old_url = ServoUrl::parse("http://example.com/old.svg").unwrap();
+    let new_url = ServoUrl::parse("http://example.com/new.svg").unwrap();
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    let svg_id = Uuid::from_u128(1);
+
+    let old_id = load_svg(&cache, &key_receiver, &old_url);
+    rasterize_svg(&cache, &key_receiver, old_id, svg_id);
+    let new_id = load_svg(&cache, &key_receiver, &new_url);
+    rasterize_svg(&cache, &key_receiver, new_id, svg_id);
+
+    assert!(matches!(
+        cache.rasterize_vector_image(old_id, size, Some(svg_id)),
+        RasterizationResult::Image(_)
+    ));
+    assert!(cache.evict_inline_svg_picture(&old_url, &mock_origin(), &svg_id));
+    assert!(matches!(
+        cache.rasterize_vector_image(new_id, size, Some(svg_id)),
+        RasterizationResult::Image(_)
+    ));
+}
+
+#[test]
+fn test_evicted_inline_svg_picture_ends_the_wait_for_it() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    let svg_id = Uuid::from_u128(1);
+
+    let image_id = load_svg(&cache, &key_receiver, &url);
+    // This cannot end by itself, because nobody answers the request for image keys.
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, Some(svg_id)),
+        RasterizationResult::PendingRasterization
+    ));
+    let (sender, receiver) = unbounded();
+    cache.add_rasterization_complete_listener(
+        TEST_PIPELINE_ID,
+        image_id,
+        size,
+        Box::new(move |message| {
+            if let ImageCacheResponseMessage::VectorImageRasterizationComplete(response) = message {
+                let _ = sender.send((response.image_id, response.requested_size));
+            }
+        }),
+    );
+    assert!(receiver.try_recv().is_err());
+
+    assert!(cache.evict_inline_svg_picture(&url, &mock_origin(), &svg_id));
+    assert_eq!(receiver.try_recv(), Ok((image_id, size)));
+}
+
 #[test]
 fn test_svg_rasterize_zero_size_fallback() {
     let (cache, key_receiver) = create_test_image_cache();

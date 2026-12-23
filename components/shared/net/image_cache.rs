@@ -277,16 +277,15 @@ pub trait ImageCache: Sync + Send {
         callback: ImageCacheResponseCallback,
     );
 
-    /// Removes the rasterized image from the image_cache, identified by the id of the SVG
-    fn evict_rasterized_image(&self, svg_id: &Uuid);
-
-    /// Removes the completed image from the image_cache, identified by url, origin, and cors
-    fn evict_completed_image(
+    /// Tells the cache that the inline SVG with the given id no longer shows the picture at `url`.
+    /// Inline SVGs with the same source share one picture. It is removed, with everything that was
+    /// rasterized from it, once none of them shows it. Returns whether it was removed.
+    fn evict_inline_svg_picture(
         &self,
         url: &ServoUrl,
         origin: &ImmutableOrigin,
-        cors_setting: &Option<CorsSettings>,
-    );
+        svg_id: &Uuid,
+    ) -> bool;
 
     /// Synchronously get the broken image icon for this [`ImageCache`]. This will
     /// allocate space for this icon and upload it to WebRender.
