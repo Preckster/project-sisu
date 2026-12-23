@@ -584,9 +584,9 @@ impl BlockFormattingContext {
                     .is_some_and(LineClamp::has_too_many_lines)
             })
         {
-            let float_clearance = sequential_layout_state.as_ref().and_then(|state| {
-                state.calculate_clearance(Clear::Both, &CollapsedMargin::zero())
-            });
+            let float_clearance = sequential_layout_state
+                .as_ref()
+                .and_then(|state| state.calculate_clearance(Clear::Both, &CollapsedMargin::zero()));
             unclamped_block_size = Some(
                 flow_layout.content_block_size +
                     flow_layout.collapsible_margins_in_children.end.solve() +

@@ -937,14 +937,13 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
         // TODO: Use a `LazyCell` once `LazyCell::into_inner()` stabilizes.
         let contents = OnceCell::new();
         let compute_contents = || Contents::for_element(info.node, layout_context);
-        let display =
-            || {
-                display.used_value_for_contents(
-                    contents.get_or_init(compute_contents),
-                    &info,
-                    layout_context,
-                )
-            };
+        let display = || {
+            display.used_value_for_contents(
+                contents.get_or_init(compute_contents),
+                &info,
+                layout_context,
+            )
+        };
         match layout_box {
             LayoutBox::DisplayContents(..) => false,
             LayoutBox::BlockLevel(block_level) => {
