@@ -135,6 +135,13 @@ jobs:
           python3 etc/ci/check_one_door.py --self-test
           python3 etc/ci/check_one_door.py
 
+      # Reads Cargo.toml files and source files only: a `#[test]` in a target that says
+      # `test = false` is never compiled. The first command tries the check on made-up crates.
+      - name: No test that never runs (etc/ci/check_unit_tests_run.py)
+        run: |
+          python3 etc/ci/check_unit_tests_run.py --self-test
+          python3 etc/ci/check_unit_tests_run.py
+
       - name: Install uv, taplo and cargo-deny
         run: |
           set -euo pipefail
