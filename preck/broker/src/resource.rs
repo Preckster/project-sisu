@@ -120,6 +120,27 @@ fn file_request(
     }
 }
 
+/// **Check 40, the browser's own addresses.** A `chrome:` address is not for the web: the only one
+/// that the network answers is `chrome:allowcert`, which adds a certificate to those that are
+/// accepted despite their errors, for every page. No content process needs it, so none may ask for
+/// any `chrome:` address. The request is refused before the network sees it, so nothing waits for
+/// its body. Every address of the request counts (see [`addresses`]).
+fn no_address_of_the_browser(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    match addresses(builder)
+        .into_iter()
+        .find(|url| url.scheme() == "chrome")
+    {
+        None => Ok(()),
+        Some(url) => Err(Refused::new(
+            message,
+            format!("it asked for {url}, which is not for a content process"),
+        )),
+    }
+}
+
 /// **Check 7, on whose behalf.** A request is made *for* an origin, which the network uses for the
 /// `Origin` header, for the checks of CORS (an answer that a server allows to one origin is
 /// readable by a process that says it is that origin) and for whether the request is same-site.
@@ -558,6 +579,7 @@ fn request_rules(
     builder: &RequestBuilder,
     channels: &FetchChannels,
 ) -> Result<(), Refused> {
+    no_address_of_the_browser(message, builder)?;
     file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;

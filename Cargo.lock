@@ -8168,7 +8168,9 @@ name = "preck-js-measure"
 version = "0.1.0"
 dependencies = [
  "boa_engine",
+ "nix",
  "preck-js",
+ "servo-allocator",
 ]
 
 [[package]]
@@ -10493,6 +10495,7 @@ dependencies = [
  "hyper-util",
  "imsz",
  "ipc-channel",
+ "ipnet",
  "itertools 0.15.0",
  "jiff 1.0.3",
  "log",
@@ -10501,6 +10504,7 @@ dependencies = [
  "mime_guess",
  "nom 8.0.0",
  "parking_lot",
+ "percent-encoding",
  "postcard",
  "quick_cache",
  "rand 0.10.4",

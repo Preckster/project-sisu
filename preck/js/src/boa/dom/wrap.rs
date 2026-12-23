@@ -328,6 +328,11 @@ pub fn wrapper_realm(object: &JsObject) -> Option<Realm> {
     with_wrapper_data(object, |data| data.realm.0.get().cloned()).flatten()
 }
 
+/// [`wrapper_realm`] of a wrapper itself, never of a proxy's target.
+pub(super) fn own_wrapper_realm(object: &JsObject) -> Option<Realm> {
+    object.downcast_ref::<WrapperData>()?.realm.0.get().cloned()
+}
+
 /// A DOM object that has been put into the collector and may not have a wrapper yet. Servo's
 /// `MaybeUnreflectedDom`.
 ///

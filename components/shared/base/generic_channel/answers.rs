@@ -314,10 +314,11 @@ where
     Ok(())
 }
 
-/// What an answer holds in memory while it waits: its serialized size, which is what the writer
-/// sends, the length of every region of shared memory in it (the message holds only the region's
-/// index, and the first process holds the region until the answer is written: [`note_region`]),
-/// and [`ANSWER_OVERHEAD`].
+/// What a message holds in memory while it waits in a content process's queue: its serialized size,
+/// which is what the writer sends, the length of every region of shared memory in it (the message
+/// holds only the region's index, and the first process holds the region until the answer is
+/// written: [`note_region`]), and [`ANSWER_OVERHEAD`]. For an answer and, since the second review
+/// of #511, for a message that the first process sends to a process (`EventLoop::send`).
 ///
 /// Measuring serializes the answer, and serializing a sender or a shared memory region puts a copy
 /// of its descriptor into a list of the thread that the next `send` takes. The measure takes that
@@ -326,7 +327,7 @@ where
 /// message of the thread. A [`GenericReceiver`](super::GenericReceiver) is **not** taken out of
 /// the answer by the measure ([`measuring`]); a plain `IpcReceiver` would be, and is turned away
 /// where the answer's sender is read ([`carries_ipc_receiver`]).
-fn answer_size<T: Serialize>(answer: &T) -> usize {
+pub fn answer_size<T: Serialize>(answer: &T) -> usize {
     let measure = Measure::begin();
     let size = postcard::serialize_with_flavor(answer, postcard::ser_flavors::Size::default())
         .unwrap_or(0);

@@ -85,8 +85,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CertificateErrorOverrideManager, HandshakeCutOff, ServoClient, TlsHandshakeInfo,
-    create_tls_config,
+    CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, ServoClient,
+    TlsHandshakeInfo, create_tls_config,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -99,6 +99,7 @@ use crate::devtools::{
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
+use crate::door::{ProxyConfig, Refusal};
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::FetchParams;
@@ -140,6 +141,8 @@ pub struct HttpState {
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
     pub client: ServoClient,
+    /// For the connections that `client` does not make: WebSocket.
+    pub proxy: StdArc<ProxyConfig>,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 }
@@ -743,12 +746,23 @@ async fn obtain_response(
         })
         .map_err(move |error| {
             warn!("network error: {error:?}");
-            let mut causes = std::iter::successors(
-                Some(&error as &(dyn std::error::Error + 'static)),
-                |cause| cause.source(),
-            );
-            if causes.any(|cause| cause.is::<HandshakeCutOff>()) {
+            let causes = || {
+                std::iter::successors(
+                    Some(&error as &(dyn std::error::Error + 'static)),
+                    |cause| cause.source(),
+                )
+            };
+            if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
+            }
+            // hyper says no more than that the connection failed. Why the door refused it is
+            // for the person to read. `source()` of a `ConnectionError` skips its own error.
+            let refusal = causes().find_map(|cause| match cause.downcast_ref() {
+                Some(ConnectionError::ProxyError(inner)) => inner.downcast_ref::<Refusal>(),
+                _ => None,
+            });
+            if let Some(refusal) = refusal {
+                return NetworkError::HttpError(refusal.to_string());
             }
             NetworkError::from_hyper_error(
                 &error,
