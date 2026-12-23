@@ -1431,8 +1431,8 @@ fn inner_invoke(
         }
 
         rooted!(&in(cx) let compiled_listener = EventListenerEntry::get_compiled_listener(
-            listener,
             cx,
+            listener,
             &event_target,
             &event.type_(),
         ));

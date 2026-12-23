@@ -397,8 +397,8 @@ impl EventListenerEntry {
 
     /// <https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler>
     pub(crate) fn get_compiled_listener(
-        entry: &RefCell<Self>,
         cx: &mut JSContext,
+        entry: &RefCell<Self>,
         owner: &EventTarget,
         ty: &Atom,
     ) -> Option<CompiledEventListener> {
