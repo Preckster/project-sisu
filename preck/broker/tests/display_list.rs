@@ -339,7 +339,7 @@ fn figures() {
             for _ in 0..lists {
                 let mut builder = DisplayListBuilder::new(page.into());
                 builder.begin();
-                let (_, mut list) = builder.end();
+                let (_, list) = builder.end();
                 let (_, descriptor) = list.into_data();
                 let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
                 let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
