@@ -14,7 +14,7 @@
 //! of plain text) is also one of them.
 
 use iced::theme::Palette;
-use iced::widget::{button, checkbox, container, radio, text_editor, text_input};
+use iced::widget::{button, checkbox, container, radio, text_editor, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
@@ -66,6 +66,44 @@ impl Paint {
             background: Some(Background::Color(self.colour(Role::Panel))),
             border: self.edge(Role::Edge, look::CARD_RADIUS),
             ..container::Style::default()
+        }
+    }
+
+    /// Whether a window with no title bar draws a border of its own: only in high contrast,
+    /// where nothing else marks its edge.
+    pub fn has_window_edge(self) -> bool {
+        self.colours.high_contrast()
+    }
+
+    /// That border.
+    pub fn window_edge(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            border: self.edge(Role::Edge, 0.0),
+            ..container::Style::default()
+        }
+    }
+
+    /// One of the three buttons of the window. It has no room round it, so the ring of the
+    /// keyboard is its own edge.
+    pub fn window_button(
+        self,
+        hovered: bool,
+        keyboard: bool,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let band = self.band_button(Role::ButtonPressed);
+        move |theme, status| {
+            // Windows says where the pointer is; Iced never sees it there.
+            let status = if hovered {
+                button::Status::Hovered
+            } else {
+                status
+            };
+            let mut style = band(theme, status);
+            if keyboard {
+                style.border.color = self.colour(Role::Ring);
+                style.border.width = look::RING_WIDTH;
+            }
+            style
         }
     }
 
@@ -468,6 +506,34 @@ impl Paint {
         }
     }
 
+    /// A switch: the knob is at the right when it is on, so that it is not told by a colour
+    /// alone. Off, it has the outline of a check box.
+    pub fn switch(self) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
+        move |_, status| {
+            let on = match status {
+                toggler::Status::Active { is_toggled } |
+                toggler::Status::Hovered { is_toggled } |
+                toggler::Status::Disabled { is_toggled } => is_toggled,
+            };
+            let (track, knob, edge) = if on {
+                (Role::Check, Role::CheckMark, Role::Check)
+            } else {
+                (Role::Field, Role::Outline, Role::Outline)
+            };
+            toggler::Style {
+                background: Background::Color(self.colour(track)),
+                background_border_width: look::EDGE_WIDTH,
+                background_border_color: self.colour(edge),
+                foreground: Background::Color(self.colour(knob)),
+                foreground_border_width: 0.0,
+                foreground_border_color: Color::TRANSPARENT,
+                text_color: Some(self.colour(Role::Text)),
+                border_radius: None,
+                padding_ratio: 0.1,
+            }
+        }
+    }
+
     pub fn checkbox(self) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
         move |_, status| {
             let (checked, disabled) = match status {
@@ -631,6 +697,40 @@ mod tests {
                 button::Status::Hovered,
             ));
             assert_ne!(on_shown, shown, "{scheme:?} {variant:?}");
+        }
+    }
+
+    #[test]
+    fn the_line_between_tabs_is_drawn_except_in_high_contrast() {
+        let light = paint(Variant::Light);
+        assert!(light.tab_line()(&light.theme()).background.is_some());
+        assert!(!light.has_window_edge());
+        let high = paint(Variant::HighContrast);
+        assert!(high.tab_line()(&high.theme()).background.is_none());
+        assert!(high.has_window_edge());
+        assert_eq!(
+            high.window_edge()(&high.theme()).border.width,
+            look::EDGE_WIDTH
+        );
+    }
+
+    #[test]
+    fn a_window_button_shows_the_pointer_and_the_keyboard() {
+        for variant in Variant::ALL {
+            let paint = paint(variant);
+            let theme = paint.theme();
+            let face = |hovered, keyboard| {
+                paint.window_button(hovered, keyboard)(&theme, button::Status::Active)
+            };
+            let resting = face(false, false);
+            let pointed = face(true, false);
+            assert!(
+                pointed.background != resting.background || pointed.border != resting.border,
+                "{variant:?}"
+            );
+            let ringed = face(false, true);
+            assert_eq!(ringed.border.width, look::RING_WIDTH, "{variant:?}");
+            assert_eq!(ringed.border.color, paint.colour(Role::Ring), "{variant:?}");
         }
     }
 

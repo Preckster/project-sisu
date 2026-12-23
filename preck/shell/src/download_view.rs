@@ -39,10 +39,10 @@ pub fn panel_stop_id(index: usize) -> Id {
     Id::from(format!("downloads-panel-stop-{index}"))
 }
 
-/// The id of the stop with this number of the page.
 /// The id of the part of the page `about:downloads` that scrolls.
 pub const MAIN_ID: &str = "downloads-main";
 
+/// The id of the stop with this number of the page.
 pub fn page_stop_id(index: usize) -> Id {
     Id::from(format!("downloads-page-stop-{index}"))
 }

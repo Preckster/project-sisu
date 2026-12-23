@@ -29,6 +29,7 @@ use crate::page_tree::{FORBIDDEN, PageFacts};
 use crate::report_page::{Screen, Stop as ReportStop};
 use crate::start_page::{self, StartPage};
 use crate::tab::REPORT_ADDRESS;
+use crate::title_bar::WindowButton;
 
 mod downloads;
 mod location;
@@ -260,6 +261,9 @@ pub fn tour() -> Vec<TourStep> {
     vec![
         tab(Focus::Tab(0), "tab"),
         tab(Focus::Button(Command::NewTab), "new-tab"),
+        tab(Focus::Window(WindowButton::Minimise), "minimize"),
+        tab(Focus::Window(WindowButton::Maximise), "maximize"),
+        tab(Focus::Window(WindowButton::Close), "close-window"),
         tab(Focus::Button(Command::Back), "back"),
         tab(Focus::Button(Command::Forward), "forward"),
         tab(Focus::Button(Command::Reload), "reload"),
@@ -339,6 +343,7 @@ pub fn tour() -> Vec<TourStep> {
 fn describe(focus: Focus) -> String {
     match focus {
         Focus::Tab(_) => "the tab".to_owned(),
+        Focus::Window(button) => format!("the {} button", button.name(false)),
         Focus::Button(command) => format!("the {} button", command.label()),
         Focus::Address => "the address field".to_owned(),
         Focus::Star => "the star in the address field".to_owned(),

@@ -566,6 +566,15 @@ mod tests {
         tab.page.crashed = Some("gone".to_string());
         assert!(tab.site_icon().is_none());
         assert_eq!(tab.own_icon(), Icon::Failed);
+        // The same for a page that failed to load and did not crash.
+        tab.page.crashed = None;
+        tab.page.failure = Some(LoadFailure {
+            kind: LoadFailureKind::Error,
+            reason: String::new(),
+            address: "https://example.org/".to_string(),
+        });
+        assert!(tab.site_icon().is_none());
+        assert_eq!(tab.own_icon(), Icon::Failed);
     }
 
     #[test]

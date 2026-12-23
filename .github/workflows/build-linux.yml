@@ -264,11 +264,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/build-check"
           check=docs/design/boa-swap/pictures/check-page.sh
           time bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/build-check/spidermonkey.png"
-          for page in scripts scripts-expected handlers handlers-expected; do
+          for page in scripts scripts-expected handlers handlers-expected handler-order handler-order-expected \
+            handler-onerror handler-onerror-expected; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page.png" "build-check-$page.html"
           done
           bash "$check" same "$RUNNER_TEMP/scripts.png" "$RUNNER_TEMP/scripts-expected.png"
           bash "$check" same "$RUNNER_TEMP/handlers.png" "$RUNNER_TEMP/handlers-expected.png"
+          bash "$check" same "$RUNNER_TEMP/handler-order.png" "$RUNNER_TEMP/handler-order-expected.png"
+          bash "$check" same "$RUNNER_TEMP/handler-onerror.png" "$RUNNER_TEMP/handler-onerror-expected.png"
           # The page with a <details> and a slot (issue 540): the same, for the Boa build to compare with.
           bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
@@ -870,6 +873,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test permission_page
 
+      # The search field of the settings page holds a long text in one line, inside the field, with
+      # its end in view (issue #548). The field is laid out as the window lays it out; no display
+      # and no engine are needed.
+      - name: A long text in the search field of Settings (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test settings_search_field
+
       # The page test of the site button (issue #278, docs/checks.md): a page with a tracker is
       # loaded in the engine from a server on the loopback address; the count is shown, the
       # switch turns blocking off and the tracker loads, the site is in the list, and the switch
@@ -1002,7 +1015,7 @@ jobs:
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
-          for page in scripts handlers handler-order; do
+          for page in scripts handlers handler-order handler-onerror; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
             for mode in plain ban; do
@@ -1015,7 +1028,8 @@ jobs:
             build-check-stubs-expected.html
           for mode in plain ban; do
             bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/stubs-$mode.png" \
-              http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true
+              http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
+              --pref dom_worklet_enabled=true
             bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-$mode.png"
           done
           bash "$check" plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
@@ -1187,7 +1201,10 @@ jobs:
   linux:
     name: Linux build and test
     needs: [changes, parts]
-    if: ${{ always() }}
+    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
+    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
+    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

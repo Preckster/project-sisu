@@ -13,7 +13,7 @@
 //! specification and rule EE10): the folder for downloads (nothing is downloaded yet, so a folder
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
 //! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
-//! sites to keep, "Clear data", every permission and the list of answers, the suggestions of the
+//! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
 //! search engine, the colours, the bookmarks bar, motion, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
 //! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is

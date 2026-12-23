@@ -680,6 +680,7 @@ Window "Preck"
             kinds,
             [
                 "Tab \"Tabs\"",
+                "Pane \"\"",
                 "ToolBar \"Navigation\"",
                 "Group \"Page\"",
                 "Document \"This address cannot be opened\"",
@@ -693,11 +694,11 @@ Window "Preck"
             "TabItem \"This address cannot be opened\""
         );
         assert_eq!(
-            tree.children[1].children[4].value.as_deref(),
+            tree.children[2].children[4].value.as_deref(),
             Some("http://127.0.0.1:25/")
         );
         // The page holds its sentences as text and its one button.
-        let page: Vec<_> = tree.children[3]
+        let page: Vec<_> = tree.children[4]
             .children
             .iter()
             .map(|control| control.kind.as_str())
@@ -715,13 +716,14 @@ Window "Preck"
             kinds,
             [
                 "Tab \"Tabs\"",
+                "Pane \"\"",
                 "ToolBar \"Navigation\"",
                 "StatusBar \"Message\"",
                 "Group \"Page\"",
                 "StatusBar \"Status\""
             ]
         );
-        let line: Vec<_> = tree.children[2]
+        let line: Vec<_> = tree.children[3]
             .children
             .iter()
             .map(Control::label)

@@ -128,7 +128,7 @@ What the site button shows for each of these is for #75.
 
 1. **The downloads button loses its words** ([DL5](downloads.md)): it keeps its line, its share ("45%") and its name for a screen reader.
 2. **What stands beside the site button gives way as PI8 says** ([permission questions](permission-prompts.md)): the question's label first, then the long words of the other labels become short ones. The number and "Not secure" never go.
-3. **The address is cut** as D12.1 to D12.5 say.
+3. **The address is cut** as D12.1 to D12.6 say.
 
 Back, Forward, Reload, the site button, the star, the zoom button, the downloads button and the menu button are never left out, never moved to a second row and never cut off at the window's edge, at 600 pixels and above: a button that is not there cannot be found by someone who does not know where it went. The toolbar is one row at every width. The 200 pixels at 680 and the buttons whole at 600 are the figures that the mending of W1 of #472 is held to (pull request [#481](https://github.com/Preckster/project-sisu/pull/481) keeps about 345 pixels at 680 and was tried down to 600 with nothing cut off); they stay judgements until [#82](https://github.com/Preckster/project-sisu/issues/82) settles the sizes of the whole palette.
 
@@ -213,7 +213,7 @@ The outcomes below were produced by a small model of rules D3 to D13, run on 10 
 
 | # | Address loaded | Resting form | Strong | 30 wide | Rule |
 | --- | --- | --- | --- | --- | --- |
-| 36 | `file:///home/ana/notes/2026/address-field/drafts/second/draft.html` | the whole address | nothing | `file:///home/an…ond/draft.html` | D11, D12.5 |
+| 36 | `file:///home/ana/notes/2026/address-field/drafts/second/draft.html` | the whole address | nothing | `file:///home/ana/n…/draft.html` | D11, D12.5 |
 | 37 | `about:settings` | `about:settings` | all of it | | D11 |
 | 38 | `about:blank` | `about:blank` | all of it | | D11 |
 | 39 | `about:newtab` | (empty, with the placeholder) | | | D11 |

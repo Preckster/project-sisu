@@ -27,7 +27,7 @@
 //! turn, because it counts the descriptors of the whole program, and so must be the only test that
 //! runs in it; and because it switches IPC on for the whole program.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -56,33 +56,30 @@ mod support;
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
 
+#[path = "support/open_handles.rs"]
+mod open_handles;
+
+use open_handles::{FLOOD, UNREAD};
+
 /// How many senders that the first process answers into one of the process's gates may hold in
 /// these tests: a bound that is small enough for a flood to pass it without filling the
 /// descriptors of a test program (the engine's is [`preck_broker::MOST_ANSWER_CHANNELS`]).
 const MOST_ANSWER_CHANNELS: usize = 256;
 use support::{attributes, backtrace, limits};
 
-/// How many messages of a flood. The probes of the reviews used 3,000.
-const FLOOD: usize = 3000;
-
 /// How many descriptors above the count before the flood the peak may be: the message that the
 /// gate has in hand and its way back, the one that the thread that sends is making, and the ones
 /// that counting uses: 24. And, since the gate replaces the senders of a message with ones that the
 /// first process answers into (F31), **three for each such sender** that the first process still
 /// holds, for as many as [`MOST_ANSWER_CHANNELS`] (see `font_descriptors.rs`). A flood kept by a
-/// router is `FLOOD` more, which is what this test is for.
-const MOST_ABOVE: usize = 3 * MOST_ANSWER_CHANNELS + 24;
-
-fn descriptors() -> usize {
-    std::fs::read_dir("/proc/self/fd")
-        .expect("the descriptors of this program")
-        .count()
-}
+/// router is `FLOOD` more, which is what this test is for. On Windows also the handles of the messages
+/// that wait ([`UNREAD`]; none on Linux).
+const MOST_ABOVE: usize = 3 * MOST_ANSWER_CHANNELS + 24 + UNREAD;
 
 /// The number of descriptors once it has stood still for 100 milliseconds.
 fn settled_descriptors() -> usize {
     let start = Instant::now();
-    let mut last = descriptors();
+    let mut last = open_handles::count();
     let mut since = Instant::now();
     while since.elapsed() < Duration::from_millis(100) {
         assert!(
@@ -90,7 +87,7 @@ fn settled_descriptors() -> usize {
             "the descriptors did not settle for 20 seconds"
         );
         thread::sleep(Duration::from_millis(10));
-        let now = descriptors();
+        let now = open_handles::count();
         if now != last {
             last = now;
             since = Instant::now();
@@ -140,7 +137,7 @@ impl Peak {
             let (peak, counting) = (Arc::clone(&peak), Arc::clone(&counting));
             thread::spawn(move || {
                 while counting.load(Ordering::Relaxed) {
-                    peak.fetch_max(descriptors(), Ordering::Relaxed);
+                    peak.fetch_max(open_handles::count(), Ordering::Relaxed);
                     thread::sleep(Duration::from_micros(100));
                 }
             })
@@ -243,6 +240,7 @@ fn a_receiver_that_is_read_with_a_bound() {
             let _ = index;
         }
     });
+    open_handles::report("route_bounded, nobody reads", before, peak, MOST_ABOVE);
     assert!(
         peak <= before + MOST_ABOVE,
         "the flood held {} descriptors of this process at its peak ({before} before): a queue \
@@ -296,6 +294,12 @@ fn a_canvas_thread_that_does_not_read() {
             let _ = gate_for_flood.send((CanvasId(1), CanvasCommand::GetImageData(None, reply)));
         }
     });
+    open_handles::report(
+        "canvas gate, a thread that does not read",
+        before,
+        peak,
+        MOST_ABOVE,
+    );
     assert!(
         peak <= before + MOST_ABOVE,
         "{} descriptors of the first process were held at the peak of a flood to a canvas thread \
@@ -401,6 +405,12 @@ fn a_webgl_thread_that_does_not_read() {
             let _ = sender_of_context.send(WebGLCommand::GetContextAttributes(reply), backtrace());
         }
     });
+    open_handles::report(
+        "WebGL gate, a thread that does not read",
+        before,
+        peak,
+        MOST_ABOVE,
+    );
     assert!(
         peak <= before + MOST_ABOVE,
         "{} descriptors of the first process were held at the peak of a flood to a WebGL thread \
@@ -444,6 +454,7 @@ fn webgl_refusals_that_are_never_read() {
             let _ = gate_for_flood.send(create(foreign, to_unread.clone()));
         }
     });
+    open_handles::report("WebGL gate, refusals never read", before, peak, MOST_ABOVE);
     assert!(
         peak <= before + MOST_ABOVE,
         "{} descriptors of the first process were held at the peak of a flood of refusals that \

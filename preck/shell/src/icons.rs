@@ -72,12 +72,17 @@ icons! {
     Downloads => "download",
     Failed => "circle-exclamation-point",
     Camera => "video",
+    Minimise => "minus",
+    Maximise => "square",
     General => "sliders-horizontal",
     Search => "search",
     Appearance => "palette",
     Keyboard => "keyboard",
     Accessibility => "person-wheelchair-mobility",
     About => "info",
+    Filter => "funnel",
+    Opens => "chevron-right",
+    OpensDown => "chevron-down",
 }
 
 impl From<Shape> for Icon {

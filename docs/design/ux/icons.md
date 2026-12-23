@@ -30,6 +30,9 @@
 | Star, page not kept | Keep this page ("Bookmark this page"; greyed: "This page cannot be bookmarked") | [Bookmarks](bookmarks.md) BK1, BK4; [site button 3.1](site-button.md#31-four-appearances); sketches 1 | **yes**: `bookmarks_view.rs` `star` | Lucide, 16, in a 24 x 24 button. Button colours | `star` | |
 | Star, page kept | The page is a bookmark ("Edit this bookmark") | [Bookmarks](bookmarks.md) BK1 | **yes**: `bookmarks_view.rs` `star` | The same, filled | `star` | Lucide is outline only, so the module also fills the path |
 | Tab, close button | Close this tab (command "Close the tab") | [Tabs](tabs.md) TB3; sketches 1 | **yes**: `tab_view.rs` `tab` | Lucide, 12, in a 24 x 24 button. Button colours; on the shown tab, the tab under the pointer and the tab with the keyboard | `x` | The button has no tooltip and no node of its own in the tree |
+| Window button, minimise | Minimize | [The title bar](title-bar.md) section 9 | **yes**: `title_bar_view.rs` `buttons` | Lucide, 14, in a 32 x 32 button. Button colours | `minus` | |
+| Window button, maximise | Maximize, or Restore while maximised | [The title bar](title-bar.md) section 9 | **yes**: `title_bar_view.rs` `buttons` | Lucide, 12, in a 32 x 32 button. Button colours | `square` | The same picture while maximised |
+| Window button, close | Close | [The title bar](title-bar.md) section 9 | **yes**: `title_bar_view.rs` `buttons` | Lucide, 15, in a 32 x 32 button. Button colours | `x` | |
 | New tab button | Open a new tab ("Open a new tab") | [Tabs](tabs.md) TB1, TB4; sketches 1 | **yes**: `tab_view.rs` `tab_row` | Lucide, 16, in a 28 x 28 button. Button colours | `plus` | |
 | Tab icon, the site's | None: the name of the tab says what the page is | [Tabs](tabs.md) TB3 | **yes**: `tab_view.rs` `mark` | The site's own picture, 14 | | Not an interface icon; kept in memory only |
 | Tab icon, a page without one | None | [Tabs](tabs.md) TB3 | **yes**: `tab_view.rs` `mark` | Lucide, 14, `text` | `file` | |
@@ -88,8 +91,8 @@
 | Line under the toolbar, information | An information mark | [A broken site](broken-site.md) NM3; `main-window.md` section 5 | **not built, no code** | | `info` | NM3: carries no meaning |
 | Sidebar, the Library | Bookmarks; History; Downloads | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | Lucide, 17 (15 in a narrow window). Quiet colour; the text's on the shown page and in high contrast | `bookmark`, `rotate-ccw-clock`, `download` | #548 |
 | Sidebar, Settings categories | The seven categories | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | As above | `sliders-horizontal`, `shield`, `search`, `palette`, `keyboard`, `person-wheelchair-mobility`, `info` | #548. The accessibility one is formerly `accessibility` |
-| Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **not built, no code** (the button is words) | | `funnel` | #548. Formerly `filter` |
-| Row that opens further; open or closed list | Opens more | `main-window.md` section 5 | **not built, no code** | | `chevron-right`, `chevron-down` | |
+| Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **yes**: `settings_view.rs` | 15, beside the words | `funnel` | #548. Formerly `filter` |
+| Row that opens further; list that opens | Opens more | `main-window.md` section 5 | **yes**: `settings_view.rs` | 15 | `chevron-right`, `chevron-down` | #548. The row and the list are named by their words |
 | Folder | A bookmark folder | `main-window.md` section 5 | **not built, no code** | | `folder` | #549 |
 | Row menu | More actions | `main-window.md` section 5 | **not built, no code** | | `ellipsis` | #549. Formerly `more-horizontal` |
 | "Open in a new tab" | Open in a new tab | `main-window.md` section 5 | **not built, no code** | | `external-link` | #549 |
