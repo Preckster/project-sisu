@@ -582,6 +582,17 @@ git cherry-pick -x -s <commit id on Servo's main>
 
 This lands as an ordinary, squashed pull request, opened by the rule in section 7. `servo-upstream` does not move.
 
+### Stylo comes from a fork of ours
+
+Stylo, the style engine, is not in this tree: Servo depends on it by commit, and so did we. `-webkit-line-clamp` ([#664](https://github.com/preck-dev/project-sisu/issues/664)) needs declarations that Stylo has for Gecko only, so `Cargo.toml` takes all the crates of Stylo's repository (`stylo`, the `stylo_*` crates, `selectors` and `servo_arc`) from `https://github.com/Preckster/stylo`, at one commit. It is a repository of ours, as the forks of [Boa and Wasmtime](0003-boa-and-wasmtime.md), [`ipc-channel`](0004-windows-transport.md) and [WebRender](../design/fonts-skrifa.md) are; its `PRECK.md` says what differs and why, and its branch `preck-main` only moves forward.
+
+**A Servo merge that brings a newer Stylo moves the fork.** `Cargo.toml` conflicts there, because Servo names `servo/stylo`. Then, before the merge's pull request can build:
+
+1. In the fork, open a pull request into `preck-main` that merges the commit of `servo/stylo` that Servo now pins (a merge commit, no rebase). Keep our changes; a topic that Stylo has taken over is dropped, and its row in `PRECK.md` with it.
+2. Once it is reviewed and merged, set every one of those lines of `Cargo.toml` to the fork and the new head of `preck-main`, update `Cargo.lock`, and write the licence pages again ([checks](../checks.md#dependencies)).
+
+A Servo merge that leaves Stylo's commit as it was keeps our lines.
+
 ## What was run to check this record
 
 The command blocks were taken out of this file by a script and run in scratch clones, in two set-ups. Nothing was pushed to GitHub in either; the list of branches on GitHub was read before and after each run and was the same.

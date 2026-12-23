@@ -836,6 +836,36 @@ fn test_accessibility_text_run_bounds() {
     );
 }
 
+/// The lines that `-webkit-line-clamp` hides are still in the accessibility tree.
+#[test]
+fn test_accessibility_lines_hidden_by_line_clamp() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <h1 style='position:absolute;left:0;top:0;margin:0;width:300px;\
+               font-size:16px;line-height:20px;display:-webkit-box;\
+               -webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden'>\
+               first<br>second<br>third<div>fourth</div></h1>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+
+    let body = assert_tree_structure_and_get_body_node(&tree);
+    let heading = body
+        .children()
+        .next()
+        .expect("Body node should have at least one child.");
+    // Two lines of four are shown, so the clamp applies.
+    assert_rect_eq(
+        heading.raw_bounds().expect("heading should have bounds"),
+        Rect::new(0.0, 0.0, 300.0, 40.0),
+    );
+    for hidden_text in ["third", "fourth"] {
+        assert!(
+            find_first_matching_node(heading, |node| node.role() == Role::TextRun &&
+                node.value().as_deref() == Some(hidden_text))
+            .is_some(),
+            "the hidden text {hidden_text:?} should be in the accessibility tree"
+        );
+    }
+}
+
 #[test]
 fn test_accessibility_bounds_omitted_for_display_contents() {
     let url = "data:text/html,<!DOCTYPE html>\
