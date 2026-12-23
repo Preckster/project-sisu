@@ -13,7 +13,6 @@ autotests = false # Inhibit lookup for tests/*.rs without [[test]] sections
 [lib]
 name = "net"
 path = "lib.rs"
-test = false
 doctest = false
 
 [features]

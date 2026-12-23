@@ -102,6 +102,9 @@ fn serve(mut stream: TcpStream, seen: Sender<Seen>) {
                 b"HTTP/1.1 200 OK\r\nCache-Control: max-age=1000\r\n\
                   Content-Length: 1000000\r\n\r\nthe first part",
             );
+        } else if head.contains("/held ") {
+            // A server that has not answered yet.
+            break;
         } else if head.contains("/unsized ") {
             // Without a length, the end of the connection is the end of the answer.
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nthe first part");
@@ -316,6 +319,9 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     let unsized_download = fetch(&thread, "http://unsized.invalid/unsized");
     first_part(&unsized_download);
     request_of(&old);
+    // A request that has no answer yet.
+    let unanswered = fetch(&thread, "http://held.invalid/held");
+    request_of(&old);
     let waiting = fetch(&thread, "http://download.invalid/slow");
     let silent = fetch(&thread, "https://silent.invalid/");
     assert!(request_of(&old).starts_with("CONNECT silent.invalid:443 "));
@@ -333,16 +339,18 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     assert_eq!(end(&slow), changed);
     assert_eq!(end(&unsized_download), changed);
     assert_eq!(end(&silent), changed);
+    assert_eq!(end(&unanswered), changed);
     // So does the one that was waiting in the cache for the first download.
     assert_eq!(end(&waiting), changed);
     // The old proxy gets the end of each connection, and nothing else. The one of the WebSocket
     // is told apart by its last head, which is the handshake inside the tunnel.
     assert_eq!(
-        closed(&old, 6),
+        closed(&old, 7),
         [
             "CONNECT silent.invalid:443",
             "GET /socket",
             "GET http://download.invalid/slow",
+            "GET http://held.invalid/held",
             "GET http://idle.invalid/idle",
             "GET http://private.invalid/idle",
             "GET http://unsized.invalid/unsized",

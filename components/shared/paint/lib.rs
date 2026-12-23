@@ -135,6 +135,19 @@ pub enum PaintMessage {
         /// A [`GenericReceiver`] used to send the serialized  version of `DisplayListPayload.
         display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
     },
+    /// A [`PaintMessage::SendDisplayList`] with its data in the place of the channels: what the
+    /// first process makes of one that a content process sent, once it has read the data, so
+    /// that the thread that paints waits for no content process. Only the first process sends it.
+    DisplayListReceived {
+        /// The [`WebViewId`] that this display list belongs to.
+        webview_id: WebViewId,
+        /// A descriptor of this display list used to construct this display list from raw data.
+        display_list_descriptor: BuiltDisplayListDescriptor,
+        /// The information about the display list.
+        display_list_info: Box<PaintDisplayListInfo>,
+        /// The serialized `DisplayListPayload`.
+        display_list_data: SerializableDisplayListPayload,
+    },
     /// Ask the renderer to generate a frame for the current set of display lists
     /// from the given `PainterId`s that have been sent to the renderer.
     GenerateFrame(Vec<PainterId>),

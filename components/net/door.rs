@@ -928,3 +928,82 @@ impl Service<Destination> for Door {
         }))
     }
 }
+
+/// Each way a closed gate stops something, on its own. In a whole request the shutdown of the
+/// sockets gets there first, at least on Linux.
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::net::TcpListener;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    /// A connection to a server that never says anything, and the server's side of it.
+    async fn connection() -> (TcpStream, std::net::TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        (stream, listener.accept().unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_takes_no_new_connection() {
+        let gate = Gate::default();
+        let (stream, _server) = connection().await;
+        gate.close();
+        assert!(gate.guard(stream).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_gives_up_what_is_being_opened() {
+        let gate = Gate::default();
+        let connecting = gate.until_closed::<()>(Box::pin(std::future::pending()));
+        gate.close();
+        let result = tokio::time::timeout(WAIT, connecting).await.unwrap();
+        assert!(matches!(result, Err(ConnectionError::ProxyError(_))));
+    }
+
+    /// Only the gate is closed here, and the socket is left open: waiting for the gate has to
+    /// wake the reader by itself.
+    #[tokio::test]
+    async fn test_closing_a_gate_wakes_a_waiting_reader() {
+        let gate = Gate::default();
+        let (stream, _server) = connection().await;
+        let mut guarded = gate.guard(stream).unwrap();
+        let reader = tokio::spawn(async move {
+            let mut bytes = [0; 1];
+            let mut buffer = ReadBuf::new(&mut bytes);
+            poll_fn(|cx| Pin::new(&mut guarded).poll_read(cx, &mut buffer)).await
+        });
+        // Let the reader get to waiting.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        gate.0.closed.cancel();
+        let result = tokio::time::timeout(WAIT, reader).await.unwrap().unwrap();
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    }
+
+    #[tokio::test]
+    async fn test_an_operation_that_the_close_ended_fails() {
+        let gate = Gate::default();
+        let (mut stream, _server) = connection().await;
+        let mut closed = Box::pin(gate.0.closed.clone().cancelled_owned());
+        // The gate is closed while the socket is at work, which then reports the end.
+        let result = poll_fn(|cx| {
+            unless_closed(&gate, &mut closed, &mut stream, cx, |_, _| {
+                gate.close();
+                Poll::Ready(Ok(()))
+            })
+        })
+        .await;
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    }
+}
