@@ -204,6 +204,18 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
     let mut own = BTreeMap::new();
     if let Some(values) = object.get("values") {
         for (name, value) in values.as_object().ok_or("values is not an object")? {
+            // A damaged palette or light-or-dark choice falls back to the usual one by itself,
+            // and takes nothing else with it.
+            if matches!(name.as_str(), "appearance.palette" | "appearance.theme") {
+                let known = value.as_str().filter(|value| {
+                    let values = context.values_of(super::tree::thing(name));
+                    values.iter().any(|(stored, _)| stored == value)
+                });
+                if let Some(known) = known {
+                    own.insert(name.clone(), known.to_owned());
+                }
+                continue;
+            }
             let value = value.as_str().ok_or("a value is not text")?;
             own.insert(name.clone(), value.to_owned());
         }
@@ -306,6 +318,38 @@ mod tests {
         let opened = store.open(&context);
         assert!(opened.unreadable.is_none());
         assert_eq!(opened.profile, Profile::new(&context));
+    }
+
+    #[test]
+    fn a_damaged_palette_is_fjord_and_takes_nothing_else_with_it() {
+        let (_directory, store) = store();
+        let context = Context::model();
+        let kept = change(
+            &context,
+            &Profile::new(&context),
+            "appearance.palette",
+            "birch",
+        )
+        .after;
+        store.write(&kept).expect("written");
+        assert_eq!(store.open(&context).profile, kept);
+        for damaged in ["\"Birch\"", "\"\"", "7", "null", "[\"birch\"]"] {
+            std::fs::write(
+                store.directory().join(SETTINGS_FILE),
+                format!(
+                    "{{\"form\": 1, \"mode\": \"privacy-first\", \"values\": \
+                     {{\"appearance.palette\": {damaged}, \"appearance.theme\": {damaged}, \
+                     \"startup.open\": \"last_tabs\"}}}}"
+                ),
+            )
+            .expect("written");
+            let opened = store.open(&context);
+            assert_eq!(opened.unreadable, None, "{damaged}");
+            let profile = opened.profile;
+            assert_eq!(profile.in_force(&context, "appearance.palette"), "fjord");
+            assert_eq!(profile.in_force(&context, "appearance.theme"), "system");
+            assert_eq!(profile.in_force(&context, "startup.open"), "last_tabs");
+        }
     }
 
     /// The restart test of the issue: a setting is changed and written, the settings are opened

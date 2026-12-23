@@ -19,6 +19,7 @@ use style::computed_values::transform_style::T as ComputedTransformStyle;
 use style::computed_values::unicode_bidi::T as UnicodeBidi;
 use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
+use style::properties::longhands::_moz_box_orient::computed_value::T as BoxOrient;
 use style::properties::longhands::backface_visibility::computed_value::T as BackfaceVisiblity;
 use style::properties::longhands::box_sizing::computed_value::T as BoxSizing;
 use style::properties::longhands::column_span::computed_value::T as ColumnSpan;
@@ -40,7 +41,9 @@ use webrender_api as wr;
 use webrender_api::units::LayoutTransform;
 
 use crate::containing_block::{ContainingBlock, IndefiniteContainingBlock};
-use crate::dom_traversal::{Contents, NodeAndStyleInfo};
+use crate::context::LayoutContext;
+use crate::dom::NodeExt;
+use crate::dom_traversal::{Contents, NodeAndStyleInfo, has_inline_level_content};
 use crate::fragment_tree::FragmentFlags;
 use crate::geom::{
     AuOrAuto, LengthPercentageOrAuto, LogicalSides, LogicalSides1D, LogicalVec2, PhysicalSides,
@@ -79,7 +82,23 @@ impl DisplayGeneratingBox {
         &self,
         contents: &Contents,
         info: &NodeAndStyleInfo,
+        context: &LayoutContext,
     ) -> Self {
+        // A `-webkit-box` is laid out as a flex container, but as a block if it has
+        // inline-level content, so that text with a link in it stays one text. A `<fieldset>`
+        // is always laid out as a block, as in Firefox.
+        if let Self::OutsideInside { outside, .. } = self &&
+            info.style.get_box().display.inside() == stylo::DisplayInside::WebkitBox &&
+            !matches!(contents, Contents::Replaced(_)) &&
+            (info.node.is_html_fieldset_element() || has_inline_level_content(info, context))
+        {
+            return Self::OutsideInside {
+                outside: *outside,
+                inside: DisplayInside::FlowRoot {
+                    is_list_item: false,
+                },
+            };
+        }
         if matches!(contents, Contents::NonReplaced(_)) {
             return *self;
         }
@@ -406,6 +425,10 @@ pub(crate) trait ComputedValuesExt {
     /// Whether or not this style causes conditional hanging in inline layout
     /// i.e. if it is `white-space-collapse: preserve` and `text-wrap-mode: wrap`.
     fn white_space_may_hang_conditionally(&self) -> bool;
+    /// The number of lines after which `-webkit-line-clamp` cuts off the content of a box
+    /// with these styles. It only does so in a `display: -webkit-box` (which has computed to
+    /// `flow-root` by then) with `-webkit-box-orient: vertical`.
+    fn webkit_line_clamp(&self) -> Option<u32>;
     /// Get the [`TypographicMode`] for these [`ComputedValues`] based on the writing mode.
     fn typographic_mode(&self) -> TypographicMode;
     /// Whether this style indicates that a `Fragment` will participate in hit testing
@@ -1260,6 +1283,21 @@ impl ComputedValuesExt for ComputedValues {
             *self.get_text_wrap_mode() == TextWrapMode::Wrap
     }
 
+    fn webkit_line_clamp(&self) -> Option<u32> {
+        let box_style = self.get_box();
+        if box_style.original_display.inside() != stylo::DisplayInside::WebkitBox ||
+            box_style._moz_box_orient != BoxOrient::Vertical
+        {
+            return None;
+        }
+        let lines = box_style
+            .line_clamp
+            .max_lines
+            .lines_value()
+            .map(|lines| lines.0)?;
+        u32::try_from(lines).ok()
+    }
+
     /// <https://www.w3.org/TR/css-writing-modes-3/#typographic-mode>
     fn typographic_mode(&self) -> TypographicMode {
         if self.writing_mode.is_horizontal() || self.writing_mode.is_sideways() {
@@ -1537,7 +1575,9 @@ impl From<stylo::Display> for Display {
             stylo::DisplayInside::FlowRoot => DisplayInside::FlowRoot {
                 is_list_item: packed.is_list_item(),
             },
-            stylo::DisplayInside::Flex => DisplayInside::Flex,
+            // A `-webkit-box` that `-webkit-line-clamp` does not turn into a flow-root is laid
+            // out as a flex container, whose direction is its `-webkit-box-orient`.
+            stylo::DisplayInside::Flex | stylo::DisplayInside::WebkitBox => DisplayInside::Flex,
             stylo::DisplayInside::Grid => DisplayInside::Grid,
             stylo::DisplayInside::Table => DisplayInside::Table,
             // Servo doesn't implement MathML math layout yet, so lay out `math` containers
@@ -1565,8 +1605,7 @@ impl From<stylo::Display> for Display {
             stylo::DisplayInside::RubyBase |
             stylo::DisplayInside::RubyBaseContainer |
             stylo::DisplayInside::RubyText |
-            stylo::DisplayInside::RubyTextContainer |
-            stylo::DisplayInside::WebkitBox => {
+            stylo::DisplayInside::RubyTextContainer => {
                 unreachable!("Should be disabled behind a pref")
             },
         };

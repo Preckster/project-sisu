@@ -74,9 +74,10 @@ impl App {
             panel_closed_by_page: false,
             focus: Focus::default(),
             system,
+            // Set from the settings below (`restyle`).
             paint: Paint::new(look::Colours::new(
-                options.palette,
-                look::variant(options.colours, &system),
+                look::Scheme::default(),
+                look::Variant::Light,
                 &system,
             )),
             script: None,
@@ -122,6 +123,7 @@ impl App {
         };
         app.apply_permission_settings();
         app.apply_blocking();
+        app.restyle();
 
         let start = app.choose_start_page();
         let size = PhysicalSize::new(

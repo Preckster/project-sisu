@@ -1265,6 +1265,7 @@ mod test {
             is_redirect: false,
             is_reading_ahead: false,
             is_background_refresh: false,
+            is_own_download: false,
             keeps_connection_open: false,
             redirect_url: None,
             is_already_refused: false,
