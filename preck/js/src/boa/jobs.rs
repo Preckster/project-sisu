@@ -13,30 +13,37 @@
 //!
 //! - [`Jobs`] is a queue of the jobs that the engine enqueues, run by whoever calls [`run_jobs`] (the
 //!   page's microtask checkpoint), in order, and nothing else. Boa's own default runs the same queue
-//!   with more kinds of job; promise jobs and generic ones are all that is needed so far, and it says
-//!   so if it meets another.
+//!   with more kinds of job; promise jobs, generic ones and the job of an `import()` are all that is
+//!   needed so far, and it says so if it meets another.
 //! - [`Hooks`] writes down what the engine tells the host about rejected promises: a promise that is
 //!   rejected with no handler, and a handler that is added to a promise that was rejected
 //!   (HostPromiseRejectionTracker). [`take_rejections`] gives what it wrote for a runtime.
+//! - `NoModules` is the module loader: until milestone 6c it refuses every module, with the exception
+//!   that the host chose ([`refuse_modules_with`]). **A runtime's context must be given a loader:**
+//!   Boa's default one reads the files below the directory that the browser was started in, which a
+//!   page could then `import()`.
 //!
 //! SpiderMonkey has neither as such: `script` gives it a job queue of its own (`JS::SetJobQueue`) and a
 //! rejection callback (`SetPromiseRejectionTrackerCallback`), which are milestone 4's. So these are Boa's
 //! names, not `mozjs`'s.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::{self, Poll, Waker};
 
 use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
 use boa_engine::context::HostHooks;
 #[cfg(target_pointer_width = "64")]
 use boa_engine::context::intrinsics::Intrinsics;
 use boa_engine::job::{Job, JobExecutor};
+use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsPromise;
-use boa_engine::{Context, JsResult};
+use boa_engine::{Context, JsNativeError, JsResult};
 
-use super::context::JSContext;
+use super::context::{JSContext, in_native_function};
 
 /// A job executor: a queue of the jobs that the engine enqueues, run by whoever calls `run_jobs` (the
 /// page's microtask checkpoint), in order, and nothing else.
@@ -83,11 +90,58 @@ impl JobExecutor for Jobs {
             match job {
                 Job::PromiseJob(job) => job.call(context)?,
                 Job::GenericJob(job) => job.call(context)?,
-                _ => panic!("the job executor of js::jobs runs promise jobs and generic jobs only"),
+                // An `import()`. `NoModules` answers at once, so the job ends the first time it is polled.
+                Job::AsyncJob(job) => {
+                    let context = RefCell::new(&mut *context);
+                    let polled = pin!(job.call(&context))
+                        .poll(&mut task::Context::from_waker(Waker::noop()));
+                    match polled {
+                        Poll::Ready(result) => result?,
+                        Poll::Pending => {
+                            panic!("the job executor of js::jobs runs no job that has to wait")
+                        },
+                    }
+                },
+                _ => panic!(
+                    "the job executor of js::jobs runs promise jobs, generic jobs and imports only"
+                ),
             };
             self.ran.set(self.ran.get() + 1);
         }
     }
+}
+
+/// The module loader of a runtime until milestone 6c: it loads nothing. An `import()` rejects with what the host's
+/// function throws ([`refuse_modules_with`]), or with a `TypeError` if the host gave none.
+struct NoModules;
+
+impl ModuleLoader for NoModules {
+    async fn load_imported_module(
+        self: Rc<Self>,
+        _referrer: Referrer,
+        _request: ModuleRequest,
+        context: &RefCell<&mut Context>,
+    ) -> JsResult<Module> {
+        let mut context = context.borrow_mut();
+        let refuse = context
+            .get_data::<RuntimeJobs>()
+            .and_then(|jobs| jobs.refuse_modules.get());
+        if let Some(refuse) = refuse {
+            in_native_function(&mut context, refuse)?;
+        }
+        Err(JsNativeError::typ()
+            .with_message("modules are not supported")
+            .into())
+    }
+}
+
+/// Has every `import()` of the runtime reject with the exception that `refuse` leaves pending. `refuse` is called
+/// in the realm of the `import()`.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn refuse_modules_with(cx: &mut JSContext, refuse: fn(&mut JSContext)) {
+    runtime_jobs(cx).refuse_modules.set(Some(refuse));
 }
 
 /// What the host's rejection hook was told.
@@ -118,6 +172,8 @@ pub struct Hooks {
     /// ([`track_promises`]); `None` keeps nothing. Held by the collector's handles outside its heap, which roots
     /// them until the host takes them.
     tracked: RefCell<Option<Vec<(Operation, JsObject)>>>,
+    /// The files of the classic scripts with muted errors that were compiled on this thread.
+    muted: RefCell<HashSet<String>>,
     /// The DOM object that the next realm's global object is the wrapper of, set for the one call of
     /// `Context::create_realm` that `reflect_as_global` makes. Boa's hook has no argument for it.
     #[cfg(target_pointer_width = "64")]
@@ -208,9 +264,40 @@ impl HostHooks for Hooks {
             // A promise that a handler was added to after it was rejected is handled (`GetPromiseIsHandled`).
             super::script::promises::note_handled(context, &promise);
         }
+        // Step 2 of HTML's `HostPromiseRejectionTracker`: nothing for a script with muted errors.
+        if self.runs_muted(context) {
+            return;
+        }
         if let Some(tracked) = self.tracked.borrow_mut().as_mut() {
             tracked.push((operation, promise));
         }
+    }
+}
+
+impl Hooks {
+    /// From now on the host is not told of a promise that is rejected or handled while a script of `filename` is
+    /// the innermost one running, nor, from then on, while code made from a string is.
+    pub(crate) fn mute(&self, filename: &str) {
+        self.muted.borrow_mut().insert(filename.to_owned());
+    }
+
+    /// Whether the innermost script that is running has muted errors, or may have.
+    ///
+    /// The code of `eval` and `new Function` has the muted errors of the script that made it, which Boa does not
+    /// keep. So once a muted script was compiled on this thread, all such code counts as muted, the page's own
+    /// too: the page is told too little, never too much. The file of a caller further out must not decide, as it
+    /// may be the page's own while the function is a muted script's.
+    fn runs_muted(&self, context: &Context) -> bool {
+        let muted = self.muted.borrow();
+        !muted.is_empty() &&
+            context
+                .stack_trace()
+                .map(|frame| frame.position().path.to_string())
+                // A native function and `JSON.parse` are no script.
+                .find(|name| !name.starts_with("native") && !name.starts_with("json at"))
+                .is_some_and(|name| {
+                    super::script::values::rust::is_no_file(&name) || muted.contains(&name)
+                })
     }
 }
 
@@ -253,10 +340,12 @@ pub(crate) fn record_handled(ctx: &mut Context, promise: &JsObject) {
 pub(crate) struct RuntimeJobs {
     pub(crate) jobs: Rc<Jobs>,
     pub(crate) hooks: Rc<Hooks>,
+    /// What throws the exception that an `import()` rejects with ([`refuse_modules_with`]).
+    refuse_modules: Cell<Option<fn(&mut JSContext)>>,
 }
 
 impl RuntimeJobs {
-    /// A context with a new executor and new hooks, which it keeps in its host data.
+    /// A context with a new executor and new hooks, which it keeps in its host data, and with no modules.
     pub(crate) fn context() -> Context {
         let jobs = Rc::new(Jobs::default());
         let hooks = Rc::new(Hooks::default());
@@ -266,9 +355,14 @@ impl RuntimeJobs {
             .default_time_zone(time_zone)
             .host_hooks(hooks.clone())
             .job_executor(jobs.clone())
+            .module_loader(Rc::new(NoModules))
             .build()
             .expect("a context");
-        context.insert_data(RuntimeJobs { jobs, hooks });
+        context.insert_data(RuntimeJobs {
+            jobs,
+            hooks,
+            refuse_modules: Cell::new(None),
+        });
         context
     }
 }
@@ -281,8 +375,7 @@ fn runtime_jobs(cx: &mut JSContext) -> &RuntimeJobs {
 }
 
 /// The host hooks of a context that a runtime made, if it is one.
-#[cfg(target_pointer_width = "64")]
-pub(crate) fn host_hooks(ctx: &Context) -> Option<Rc<Hooks>> {
+pub(crate) fn hooks_of(ctx: &Context) -> Option<Rc<Hooks>> {
     ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone())
 }
 
@@ -291,8 +384,8 @@ pub(crate) fn host_hooks(ctx: &Context) -> Option<Rc<Hooks>> {
 /// stay queued.
 ///
 /// # Panics
-/// If the context is not a [`Runtime`](super::rust::Runtime)'s, or if a job is not a promise job or a
-/// generic one.
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s, or if a job is not a promise job, a
+/// generic one or an `import()`.
 pub fn run_jobs(cx: &mut JSContext) -> bool {
     let result = cx.state().ctx.run_jobs();
     // A Rust panic that a native function of the DOM caught goes on here, as after `evaluate_script`.

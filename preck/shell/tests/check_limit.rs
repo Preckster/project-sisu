@@ -17,6 +17,30 @@ use preck_shell::limit;
 
 const HANG: &str = "PRECK_SHELL_TEST_HANG";
 
+/// The program itself, run for a picture (issue #701). Without a display no window opens, so
+/// only what comes before the window is looked at. Linux only: elsewhere a window would open.
+/// With the window only: without it Cargo builds no program.
+#[cfg(all(target_os = "linux", feature = "window"))]
+#[test]
+fn a_run_for_a_picture_prints_its_steps_from_the_start_on() {
+    let output = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
+        .args(["about:report", "--screenshot", "never-written.png"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        // A folder that Cargo makes for tests: the system's temporary folder need not exist.
+        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .output()
+        .expect("the program starts");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(
+        stdout.starts_with("preck-shell: step: reading what was asked for\n"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn a_step_that_hangs_ends_the_program_and_is_named() {
     if std::env::var_os(HANG).is_some() {

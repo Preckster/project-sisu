@@ -403,6 +403,12 @@ impl ServiceWorkerContainer {
             },
         };
 
+        #[cfg(feature = "boa")]
+        if let Err(error) = crate::dom::workerglobalscope::check_that_workers_start() {
+            promise.reject_error(realm, error);
+            return;
+        }
+
         // Step 6. Let storage key be the result of running obtain a storage key given client.
         let Some(storage_key) = client.obtain_storage_key() else {
             promise.reject_error(

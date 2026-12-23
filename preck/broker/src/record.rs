@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
-use net_traits::request::RequestId;
+use net_traits::request::{PreloadId, PreloadedResources, RequestId};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
@@ -187,6 +187,37 @@ pub const KEEPALIVE_AFTER_CLOSE: Duration = Duration::from_secs(30);
 /// How many file tokens a record remembers that the process was given. A token that is never
 /// revoked (the one that a transfer disowns) is forgotten when this many newer ones were given.
 pub const MOST_FILE_TOKENS: usize = 65_536;
+
+/// How many kept answers (preloads) a record remembers that the process asked for. The oldest is
+/// forgotten first: a request that names it goes on without the name, and the network fetches the
+/// address again.
+pub const MOST_KEPT_ANSWERS: usize = 1024;
+
+/// The answers that the network keeps for a process: the number that the process made for each, and
+/// the one that the first process made in its place, which is the one that the network knows. The
+/// oldest is forgotten first.
+#[derive(Default)]
+struct KeptAnswers {
+    order: VecDeque<PreloadId>,
+    in_the_network: HashMap<PreloadId, PreloadId>,
+}
+
+impl KeptAnswers {
+    fn insert(&mut self, of_the_process: PreloadId, in_the_network: PreloadId) {
+        if self
+            .in_the_network
+            .insert(of_the_process.clone(), in_the_network)
+            .is_none()
+        {
+            self.order.push_back(of_the_process);
+        }
+        if self.order.len() > MOST_KEPT_ANSWERS &&
+            let Some(oldest) = self.order.pop_front()
+        {
+            self.in_the_network.remove(&oldest);
+        }
+    }
+}
 
 /// The file tokens that the first process gave a process, as pairs of the blob and the token.
 /// The oldest is forgotten first.
@@ -498,9 +529,10 @@ struct Held {
     answers: VecDeque<Answer>,
     /// The pipelines that the constellation has put into this process and has not closed.
     pipelines: HashMap<PipelineId, HeldPipeline>,
-    /// The ones that it closed lately, with their web views and when, the oldest first. One that
-    /// was closed longer than [`RELEASED_GRACE`] ago is not one any more.
-    released: VecDeque<(PipelineId, WebViewId, Instant)>,
+    /// The ones that it closed lately, with their web views, when, and whether each was a page at
+    /// the top of its web view (not an iframe), the oldest first. One that was closed longer than
+    /// [`RELEASED_GRACE`] ago is not one any more.
+    released: VecDeque<(PipelineId, WebViewId, Instant, bool)>,
     /// The namespace of the pipeline and browsing context numbers that the process makes for
     /// itself, for the iframes of its own pages. No other process has it.
     own_namespace: Option<u32>,
@@ -520,6 +552,10 @@ struct Held {
     namespaces_given: VecDeque<Instant>,
     /// The names of the memory reporters that the process registered (check 31).
     reporters: HashSet<String>,
+    /// The names that the collection of the process took out of `reporters`, and whose
+    /// `UnregisterReporter` the process may still have on its way (check 31). Nothing is added to
+    /// `reporters` after the collection, so this holds at most [`MOST_REPORTERS`].
+    collected_reporters: HashSet<String>,
     /// How many font keys and font instance keys the font service has given the process
     /// (check 32).
     font_keys: usize,
@@ -539,6 +575,8 @@ struct Held {
     keepalive_requests: HashSet<RequestId>,
     /// Where the requests went, so that they are cancelled when the process ends.
     network: Option<GenericSender<CoreResourceMsg>>,
+    /// The answers that the network keeps for the process (check 12).
+    kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
     file_tokens: FileTokens,
     /// The gates for the tokens of this process, made when the first one is given.
@@ -847,18 +885,19 @@ impl ProcessRecord {
             // readers either.
             let now = Instant::now();
             held.released
-                .retain(|(.., at)| now.saturating_duration_since(*at) <= RELEASED_GRACE);
+                .retain(|(_, _, at, _)| now.saturating_duration_since(*at) <= RELEASED_GRACE);
             if held.released.len() >= MOST_RELEASED_PIPELINES {
                 held.released.pop_front();
             }
-            held.released.push_back((pipeline, gone.webview_id, when));
+            held.released
+                .push_back((pipeline, gone.webview_id, when, !gone.is_frame));
         }
     }
 
     /// The pipelines of `held` that were closed within [`RELEASED_GRACE`] before now.
     fn recently_released(held: &Held) -> impl Iterator<Item = (PipelineId, WebViewId)> + '_ {
         let now = Instant::now();
-        held.released.iter().filter_map(move |(id, view, at)| {
+        held.released.iter().filter_map(move |(id, view, at, _)| {
             (now.saturating_duration_since(*at) <= RELEASED_GRACE).then_some((*id, *view))
         })
     }
@@ -908,6 +947,20 @@ impl ProcessRecord {
             info.webview_id == webview &&
                 matches!(info.standing, Standing::Waiting | Standing::Active(_))
         })
+    }
+
+    /// Whether the process holds a page at the top of `webview` that another page took the place
+    /// of, or held one that was closed within [`RELEASED_GRACE`]. Such a page's title, icon or
+    /// load status may have been on its way when it lost the tab (check 26).
+    pub(crate) fn spoke_for_the_top_of(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        let now = Instant::now();
+        held.pipelines
+            .values()
+            .any(|info| info.webview_id == webview && info.standing == Standing::Left) ||
+            held.released.iter().any(|(_, view, at, top)| {
+                *top && *view == webview && now.saturating_duration_since(*at) <= RELEASED_GRACE
+            })
     }
 
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the
@@ -1713,8 +1766,23 @@ impl ProcessRecord {
 
     /// Take every reporter off the record and return the names. After [`ProcessRecord::close`]
     /// none is added again, so what this returns is all that the process had in the profiler.
+    /// The names are kept as collected ones ([`ProcessRecord::reporter_was_collected`]).
     pub(crate) fn take_reporters(&self) -> Vec<String> {
-        self.held().reporters.drain().collect()
+        let mut held = self.held();
+        let names: Vec<String> = held.reporters.drain().collect();
+        held.collected_reporters.extend(names.iter().cloned());
+        names
+    }
+
+    /// Whether [`ProcessRecord::take_reporters`] took the reporter `name` out and the process
+    /// has not unregistered it since.
+    pub(crate) fn reporter_was_collected(&self, name: &str) -> bool {
+        self.held().collected_reporters.contains(name)
+    }
+
+    /// The process has sent its own `UnregisterReporter` for a collected name: one for each.
+    pub(crate) fn forget_collected_reporter(&self, name: &str) {
+        self.held().collected_reporters.remove(name);
     }
 
     /// Whether this process registered the reporter `name`; take it off the record if it did.
@@ -1736,14 +1804,15 @@ impl ProcessRecord {
         self.held().client_storage_gate.clone()
     }
 
-    /// The process is gone, or going: let go of what keeps its gates alive, and of the cookie
-    /// listeners that it registered (they went with it).
+    /// The process is gone, or going: let go of what keeps its gates alive, of the cookie
+    /// listeners that it registered (they went with it), and of the numbers of its kept answers.
     pub fn close(&self) {
         {
             let mut held = self.held();
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
+            held.kept_answers = KeptAnswers::default();
         }
         self.process_id_known.notify_all();
         self.answers.close();
@@ -1856,6 +1925,44 @@ impl ProcessRecord {
         COOKIE_LISTENERS.release(id, self.owner);
     }
 
+    /// The process has the network keep an answer, and calls it `id`. Returns the number that the
+    /// network is to keep it under, which the first process makes: no number that a process chose
+    /// reaches the network's store, which is one for all processes. An `id` that the process used
+    /// before means the new answer from now on. A record that is closed notes nothing any more.
+    pub fn keep_answer(&self, id: &PreloadId) -> PreloadId {
+        let in_the_network = PreloadId::default();
+        let mut held = self.held();
+        if !held.closed {
+            held.kept_answers.insert(id.clone(), in_the_network.clone());
+        }
+        in_the_network
+    }
+
+    /// Put the network's number in the place of each number in `names`, which the process wrote,
+    /// and take out those that are not of an answer kept for this process (or are forgotten).
+    pub fn translate_kept_answers(&self, names: &mut PreloadedResources) {
+        if names.is_empty() {
+            return;
+        }
+        let held = self.held();
+        names.retain(|_, id| match held.kept_answers.in_the_network.get(id) {
+            Some(in_the_network) => {
+                *id = in_the_network.clone();
+                true
+            },
+            None => false,
+        });
+    }
+
+    /// How many kept answers the record remembers.
+    pub fn kept_answers(&self) -> usize {
+        let held = self.held();
+        held.kept_answers
+            .order
+            .len()
+            .max(held.kept_answers.in_the_network.len())
+    }
+
     /// The process sets the history state `id`. Says whether it is the process's: it is not if
     /// another process set it first.
     pub fn claim_history_state(&self, id: HistoryStateId) -> bool {
@@ -1951,6 +2058,19 @@ impl ProcessRecord {
         } else {
             format!("{}\n", refusal.line())
         };
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+
+    /// Say in the log that `channel` itself failed, and not one message of it, so its gate has
+    /// ended. It is no refusal: the process need not have done anything wrong.
+    pub(crate) fn note_channel_failed(&self, channel: &'static str, error: &std::io::Error) {
+        if !self.log {
+            return;
+        }
+        let line = format!(
+            "preck-broker: content process {}: the channel {channel} failed, and its gate ends: {error}\n",
+            self.label
+        );
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
 

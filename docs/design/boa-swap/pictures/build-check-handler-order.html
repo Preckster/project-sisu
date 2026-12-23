@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The order of the scopes of an event handler attribute (issues #628 and #735), as the HTML Standard has it: the
+     element before its form owner (`title`), the form owner before the document (`URL`, which the form has as the
+     name of its control), and no form for an element that has no form owner. The page must show what
+     build-check-handler-order-expected.html shows, on both engines. -->
+<title>Build check</title><pre id="log"></pre>
+<script>
+function log(element, title, url) {
+    document.getElementById("log").textContent += [element.localName, element.id, title, typeof url].join(" ") + "\n";
+}
+</script>
+<body id="body" title="body" onclick="if (event.target === this) log(this, title, URL)">
+<form id="outer" title="form" hidden>
+<input name="URL">
+<button id="inside" type="button" title="element" onclick="log(this, title, URL)">b</button>
+<div id="no-owner" title="element" onclick="log(this, title, URL)">d</div>
+</form>
+<button id="by-attribute" type="button" form="outer" title="element" hidden onclick="log(this, title, URL)">b</button>
+<div id="no-form" title="element" hidden onclick="log(this, title, URL)">d</div>
+<script>
+for (var id of ["inside", "no-owner", "by-attribute", "no-form", "body"]) {
+    document.getElementById(id).click();
+}
+</script>
+</body>

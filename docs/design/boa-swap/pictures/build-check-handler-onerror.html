@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The `onerror` of a page sets the handler whose attribute has just failed to compile, when the handler is read
+     and when an event is dispatched (issue #746: this ended the process). The page must go on and show what
+     build-check-handler-onerror-expected.html shows, on both engines. -->
+<title>Build check</title><pre id="log"></pre>
+<div id="read" onclick="}"></div>
+<div id="clicked" onclick="}"></div>
+<script>
+function log(text) { document.getElementById("log").textContent += text + "\n"; }
+var element = document.getElementById("read");
+var set = function () { log("set by onerror: " + this.id); };
+onerror = function () { element.onclick = set; return true; };
+log("read " + element.onclick);
+log("then " + (element.onclick === set));
+element.click();
+element = document.getElementById("clicked");
+element.click();
+element.click();
+log("the page goes on");
+</script>

@@ -33,7 +33,10 @@
 //!   besides its size). An answer that does not fit is dropped **and the sender it was for is
 //!   closed**: the answers that were queued before it are written, and then the process sees the
 //!   channel close. A stream of answers has no piece missing in the middle. A process that has
-//!   not read what waits for it cannot use up the first process's memory.
+//!   not read what waits for it cannot use up the first process's memory. **A write that fails
+//!   closes its sender too**: on Windows a large answer that the process does not take in time is
+//!   given up (`preck_process::LARGE_SEND_LIMIT`), and nothing is written after it. Each copy of a
+//!   sender that the process sends is a stream of its own.
 //! * **What the first process holds for the process is bounded.** A sender that the process
 //!   writes costs the first process three descriptors (the sender that the process wrote, the one
 //!   that the first process's threads answer into, and the end that the process's router reads),
@@ -48,9 +51,10 @@
 //!   ([`ChannelAnswers::refuse_whole`]); a message that is owed an answer (a fetch) is answered
 //!   with the refusal, through the queue, never by the gate's own thread.
 //!
-//! Windows: the gates read there through the IPC router, which is shared and reads before a gate
-//! can set a scope, so the senders are not replaced there (F32, F36 of the design note; the
-//! reads of #510).
+//! Windows: a send into a pipe whose buffer is full waits as one into a socket does, and the gates
+//! read and replace in the same way (since #510). The handles of a message that no gate has read
+//! yet are in the first process there; the `ipc-channel` fork bounds them
+//! (`MOST_IN_TRANSIT_FOR_A_CHILD`).
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -607,11 +611,16 @@ impl AnswerScope for ChannelScope {
 /// stops**: this and every later send fails with
 /// [`SendError::Disconnected`](servo_base::generic_channel::SendError::Disconnected), as for a
 /// process that is gone, and a message that was sent after one that was dropped never reaches the
-/// process (a stream with a piece missing is worse than one that ends).
+/// process (a stream with a piece missing is worse than one that ends). A write that fails stops
+/// the sender in the same way, and what is queued behind it is not written: on Windows a large
+/// message that the process does not take in time is given up (`preck_process::LARGE_SEND_LIMIT`).
 pub struct ProcessSender<T: serde::Serialize> {
     outbox: Arc<Outbox>,
     sender: servo_base::generic_channel::GenericSender<T>,
+    /// A message did not fit in the queue. Those before it are still written.
     stopped: AtomicBool,
+    /// A write has failed. Nothing is written after it.
+    failed: Arc<AtomicBool>,
 }
 
 impl<T: serde::Serialize + Send + 'static> ProcessSender<T> {
@@ -632,21 +641,26 @@ impl<T: serde::Serialize + Send + 'static> ProcessSender<T> {
             ),
             sender,
             stopped: AtomicBool::new(false),
+            failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Send `message` without waiting for the process.
     pub fn send(&self, message: T) -> Result<(), servo_base::generic_channel::SendError> {
         use servo_base::generic_channel::SendError;
-        if self.stopped.load(Ordering::Relaxed) {
+        if self.stopped.load(Ordering::Relaxed) || self.failed.load(Ordering::Relaxed) {
             return Err(SendError::Disconnected);
         }
         let bytes = servo_base::generic_channel::answer_size(&message);
         let sender = self.sender.clone();
+        let failed = Arc::clone(&self.failed);
         let queued = self.outbox.submit(
             Box::new(move || {
-                // A process that is gone, or that closed its port: nobody to read it.
-                let _ = sender.send(message);
+                // A process that is gone, that closed its port, or that did not take a large
+                // message in time: the stream ends here.
+                if !failed.load(Ordering::Relaxed) && sender.send(message).is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                }
             }),
             bytes,
         );

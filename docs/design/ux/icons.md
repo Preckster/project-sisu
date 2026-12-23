@@ -9,7 +9,7 @@
 - **Issue:** [#537](https://github.com/Preckster/project-sisu/issues/537). Interface icons come from Lucide. Icons of sites come only from the site.
 - **Source:** [Lucide](https://lucide.dev) **1.94.0** (ISC licence; MIT for the icons that come from Feather). The files are in [`preck/shell/icons/`](../../../preck/shell/icons/), unchanged, with the licence. Only the icons that the window draws are there.
 - **One module:** `preck/shell/src/icons.rs` draws them all, with the `resvg` that the engine already has. To add an icon, put its file in that folder and its line in the module's list; its size is an `icon_*` of `palette.toml`, and its colour is the text's where it stands.
-- **State described:** the window (`preck/shell/`) as issue #537 leaves it.
+- **State described:** the window (`preck/shell/`) as issues #537 and #547 leave it.
 - **Names:** the proposed Lucide names are those of section 5 of [`main-window.md`](main-window.md). A blank cell means that no name is settled; a candidate may stand in the notes.
 
 ## How to read the table
@@ -41,13 +41,10 @@
 | Radio button dot | The chosen problem on the report page (name: the choice) | [A broken site](broken-site.md) | **yes**: Iced `radio`, styled by `paint.rs` `Paint::radio`; `report_view.rs` `page` | Two filled circles drawn by Iced: 24, dot 12. `check` on `field` (`button_hover` under the pointer), line `edge` | | Not a glyph or a picture; no Lucide icon needed |
 | Downloads button, "did not finish" mark | The last download failed ("Downloads, one did not finish") | [Downloads](downloads.md) DL5 | **yes**: `download_view.rs` `button_words` | Text "!" after the word "Downloads", size 13. Button colours | | DL5 asks for words. Part of the label, not a separate picture |
 | Downloads button, running without a size | A file is arriving ("Downloads, 1 in progress") | [Downloads](downloads.md) DL5 | **yes**: `download_view.rs` `button_words` | Text "…" after the word "Downloads", size 13. Button colours | | Punctuation in the label |
-| Downloads button | Show downloads ("Downloads") | [Downloads](downloads.md) DL5, DL6; sketches 1, 8, 11 | **yes**: `download_view.rs` `button_of` | Words and a line 3 high (`ring`); no icon | | DL5: words, not a shape. Keep it so |
-| Back | Go back ("Back") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `command_button` | Word "Back", 16; no icon | `arrow-left` | Becomes an icon in #545 |
-| Forward | Go forward ("Forward") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `command_button` | Word "Forward"; no icon | `arrow-right` | #545 |
-| Reload | Load the page again ("Reload") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `command_button` | Word "Reload"; no icon | `rotate-cw` | #545 |
-| Bookmarks button (until the menu) | Open the bookmarks page | [Menu](menu.md) MN14 | **yes**: `app/view.rs` `view` (`access::PAGE_BUTTONS`), `command_button` | Words; no icon | `bookmark` | Goes when the menu comes |
-| History button (until the menu) | Open the history page | [Menu](menu.md) MN14 | **yes**: as above | Words; no icon | `rotate-ccw-clock` | Formerly `history` |
-| Settings button (until the menu) | Open Settings | [Menu](menu.md) MN14 | **yes**: as above | Words; no icon | `settings` | |
+| Downloads button | Show downloads ("Downloads") | [Downloads](downloads.md) DL5, DL6; sketches 1, 8, 11 | **yes**: `download_view.rs` `button_of` | Words and a line 3 high (`ring`). In a narrow window the share and the line; with no share, Lucide `download`, 16 | `download` | DL5: words; the icon only where the words do not fit and there is no share to show |
+| Back | Go back ("Back") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `icon_button` | Lucide, 17, in a 32 x 32 button. The word is in the tooltip and the name | `arrow-left` | |
+| Forward | Go forward ("Forward") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `icon_button` | Lucide, 17, in a 32 x 32 button. The word is in the tooltip and the name | `arrow-right` | |
+| Reload | Load the page again ("Reload") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `icon_button` | Lucide, 16, in a 32 x 32 button. The word is in the tooltip and the name | `rotate-cw` | |
 | Find bar, previous match | "Previous match" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; no icon | | Candidate `chevron-up`. No redesign issue yet |
 | Find bar, next match | "Next match" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; no icon | | Candidate `chevron-down` |
 | Find bar, close | "Close find bar" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; no icon | `x` | |
@@ -60,21 +57,21 @@
 | Bookmarks page, Import and Export | "Import", "Export" | [Bookmarks](bookmarks.md); sketches 8 | **yes**: `bookmarks_view.rs` `entry` | Words; no icon | `download`, `upload` | |
 | Delete buttons and "Clear browsing data" | Delete a bookmark or history entry; clear data | [Bookmarks](bookmarks.md) BK7; [history](history.md) CL1, HI6; sketches 8 | **yes**: `bookmarks_view.rs` `entry`, `history_view.rs` `entry` | Words; no icon | `trash` | Formerly `trash-2`. The design uses `x` for a history row |
 | Error page, "Try again" | Load the page again | [A broken site](broken-site.md) section 5; sketches 9 | **yes**: `notice_view.rs` `page` | Words; no icon | `rotate-cw` | #552 |
-| Menu button | Open the menu ("Menu") | [Menu](menu.md) MN1, MN13; sketches 1, 6 | **not built, no code** | | `menu` | MN1: three plain lines |
-| Menu button, update dot | "An update is waiting." | [Menu](menu.md) MN9; sketches 6 | **not built, no code** | | | A plain dot; no Lucide icon needed |
-| Menu, Open a new tab | "Open a new tab" | [Menu](menu.md) MN2; sketches 6 | **not built, no code** | | `plus` | MN2 names the entries; the entry icons come from the design (#547) |
+| Menu button | Open the menu ("Menu") | [Menu](menu.md) MN1, MN13; sketches 1, 6 | **yes**: `menu_view.rs` `menu_button` | Lucide, 18, in a 32 x 32 button. Button colours | `menu` | MN1: three plain lines |
+| Menu button, update dot | "An update is waiting." | [Menu](menu.md) MN9; sketches 6 | **yes**: `menu_view.rs` `menu_button` | A dot of 7 in `text`, with a ring in `background` | | A plain dot; no Lucide icon needed |
+| Menu, Open a new tab | "Open a new tab" | [Menu](menu.md) MN2; sketches 6 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `plus` | MN2 names the entries; the entry icons come from the design (#547) |
 | Menu, New window | "New window" | [Menu](menu.md) MN2, MN4 | **not built, no code** | | `app-window` | |
 | Menu, New private window | "New private window" | [Menu](menu.md) MN2, MN4 | **not built, no code** | | `eye-off` | |
-| Menu, Bookmarks | "Bookmarks" | [Menu](menu.md) MN2 | **not built, no code** | | `bookmark` | |
-| Menu, History | "History" | [Menu](menu.md) MN2 | **not built, no code** | | `rotate-ccw-clock` | |
-| Menu, Downloads | "Downloads" | [Menu](menu.md) MN2 | **not built, no code** | | `download` | |
-| Menu, Zoom row | "Zoom" | [Menu](menu.md) MN6 | **not built, no code** | | `zoom-in` | |
-| Menu, Zoom out | "Zoom out" | [Menu](menu.md) MN6; sketches 6 | **not built, no code** | | `minus` | MN6: a minus sign |
-| Menu, Zoom in | "Zoom in" | [Menu](menu.md) MN6; sketches 6 | **not built, no code** | | `plus` | MN6: a plus sign |
-| Menu, Find in page | "Find in page" | [Menu](menu.md) MN2 | **not built, no code** | | `search` | |
+| Menu, Bookmarks | "Bookmarks" | [Menu](menu.md) MN2 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `bookmark` | |
+| Menu, History | "History" | [Menu](menu.md) MN2 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `rotate-ccw-clock` | |
+| Menu, Downloads | "Downloads" | [Menu](menu.md) MN2 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `download` | |
+| Menu, Zoom row | "Zoom" | [Menu](menu.md) MN6 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `zoom-in` | |
+| Menu, Zoom out | "Zoom out" | [Menu](menu.md) MN6; sketches 6 | **yes**: `menu_view.rs` `menu` | Lucide, 14, in a 28 x 28 button. Button colours | `minus` | MN6: a minus sign |
+| Menu, Zoom in | "Zoom in" | [Menu](menu.md) MN6; sketches 6 | **yes**: `menu_view.rs` `menu` | Lucide, 14, in a 28 x 28 button. Button colours | `plus` | MN6: a plus sign |
+| Menu, Find in page | "Find in page" | [Menu](menu.md) MN2 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `search` | |
 | Menu, Print | "Print" | [Menu](menu.md) MN2, MN4 | **not built, no code** | | `printer` | |
-| Menu, Settings | "Settings" | [Menu](menu.md) MN2 | **not built, no code** | | `settings` | |
-| Menu, About | "About" | [Menu](menu.md) MN2, MN4 | **not built, no code** | | `info` | |
+| Menu, Settings | "Settings" | [Menu](menu.md) MN2 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `settings` | |
+| Menu, About | "About" | [Menu](menu.md) MN2, MN4 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `info` | |
 | Suggestion row, open tab | "Switch to tab" | [Address field](address-field.md#41-the-rules) G9; sketches 2 | **not built, no code** | | | G9 asks for a shape per kind; the design shows the site's icon instead (#551) |
 | Suggestion row, bookmark | "Bookmark" | [Address field](address-field.md#41-the-rules) G9; sketches 2 | **not built, no code** (the row is built, `bookmarks_view.rs` `suggestions`, with words only) | | `bookmark` | See the note on G9 above |
 | Suggestion row, history | "History" | [Address field](address-field.md#41-the-rules) G9; sketches 2 | **not built, no code** (row built as above) | | `rotate-ccw-clock` | |
@@ -91,8 +88,8 @@
 | Line under the toolbar, information | An information mark | [A broken site](broken-site.md) NM3; `main-window.md` section 5 | **not built, no code** | | `info` | NM3: carries no meaning |
 | Sidebar, the Library | Bookmarks; History; Downloads | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | Lucide, 17 (15 in a narrow window). Quiet colour; the text's on the shown page and in high contrast | `bookmark`, `rotate-ccw-clock`, `download` | #548 |
 | Sidebar, Settings categories | The seven categories | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | As above | `sliders-horizontal`, `shield`, `search`, `palette`, `keyboard`, `person-wheelchair-mobility`, `info` | #548. The accessibility one is formerly `accessibility` |
-| Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **not built, no code** (the button is words) | | `funnel` | #548. Formerly `filter` |
-| Row that opens further; open or closed list | Opens more | `main-window.md` section 5 | **not built, no code** | | `chevron-right`, `chevron-down` | |
+| Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **yes**: `settings_view.rs` | 15, beside the words | `funnel` | #548. Formerly `filter` |
+| Row that opens further; list that opens | Opens more | `main-window.md` section 5 | **yes**: `settings_view.rs` | 15 | `chevron-right`, `chevron-down` | #548. The row and the list are named by their words |
 | Folder | A bookmark folder | `main-window.md` section 5 | **not built, no code** | | `folder` | #549 |
 | Row menu | More actions | `main-window.md` section 5 | **not built, no code** | | `ellipsis` | #549. Formerly `more-horizontal` |
 | "Open in a new tab" | Open in a new tab | `main-window.md` section 5 | **not built, no code** | | `external-link` | #549 |

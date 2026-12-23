@@ -28,7 +28,7 @@ use futures::{Future, TryFutureExt};
 use http::HeaderValue;
 use http::uri::{Authority, Uri as Destination};
 use hyper::rt::{Read, ReadBufCursor, Write};
-use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::client::legacy::connect::proxy::{SocksV5, Tunnel};
 use hyper_util::client::legacy::connect::{
     Connected, Connection, HttpConnector as HyperHttpConnector,
 };
@@ -36,7 +36,7 @@ use hyper_util::rt::TokioIo;
 use ipnet::IpNet;
 use log::warn;
 use percent_encoding::percent_decode_str;
-use servo_config::pref;
+use servo_config::{pref, prefs};
 use tokio::net::TcpStream;
 use tower::Service;
 use url::{Host, Url};
@@ -55,8 +55,6 @@ pub enum Refusal {
     Unreadable,
     /// A scheme of proxy address that is not offered.
     UnknownScheme,
-    /// `socks5://`, which is not built yet.
-    Socks,
     /// `https://`: TLS to the proxy is not built.
     TlsToProxy,
     /// A password in the address of the preference, where none is allowed (XP9).
@@ -75,9 +73,6 @@ impl fmt::Display for Refusal {
             Self::UnknownScheme => {
                 "the proxy that is set is of a kind that this browser cannot use"
             },
-            Self::Socks => {
-                "the proxy that is set is a SOCKS5 proxy, which this browser cannot use yet"
-            },
             Self::TlsToProxy => {
                 "the proxy that is set asks for an encrypted connection to it, which this \
                  browser cannot use yet"
@@ -92,14 +87,40 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// A proxy that speaks HTTP. It is asked to forward `http:` requests, and to open a `CONNECT`
-/// tunnel for everything else.
+/// A proxy that can be used.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProxyAddress {
-    /// The proxy's own address: the scheme `http`, a host and a port.
+    /// The host and port of the proxy itself. The scheme is `http` whatever the proxy speaks,
+    /// since the URI only says where to connect to.
     pub uri: Destination,
-    /// The `Proxy-Authorization` value. Marked sensitive, so it is not printed.
-    pub authorization: Option<HeaderValue>,
+    pub protocol: Protocol,
+}
+
+/// What a proxy speaks, with what it takes to log in to it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Protocol {
+    /// HTTP. The proxy is asked to forward `http:` requests, and to open a `CONNECT` tunnel for
+    /// everything else.
+    Http {
+        /// The `Proxy-Authorization` value. Marked sensitive, so it is not printed.
+        authorization: Option<HeaderValue>,
+    },
+    /// SOCKS5, which opens a tunnel for everything.
+    Socks5 { credentials: Option<Credentials> },
+}
+
+/// A user name and password for a SOCKS5 proxy.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Credentials {
+    user: String,
+    password: String,
+}
+
+/// Neither is printed (XP9).
+impl fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Credentials(..)")
+    }
 }
 
 /// What happens to the requests of one of the two pairs of schemes.
@@ -163,44 +184,68 @@ fn without_brackets(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-/// Read `[http://][user[:password]@]host[:port]`.
+/// Read `[scheme://][user[:password]@]host[:port]`, where the scheme is `http` (the usual one),
+/// `socks5` or `socks5h`. The last two mean the same: the proxy looks the names up (XP5).
 fn parse_address(value: &str) -> Result<ProxyAddress, Refusal> {
     let value = value.trim();
     let (scheme, rest) = value.split_once("://").unwrap_or(("http", value));
-    match scheme.to_ascii_lowercase().as_str() {
-        "http" => {},
+    let socks = match scheme.to_ascii_lowercase().as_str() {
+        "http" => false,
+        "socks5" | "socks5h" => true,
         "https" => return Err(Refusal::TlsToProxy),
-        "socks5" | "socks5h" => return Err(Refusal::Socks),
         _ => return Err(Refusal::UnknownScheme),
-    }
+    };
     // The URL parser skips extra slashes, and would take a path for the host.
     if rest.starts_with(['/', '\\']) {
         return Err(Refusal::Unreadable);
     }
     let url = Url::parse(&format!("http://{rest}")).map_err(|_| Refusal::Unreadable)?;
     let host = url.host_str().ok_or(Refusal::Unreadable)?;
-    let port = url
-        .port_or_known_default()
-        .filter(|port| *port != 0)
-        .ok_or(Refusal::Unreadable)?;
+    // The parser drops a port that is the usual one of its scheme. Read as `https:` too, a
+    // port 80 that was written is told apart from no port.
+    let written = url.port().or_else(|| {
+        Url::parse(&format!("https://{rest}"))
+            .ok()
+            .and_then(|url| url.port())
+    });
+    let port = written.unwrap_or(if socks { 1080 } else { 80 });
+    if port == 0 {
+        return Err(Refusal::Unreadable);
+    }
     let uri = format!("http://{host}:{port}/")
         .parse()
         .map_err(|_| Refusal::Unreadable)?;
 
-    let authorization = (!url.username().is_empty() || url.password().is_some()).then(|| {
-        let decode = |part| percent_decode_str(part).decode_utf8_lossy();
-        let credentials = format!(
-            "{}:{}",
-            decode(url.username()),
-            decode(url.password().unwrap_or_default())
-        );
-        let mut value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(credentials)))
-            .expect("base64 is a valid header value");
-        value.set_sensitive(true);
-        value
+    let credentials = (!url.username().is_empty() || url.password().is_some()).then(|| {
+        let decode = |part| percent_decode_str(part).decode_utf8_lossy().into_owned();
+        Credentials {
+            user: decode(url.username()),
+            password: decode(url.password().unwrap_or_default()),
+        }
     });
+    let protocol = if socks {
+        // RFC 1929 gives the length of each one byte, and hyper-util does not check it.
+        if credentials.as_ref().is_some_and(|credentials| {
+            credentials.user.len() > 255 || credentials.password.len() > 255
+        }) {
+            return Err(Refusal::Unreadable);
+        }
+        Protocol::Socks5 { credentials }
+    } else {
+        Protocol::Http {
+            authorization: credentials.map(basic_authorization),
+        }
+    };
 
-    Ok(ProxyAddress { uri, authorization })
+    Ok(ProxyAddress { uri, protocol })
+}
+
+fn basic_authorization(credentials: Credentials) -> HeaderValue {
+    let credentials = format!("{}:{}", credentials.user, credentials.password);
+    let mut value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(credentials)))
+        .expect("base64 is a valid header value");
+    value.set_sensitive(true);
+    value
 }
 
 /// The proxy configuration (section 2 of the design). The first process holds it.
@@ -229,12 +274,17 @@ impl ProxyConfig {
 
     /// The configuration that the preferences and, in the mode `system`, the environment name.
     pub fn from_preferences() -> Self {
-        let config = Self::new(
-            &pref!(network_proxy_mode),
-            &pref!(network_proxy_url),
-            &pref!(network_proxy_bypass),
-            |name| std::env::var_os(name),
-        );
+        // One reading of the three, so that a change never gives the address of one setting
+        // with the exceptions of another. The lock is let go before the environment is read.
+        let (mode, url, bypass) = {
+            let prefs = prefs::get();
+            (
+                prefs.network_proxy_mode.clone(),
+                prefs.network_proxy_url.clone(),
+                prefs.network_proxy_bypass.clone(),
+            )
+        };
+        let config = Self::new(&mode, &url, &bypass, |name| std::env::var_os(name));
         for (schemes, route) in [
             ("http: and ws:", &config.plain),
             ("https: and wss:", &config.secure),
@@ -310,6 +360,12 @@ impl ProxyConfig {
         }
     }
 
+    /// Whether the connection is direct in the sense of section 2: both pairs of schemes go
+    /// straight to their destination. A refused one is not direct, and exceptions do not count.
+    pub fn is_direct(&self) -> bool {
+        self.plain == Route::Direct && self.secure == Route::Direct
+    }
+
     /// What happens to a request for `host`. An exception does not open a way for a scheme that
     /// is refused.
     pub fn route(&self, secure: bool, host: &str) -> &Route {
@@ -322,17 +378,29 @@ impl ProxyConfig {
         }
     }
 
-    /// The proxy that is asked to fetch `url` itself: an `http:` request is sent to it in absolute
-    /// form, and not through a tunnel (XP6). `ws:` is tunnelled and does not ask this.
-    pub(crate) fn forwarding_proxy(&self, url: &Destination) -> Option<&ProxyAddress> {
+    /// The HTTP proxy that is asked to fetch `url` itself: an `http:` request is sent to it in
+    /// absolute form, and not through a tunnel (XP6). `ws:` is tunnelled and does not ask this.
+    pub(crate) fn forwarding_proxy(&self, url: &Destination) -> Option<ForwardingProxy<'_>> {
         if url.scheme_str() != Some("http") {
             return None;
         }
         match self.route(false, url.host()?) {
-            Route::Proxy(proxy) => Some(proxy),
+            Route::Proxy(ProxyAddress {
+                uri,
+                protocol: Protocol::Http { authorization },
+            }) => Some(ForwardingProxy {
+                uri,
+                authorization: authorization.as_ref(),
+            }),
             _ => None,
         }
     }
+}
+
+/// What it takes to have an HTTP proxy forward a request.
+pub(crate) struct ForwardingProxy<'a> {
+    uri: &'a Destination,
+    pub(crate) authorization: Option<&'a HeaderValue>,
 }
 
 fn has_password(value: &str) -> bool {
@@ -485,17 +553,20 @@ impl Door {
         }
     }
 
-    /// A connection that carries bytes to the destination and back: direct, or a `CONNECT`
-    /// tunnel. `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as well,
-    /// and writes out its port unless it is 443.
+    /// A connection that carries bytes to the destination and back: direct, or a tunnel through
+    /// the proxy. `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as
+    /// well. For an HTTP proxy it writes out its port unless it is 443.
     pub(crate) fn tunnel(&mut self, dest: Destination) -> Connecting<TokioIo<TcpStream>> {
         let secure = dest.scheme_str() == Some("https");
         match self.config.route(secure, dest.host().unwrap_or_default()) {
             Route::Direct => self.direct.call(dest),
-            Route::Proxy(proxy) => {
-                // The proxy is given the name and looks it up (XP5).
-                let mut tunnel = Tunnel::new(proxy.uri.clone(), self.direct.clone());
-                if let Some(authorization) = &proxy.authorization {
+            // Either kind of proxy is given the name and looks it up (XP5).
+            Route::Proxy(ProxyAddress {
+                uri,
+                protocol: Protocol::Http { authorization },
+            }) => {
+                let mut tunnel = Tunnel::new(uri.clone(), self.direct.clone());
+                if let Some(authorization) = authorization {
                     tunnel = tunnel.with_auth(authorization.clone());
                 }
                 Box::pin(
@@ -504,11 +575,38 @@ impl Door {
                         .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
                 )
             },
+            Route::Proxy(ProxyAddress {
+                uri,
+                protocol: Protocol::Socks5 { credentials },
+            }) => {
+                let mut socks = SocksV5::new(uri.clone(), self.direct.clone());
+                if let Some(credentials) = credentials {
+                    socks = socks.with_auth(credentials.user.clone(), credentials.password.clone());
+                }
+                Box::pin(
+                    socks
+                        .call(with_port(dest))
+                        .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
+                )
+            },
             Route::Refuse(reason) => Box::pin(std::future::ready(Err(
                 ConnectionError::ProxyError(Box::new(*reason)),
             ))),
         }
     }
+}
+
+/// `dest` with the usual port of its scheme written out, when it names none. hyper-util's
+/// `SocksV5` takes 443 for every address without a port.
+fn with_port(dest: Destination) -> Destination {
+    if dest.port().is_some() || dest.scheme_str() != Some("http") {
+        return dest;
+    }
+    let mut parts = dest.clone().into_parts();
+    parts.authority = dest
+        .host()
+        .and_then(|host| Authority::try_from(format!("{host}:80")).ok());
+    Destination::from_parts(parts).unwrap_or(dest)
 }
 
 /// For the HTTP connector, which asks a proxy to forward `http:` requests.

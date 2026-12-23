@@ -273,6 +273,9 @@ fn file_token_gates_that_cannot_be_made_are_refused() {
 
     let (to_the_file_manager, answer) = ask();
     let reply = tokens();
+    // Sending the reply would otherwise close the test's two ends and so make room for two more
+    // descriptors, before or after they are received, as the threads happen to run.
+    let _kept = (reply.revoke_sender.clone(), reply.refresh_sender.clone());
     let before = limit().rlim_cur;
     // Room for the two senders of the answer.
     let held = leave_room_for(2);
