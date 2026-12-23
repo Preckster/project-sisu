@@ -521,6 +521,8 @@ pub(crate) trait NodeExt<'dom> {
     fn is_html_br_element(&self) -> bool;
     /// Return true if the element is an HTML `<wbr>` element.
     fn is_html_wbr_element(&self) -> bool;
+    /// Return true if the element is an HTML `<fieldset>` element.
+    fn is_html_fieldset_element(&self) -> bool;
     /// Returns the relevant data wrapping into respective struct and its size in pixels.
     fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>)>;
     fn as_canvas(&self) -> Option<(CanvasInfo, PhysicalSize<f64>)>;
