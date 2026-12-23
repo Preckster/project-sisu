@@ -726,6 +726,47 @@ fn check_33_an_image_key_is_one_that_the_first_process_gave_the_process() {
     assert_eq!(thread.bogus(), 0);
 }
 
+/// The third order of issue #780: a message that names an image key is read after the keys were
+/// emptied at the end of the process. For a key that the process held, it is dropped and not
+/// counted; for any other, refused and counted.
+#[test]
+fn check_33_a_late_image_key_is_dropped_and_not_counted() {
+    let thread = Canvas::new();
+    let mine = process(3);
+    let (gate, id) = mine.canvas(&thread);
+    let (_, marker) = mine.canvas(&thread);
+    let own_key = ImageKey::new(IdNamespace(3), 7);
+    mine.record.hold_image_keys([own_key]);
+    mine.record.close();
+    // A second close (the collection after the constellation let go) forgets nothing.
+    mine.record.close();
+
+    send_all(
+        &gate,
+        &thread,
+        marker,
+        vec![
+            (id, CanvasCommand::SetImageKey(own_key)),
+            (
+                id,
+                CanvasCommand::ProcessBatchMessages(vec![CanvasCommand::SetImageKey(own_key)]),
+            ),
+        ],
+    );
+    assert_eq!(thread.count(id.0, "SetImageKey"), 0, "passed on");
+    assert_eq!(mine.record.refused(), 0, "{:?}", mine.record.refusals());
+
+    let never_given = ImageKey::new(IdNamespace(3), 9);
+    send_all(
+        &gate,
+        &thread,
+        marker,
+        vec![(id, CanvasCommand::SetImageKey(never_given))],
+    );
+    assert_eq!(thread.count(id.0, "SetImageKey"), 0);
+    assert_eq!(mine.record.refused(), 1, "{:?}", mine.record.refusals());
+}
+
 #[test]
 fn check_33_a_key_that_painting_answers_a_request_with_is_recorded_as_the_processs_own() {
     let mine = process(3);

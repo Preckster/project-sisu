@@ -685,7 +685,7 @@ The days are made up. A lists file is offered while the host serves it, and whil
 
 **BQ7. A stop is never reported to a site.** The reports that a page may ask for are requests, and the blocker is asked about each (section 9.2). And a stop by the blocker is not itself something to report: no report goes to any address because the blocker stopped a request.
 
-**BQ8. For a stopped request, nothing goes out.** No connection, no lookup of the host's name, no preflight and no part of the request. That is what [the site button's rule SN1](ux/site-button.md#61-the-rules) means by "before anything was sent to the network", and [BT3](#10-tests) watches for it from outside.
+**BQ8. For a stopped request, nothing goes out.** No connection, no lookup of the host's name, no preflight and no part of the request. That is what [the site button's rule SN1](ux/site-button.md#61-the-rules) means by "before anything was sent to the network", and [BT3](#10-tests) watches for it from outside. *A frame whose address is stopped keeps the document it had, an empty one if it is new, and the page around it finishes loading and gets its `load` event (issue #853, `preck/shell/tests/blocker_page.rs`). The frame's element gets no `load` event of its own. By Mozilla's bug 1418975, read on 23 December 2026 and not tried here, Firefox does the same when an extension stops a frame, and Chrome shows an error page in the frame and does fire that event.*
 
 **BQ9. A call's server is asked about by its host.** A page that sets up a call between two browsers names servers that the engine then contacts. Their addresses do not begin with `http`. The assumed library answers only for addresses that begin with `http`, `https`, `ws` or `wss` (`is_supported` in its `request.rs`),[21] and the ten lists that were counted hold no rule for such connections (section 3.4). So the blocker is asked about `https://` followed by the server's host, as a request for "something else": a host that the lists stop outright is then not contacted for a call either. That is a judgement, and it is looked at again when calls are built, in phase 5 of the roadmap; the feature is off in the engine today.
 
@@ -726,6 +726,22 @@ Not new rules: each is settled by the document named, and stands here so that th
 | The lookup of a host's name, and the system's checking of a certificate | no | Own requests, section 3.6. Neither is made for a request that the blocker stopped (BQ8) |
 
 *Since issue #249 the window is handed the address that a redirect points to (`redirect_url`) and is told that a request opens a connection kept open (`keeps_connection_open`). The two rows that say otherwise stand as the engine was read before that change ([follow-up 3](#14-proposed-follow-ups)).*
+
+#### Requests that name no tab, and tabs that have been closed
+
+Added with issue #787. Beacons, policy reports and the pictures of notifications named no tab, and the window asked the blocker only about requests of a tab, so they went out unasked. They name their page's tab now, and are asked about and counted like any other request. A request whose tab has been closed (a beacon or a request of a shared worker that is still on the way) reaches the window through `ServoDelegate::load_web_resource`, and is asked about there, with the same switch for the site; no page is open for which a stop would be counted. A dedicated or shared worker names the page that it was started for (`page_url`); a shared worker that several tabs use goes on naming the first one's. A `fetch` with `keepalive` is asked about like any other request of its tab. The engine does not yet hand the flag on from `fetch()`, so such a request is ended with its tab instead of going on without one.
+
+These stay outside the blocker, and these only:
+
+| Request | Why |
+| --- | --- |
+| The tab's own document | BQ5 |
+| A request that the engine has already refused | BQ12: nothing is sent |
+| A preflight | BQ4: it goes by the answer to its request |
+| The window's own download, and going on with one (`NetworkManager::fetch_download`, marked `is_own_download`) | The person asked for the file, no page causes the request, and the first request for it was the tab's own document (BQ5) |
+| The browser's own requests, such as the update of the lists | [Own requests, rule UR2](own-requests.md#4-the-rules-about-the-list): they do not use the engine's loading of pages |
+| The lookup of a host's name, and the system's checking of a certificate | Own requests, section 3.6; neither is made for a stopped request (BQ8) |
+| A call's server | BQ9: the feature is off, and its connection does not pass `main_fetch`; to be built with calls |
 
 ### 9.4 Worked
 

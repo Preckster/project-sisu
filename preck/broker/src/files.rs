@@ -25,7 +25,7 @@ use servo_url::ImmutableOrigin;
 use uuid::Uuid;
 
 use crate::Refused;
-use crate::gate::gate;
+use crate::gate::gate_late;
 use crate::record::{ProcessRecord, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
@@ -228,9 +228,13 @@ fn token_gates(
     refresh: GenericSender<CoreResourceMsg>,
 ) -> TokenGates {
     record.token_gates_or_make(|| TokenGates {
-        revoke: gate(record, TOKEN_CHANNEL, revoke, token_rule),
-        refresh: gate(record, TOKEN_CHANNEL, refresh, token_rule),
+        revoke: gate_late(record, TOKEN_CHANNEL, revoke, token_rule, late_token),
+        refresh: gate_late(record, TOKEN_CHANNEL, refresh, token_rule, late_token),
     })
+}
+
+fn late_token(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
+    check_token_message(record, message).is_ok()
 }
 
 /// Make the answer to a request for a token go through the first process once more. The answer
