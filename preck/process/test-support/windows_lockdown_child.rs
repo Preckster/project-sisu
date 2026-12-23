@@ -103,6 +103,11 @@ mod windows {
             Some("--set-an-event") if arguments.len() == 3 => {
                 set_an_event(&arguments[1], &arguments[2])
             },
+            // A child that loads the window system before it enters, as a program that links
+            // it does, so that the lockdown has a desktop to ask about (issue #944).
+            Some("--with-the-window-system") if arguments.len() == 2 => {
+                with_the_window_system(&arguments[1])
+            },
             // A child that uses a handle that is not one, in one way, and tries nothing else
             // (issue #270).
             Some("--a-handle-that-is-not-one") if arguments.len() == 3 => {
@@ -213,6 +218,32 @@ mod windows {
                 write("signal the event", outcome::<()>(result));
             },
             Err(error) => write("enter", format!("failed: {error}")),
+        }
+        let _ = writeln!(pipe, "{DONE}");
+        let _ = pipe.flush();
+    }
+
+    /// Through the hook alone: load the window system, which puts this thread on a desktop,
+    /// then enter, and write what came of it and where the thread is to the pipe whose number
+    /// is the argument.
+    fn with_the_window_system(pipe: &str) {
+        let mut pipe = inherited_pipe(pipe);
+        let mut write = |name: &str, outcome: String| {
+            let _ = writeln!(pipe, "{name}\t{outcome}");
+            let _ = pipe.flush();
+        };
+        match load("user32.dll") {
+            Ok(_) => match the_lockdown().enter(ChildKind::Content) {
+                Ok(()) => {
+                    write("enter", "works".to_owned());
+                    write(
+                        THE_DESKTOP,
+                        name_of_the_desktop().unwrap_or_else(|error| outcome::<()>(Err(error))),
+                    );
+                },
+                Err(error) => write("enter", format!("failed: {error}")),
+            },
+            Err(error) => write("enter", format!("user32.dll was not loaded: {error}")),
         }
         let _ = writeln!(pipe, "{DONE}");
         let _ = pipe.flush();

@@ -1227,6 +1227,59 @@ fn the_desktop_of_the_content_processes() -> String {
     format!("preck-content-{}", std::process::id())
 }
 
+/// A lockdown that says of the child what `told` says, and makes it as `made` does.
+struct MadeOtherwise {
+    told: Arc<dyn Lockdown>,
+    made: Arc<dyn Lockdown>,
+}
+
+impl Lockdown for MadeOtherwise {
+    fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
+        self.told.prepare(kind, command)
+    }
+
+    fn start(
+        &self,
+        kind: ChildKind,
+        command: &mut Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        self.made.start(kind, command, inherited)
+    }
+
+    fn adopt(&self, kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
+        self.made.adopt(kind, child)
+    }
+}
+
+/// A child under `desktop` that finds itself on another desktop does not enter (issue #944):
+/// the child asks Windows, where it has the window system loaded. The same child on the right
+/// desktop enters.
+#[test]
+fn a_child_on_the_wrong_desktop_does_not_enter() {
+    let right = lockdown_of("low,desktop");
+    let findings = said_by_a_child_alone(&*right, CHILD, "--with-the-window-system", &[], &[]);
+    print("alone, with the window system", "low,desktop", &findings);
+    assert_eq!(finding(&findings, "enter"), Some("works"), "{findings:?}");
+    assert_eq!(
+        finding(&findings, THE_DESKTOP),
+        Some(the_desktop_of_the_content_processes().as_str()),
+        "{findings:?}"
+    );
+
+    // Told that it is under `desktop`, and made without it.
+    let wrong = MadeOtherwise {
+        told: right,
+        made: lockdown_of("low"),
+    };
+    let findings = said_by_a_child_alone(&wrong, CHILD, "--with-the-window-system", &[], &[]);
+    print("alone, on the wrong desktop", "low,desktop", &findings);
+    assert!(
+        finding(&findings, "enter").is_some_and(|said| said.contains("on the desktop")),
+        "{findings:?}"
+    );
+}
+
 /// The handles of the first process that a child is given are those on the list, and no others
 /// (issue #944): an event that may be inherited is not, when it is not on the list. The same
 /// event on the list is, which shows that the test would see it.
@@ -1295,10 +1348,99 @@ impl Lockdown for Held {
 }
 
 /// The written list (issue #944, item 10 of the work list): what a content process may hold a
-/// handle of when it has entered and started. An entry is a type of object and what its name
-/// begins with; a type with no name has an empty one. A handle that no entry covers fails the
-/// test, and so a new one is looked at before it is written here.
-const THE_HANDLES_OF_A_CONTENT_PROCESS: [(&str, &str); 0] = [];
+/// handle of when it has entered and started. An entry is a type of object and the name of the
+/// object as [`as_written`] writes it; a name that ends in `*` is what a name begins with. A
+/// handle that no entry covers fails the test, and so a new one is looked at before it is
+/// written here.
+///
+/// There is no process, no thread and no token among them.
+const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
+    // What the program's start-up and Windows' own libraries make, with no name.
+    ("Event", ""),
+    ("IoCompletion", ""),
+    ("IRTimer", ""),
+    ("TpWorkerFactory", ""),
+    ("WaitCompletionPacket", ""),
+    ("SchedulerSharedData", ""),
+    // The connection to Windows' own server process, and what reports events to Windows'
+    // tracing. Neither can be asked for a name from outside.
+    ("ALPC Port", ""),
+    ("EtwRegistration", "(cannot be copied)"),
+    // Where Windows keeps the libraries that are loaded already, and the names of the session.
+    ("Directory", r"\KnownDlls"),
+    ("Directory", r"\Sessions\N\BaseNamedObjects"),
+    (
+        "Mutant",
+        r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N",
+    ),
+    (
+        "Semaphore",
+        r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N_p*",
+    ),
+    // Keys of the registry that were opened before the token could refuse it.
+    ("Key", r"\REGISTRY\MACHINE"),
+    (
+        "Key",
+        r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
+    ),
+    ("Key", r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Ole"),
+    (
+        "Key",
+        r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Nls\Sorting\Versions",
+    ),
+    (
+        "Key",
+        r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Session Manager",
+    ),
+    (
+        "Key",
+        r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings",
+    ),
+    (
+        "Key",
+        r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings\Software\Microsoft",
+    ),
+    // The random numbers of the system.
+    ("File", r"\Device\CNG"),
+    // The control pipe and the channels of the launcher.
+    ("File", r"\Device\NamedPipe\rust-ipc-*"),
+    // Standard output and standard error, which are pipes of the test's own. The question for
+    // their names is not answered.
+    ("File", "(cannot be asked)"),
+    ("File", "(no answer)"),
+    // The folder that the process was started in, which every process holds.
+    ("File", "(the working directory)"),
+];
+
+/// A name as the written list has it: each run of digits as `N`, and the folder that this
+/// process is in, which a child is started in, in words.
+fn as_written(name: &str) -> String {
+    let here = std::env::current_dir().expect("the working directory");
+    let here = here.to_string_lossy();
+    // Without the drive: the name of a file begins with the device that it is on.
+    let here = here.split_once(':').map_or(&*here, |(_, path)| path);
+    if name.starts_with(r"\Device\HarddiskVolume") && name.ends_with(here) {
+        return "(the working directory)".to_owned();
+    }
+    let mut written = String::new();
+    let mut in_a_number = false;
+    for character in name.chars() {
+        if !character.is_ascii_digit() {
+            written.push(character);
+        } else if !in_a_number {
+            written.push('N');
+        }
+        in_a_number = character.is_ascii_digit();
+    }
+    written
+}
+
+/// Whether the entry of the written list covers a name.
+fn covers(entry: &str, name: &str) -> bool {
+    entry
+        .strip_suffix('*')
+        .map_or(name == entry, |beginning| name.starts_with(beginning))
+}
 
 /// Every handle that a content process holds after `enter` is on the written list.
 #[test]
@@ -1337,19 +1479,20 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
                 handle.kind, handle.name, handle.access
             );
         }
-        // The question works: the child has its pipes and at least one thread of its own.
-        for kind in ["File", "Thread"] {
+        // The question works: the child holds its pipes, and events of its start-up.
+        for kind in ["File", "Event"] {
             assert!(
                 held.iter().any(|handle| handle.kind == kind),
                 "no handle of type {kind} under {description}"
             );
         }
         for handle in held {
+            let name = as_written(&handle.name);
             if !THE_HANDLES_OF_A_CONTENT_PROCESS
                 .iter()
-                .any(|(kind, name)| handle.kind == *kind && handle.name.starts_with(name))
+                .any(|(kind, entry)| handle.kind == *kind && covers(entry, &name))
             {
-                not_listed.push(format!("{description}: {} {:?}", handle.kind, handle.name));
+                not_listed.push(format!("{description}: {} {name:?}", handle.kind));
             }
         }
     }
