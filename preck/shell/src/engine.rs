@@ -968,11 +968,17 @@ impl Engine {
     }
 
     /// Closes the page with this number. The page that is shown stays shown; if it was this one,
-    /// the page that took its number is, or the last one. The last page cannot be closed (the
-    /// window closes instead): that answers `false`.
-    pub fn close_tab(&mut self, index: usize) -> bool {
+    /// the page that has the number `coming` once this one is gone is shown. That page is shown
+    /// before this one is closed, and no other: a page in a folded group may not be shown, not
+    /// even for a moment (rule GR9 of `docs/design/ux/tab-groups.md`). The last page cannot be
+    /// closed (the window closes instead): that answers `false`.
+    pub fn close_tab(&mut self, index: usize, coming: usize) -> bool {
         if self.views.len() < 2 || index >= self.views.len() {
             return false;
+        }
+        if index == self.active {
+            // The number it has while the closed page is still in the list.
+            self.select_tab(coming + usize::from(coming >= index));
         }
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.

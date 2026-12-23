@@ -90,6 +90,16 @@ fn answer(mut stream: TcpStream) {
             page("tab two", "<script src=\"/tracker.js\"></script>"),
         ),
         "/three" => ("200 OK", "text/html", page("tab three", "")),
+        // It writes into its title each time it comes into sight.
+        "/watched" => (
+            "200 OK",
+            "text/html",
+            page(
+                "watched",
+                "<script>document.addEventListener('visibilitychange', () => {\
+                 if (!document.hidden) document.title += ' shown'; });</script>",
+            ),
+        ),
         "/tracker.js" => ("200 OK", "text/javascript", "void 0;".to_owned()),
         _ => ("404 Not Found", "text/plain", String::new()),
     };
@@ -258,7 +268,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     let place = 1;
     let closed_tab = tabs.close(place).expect("a tab that can be closed");
     assert_eq!(closed_tab.address, address("two"));
-    assert!(engine.close_tab(place));
+    assert!(engine.close_tab(place, 0), "the first tab stays shown");
     parked.remove(place);
     assert_eq!(tabs.len(), 2);
     assert_eq!(
@@ -313,6 +323,38 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         [address("one"), address("two"), address("three")]
     );
     loaded.remember_tabs(&written);
+
+    // Closing the shown tab shows the tab that the list names and no other, also not for a
+    // moment the neighbour, which may be in a folded group (rule GR9).
+    engine.select_tab(1);
+    engine.load(Url::parse(&address("watched")).unwrap());
+    load(
+        &engine,
+        1,
+        &mut site,
+        &mut parked,
+        &["tab three", "watched", "tab three"],
+    );
+    engine.select_tab(0);
+    // The page is told that it is out of sight before anything else happens.
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab three", "watched", "tab three"],
+    );
+    assert!(engine.close_tab(0, 1), "the third tab comes");
+    load(&engine, 1, &mut site, &mut parked, &["watched", "tab three"]);
+    // The watching page does see it when it is shown.
+    engine.select_tab(0);
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["watched shown", "tab three"],
+    );
     drop(engine);
 
     let again = window::load(Some(folder.path()), None, &BTreeSet::new());
