@@ -18,7 +18,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 
 use net::connector::{
-    CACertificates, CertificateErrorOverrideManager, VerifierChoice, choose_verifier,
+    CACertificates, CertificateErrorOverrideManager, Distrusted, VerifierChoice, choose_verifier,
     create_http_client, create_tls_config, roots_verifier, trusted_roots, verifier_for,
     verifier_of,
 };
@@ -55,6 +55,14 @@ const BUILT_IN: &[u8] = include_bytes!("certificates/isrg_root_x1.crt");
 
 fn certificate(pem: &[u8]) -> CertificateDer<'static> {
     CertificateDer::from_pem_slice(pem).unwrap()
+}
+
+/// Distrust of certificates only, as the stores of a system give it.
+fn distrust(certificates: Vec<CertificateDer<'static>>) -> Distrusted {
+    Distrusted {
+        certificates,
+        ..Default::default()
+    }
 }
 
 fn manual(bypass: &str) -> ProxyConfig {
@@ -145,15 +153,19 @@ fn check(
     name: &str,
 ) -> bool {
     let certificates = |list: &[&[u8]]| list.iter().map(|pem| certificate(pem)).collect::<Vec<_>>();
-    roots_verifier(certificates(local), certificates(added), Some(Vec::new()))
-        .verify_server_cert(
-            &certificate(leaf),
-            &certificates(intermediates),
-            &ServerName::try_from(name).unwrap(),
-            &[],
-            UnixTime::now(),
-        )
-        .is_ok()
+    roots_verifier(
+        certificates(local),
+        certificates(added),
+        Some(Distrusted::default()),
+    )
+    .verify_server_cert(
+        &certificate(leaf),
+        &certificates(intermediates),
+        &ServerName::try_from(name).unwrap(),
+        &[],
+        UnixTime::now(),
+    )
+    .is_ok()
 }
 
 #[test]
@@ -202,7 +214,9 @@ fn test_chain_with_a_distrusted_certificate_is_refused() {
             accepts(roots_verifier(
                 local.into_iter().map(certificate).collect(),
                 added.into_iter().map(certificate).collect(),
-                Some(distrusted.iter().map(|pem| certificate(pem)).collect()),
+                Some(distrust(
+                    distrusted.iter().map(|pem| certificate(pem)).collect(),
+                )),
             ))
         };
         assert!(with(&[]));
@@ -224,7 +238,9 @@ fn test_twin_of_a_distrusted_certificate_is_refused() {
         roots_verifier(
             vec![certificate(D_ROOT)],
             Vec::new(),
-            Some(distrusted.iter().map(|pem| certificate(pem)).collect()),
+            Some(distrust(
+                distrusted.iter().map(|pem| certificate(pem)).collect(),
+            )),
         )
         .verify_server_cert(
             &certificate(leaf),
@@ -254,7 +270,9 @@ fn test_cross_certificate_of_a_distrusted_root_is_refused() {
         roots_verifier(
             local.iter().map(|pem| certificate(pem)).collect(),
             Vec::new(),
-            Some(distrusted.iter().map(|pem| certificate(pem)).collect()),
+            Some(distrust(
+                distrusted.iter().map(|pem| certificate(pem)).collect(),
+            )),
         )
         .verify_server_cert(
             &certificate(D_LEAF),
@@ -280,7 +298,7 @@ fn test_nothing_is_accepted_without_the_distrusted_list() {
     // Installs the crypto provider of the tests.
     let _context = new_fetch_context(None, None, None);
     let verifier = |distrusted| roots_verifier(vec![certificate(D_ROOT)], Vec::new(), distrusted);
-    assert!(accepts(verifier(Some(Vec::new()))));
+    assert!(accepts(verifier(Some(Distrusted::default()))));
     assert!(!accepts(verifier(None)));
 }
 
@@ -289,7 +307,12 @@ fn test_distrusted_built_in_root_is_removed() {
     let count = |local: &[&[u8]], distrusted: &[&[u8]]| {
         let certificates =
             |list: &[&[u8]]| list.iter().map(|pem| certificate(pem)).collect::<Vec<_>>();
-        trusted_roots(certificates(local), Vec::new(), &certificates(distrusted)).len()
+        trusted_roots(
+            certificates(local),
+            Vec::new(),
+            &distrust(certificates(distrusted)),
+        )
+        .len()
     };
     let built_in = count(&[], &[]);
     assert_eq!(count(&[], &[BUILT_IN]), built_in - 1);
@@ -310,7 +333,7 @@ fn test_distrusted_certificate_is_not_taken_as_a_root() {
         trusted_roots(
             certificates(local),
             certificates(added),
-            &certificates(distrusted),
+            &distrust(certificates(distrusted)),
         )
         .len()
     };
@@ -322,6 +345,243 @@ fn test_distrusted_certificate_is_not_taken_as_a_root() {
     // Its twin is the same certificate.
     assert_eq!(count(&[D_CROSS_TWIN], &[], &[D_CROSS]), built_in);
     assert_eq!(count(&[], &[D_CROSS_TWIN], &[D_CROSS]), built_in);
+}
+
+/// The trust lists of the tests, in the form of Microsoft's. Each is signed by a certificate that
+/// expired in 2021, was valid when the list says it was made (June 2020) and is under `list_root`,
+/// and names the keys of `D_INTERMEDIATE` and `D_OTHER_ROOT`.
+#[cfg(windows)]
+mod downloaded_list {
+    use std::collections::HashSet;
+
+    use net::connector::{downloaded_keys, local_distrusted};
+    use net::distrust_list::{Signer, downloaded_list, listed_keys, read_value};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_BINARY, RegDeleteTreeW, RegSetKeyValueW,
+    };
+
+    use super::*;
+
+    // The MD5 hashes of the keys of the certificates of the second chain and of the built-in root,
+    // as `openssl` gives them: MD5 of the content of `subjectPublicKey`.
+    const D_ROOT_KEY: u128 = 0x4829617b992638660764a6ce26110012;
+    const D_INTERMEDIATE_KEY: u128 = 0x8dd120f117dd9b48f966ba1cb852590b;
+    const D_LEAF_KEY: u128 = 0xc5b2c8160d01928ab6ca6dffe220f87b;
+    const D_OTHER_ROOT_KEY: u128 = 0x0bf446f7b804f58c0f8bc831c75d2084;
+    const BUILT_IN_KEY: u128 = 0x2fe1f70bb05d7c92335bc5e05b984da6;
+
+    /// Distrust of keys only, as the downloaded list gives it.
+    fn listed(keys: &[u128]) -> Distrusted {
+        Distrusted {
+            keys: keys.iter().map(|key| key.to_be_bytes()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// A key on the list refuses the server's certificate, an intermediate or a root that has it.
+    #[test]
+    fn test_chain_with_a_listed_key_is_refused() {
+        // Installs the crypto provider of the tests.
+        let _context = new_fetch_context(None, None, None);
+        for (local, added) in [(Some(D_ROOT), None), (None, Some(D_ROOT))] {
+            let with = |keys: &[u128]| {
+                accepts(roots_verifier(
+                    local.into_iter().map(certificate).collect(),
+                    added.into_iter().map(certificate).collect(),
+                    Some(listed(keys)),
+                ))
+            };
+            assert!(with(&[BUILT_IN_KEY]), "another key is listed");
+            assert!(!with(&[D_LEAF_KEY]));
+            assert!(!with(&[D_INTERMEDIATE_KEY]));
+            assert!(!with(&[D_ROOT_KEY]));
+        }
+    }
+
+    /// Unlike a distrusted certificate that another root issued, a listed key has no way round.
+    #[test]
+    fn test_cross_certificate_of_a_listed_key_is_refused() {
+        // Installs the crypto provider of the tests.
+        let _context = new_fetch_context(None, None, None);
+        let accepted = |keys: &[u128]| {
+            roots_verifier(
+                vec![certificate(D_OTHER_ROOT)],
+                Vec::new(),
+                Some(listed(keys)),
+            )
+            .verify_server_cert(
+                &certificate(D_LEAF),
+                &[certificate(D_INTERMEDIATE), certificate(D_CROSS)],
+                &ServerName::try_from("localhost").unwrap(),
+                &[],
+                UnixTime::now(),
+            )
+            .is_ok()
+        };
+        assert!(accepted(&[]));
+        assert!(!accepted(&[D_ROOT_KEY]));
+        assert!(!accepted(&[D_OTHER_ROOT_KEY]));
+    }
+
+    #[test]
+    fn test_listed_built_in_root_is_removed() {
+        let count = |keys: &[u128]| trusted_roots(Vec::new(), Vec::new(), &listed(keys)).len();
+        let built_in = count(&[]);
+        assert_eq!(count(&[BUILT_IN_KEY]), built_in - 1);
+        assert_eq!(count(&[D_ROOT_KEY]), built_in);
+    }
+
+    const LIST: &[u8] = include_bytes!("certificates/list.stl");
+    const LIST_ROOT: &[u8] = include_bytes!("certificates/list_root.crt");
+
+    fn expected() -> HashSet<[u8; 16]> {
+        listed(&[D_INTERMEDIATE_KEY, D_OTHER_ROOT_KEY]).keys
+    }
+
+    #[test]
+    fn test_list_is_read_under_its_signer() {
+        let root = certificate(LIST_ROOT);
+        assert_eq!(listed_keys(LIST, Signer::Root(&root)), Ok(expected()));
+    }
+
+    #[test]
+    fn test_list_that_is_broken_or_not_signed_as_it_must_be_is_refused() {
+        let root = certificate(LIST_ROOT);
+        let signer = Signer::Root(&root);
+        let problem = |list: &[u8], signer| listed_keys(list, signer).unwrap_err();
+
+        // The signer is not Microsoft, and not under the root that is asked for.
+        assert_eq!(
+            problem(LIST, Signer::Microsoft),
+            "its signer is not to be trusted"
+        );
+        for list in [
+            include_bytes!("certificates/list_other_signer.stl").as_slice(),
+            include_bytes!("certificates/list_signer_not_for_lists.stl"),
+        ] {
+            assert_eq!(problem(list, signer), "its signer is not to be trusted");
+        }
+        // One byte of the first entry is changed.
+        let mut changed = LIST.to_vec();
+        let entry = D_INTERMEDIATE_KEY.to_be_bytes();
+        let at = changed.windows(16).position(|w| w == entry).unwrap();
+        changed[at] ^= 1;
+        assert_eq!(problem(&changed, signer), "its signature is not good");
+
+        assert_eq!(problem(b"not a list", signer), "it is not a trust list");
+        assert_eq!(
+            problem(&LIST[..LIST.len() / 2], signer),
+            "it is not a trust list"
+        );
+        assert_eq!(
+            problem(include_bytes!("certificates/list_other_usage.stl"), signer),
+            "it is not the list of distrusted certificates"
+        );
+        assert_eq!(
+            problem(
+                include_bytes!("certificates/list_other_algorithm.stl"),
+                signer
+            ),
+            "it names certificates in a way that is not known"
+        );
+        assert_eq!(
+            problem(include_bytes!("certificates/list_long_entry.stl"), signer),
+            "it holds an entry that is not a key hash"
+        );
+    }
+
+    /// A root that the system trusts is not enough: the signer must be under one of Microsoft's.
+    /// It changes the machine's store, so it runs only where a check allows that.
+    #[test]
+    fn test_list_under_an_installed_root_is_not_microsofts() {
+        if std::env::var_os("PRECK_TEST_ROOT_INSTALLED").is_none() {
+            return;
+        }
+        let _root = Stored::new(
+            schannel::cert_store::CertStore::open_local_machine,
+            "Root",
+            LIST_ROOT,
+        );
+        assert_eq!(
+            listed_keys(LIST, Signer::Microsoft),
+            Err("its signer is not to be trusted")
+        );
+    }
+
+    /// A list that is missing distrusts nothing; one that is there and no good refuses all.
+    #[test]
+    fn test_missing_and_broken_list() {
+        let root = certificate(LIST_ROOT);
+        let signer = Signer::Root(&root);
+        assert_eq!(downloaded_keys(Ok(None), signer), Some(HashSet::new()));
+        assert_eq!(
+            downloaded_keys(Ok(Some(LIST.to_vec())), signer),
+            Some(expected())
+        );
+        assert_eq!(downloaded_keys(Ok(Some(Vec::new())), signer), None);
+        assert_eq!(
+            downloaded_keys(Err(std::io::ErrorKind::PermissionDenied.into()), signer),
+            None
+        );
+    }
+
+    /// The list as it comes from the registry. It is written below a key of the user's that is
+    /// made for this test; the system's own is not touched.
+    #[test]
+    fn test_list_from_the_registry_refuses_a_chain() {
+        const KEY: &str = r"Software\Preck test of the list of distrusted certificates";
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let (key, value) = (wide(KEY), wide("List"));
+        // SAFETY: the names end in zero and the data has the length given.
+        let written = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                value.as_ptr(),
+                REG_BINARY,
+                LIST.as_ptr().cast(),
+                LIST.len() as u32,
+            )
+        };
+        assert_eq!(written, 0);
+        let read = read_value(HKEY_CURRENT_USER, KEY, "List");
+        let missing = read_value(HKEY_CURRENT_USER, KEY, "Another");
+        // SAFETY: the name ends in zero.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+        assert_eq!(missing.unwrap(), None);
+
+        let root = certificate(LIST_ROOT);
+        let keys = downloaded_keys(read, Signer::Root(&root)).unwrap();
+        // Installs the crypto provider of the tests.
+        let _context = new_fetch_context(None, None, None);
+        let with = |keys| {
+            accepts(roots_verifier(
+                vec![certificate(D_ROOT)],
+                Vec::new(),
+                Some(Distrusted {
+                    keys,
+                    ..Default::default()
+                }),
+            ))
+        };
+        assert!(with(HashSet::new()));
+        assert!(!with(keys));
+    }
+
+    /// Microsoft's own list, where this system has downloaded one: its signature is accepted
+    /// without the network, and its keys are part of what is distrusted.
+    #[test]
+    fn test_microsofts_list_of_this_system() {
+        let distrusted = local_distrusted().expect("the system's distrust cannot be read");
+        match downloaded_list().unwrap() {
+            Some(list) => {
+                let keys = listed_keys(&list, Signer::Microsoft).unwrap();
+                assert!(!keys.is_empty());
+                assert_eq!(distrusted.keys, keys);
+            },
+            None => assert!(distrusted.keys.is_empty()),
+        }
+    }
 }
 
 /// A certificate that is in one of the system's stores until this is dropped.

@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::collections::hash_map::HashMap;
 use std::convert::TryFrom;
 use std::error::Error;
@@ -439,13 +440,27 @@ pub fn local_roots() -> Vec<CertificateDer<'static>> {
     Vec::new()
 }
 
-/// The certificates that this system distrusts, read from its stores without using the network.
-/// On Windows this is the `Disallowed` store of the user, which includes those of the machine and
-/// of its administrator. An expired certificate, or one that is not for servers, counts too.
-/// `None` if the store cannot be read: no certificate is accepted then.
+/// What a system distrusts.
+#[derive(Debug, Default)]
+pub struct Distrusted {
+    /// Certificates (DER).
+    pub certificates: Vec<CertificateDer<'static>>,
+    /// Keys, each named by the MD5 hash of the content of `subjectPublicKey`. Only Windows has
+    /// such a list: elsewhere there is no way to compare them, and a certificate that would have
+    /// to be compared with one counts as listed.
+    pub keys: HashSet<[u8; 16]>,
+}
+
+/// What this system distrusts, read locally without using the network. On Windows this is the
+/// `Disallowed` store of the user, which includes those of the machine and of its administrator,
+/// and the list of keys that Windows has downloaded from Microsoft (see [`crate::distrust_list`]).
+/// An expired certificate, or one that is not for servers, counts too. `None` if either is there
+/// and cannot be read: no certificate is accepted then.
 #[cfg(windows)]
-pub fn local_distrusted() -> Option<Vec<CertificateDer<'static>>> {
+pub fn local_distrusted() -> Option<Distrusted> {
     use schannel::cert_store::CertStore;
+
+    use crate::distrust_list::{Signer, downloaded_list};
 
     let store = match CertStore::open_current_user("Disallowed") {
         Ok(store) => store,
@@ -454,17 +469,37 @@ pub fn local_distrusted() -> Option<Vec<CertificateDer<'static>>> {
             return None;
         },
     };
-    let distrusted = store
+    let certificates = store
         .certs()
         .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
         .collect();
-    Some(distrusted)
+    let keys = downloaded_keys(downloaded_list(), Signer::Microsoft)?;
+    Some(Distrusted { certificates, keys })
+}
+
+/// The keys of the downloaded list, from what reading it gave. A system that has not downloaded
+/// one yet distrusts nothing by it; a list that cannot be read or checked gives `None`.
+#[cfg(windows)]
+pub fn downloaded_keys(
+    list: io::Result<Option<Vec<u8>>>,
+    signer: crate::distrust_list::Signer,
+) -> Option<HashSet<[u8; 16]>> {
+    let problem = match list {
+        Ok(None) => return Some(HashSet::new()),
+        Ok(Some(list)) => match crate::distrust_list::listed_keys(&list, signer) {
+            Ok(keys) => return Some(keys),
+            Err(problem) => problem.to_owned(),
+        },
+        Err(error) => error.to_string(),
+    };
+    warn!("Could not use the system's downloaded list of distrusted certificates: {problem}");
+    None
 }
 
 /// Elsewhere none are read (see XP14 for macOS).
 #[cfg(not(windows))]
-pub fn local_distrusted() -> Option<Vec<CertificateDer<'static>>> {
-    Some(Vec::new())
+pub fn local_distrusted() -> Option<Distrusted> {
+    Some(Distrusted::default())
 }
 
 /// The first DER element of `der`, and its content. Certificates have one-byte tags and definite
@@ -501,6 +536,37 @@ fn is_distrusted(certificate: &[u8], distrusted: &[CertificateDer<'static>]) -> 
     distrusted.iter().any(|other| signed_part(other) == signed)
 }
 
+/// The MD5 hash, by which the list of Windows names a key.
+#[cfg(windows)]
+fn key_hash(key: &[u8]) -> Option<[u8; 16]> {
+    crate::distrust_list::md5(key)
+}
+
+#[cfg(not(windows))]
+fn key_hash(_key: &[u8]) -> Option<[u8; 16]> {
+    None
+}
+
+/// Whether the key in `spki`, the content of a `SubjectPublicKeyInfo`, is one of the `keys`.
+fn is_listed_key(spki: &[u8], keys: &HashSet<[u8; 16]>) -> bool {
+    // After the algorithm comes a BIT STRING; its first byte counts the unused bits.
+    der_element(spki)
+        .and_then(|(algorithm, _)| der_element(&spki[algorithm.len()..]))
+        .and_then(|(_, bits)| bits.get(1..))
+        .is_some_and(|key| {
+            !keys.is_empty() && key_hash(key).is_none_or(|hash| keys.contains(&hash))
+        })
+}
+
+/// Whether the key of `certificate`, one that a server sent, is one of the `keys`. What cannot be
+/// taken apart here cannot be part of a path either.
+fn has_listed_key(certificate: &CertificateDer<'_>, keys: &HashSet<[u8; 16]>) -> bool {
+    webpki::EndEntityCert::try_from(certificate).is_ok_and(|parsed| {
+        der_element(&parsed.subject_public_key_info())
+            .is_some_and(|(_, content)| is_listed_key(content, keys))
+    })
+}
+
 /// The names and keys of the `distrusted` certificates that name themselves as their issuer. Such
 /// a certificate distrusts its key, wherever it is met. One that another authority issued (a
 /// cross-certificate) distrusts only that path.
@@ -531,8 +597,12 @@ fn has_name_and_key(anchor: &TrustAnchor<'_>, keys: &rustls::RootCertStore) -> b
 pub fn trusted_roots(
     local: Vec<CertificateDer<'static>>,
     added: Vec<CertificateDer<'static>>,
-    distrusted: &[CertificateDer<'static>],
+    distrusted: &Distrusted,
 ) -> rustls::RootCertStore {
+    let Distrusted {
+        certificates: distrusted,
+        keys: listed,
+    } = distrusted;
     let mut root_store =
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // A system's store may hold certificates that cannot be a root here; they are left out.
@@ -549,9 +619,10 @@ pub fn trusted_roots(
     // A built-in root is held as a name and a key, not as a certificate, so it is matched by
     // those.
     let keys = distrusted_keys(distrusted);
-    root_store
-        .roots
-        .retain(|root| !has_name_and_key(root, &keys));
+    // A listed key is distrusted wherever it is met.
+    root_store.roots.retain(|root| {
+        !has_name_and_key(root, &keys) && !is_listed_key(&root.subject_public_key_info, listed)
+    });
     root_store
 }
 
@@ -559,8 +630,8 @@ pub fn trusted_roots(
 #[derive(Debug)]
 struct RootsVerifier {
     webpki: Arc<rustls::client::WebPkiServerVerifier>,
-    /// `None` if they could not be read.
-    distrusted: Option<Vec<CertificateDer<'static>>>,
+    /// `None` if it could not be read.
+    distrusted: Option<Distrusted>,
 }
 
 impl ServerCertVerifier for RootsVerifier {
@@ -600,7 +671,11 @@ impl ServerCertVerifier for RootsVerifier {
                 "The system's distrusted certificates could not be read".into(),
             ));
         };
-        if is_distrusted(end_entity, distrusted) {
+        let Distrusted {
+            certificates: distrusted,
+            keys: listed,
+        } = distrusted;
+        if is_distrusted(end_entity, distrusted) || has_listed_key(end_entity, listed) {
             return Err(rustls::CertificateError::Revoked.into());
         }
         // Without the distrusted ones, no path that is found can hold one. A distrusted key
@@ -610,6 +685,7 @@ impl ServerCertVerifier for RootsVerifier {
             .iter()
             .filter(|certificate| {
                 !is_distrusted(certificate, distrusted) &&
+                    !has_listed_key(certificate, listed) &&
                     !webpki::anchor_from_trusted_cert(certificate)
                         .is_ok_and(|anchor| has_name_and_key(&anchor, &keys))
             })
@@ -626,10 +702,11 @@ impl ServerCertVerifier for RootsVerifier {
 pub fn roots_verifier(
     local: Vec<CertificateDer<'static>>,
     added: Vec<CertificateDer<'static>>,
-    distrusted: Option<Vec<CertificateDer<'static>>>,
+    distrusted: Option<Distrusted>,
 ) -> Arc<dyn ServerCertVerifier> {
+    let nothing = Distrusted::default();
     let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
-        trusted_roots(local, added, distrusted.as_deref().unwrap_or_default()).into(),
+        trusted_roots(local, added, distrusted.as_ref().unwrap_or(&nothing)).into(),
         CRYPTO_PROVIDER_CACHE.clone(),
     )
     .build()
@@ -665,9 +742,12 @@ pub fn verifier_of(
                 }
             },
         },
-        VerifierChoice::BuiltInRoots => match ca_certificates {
-            CACertificates::Default => roots_verifier(Vec::new(), Vec::new(), Some(Vec::new())),
-            CACertificates::Override(added) => roots_verifier(Vec::new(), added, Some(Vec::new())),
+        VerifierChoice::BuiltInRoots => {
+            let added = match ca_certificates {
+                CACertificates::Default => Vec::new(),
+                CACertificates::Override(added) => added,
+            };
+            roots_verifier(Vec::new(), added, Some(Distrusted::default()))
         },
         VerifierChoice::BuiltInAndLocalRoots => match ca_certificates {
             CACertificates::Default => LOCAL_ROOTS_VERIFIER_CACHE.clone(),
