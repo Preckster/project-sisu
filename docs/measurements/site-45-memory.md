@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Site 45: a page that takes memory without end
 
 Issue #661, cause E of [`site-looks.md`](site-looks.md). Site 45 is position 45 of
