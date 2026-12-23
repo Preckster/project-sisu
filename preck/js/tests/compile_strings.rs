@@ -144,6 +144,16 @@ fn the_host_is_told_what_is_compiled() {
                 ),
             ]
         );
+        // A parameter that is an object is passed on: the host looks whether it is a `TrustedScript`.
+        assert!(holds(
+            cx,
+            "Function({toString() { return 'a' }}, 'return a')(4) === 4"
+        ));
+        let asked = asked();
+        assert!(
+            asked[0].starts_with(r#"function ["a"] [true] "return a" "#),
+            "{asked:?}"
+        );
     });
 }
 
