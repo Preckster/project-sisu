@@ -973,7 +973,12 @@ mod tests {
             Verdict::Allow
         );
         assert_eq!(
-            judge(&metadata(Some("application/pdf"), 200, &[]), &[], false, false),
+            judge(
+                &metadata(Some("application/pdf"), 200, &[]),
+                &[],
+                false,
+                false
+            ),
             Verdict::Block
         );
         assert_eq!(
@@ -991,11 +996,21 @@ mod tests {
         );
         // Not said: wait for 1024 bytes or the end.
         assert_eq!(
-            judge(&metadata(Some("text/html"), 200, &[]), b"<html>", false, false),
+            judge(
+                &metadata(Some("text/html"), 200, &[]),
+                b"<html>",
+                false,
+                false
+            ),
             Verdict::NeedBytes
         );
         assert_eq!(
-            judge(&metadata(Some("text/html"), 200, &[]), &[0u8; 1024], false, false),
+            judge(
+                &metadata(Some("text/html"), 200, &[]),
+                &[0u8; 1024],
+                false,
+                false
+            ),
             Verdict::Block
         );
     }
@@ -1203,7 +1218,11 @@ mod tests {
     /// What a process knows after a media element of it began to play `CLIP`.
     fn after_the_start_of_the_clip() -> Arc<SniffedMedia> {
         let media = Arc::default();
-        let mut start = metadata(Some("video/mp4"), 206, &[("content-range", "bytes 0-23/9000")]);
+        let mut start = metadata(
+            Some("video/mp4"),
+            206,
+            &[("content-range", "bytes 0-23/9000")],
+        );
         address_of(&mut start, CLIP);
         assert!(goes_on(get(&media), start, MP4));
         media
