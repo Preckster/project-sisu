@@ -846,12 +846,21 @@ fn test_svg_element_that_uses_itself_is_drawn() {
 #[test]
 fn test_svg_use_of_an_element_around_the_way_to_it_closes_a_circle() {
     // The way goes over `inner`, so `outer`, which has `inner` in it, cannot be used again.
-    let content = "<defs><g id='outer'><path fill='red' d='M0 0h10v10h-10z'/>\
-                   <g id='inner'><path fill='lime' d='M10 0h10v10h-10z'/>\
-                   <use href='#back'/></g></g>\
-                   <g id='back'><path fill='blue' d='M20 0h10v10h-10z'/>\
-                   <use href='#outer'/></g></defs><use href='#inner'/>";
-    assert_eq!(colors_of_squares(content), [NOTHING, LIME, BLUE, NOTHING]);
+    // That is so too if `inner` is itself used in the circle.
+    for use_of_inner in ["", "<use href='#inner'/>"] {
+        let content = format!(
+            "<defs><g id='outer'><path fill='red' d='M0 0h10v10h-10z'/>\
+             <g id='inner'><path fill='lime' d='M10 0h10v10h-10z'/>\
+             <use href='#back'/></g></g>\
+             <g id='back'><path fill='blue' d='M20 0h10v10h-10z'/>\
+             <use href='#outer'/>{use_of_inner}</g></defs><use href='#inner'/>"
+        );
+        assert_eq!(
+            colors_of_squares(&content),
+            [NOTHING, LIME, BLUE, NOTHING],
+            "{use_of_inner}"
+        );
+    }
 }
 
 #[test]
