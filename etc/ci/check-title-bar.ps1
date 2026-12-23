@@ -124,7 +124,8 @@ function Empty($lines) {
     return @{ X = [int](($new.Right + $minimise.Left) / 2); Y = $minimise.Y }
 }
 
-$script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x600', 'about:blank' -PassThru
+$script:errors = [System.IO.Path]::GetTempFileName()
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x600', 'about:blank' -RedirectStandardError $script:errors -PassThru
 try {
     & $Uia --pid $script:process.Id --wait 120 `
         expect Button Minimize expect Button Maximize expect Button Close `
@@ -181,9 +182,16 @@ try {
     Click $maximise.X $maximise.Y
     Check (Until { [Title]::IsZoomed($script:hwnd) }) 'the maximise button maximises'
     Start-Sleep -Seconds 1
-    $tree = Read-Tree
-    $restore = Place $tree 'Button' 'Restore'
-    $minimise = Place $tree 'Button' 'Minimize'
+    # The places are looked for again after a resize: give them time, and say what was read.
+    $script:tree = Read-Tree
+    $placed = Until {
+        $script:tree = Read-Tree
+        (Place $script:tree 'Button' 'Restore').Right -ne (Place $script:tree 'Button' 'Restore').Left
+    }
+    $script:tree | ForEach-Object { Write-Host "uia, maximised: $_" }
+    Check $placed 'the buttons of the maximised window have places'
+    $restore = Place $script:tree 'Button' 'Restore'
+    $minimise = Place $script:tree 'Button' 'Minimize'
     $r = Rect
     Write-Host "maximised: window $($r.Left),$($r.Top) to $($r.Right),$($r.Bottom)"
     $code = Hit $restore.X $restore.Y
@@ -208,6 +216,7 @@ try {
     if (-not $script:process.HasExited) {
         & taskkill.exe /PID $script:process.Id /T /F 2>&1 | Out-Null
     }
+    Get-Content $script:errors -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "preck-shell: $_" }
     $global:LASTEXITCODE = 0
 }
 

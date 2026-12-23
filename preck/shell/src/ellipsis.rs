@@ -103,6 +103,19 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_a_character_is_not_kept_although_it_would_fit() {
+        // A width for each part, so that there is room for a part of the next character.
+        let parts = |text: &str| 10.0 * text.chars().count() as f32;
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let text = format!("{family}{family}");
+        assert_eq!(cut(&text, 75.0, parts).unwrap(), format!("{family}…"));
+        assert_eq!(
+            cut("e\u{301}e\u{301}e\u{301}", 45.0, parts).unwrap(),
+            "e\u{301}…"
+        );
+    }
+
+    #[test]
     fn a_title_is_measured_once_for_each_width() {
         let calls = Cell::new(0);
         let counted = |text: &str| {

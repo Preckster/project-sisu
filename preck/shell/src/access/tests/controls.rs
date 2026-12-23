@@ -280,9 +280,11 @@ fn every_node_that_a_person_meets_has_a_name() {
     // The words of the window, in a tree with every optional part present.
     let tree = read(&state(), &layout());
     fn check(node: NodeRef) {
+        // The title bar is a box round the system menu and the three buttons, which have the
+        // names; Windows' own title bar has none either.
         let needs_a_name = !matches!(
             node.role(),
-            Role::TextRun | Role::Label | Role::GenericContainer
+            Role::TextRun | Role::Label | Role::GenericContainer | Role::TitleBar
         );
         if needs_a_name {
             let name = node.label().unwrap_or_default();
@@ -304,9 +306,15 @@ fn the_window_has_its_title_and_the_controls_are_in_the_order_they_are_drawn() {
     let roles: Vec<Role> = root.children().map(|child| child.role()).collect();
     assert_eq!(
         roles,
-        [Role::TabList, Role::Toolbar, Role::Group, Role::Status]
+        [
+            Role::TabList,
+            Role::TitleBar,
+            Role::Toolbar,
+            Role::Group,
+            Role::Status
+        ]
     );
-    let toolbar = root.children().nth(1).expect("the toolbar");
+    let toolbar = root.children().nth(2).expect("the toolbar");
     let toolbar_roles: Vec<Role> = toolbar.children().map(|child| child.role()).collect();
     assert_eq!(
         toolbar_roles,

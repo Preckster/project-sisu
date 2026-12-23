@@ -26,6 +26,9 @@ fn the_node_that_has_the_keyboard_follows_the_control_that_has_it() {
         (Focus::Tab(0), "Page one"),
         (Focus::Tab(1), "New tab"),
         (Focus::Button(Command::NewTab), "Open a new tab"),
+        (Focus::Window(WindowButton::Minimise), "Minimize"),
+        (Focus::Window(WindowButton::Maximise), "Maximize"),
+        (Focus::Window(WindowButton::Close), "Close"),
         (Focus::Button(Command::Back), "Back"),
         (Focus::Button(Command::Forward), "Forward"),
         (Focus::Button(Command::Reload), "Reload"),
@@ -55,6 +58,7 @@ fn the_node_that_has_the_keyboard_follows_the_control_that_has_it() {
 fn the_window_describes_the_title_bar_it_draws() {
     let mut state = state();
     // With the system's title bar there is nothing of ours to say.
+    state.window_buttons = None;
     let tree = read(&state, &layout());
     assert!(
         tree.state()
