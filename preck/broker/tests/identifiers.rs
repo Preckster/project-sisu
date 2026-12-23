@@ -28,7 +28,10 @@ use net_traits::blob_url_store::{BlobBuf, BlobResolver, BlobURLStoreError, UrlWi
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
 };
-use net_traits::request::{Referrer, RequestBuilder, RequestId, RequestMode};
+use net_traits::request::{
+    InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources, RedirectMode,
+    Referrer, RequestBuilder, RequestClient, RequestId, RequestMode,
+};
 use net_traits::{
     BlobTokenRefreshRequest, BlobTokenRevocationRequest, CookieSource, CoreResourceMsg,
     FetchChannels, FetchResponseMsg, ResourceThreads,
@@ -239,6 +242,221 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
     let message = CoreResourceMsg::Fetch(refused, FetchChannels::Prefetch);
     assert!(resource::rule(&record, message).is_none());
     assert!(!record.made_request(&not_made));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 12: whose answer the network kept.
+
+/// A request of a page at `own()`, for `of`. Its answer is kept under `keep`, and its client names
+/// the numbers in `names` as kept answers, each for an address of its own.
+fn preloading(of: &ServoUrl, keep: Option<&PreloadId>, names: &[&PreloadId]) -> CoreResourceMsg {
+    let request = |address: &ServoUrl| {
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(address.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .mode(RequestMode::SameOrigin)
+    };
+    let preloaded_resources: PreloadedResources = names
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let address = url(&format!("http://www.own.example/{index}.json"));
+            (PreloadKey::new(&request(&address)), (*id).clone())
+        })
+        .collect();
+    let mut builder = request(of).client(RequestClient {
+        preloaded_resources,
+        policy_container: Default::default(),
+        origin: Origin::Origin(origin(&own())),
+        is_nested_browsing_context: false,
+        insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+        upgrade_insecure_navigations_set: Default::default(),
+        has_trustworthy_ancestor_origin: false,
+        network_partition_key: None,
+        top_level_url: None,
+    });
+    builder.preload_id = keep.cloned();
+    let callback = GenericCallback::new(|_: Result<FetchResponseMsg, _>| {}).expect("a callback");
+    CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
+}
+
+/// What goes to the network of `message`: the number that its answer is kept under, and the kept
+/// answers that it names.
+fn passed_on(
+    record: &Arc<ProcessRecord>,
+    message: CoreResourceMsg,
+) -> (Option<PreloadId>, Vec<PreloadId>) {
+    let Some(CoreResourceMsg::Fetch(builder, _)) = resource::rule(record, message) else {
+        panic!("passed on: {:?}", record.refusals())
+    };
+    let client = builder.client.expect("the client goes on");
+    let names = client.preloaded_resources.into_values().collect();
+    (builder.preload_id, names)
+}
+
+/// The number that the network keeps the answer under which `record`'s process calls `id`.
+fn kept_as(record: &Arc<ProcessRecord>, id: &PreloadId) -> PreloadId {
+    let (kept, _) = passed_on(record, preloading(&own(), Some(id), &[]));
+    kept.expect("the answer is kept")
+}
+
+/// The kept answers that a request of `record`'s process which names `names` goes on with.
+fn names_passed_on(record: &Arc<ProcessRecord>, names: &[&PreloadId]) -> Vec<PreloadId> {
+    passed_on(record, preloading(&own(), None, names)).1
+}
+
+/// Check 12, `number_kept_answers` in `src/resource.rs`: the network has one store of kept answers
+/// for all processes, and the number of each is the first process's.
+#[test]
+fn check_12_an_answer_that_was_kept_for_another_process_is_neither_named_nor_replaced() {
+    let (first, second) = (holding_one_site(), holding_one_site());
+    let (one, two) = (PreloadId::default(), PreloadId::default());
+    let (first_kept, second_kept) = (kept_as(&first, &one), kept_as(&second, &two));
+
+    // The network is given a number that the process did not send.
+    assert!(![&one, &two].contains(&&first_kept));
+    assert!(![&one, &two].contains(&&second_kept));
+
+    // Each goes on with its own answer only, also when it names the network's own numbers.
+    let names = [&one, &two, &first_kept, &second_kept];
+    assert_eq!(
+        names_passed_on(&first, &names),
+        std::slice::from_ref(&first_kept)
+    );
+    assert_eq!(
+        names_passed_on(&second, &names),
+        std::slice::from_ref(&second_kept)
+    );
+
+    // The second has an answer kept under the first's number, and under the network's: neither
+    // takes the place of the first's answer, and each of them names only its own.
+    for id in [&one, &first_kept] {
+        let kept = kept_as(&second, id);
+        assert!(![&one, &first_kept].contains(&&kept));
+        assert_eq!(names_passed_on(&second, &[id]), [kept]);
+        assert_eq!(
+            names_passed_on(&first, &[&one]),
+            std::slice::from_ref(&first_kept)
+        );
+    }
+
+    // A number that the process uses again is a new one for the network, and means that one now.
+    let again = kept_as(&first, &one);
+    assert_ne!(again, first_kept);
+    assert_eq!(
+        names_passed_on(&first, &[&one]),
+        std::slice::from_ref(&again)
+    );
+
+    // A request does not name its own answer, which it would wait for.
+    let itself = PreloadId::default();
+    let (kept, names) = passed_on(&first, preloading(&own(), Some(&itself), &[&itself]));
+    assert!(kept.is_some());
+    assert!(names.is_empty());
+    assert_eq!((first.refused(), second.refused()), (0, 0));
+}
+
+/// Check 12, the memory of the record: the oldest kept answer is forgotten first.
+#[test]
+fn check_12_the_oldest_kept_answer_is_forgotten_first() {
+    let record = holding_one_site();
+    let ids: Vec<PreloadId> = (0..preck_broker::MOST_KEPT_ANSWERS + 1)
+        .map(|_| PreloadId::default())
+        .collect();
+    let kept: Vec<PreloadId> = ids.iter().map(|id| kept_as(&record, id)).collect();
+    assert_eq!(record.kept_answers(), preck_broker::MOST_KEPT_ANSWERS);
+    let all: Vec<&PreloadId> = ids.iter().collect();
+    let named = names_passed_on(&record, &all);
+    assert_eq!(named.len(), preck_broker::MOST_KEPT_ANSWERS);
+    assert!(!named.contains(&kept[0]), "the oldest is forgotten");
+    assert!(kept[1..].iter().all(|id| named.contains(id)));
+
+    // A number that is used again and again takes one place.
+    for _ in 0..3 {
+        kept_as(&record, &ids[1]);
+    }
+    assert_eq!(record.kept_answers(), preck_broker::MOST_KEPT_ANSWERS);
+    assert_eq!(names_passed_on(&record, &[&ids[2]]), [kept[2].clone()]);
+}
+
+/// Check 12: a request that is refused leaves no number behind, and neither does a process that has
+/// ended, nor one that sends its last messages after that.
+#[test]
+fn check_12_the_numbers_of_kept_answers_go_with_the_process() {
+    let record = holding_one_site();
+    // A navigation to an address that nobody named (check 8).
+    let CoreResourceMsg::Fetch(builder, channels) =
+        preloading(&own(), Some(&PreloadId::default()), &[])
+    else {
+        unreachable!("a fetch")
+    };
+    let navigation = CoreResourceMsg::Fetch(builder.mode(RequestMode::Navigate), channels);
+    assert!(resource::rule(&record, navigation).is_none());
+    assert_eq!(record.kept_answers(), 0);
+
+    let id = PreloadId::default();
+    kept_as(&record, &id);
+    assert_eq!(record.kept_answers(), 1);
+    record.close();
+    assert_eq!(record.kept_answers(), 0);
+    assert!(names_passed_on(&record, &[&id]).is_empty());
+    assert_ne!(kept_as(&record, &id), id);
+    assert_eq!(record.kept_answers(), 0);
+}
+
+/// Check 12, `number_kept_answers`: a page notes the number of a preload that was refused as
+/// well, and its later requests, which all name it, go on.
+#[test]
+fn check_12_a_preload_that_was_refused_does_not_stop_the_later_requests_of_its_page() {
+    let record = holding_one_site();
+    let id = PreloadId::default();
+    let refused = preloading(&url("file:///etc/passwd"), Some(&id), &[]);
+    assert!(resource::rule(&record, refused).is_none());
+    assert!(names_passed_on(&record, &[&id]).is_empty());
+}
+
+/// Check 12, `number_kept_answers` for `FetchRedirect`: the network gets a new number here too.
+#[test]
+fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
+    let record = holding_one_site();
+    let to = url("http://www.own.example/next.html");
+    let page = pipeline(1);
+    let redirect = |keep: &PreloadId| {
+        let mut builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(own()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(page))
+        .redirect_mode(RedirectMode::Manual);
+        builder.preload_id = Some(keep.clone());
+        let answer = net_traits::response::ResponseInit {
+            url: own(),
+            headers: http::HeaderMap::new(),
+            status_code: 302,
+            referrer: None,
+            location_url: Some(Ok(to.clone())),
+        };
+        let callback =
+            GenericCallback::new(|_: Result<FetchResponseMsg, _>| {}).expect("a callback");
+        CoreResourceMsg::FetchRedirect(builder, answer, callback)
+    };
+    let id = PreloadId::default();
+    let kept = kept_as(&record, &id);
+    for sent in [&id, &kept] {
+        record.hold_answer(page, &own(), Some(&to));
+        let Some(CoreResourceMsg::FetchRedirect(builder, ..)) =
+            resource::rule(&record, redirect(sent))
+        else {
+            panic!("passed on: {:?}", record.refusals())
+        };
+        let number = builder.preload_id.expect("the answer is kept");
+        assert!(![&id, &kept].contains(&&number));
+    }
 }
 
 /// Check 19, the memory of the record: the oldest request is forgotten first, and the number that

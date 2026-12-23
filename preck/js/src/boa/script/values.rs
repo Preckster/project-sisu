@@ -414,7 +414,7 @@ pub mod rust {
                 continue;
             };
             let filename = location.path.to_string();
-            if filename.is_empty() {
+            if filename.is_empty() || is_no_file(&filename) {
                 continue;
             }
             return Ok(ScriptedCaller {
@@ -426,8 +426,72 @@ pub mod rust {
         Err(())
     }
 
+    /// Whether Boa's name of a frame's source says that it has no file, as a native function, `eval`'s code and
+    /// `JSON.parse` have none. The empty name is that of a script that was compiled without one (WebDriver, the
+    /// embedder), which is a script like any other.
+    pub(crate) fn is_no_file(name: &str) -> bool {
+        ["native", "eval at", "unknown at", "json at"]
+            .iter()
+            .any(|none| name.starts_with(none))
+    }
+
+    /// One call of the stack of calls, as `console.trace()` shows it.
+    #[derive(Debug)]
+    pub struct StackEntry {
+        /// The name of the function, or `<anonymous>`.
+        pub function_name: String,
+        /// The name of the file or the URL of the script.
+        pub filename: String,
+        /// The line, counted from 1.
+        pub line: u32,
+        /// The column, counted from 1.
+        pub col: u32,
+    }
+
+    /// The calls of script that are running, the innermost first, at most `max` of them. A call of a native function
+    /// is left out, and so is `eval`'s own code, which has no file. Not a name of `mozjs`: it stands where `script`
+    /// walks the saved frames of a `CapturedJSStack`.
+    #[must_use]
+    pub fn capture_stack(cx: &JSContext, max: usize) -> Vec<StackEntry> {
+        // SAFETY: as in `describe_scripted_caller`.
+        let ctx: &Context = unsafe { &(*cx.raw_cx_no_gc()).ctx };
+        ctx.stack_trace()
+            .filter_map(|frame| {
+                let location = frame.position();
+                let position = location.position?;
+                let filename = location.path.to_string();
+                if is_no_file(&filename) {
+                    return None;
+                }
+                let function_name = location.function_name.to_std_string_escaped();
+                Some(StackEntry {
+                    // Boa calls a script's own code `<main>`; it is in no function.
+                    function_name: if function_name.is_empty() || function_name == "<main>" {
+                        String::from("<anonymous>")
+                    } else {
+                        function_name
+                    },
+                    filename,
+                    line: position.line_number(),
+                    col: position.column_number(),
+                })
+            })
+            .take(max)
+            .collect()
+    }
+
+    /// The promises that are rejected while a script of the file `filename` runs are not told to the host from now
+    /// on: the script has muted errors (a classic script of another origin), and HTML's
+    /// `HostPromiseRejectionTracker` returns at once for it. Boa keeps no such flag on a script, so the file's name
+    /// stands for the script. Not a name of `mozjs`, which has the flag in its compile options.
+    pub fn mute_rejections_of(cx: &mut JSContext, filename: &str) {
+        if let Some(hooks) = crate::boa::jobs::hooks_of(&cx.state().ctx) {
+            hooks.mute(filename);
+        }
+    }
+
     /// An uncaught exception, as the page's error handler is told of it (`mozjs::rust::ErrorInfo`).
-    #[derive(Debug, Default)]
+    #[derive(Clone, Debug, Default)]
     pub struct ErrorInfo {
         /// The message.
         pub message: String,
@@ -458,11 +522,11 @@ pub mod rust {
         format!("uncaught exception: {text}")
     }
 
-    /// The report of `object` if it is an error object (`Error`, `TypeError` and the like): its message, and no
-    /// place, because Boa does not record where an error was made in a way that this interface can read (the
-    /// `filename` is empty and the `line` and `col` are 0). Not a name of `mozjs`: it stands where `script` reads a
-    /// `JSErrorReport` with `borrowed_error_report` and `JS_ErrorFromException`, which a Boa error has no counterpart
-    /// of.
+    /// The report of `object` if it is an error object (`Error`, `TypeError` and the like): its message, and the
+    /// place where it was made, or where it was first thrown if the engine made it. The `filename` is empty and the
+    /// `line` and `col` are 0 if Boa recorded no place in a file. Not a name of `mozjs`: it stands where `script`
+    /// reads a `JSErrorReport` with `borrowed_error_report` and `JS_ErrorFromException`, which a Boa error has no
+    /// counterpart of.
     #[must_use]
     pub fn error_info_from_error_object(
         cx: &mut JSContext,
@@ -474,10 +538,16 @@ pub mod rust {
         if !object.is::<ErrorObject>() {
             return None;
         }
-        let message = message_of(&mut cx.state().ctx, &JsValue::from(object));
+        let value = JsValue::from(object);
+        // The error object carries the calls that it was made in, which `from_opaque` takes back out of it.
+        let (filename, line, col) =
+            place_of(&JsError::from_opaque(value.clone())).unwrap_or_default();
+        let message = message_of(&mut cx.state().ctx, &value);
         Some(ErrorInfo {
             message,
-            ..ErrorInfo::default()
+            filename,
+            line,
+            col,
         })
     }
 
@@ -497,11 +567,7 @@ pub mod rust {
             let (_, place) = line.strip_suffix(')')?.rsplit_once(" (")?;
             let (place, col) = place.rsplit_once(':')?;
             let (file, line) = place.rsplit_once(':')?;
-            // A native function, and code that was given as a string, have no file.
-            if ["native", "eval at", "unknown at", "json at"]
-                .iter()
-                .any(|none| file.starts_with(none))
-            {
+            if is_no_file(file) {
                 return None;
             }
             Some((file.to_owned(), line.parse().ok()?, col.parse().ok()?))

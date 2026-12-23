@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The page's CSS reaches the elements of an inline SVG</title>
+<link rel="match" href="page-css-ref.html">
+<style>
+  body { --brand: #0a0; }
+  svg { width: 60px; height: 60px; }
+  .by-class { fill: #0a0; }
+  .by-variable { fill: var(--brand); }
+  .by-color { color: #0a0; }
+  .hidden { display: none; }
+</style>
+<p>Four green squares, and no red one.
+<p>
+<svg viewBox="0 0 10 10"><path class="by-class" d="M0 0h10v10H0z"/></svg>
+<svg viewBox="0 0 10 10"><path style="fill: var(--brand)" d="M0 0h10v10H0z"/></svg>
+<svg viewBox="0 0 10 10"><path class="by-variable" d="M0 0h10v10H0z"/></svg>
+<svg viewBox="0 0 10 10" class="by-color"><path fill="currentColor" d="M0 0h10v10H0z"/></svg>
+<svg viewBox="0 0 10 10"><path class="hidden" fill="red" d="M0 0h10v10H0z"/></svg>

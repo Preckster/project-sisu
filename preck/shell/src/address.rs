@@ -60,6 +60,32 @@ const SCHEMES: [&str; 5] = ["http", "https", "file", "about", "data"];
 /// * A host name, with or without a port and a path, gets `https://` in front, or `http://` for
 ///   `localhost` and for numeric addresses, which seldom have a certificate.
 pub fn parse_address(typed: &str) -> Result<Url, AddressError> {
+    read(typed).map(without_user)
+}
+
+/// The address without a user name and a password (rules D3 and S4 of the address field): they
+/// can be mistaken for the host, so they are neither loaded nor shown.
+fn without_user(mut url: Url) -> Url {
+    if !url.username().is_empty() || url.password().is_some() {
+        // Both fail only for an address with no host, which has no user name either.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+    }
+    url
+}
+
+/// The address of a page as the field keeps it: the same text, unless it carries a user name or
+/// a password.
+pub fn shown_address(address: &str) -> String {
+    match Url::parse(address) {
+        Ok(url) if !url.username().is_empty() || url.password().is_some() => {
+            without_user(url).into()
+        },
+        _ => address.to_owned(),
+    }
+}
+
+fn read(typed: &str) -> Result<Url, AddressError> {
     let typed = typed.trim();
     if typed.is_empty() {
         return Err(AddressError::Empty);
@@ -165,6 +191,24 @@ mod tests {
     #[test]
     fn absolute_paths_become_file_addresses() {
         assert_eq!(ok(r"C:\temp\page.html"), "file:///C:/temp/page.html");
+    }
+
+    #[test]
+    fn a_user_name_is_neither_loaded_nor_shown() {
+        assert_eq!(ok("https://example.com@evil.test/a"), "https://evil.test/a");
+        assert_eq!(
+            ok("https://ana:secret@example.org/"),
+            "https://example.org/"
+        );
+        assert_eq!(ok("example.com@evil.test"), "https://evil.test/");
+        assert_eq!(
+            shown_address("https://:secret@example.org/"),
+            "https://example.org/"
+        );
+        // Anything else is left exactly as it is.
+        for address in ["https://example.org", "about:blank", "not an address"] {
+            assert_eq!(shown_address(address), address);
+        }
     }
 
     #[test]

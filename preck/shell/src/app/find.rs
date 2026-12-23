@@ -44,7 +44,7 @@ fn without_fragment(address: &Option<String>) -> Option<String> {
 impl App {
     /// Whether the page that is shown is one the engine can search: a page of the web, and not
     /// one of the window's own pages, which Iced draws and the engine knows nothing of.
-    fn page_can_be_searched(&self) -> bool {
+    pub(super) fn page_can_be_searched(&self) -> bool {
         self.engine.is_some() && self.tabs.active().content == Content::Web && self.ours().is_none()
     }
 
