@@ -35,6 +35,9 @@ use crate::common::{ServoTest, evaluate_javascript};
 /// The path that the server never answers.
 const NEVER: &str = "/never.js";
 
+/// The path that the server answers after half a second.
+const LATE: &str = "/late";
+
 type Files = &'static [(&'static str, &'static str)];
 
 /// A server of its own thread: the servers of `net::test_util` run on the engine's async runtime,
@@ -70,6 +73,9 @@ fn answer(mut stream: TcpStream, files: Files, asked_for_never: Sender<()>, gave
         while reader.read(&mut byte).is_ok_and(|read| read > 0) {}
         let _ = gave_up.send(());
         return;
+    }
+    if path == LATE {
+        thread::sleep(Duration::from_millis(500));
     }
     let (content_type, body) = match files.iter().find(|(name, _)| *name == path) {
         Some((_, body)) => ("text/javascript", *body),
@@ -407,46 +413,61 @@ fn test_go_back_from_a_page_while_its_worker_loads() {
     browser.shut_down();
 }
 
-/// `close()` called by the worker itself lets its task run on, and what it loads still arrives.
-fn load_after_close(start: &str) {
+/// `close()` called by the worker itself lets its task run on, and what it imports still arrives.
+fn import_after_close(start: &str) {
     const FILES: Files = &[
         (
             "/closes.js",
-            "close(); importScripts('/imported.js');\
-             const request = new XMLHttpRequest();\
-             request.open('GET', '/imported.js', false); request.send();\
-             postMessage(imported + ' ' + request.status)",
+            "close(); importScripts('/imported.js'); postMessage(imported)",
         ),
         (
             "/shared-closes.js",
             "onconnect = event => { close(); importScripts('/imported.js');\
-             const request = new XMLHttpRequest();\
-             request.open('GET', '/imported.js', false); request.send();\
-             event.ports[0].postMessage(imported + ' ' + request.status) }",
+             event.ports[0].postMessage(imported) }",
         ),
         ("/imported.js", "var imported = 'imported'"),
     ];
     let browser = Browser::new(FILES, 20);
     browser.run(&browser.webview, start);
-    browser.spin_until("the closed worker loaded nothing", || {
-        browser.run(&browser.webview, "document.title") == JSValue::String("imported 200".into())
+    browser.spin_until("the closed worker imported nothing", || {
+        browser.run(&browser.webview, "document.title") == JSValue::String("imported".into())
     });
     browser.shut_down();
 }
 
 #[test]
-fn test_a_worker_still_loads_after_it_has_closed_itself() {
-    load_after_close(
+fn test_a_worker_still_imports_after_it_has_closed_itself() {
+    import_after_close(
         "new Worker('/closes.js').onmessage = event => document.title = event.data; 'started'",
     );
 }
 
 #[test]
-fn test_a_shared_worker_still_loads_after_it_has_closed_itself() {
-    load_after_close(
+fn test_a_shared_worker_still_imports_after_it_has_closed_itself() {
+    import_after_close(
         "new SharedWorker('/shared-closes.js').port.onmessage = \
          event => document.title = event.data; 'started'",
     );
+}
+
+/// The request itself throws after `close()`, but only once the server has answered it.
+#[test]
+fn test_a_synchronous_request_after_close_still_waits_for_the_server() {
+    const FILES: Files = &[(
+        "/closes.js",
+        "close(); const begun = Date.now(); const request = new XMLHttpRequest();\
+         request.open('GET', '/late', false); try { request.send() } catch (error) {}\
+         postMessage(Date.now() - begun >= 400 ? 'waited' : 'gave up')",
+    )];
+    let browser = Browser::new(FILES, 20);
+    browser.run(
+        &browser.webview,
+        "new Worker('/closes.js').onmessage = event => document.title = event.data; 'started'",
+    );
+    browser.spin_until("the closed worker did not wait for the server", || {
+        browser.run(&browser.webview, "document.title") == JSValue::String("waited".into())
+    });
+    browser.shut_down();
 }
 
 /// The wait for a worker's synchronous request still ends at its timeout.
