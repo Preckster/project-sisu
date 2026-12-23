@@ -12,6 +12,7 @@
 use std::ops::Range;
 
 use super::describe::{Item, Kind, Region};
+use super::page::Stop;
 
 /// A part of the category, by the places of its items in the list.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +30,11 @@ fn alone(item: &Item) -> bool {
         // A line of the page, or what is said under the two modes.
         Kind::Status => item.depth == 1,
         Kind::Heading(_) => item.depth == 1,
+        // "Put all settings back", "Undo" and the button under the results of a search.
+        Kind::Button => matches!(
+            item.stop,
+            Some(Stop::PutAllBack | Stop::Undo | Stop::FoundButton)
+        ),
         _ => false,
     }
 }
@@ -184,6 +190,20 @@ mod tests {
             main(2, Kind::Button),
         ]));
     }
+
+    #[test]
+    fn the_button_that_puts_all_back_is_on_no_card() {
+        for stop in [Stop::PutAllBack, Stop::Undo, Stop::FoundButton] {
+            let mut button = main(1, Kind::Button);
+            button.stop = Some(stop);
+            let items = [main(1, Kind::Switch { on: true }), button];
+            assert_eq!(
+                blocks(&items),
+                [Block::Card(vec![0..1]), Block::Alone(1)]
+            );
+        }
+    }
+
     #[test]
     fn a_question_has_no_card() {
         let items = [

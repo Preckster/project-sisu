@@ -36,7 +36,7 @@ It is a specification for a browser that has no settings, no profile, no blocker
 | What leaves the computer? | Twenty-two of the forty-five things (changed with the proxy, #539) can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
 | How does the search work? | As the person types, on the computer. Every word typed has to begin a word of the setting: of its name, its sentence, its values, its category, or of a short list of other words such as "third party" and "IP". Any word of a name or a description therefore finds its setting ([section 6](#6-search)). |
 | What if there is no such setting? | The page says so, and for eight subjects it says why: there is no language setting, no telemetry, no account, and so on ([EF7](#61-the-rules)). |
-| How is everything put back? | One button under the list of categories. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, the three lists and your proxy settings (changed with the proxy, #539). "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
+| How is everything put back? | One button at the end of General. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, the three lists and your proxy settings (changed with the proxy, #539). "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
 | What about the two switches for the browser's own requests? | They stand where their specification puts them, with its words. A file beside the program can fix them to off for every account on a computer, and to on only where the check is on by default ([section 8](#8-one-file-for-every-account); changed with own requests, #233: it used to fix them either way). A person whose profile is older than the checks is shown both switches once, both off ([section 9](#9-a-profile-that-is-older-than-the-checks)). In a new profile both are off as well, until a qualified lawyer's written answer exists, and the welcome page asks about them (changed with own requests, #233: a new sentence; [EE4](#41-the-rules)). |
 | Does it work from the keyboard? | Yes, all of it. Nothing is chosen by moving through it ([section 10](#10-keyboard-pointer-and-focus)). |
 | What is for the owner? | Nine notes in [section 16](#16-for-the-owner-and-for-the-lawyer), each with the decision this document takes, and five questions for the lawyer. None blocks building the page. |
@@ -144,9 +144,7 @@ Names such as `example.org` and `example.net` are reserved for documents and tes
 
 ```text
 +--------------------------------------------------------------------------------------------------------+
-| Settings                                                                                               |
-| [ Search settings                                  ]                                                   |
-| [ Show the settings that can send something from this computer ]                                       |
+| [ Search settings                  ] [ Only settings that can send something ]                           |
 |                                                                                                        |
 | > General                  | General                                                                   |
 |   Privacy and protection   |                                                                           |
@@ -156,7 +154,7 @@ Names such as `example.org` and `example.net` are reserved for documents and tes
 |   Accessibility            |       time, their pages are loaded again, so those sites are contacted at |
 |   About                    |       every start.                                                        |
 |                            |       After an update or a crash your tabs come back, whichever is chosen.|
-| [ Put all settings back ]  |   Default browser                                                         |
+|                            |   Default browser                                                         |
 |                            |       The default browser is the one that opens when you click a link in  |
 |                            |       another program.                                                    |
 |                            |       This is not your default browser.                                   |
@@ -168,6 +166,7 @@ Names such as `example.org` and `example.net` are reserved for documents and tes
 |                            |   Show how much was blocked                                         [ On ]|
 |                            |       The new tab page shows one line that counts the requests blocked in |
 |                            |       the last 7 days, counted on this computer and sent nowhere.         |
+|                            |  [ Put all settings back ]                                                |
 +--------------------------------------------------------------------------------------------------------+
 ```
 
@@ -177,7 +176,7 @@ The folder is made up, and so is the answer of the system about the default brow
 
 **EL1. A tab.** Settings is a page of the browser's own, in a tab, at the address `about:settings`, with the title "Settings". "Settings" in the menu opens it (until the menu is built, the button "Settings" at the right end of the toolbar does, on every page: issue #472), and so do three buttons of the site button's panel (EL7). Firefox, Chromium, Brave and Edge use a tab, and Vivaldi a window of its own (seen). A window has at most one such tab: opening Settings where one is open goes to it.
 
-**EL2. Three parts.** At the top the heading, the search field and one button under it ([EF11](#61-the-rules)). At the left a sidebar, shared with Bookmarks, History and Downloads (#548): "Library" (those three, with the number of bookmarks and of downloads) over "Settings" (the seven categories, with icons; "About" shows the version), and under the categories the button "Put all settings back". To the right of the sidebar, the category that is shown, or the results of a search. In a window under 760 pixels wide the sidebar stands above the page on Bookmarks, History and Downloads, and under the search field and above the category on Settings, as rows that wrap (the Library first, then the categories, without headings and counts), with a line under them, and the heading, the search field, the rows and the category scroll as one. The sidebar is part of the page: in a wide window it does not scroll with the category (in a window too low for it, it scrolls by itself), and in both it shows the row that the keyboard has come to. It is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
+**EL2. Three parts.** At the top the search field and, beside it, one button ([EF11](#61-the-rules)); the page has no drawn heading, but a screen reader still reads the heading "Settings". At the left a sidebar, shared with Bookmarks, History and Downloads (#548): "Library" (those three, with the number of bookmarks and of downloads) over "Settings" (the seven categories, with icons; "About" shows the version). To the right of the sidebar, the category that is shown, or the results of a search. In a window under 760 pixels wide the sidebar stands above the page on Bookmarks, History and Downloads, and under the search field and its button and above the category on Settings, as rows that wrap (the Library first, then the categories, without headings and counts), with a line under them, and the search field, the rows and the category scroll as one. A category is its heading (under "Privacy and protection" one sentence) and cards of rows: at the left of a row the name, its sentence and, when it was changed, "Changed by you" with "Put back"; at its right the list, the switch or, for a row that opens something, an arrow, and the whole of such a row can be pressed. The sidebar is part of the page: in a wide window it does not scroll with the category (in a window too low for it, it scrolls by itself), and in both it shows the row that the keyboard has come to. It is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
 
 **EL3. Seven categories, in a fixed order,** which is that of [section 5.9 of the UX direction](../ux-direction.md#59-settings): General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. One category is shown at a time. The page opens on General, unless a button opened it at a place (EL7) or the view of [section 9](#9-a-profile-that-is-older-than-the-checks) is shown. Showing a category changes nothing and sends nothing.
 
@@ -280,10 +279,10 @@ About
     Licences and notices  [page]
   Problems
     Report a problem  [action]
-Put all settings back  [button, under the list of categories]
+Put all settings back  [button, at the end of General]
 ```
 
-Forty-five things have a place on the page: thirty-one settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539). The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the forty-five that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Forty-five things have a place on the page: thirty-one settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-five that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 
@@ -312,7 +311,7 @@ Forty-five things have a place on the page: thirty-one settings, five lists, and
 
 **EE6. Three kinds of control.** A switch, for on and off. A list that opens, for a choice among a few named values. And, for the mode alone, the two choices with their paragraphs. A folder has a button that opens the system's dialog. The proxy server is the one thing made of fields: a list for its kind and three fields to type into ([EG6](#51-general); changed with the proxy, #539). No value is chosen by moving through a control ([EO4](#102-focus-order)).
 
-**EE7. A switch says its state in a word, and its label does not change.** "On" or "Off" is drawn in the switch, as in [the address field's specification](address-field.md#62-the-wording) and the site button's, so that colour is not the only sign.[1] The label is the same in both states: "it is critical the label on a switch does not change when its state changes".[2] The model fails if a label holds the word "on" or "off".
+**EE7. A switch says its state by where its knob stands, and its label does not change.** The knob at the right, on a filled track, is on; at the left, on an empty track, is off, so that colour is not the only sign.[1] No word is drawn in the switch (the design of the main window); a screen reader is told "on" or "off". The label is the same in both states: "it is critical the label on a switch does not change when its state changes".[2] The model fails if a label holds the word "on" or "off".
 
 **EE8. Nothing is greyed.** A setting that cannot be changed here stays in the order of focus and says why ([EA4](#81-the-rules)); a setting that does not exist in this build is left out ([EE10](#41-the-rules)). This is [rule SK5 of the site button](site-button.md#92-focus).
 
@@ -326,7 +325,7 @@ The page is where the browser keeps its promise that a person can see and contro
 
 ### 4.3 What can leave
 
-Every thing on the page because of which something leaves the computer, or because of which a site gets or can find out something it otherwise would not. The button "Show the settings that can send something from this computer" shows these and no others ([EF11](#61-the-rules)).
+Every thing on the page because of which something leaves the computer, or because of which a site gets or can find out something it otherwise would not. The button "Only settings that can send something" shows these and no others ([EF11](#61-the-rules)).
 
 | Category | Setting or button | Kind | What leaves the computer because of it |
 | --- | --- | --- | --- |
@@ -708,13 +707,13 @@ Settings that nobody asks for are left out. These are things a reader might look
 
 **EF7. For eight subjects the page says why there is no setting.** A person who types "language" and finds nothing learns nothing; [principle 6 of the UX direction](../ux-direction.md#51-principles) asks for a plain sentence where the browser cannot do a thing. [Section 6.5](#65-no-setting) has the words, the sentences, and what makes each true. Each sentence is shown after the line of EF5 or EF6, above the results, and is said with it, when the typed words begin the words of one of its phrases. There is none for donations: the browser does not mention them (decision 4).
 
-**EF8. The button "Put all settings back" is found too.** It belongs to no category, so it is not among the results and is not counted in the line; it is shown under them when the typed words are among "reset", "restore", "default", "factory", "original", "undo" or the button's own words.
+**EF8. The button "Put all settings back" is found too.** It is not a setting, so it is not among the results and is not counted in the line; it is shown under them when the typed words are among "reset", "restore", "default", "factory", "original", "undo" or the button's own words.
 
 **EF9. Escape clears the search** and puts focus in the field; the category that was shown before the search is shown again.
 
 **EF10. What is not shown is not found:** a setting of a later phase, a row whose question is not offered, the switch for updates in a copy that someone else updates, "Check now" where the file fixes updates to off. A setting that the file fixes is found, also by the words "administrator", "managed", "locked" and "policy" ([EA6](#81-the-rules)).
 
-**EF11. One button shows what can leave.** Under the field stands "Show the settings that can send something from this computer". It shows those of the twenty-two things (changed with the proxy, #539) of [section 4.3](#43-what-can-leave) that this copy shows, as a search does, under the heading "Settings that can send something from this computer". It is a proposal of this document for the person who wants to see in one place what leaves the machine; it needs nothing that the search does not have, and it can be dropped without touching anything else.
+**EF11. One button shows what can leave.** Beside the field stands "Only settings that can send something". It shows those of the twenty-two things (changed with the proxy, #539) of [section 4.3](#43-what-can-leave) that this copy shows, as a search does, under the heading "Settings that can send something from this computer". It is a proposal of this document for the person who wants to see in one place what leaves the machine; it needs nothing that the search does not have, and it can be dropped without touching anything else.
 
 **EF12. The search sends nothing and keeps nothing.** It is done on the computer (EL6). What was typed is not stored, not offered again, and gone when the tab is closed.
 
@@ -740,7 +739,7 @@ For a profile with one site to keep, one site where blocking is off and two answ
 | 10 | `example.org` | Privacy and protection: Sites to keep; Privacy and protection: Your answers to sites | 2 settings match "example.org". | A site in a list (EF3): it is on the list of sites to keep, and one of its hosts has an answer |
 | 11 | `meet` | Privacy and protection: Your answers to sites | 1 setting matches "meet". | The beginning of a host in the list of answers |
 | 12 | `shortcut` | Keyboard: Commands and their keys | 1 setting matches "shortcut". | Another word for "keys" |
-| 13 | `reset` | nothing | No setting matches "reset". (the button "Put all settings back" is shown under the line) | The button under the list of categories belongs to no category and is not among the results; it is shown under the line (EF8) |
+| 13 | `reset` | nothing | No setting matches "reset". (the button "Put all settings back" is shown under the line) | The button at the end of General is not a setting and is not among the results; it is shown under the line (EF8) |
 | 14 | `cook` | Privacy and protection: Protection mode; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Cookies and site data when you close the browser; Privacy and protection: Sites to keep; Privacy and protection: Clear data | 5 settings match "cook". | The beginning of a word is enough |
 | 15 | `sent` | General: Show how much was blocked; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Block ads and trackers; Privacy and protection: Your place; Search: Search engine; Search: Show suggestions from Qwant as you type; About: Report a problem | 7 settings match "sent". | A word of several sentences: the results stand in the order of the page |
 | 16 | `administrator` | About: Check for updates automatically | 1 setting matches "administrator". | A setting that the file fixes (EA6) |
@@ -869,7 +868,7 @@ The switch for suggestions is found by "IP", a word of what "What is sent" folds
 
 **ER1. Each setting can be put back by itself** ([EE9](#41-the-rules)). This section is about all of them at once.
 
-**ER2. One button, under the list of categories:** "Put all settings back". It is on screen whichever category is shown, and it is no eighth category. Chromium and Brave have "Reset settings" as the last entry of their lists of categories, and Edge near the end of its own (seen), so a person who looks for it looks there.
+**ER2. One button, at the end of General:** "Put all settings back". It is shown under General only, is no eighth category, and stands in a quiet place where the design of the main window has nothing (a difference from that design). What it says afterwards, and "Undo", stay at the end of the page whichever category is shown. Chromium and Brave have "Reset settings" as the last entry of their lists of categories, and Edge near the end of its own (seen), so a person who looks for it looks there.
 
 **ER3. It gives every setting its usual value, with three exceptions, and changes nothing else.** For the three settings of the mode the usual value is that of the mode that is on. Every command gets its own keys again. The exceptions are the settings of the box (ER6), a check that is off by default ([EU6](#91-the-rules); changed with own requests, #233: this used to say "the two checks in a profile that is older than they are") and what the file fixes ([EA7](#81-the-rules)); the question says each of them when it applies. The mode, the three lists and the list of sites that do not use the proxy stay as they are (ER7 and the paragraph below; changed with the proxy, #539). [Section 7.4](#74-what-it-does-with-each-thing) says for each thing of the page what happens to it.
 
@@ -1116,12 +1115,12 @@ Where more than one row for Escape applies, the innermost does.
 
 | View | Tab goes through, in this order |
 | --- | --- |
-| Settings, with General shown | the three entries of the Library in the sidebar (they come before the page from the toolbar, and after its last stop); the search field; "Show the settings that can send something from this computer"; the list of categories (one stop; Up and Down move in it); "Put all settings back"; When the browser starts, open; Default browser; Save downloaded files in; Show how much was blocked; then the first again |
+| Settings, with General shown | the three entries of the Library in the sidebar (they come before the page from the toolbar, and after its last stop); the search field; "Only settings that can send something"; the list of categories (one stop; Up and Down move in it); When the browser starts, open; Default browser; Save downloaded files in; Show how much was blocked; "Put all settings back"; then the first again |
 | A question | the box, if the question has one; "Cancel", where focus starts; the answer that acts; then round again, and not out of the question |
 
 **EO1. Everything on the page can be done from the keyboard,** with the keys of section 10.1. Nothing needs a pointer, two keys at once beyond the modifiers, or a key held down.
 
-**EO2. The order of focus is the order of reading:** the Library of the sidebar, the search field, the button under it, the list of categories as one stop, "Put all settings back", then the settings of the category from top to bottom, each with its "Put back" after it when it has one.
+**EO2. The order of focus is the order of reading:** the Library of the sidebar, the search field, the button under it, the list of categories as one stop, then the settings of the category from top to bottom, each with its "Put back" after it when it has one, and at the end of General "Put all settings back".
 
 **EO3. The list of categories is one stop, and so is each of the five lists.** (Five with the proxy; changed with the proxy, #539.) Tab enters the list of categories on the category that is shown and leaves it again; Up and Down move in it. A list of sites, of answers or of commands is entered on its first button and left with Tab; Up and Down move between its buttons in the order of reading: "Remove" for each row, then "Add a site" where there is one, then "Remove all"; for the commands, in each row "Change" and "Remove" for each key, then "Add a key", then "Put back" where the row has it, and, while the row says that the keys belong to another command, "Use it here instead" and "Cancel". An empty list is a stop as well, and what is read there is its one line, so that the line is not passed over ([ED3](#13-what-a-screen-reader-is-given)). That a list is one stop is a judgement; whether the list of commands, which is long, should be walked another way is #73's ([follow-up 1](#17-proposed-follow-ups)).
 
@@ -1158,7 +1157,7 @@ Each row begins on a page as the first column says, and the model fails if a run
 | 15 | Opened with "Open settings"; the file fixes the lists' switch | Tab, Tab, Space | Keep the blocking lists up to date | mode: User-friendly; said: "Fixed in the file fixed-settings.json beside the program. It cannot be changed here." | A fixed switch takes focus, does not change, and says why (EA4) |
 | 16 | Dark colours and suggestions were chosen | Enter, Escape | "Put all settings back" | mode: User-friendly; colours: Dark | Escape in the question is "Cancel": nothing is put back, and there is nothing to undo (EO6) |
 | 17 | The same | Enter, Enter | "Put all settings back" | mode: User-friendly; colours: Dark | Enter on "Cancel", where focus starts, does the same |
-| 18 | The same | Enter, Tab, Enter, Tab, Tab, Tab, Tab, Tab, Space, Shift+Tab, Shift+Tab, Shift+Tab, Shift+Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page is turned: "Undo" is gone, and Shift+Tab passes where it stood (ER8) |
+| 18 | The same | Enter, Tab, Enter, Shift+Tab, Space, Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page, the stop before, is turned: "Undo" is gone (ER8) |
 
 ## 11. Names and storing
 
@@ -1245,7 +1244,8 @@ The braces mark a place for a value.
 | `search_one` | 1 setting matches "{text}". | Above the results, and said without moving focus (EF5) |
 | `search_many` | {n} settings match "{text}". | The same, for any other number |
 | `search_none` | No setting matches "{text}". | In the place of the results when nothing matches (EF6) |
-| `filter_leaves` | Show the settings that can send something from this computer | Button under the search field (EF11) |
+| `filter_leaves` | Only settings that can send something | Button beside the search field (EF11) |
+| `privacy_says` | What sites may store and see, and what is blocked. | Under the heading of Privacy and protection |
 | `filter_heading` | Settings that can send something from this computer | Heading of the view that the button opens |
 | `cat_general` | General | The list of categories, and the heading of the category |
 | `cat_privacy` | Privacy and protection | The same |
@@ -1411,7 +1411,7 @@ The braces mark a place for a value.
 | `g_report` | Problems | About, fourth group |
 | `report_name` | Report a problem | Button; it opens the report of #77 |
 | `report_says` | Opens a report that you can read in full before anything is sent. | The sentence beside it |
-| `reset_button` | Put all settings back | Under the list of categories (ER2) |
+| `reset_button` | Put all settings back | At the end of General (ER2) |
 | `reset_q_heading` | Put all settings back? | The question (ER4) |
 | `reset_q_changes` | These settings will change: | Above the rows of the question |
 | `reset_q_none` | No other setting has been changed. | In the place of the rows, when the question lists nothing: only settings of the box were changed, or only a check that is off by default (EU6) |

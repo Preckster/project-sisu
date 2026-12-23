@@ -228,27 +228,10 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The first General setting that is a switch of this build's tree is the new tab page's:
-    // six stops after "Put all settings back" and "Undo" (default browser and downloads too).
+    // The new tab page's switch is the stop before "Put all settings back", which ends General.
     keys(
         &mut p,
-        &[
-            "Enter",
-            "Tab",
-            "Enter",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Space",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-        ],
+        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab"],
     );
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
@@ -265,12 +248,12 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Search,
             Stop::Filter,
             Stop::Categories,
-            Stop::PutAllBack,
             Stop::Thing("startup.open"),
             Stop::Thing("default browser"),
             Stop::Thing("downloads.folder"),
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
+            Stop::PutAllBack,
         ]
     );
 }
@@ -527,8 +510,8 @@ fn a_build_that_does_not_show_a_thing_has_no_stop_for_it() {
             Stop::Search,
             Stop::Filter,
             Stop::Categories,
-            Stop::PutAllBack,
-            Stop::Thing("startup.open")
+            Stop::Thing("startup.open"),
+            Stop::PutAllBack
         ]
     );
     // And it is not found.

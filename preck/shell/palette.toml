@@ -125,6 +125,8 @@ icon_new_tab = 16.0
 icon_tab = 14.0
 icon_star = 16.0
 icon_site = 15.0
+# The sides of the icons in the field and on the rows and lists of Settings.
+icon_field = 15.0
 # The room that the star and the
 # zoom take at the end of the address field, and where the suggestions under the field begin.
 star_room = 30.0

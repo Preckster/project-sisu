@@ -91,8 +91,8 @@
 | Line under the toolbar, information | An information mark | [A broken site](broken-site.md) NM3; `main-window.md` section 5 | **not built, no code** | | `info` | NM3: carries no meaning |
 | Sidebar, the Library | Bookmarks; History; Downloads | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | Lucide, 17 (15 in a narrow window). Quiet colour; the text's on the shown page and in high contrast | `bookmark`, `rotate-ccw-clock`, `download` | #548 |
 | Sidebar, Settings categories | The seven categories | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | As above | `sliders-horizontal`, `shield`, `search`, `palette`, `keyboard`, `person-wheelchair-mobility`, `info` | #548. The accessibility one is formerly `accessibility` |
-| Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **not built, no code** (the button is words) | | `funnel` | #548. Formerly `filter` |
-| Row that opens further; open or closed list | Opens more | `main-window.md` section 5 | **not built, no code** | | `chevron-right`, `chevron-down` | |
+| Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **yes**: `settings_view.rs` | 15, beside the words | `funnel` | #548. Formerly `filter` |
+| Row that opens further; list that opens | Opens more | `main-window.md` section 5 | **yes**: `settings_view.rs` | 15 | `chevron-right`, `chevron-down` | #548. The row and the list are named by their words |
 | Folder | A bookmark folder | `main-window.md` section 5 | **not built, no code** | | `folder` | #549 |
 | Row menu | More actions | `main-window.md` section 5 | **not built, no code** | | `ellipsis` | #549. Formerly `more-horizontal` |
 | "Open in a new tab" | Open in a new tab | `main-window.md` section 5 | **not built, no code** | | `external-link` | #549 |

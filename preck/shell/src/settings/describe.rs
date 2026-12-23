@@ -16,9 +16,9 @@ use crate::strings::{location as location_words, settings as words};
 /// Where an item stands on the page (rule EL2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Region {
-    /// The heading, the search field and the button under it.
+    /// The heading, the search field and the button beside it.
     Top,
-    /// The list of categories, and the button under it.
+    /// The list of categories.
     Side,
     /// The category that is shown, or the results of a search, or a question.
     Main,
@@ -175,7 +175,7 @@ pub fn describe(page: &Page) -> Vec<Item> {
             item.value = if page.leaves { words::ON } else { words::OFF }.to_owned();
         }),
     );
-    // The list of categories, and under it the button that puts everything back.
+    // The list of categories.
     items.push(
         Item::new(1, Region::Side, Kind::Categories, words::CAT_LIST).with(|item| {
             item.stop = Some(Stop::Categories);
@@ -199,25 +199,32 @@ pub fn describe(page: &Page) -> Vec<Item> {
             }),
         );
     }
-    items.push(
-        Item::new(1, Region::Side, Kind::Button, words::RESET_BUTTON).with(|item| {
-            item.stop = Some(Stop::PutAllBack);
-            item.act = Act::Press(Stop::PutAllBack);
-        }),
-    );
+    main(page, &mut items);
+    items
+}
+
+/// At the end of General, the button that puts everything back (rule ER2); and after whatever
+/// is shown, what was said of it and "Undo".
+fn reset_items(page: &Page, items: &mut Vec<Item>) {
+    if page.puts_all_back_here() {
+        items.push(
+            Item::new(1, Region::Main, Kind::Button, words::RESET_BUTTON).with(|item| {
+                item.stop = Some(Stop::PutAllBack);
+                item.act = Act::Press(Stop::PutAllBack);
+            }),
+        );
+    }
     if let Some(line) = &page.reset_line {
-        items.push(Item::new(1, Region::Side, Kind::Status, line.clone()));
+        items.push(Item::new(1, Region::Main, Kind::Status, line.clone()));
     }
     if page.undo.is_some() {
         items.push(
-            Item::new(1, Region::Side, Kind::Button, words::RESET_UNDO).with(|item| {
+            Item::new(1, Region::Main, Kind::Button, words::RESET_UNDO).with(|item| {
                 item.stop = Some(Stop::Undo);
                 item.act = Act::Press(Stop::Undo);
             }),
         );
     }
-    main(page, &mut items);
-    items
 }
 
 fn main_new_view(page: &Page, items: &mut Vec<Item>) {
@@ -318,12 +325,13 @@ fn main(page: &Page, items: &mut Vec<Item>) {
             words::FILTER_HEADING,
         ));
     } else {
-        items.push(Item::new(
-            1,
-            Region::Main,
-            Kind::Heading(2),
-            page.cat.name(),
-        ));
+        items.push(
+            Item::new(1, Region::Main, Kind::Heading(2), page.cat.name()).with(|item| {
+                if page.cat == Cat::Privacy {
+                    item.description = vec![words::PRIVACY_SAYS.to_owned()];
+                }
+            }),
+        );
     }
     // What follows from the person's own act is said without moving the keyboard (rule ED5).
     // A line that stands under its own row (the two after a switch of the mode, rule EP3) is
@@ -395,6 +403,7 @@ fn main(page: &Page, items: &mut Vec<Item>) {
             }),
         );
     }
+    reset_items(page, items);
 }
 
 fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth: u8) {
