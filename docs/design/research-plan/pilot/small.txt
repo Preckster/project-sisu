@@ -27,7 +27,7 @@ wait 1.5
 click 370 428
 wait 1.5
 shot small-mode-question
-click 454 470
+click 352 361
 wait 1.5
 shot small-mode-switched
 stop

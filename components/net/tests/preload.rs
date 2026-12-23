@@ -9,10 +9,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use http::{HeaderName, HeaderValue};
 use net::connector::CACertificates;
 use net::fetch::preload_store::{
-    MOST_PRELOAD_BYTES, MOST_PRELOAD_BYTES_OF_A_PAGE, MOST_PRELOADS, MOST_PRELOADS_OF_A_PAGE,
-    PreloadStore,
+    MOST_FORGOTTEN_PAGES, MOST_PRELOAD_BYTES, MOST_PRELOAD_BYTES_OF_A_PAGE, MOST_PRELOADS,
+    MOST_PRELOADS_OF_A_PAGE, PreloadStore,
 };
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_core_resource_thread;
@@ -21,10 +22,10 @@ use net_traits::request::{
     InsecureRequestsPolicy, Origin, PreloadEntry, PreloadId, PreloadKey, Referrer, RequestBuilder,
     RequestClient,
 };
-use net_traits::response::{Response, ResponseBody};
+use net_traits::response::{Response, ResponseBody, ResponseType};
 use net_traits::{
     CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg, ResourceFetchTiming,
-    ResourceTimingType,
+    ResourceTimingType, TlsSecurityInfo,
 };
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
@@ -160,6 +161,71 @@ fn the_preloads_of_a_page_go_with_it() {
 }
 
 #[test]
+fn a_preload_that_arrives_after_its_page_went_is_not_kept() {
+    let mut store = PreloadStore::default();
+    store.forget_page(page(1).unwrap());
+
+    let late = preload(&mut store, page(1), 10);
+    let other = preload(&mut store, page(2), 10);
+
+    assert!(store.get_mut(&late).is_none());
+    assert!(store.get_mut(&other).is_some());
+}
+
+#[test]
+fn no_more_pages_that_are_gone_are_remembered_than_the_bound() {
+    let mut store = PreloadStore::default();
+    for number in 0..MOST_FORGOTTEN_PAGES as u32 + 1 {
+        store.forget_page(page(number + 1).unwrap());
+    }
+
+    let first = preload(&mut store, page(1), 0);
+    let second = preload(&mut store, page(2), 0);
+
+    assert!(store.get_mut(&first).is_some());
+    assert!(store.get_mut(&second).is_none());
+}
+
+/// The bytes that the store counts for an answer of 1000 bytes with a header of 6 bytes, an
+/// address and a certificate chain of 300 bytes, after it was filtered as `filter`.
+fn counted_bytes_of_a_filtered_answer(filter: ResponseType) -> usize {
+    let mut response = answer(1000);
+    response.url_list = vec![ServoUrl::parse("http://example.org/a").unwrap()];
+    response.headers.insert(
+        HeaderName::from_static("x-a"),
+        HeaderValue::from_static("bcd"),
+    );
+    response.tls_security_info = Some(TlsSecurityInfo {
+        certificate_chain_der: vec![vec![0; 200], vec![0; 100]],
+        ..Default::default()
+    });
+    let mut store = PreloadStore::default();
+    let id = PreloadId::default();
+    store.insert(page(1), id.clone(), PreloadEntry::new(String::new()));
+    store.receive(&id, response.to_filtered(filter));
+    store.total().1
+}
+
+#[test]
+fn both_copies_of_a_filtered_answer_are_counted_and_the_body_once() {
+    let address = "http://example.org/a".len();
+    assert_eq!(
+        counted_bytes_of_a_filtered_answer(ResponseType::Basic),
+        1000 + 2 * (6 + address + 300)
+    );
+}
+
+/// What a `no-cors` request is answered with: the outer answer has no body, header or address.
+#[test]
+fn the_inner_body_of_an_opaque_answer_is_counted() {
+    let address = "http://example.org/a".len();
+    assert_eq!(
+        counted_bytes_of_a_filtered_answer(ResponseType::Opaque),
+        1000 + 6 + address + 2 * 300
+    );
+}
+
+#[test]
 fn a_number_that_is_used_again_stands_for_the_new_preload_only() {
     let mut store = PreloadStore::default();
     let id = preload(&mut store, page(1), 10);
@@ -261,6 +327,11 @@ fn preloads_that_nobody_uses_are_bounded_and_a_used_one_is_fetched_once() {
         .unwrap();
     consume(&ids[1]);
     assert_eq!(count(), MOST_PRELOADS_OF_A_PAGE + 3);
+
+    // A preload of the page that arrives only now is not kept: using it fetches again.
+    let late = preload();
+    consume(&late);
+    assert_eq!(count(), MOST_PRELOADS_OF_A_PAGE + 5);
 
     let (sender, receiver) = generic_channel::oneshot().unwrap();
     thread.send(CoreResourceMsg::Exit(sender)).unwrap();

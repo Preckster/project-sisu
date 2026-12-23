@@ -513,6 +513,21 @@ impl Paint {
                     );
                 }
             },
+            PaintMessage::DisplayListReceived {
+                webview_id,
+                display_list_descriptor,
+                display_list_info,
+                display_list_data,
+            } => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.install_display_list(
+                        webview_id,
+                        display_list_descriptor,
+                        *display_list_info,
+                        display_list_data,
+                    );
+                }
+            },
             PaintMessage::GenerateFrame(painter_ids) => {
                 for painter_id in painter_ids {
                     if let Some(mut painter) = self.maybe_painter_mut(painter_id) {

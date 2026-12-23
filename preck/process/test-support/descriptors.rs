@@ -12,15 +12,19 @@ use std::fmt::Write as _;
 
 use ipc_channel::ipc::{self, IpcSender};
 
-/// The soft and hard limit on open descriptors that this process runs under, as Linux says.
+/// The soft and hard limit on open descriptors that this process runs under, as Linux says. Not
+/// read from `/proc/self/limits`, which a locked-down media process may not open.
 fn limits() -> String {
-    let text = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("Max open files") {
-            let mut numbers = rest.split_whitespace();
-            let soft = numbers.next().unwrap_or("?");
-            let hard = numbers.next().unwrap_or("?");
-            return format!("soft={soft} hard={hard}");
+    #[cfg(target_os = "linux")]
+    {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: a valid place for the answer.
+        #[allow(unsafe_code)]
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+            return format!("soft={} hard={}", limit.rlim_cur, limit.rlim_max);
         }
     }
     "soft=? hard=?".to_owned()
