@@ -1113,7 +1113,7 @@ fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResu
         .push("session_history_max_length=1".to_owned());
     let sandboxed = "null under own";
     let free = "own under own";
-    let cases = [
+    let mut cases = vec![
         ("no-scripts", "first nothing; back nothing".to_owned()),
         ("scripts", format!("first {sandboxed}; back {sandboxed}")),
         // The attribute is changed after the last load, before Back.
@@ -1122,22 +1122,32 @@ fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResu
             "removed",
             format!("first {sandboxed}; back {free}; parent reads yes"),
         ),
-        ("referrer", "first own under null; back own under null".to_owned()),
+        (
+            "referrer",
+            "first own under null; back own under null".to_owned(),
+        ),
         (
             "referrer-added",
             format!("first {free}; back own under null"),
         ),
-        // A frame of another site, which does not see its own `<iframe>`.
+        ("reload", format!("first {free}; reloaded {sandboxed}")),
         (
-            "reload",
-            "first other under own; reloaded null under own".to_owned(),
+            "popup",
+            "first null under none; back null under none".to_owned(),
         ),
-        ("popup", "first null under none; back null under none".to_owned()),
         (
             "popup-escape",
             "first own under none; back own under none".to_owned(),
         ),
     ];
+    // A frame of another site does not see its own `<iframe>`, so only its parent's page knows
+    // the flags. In content processes such a frame cannot reload itself yet (issue #843).
+    if !options.shell.multiprocess {
+        cases.push((
+            "reload-other",
+            "first other under own; reloaded null under own".to_owned(),
+        ));
+    }
     let (outcome, refusals) = refusals_caused_by(|| {
         let mut run = Run::start(&options)?;
         for (case, wanted) in &cases {
