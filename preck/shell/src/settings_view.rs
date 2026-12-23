@@ -9,14 +9,18 @@
 //! from), and what a key or a click does is `settings/page.rs`'s: this file draws, and sends the
 //! act of the item that was pressed. Sizes and colours are the palette's (`look.rs`).
 
+use std::ops::Range;
+
 use iced::widget::{
-    Id, Space, button, checkbox, column, container, mouse_area, row, scrollable, text,
+    Id, Space, button, checkbox, column, container, mouse_area, radio, row, scrollable, text,
+    toggler,
 };
-use iced::{Element, Fill};
+use iced::{Element, Fill, Padding};
 
 use crate::paint::Paint;
+use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
-use crate::settings::page::Page;
+use crate::settings::page::{Page, Stop};
 use crate::sidebar::{Entry, Sidebar};
 use crate::strings::{settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view};
@@ -140,36 +144,26 @@ fn item<'a, M: Clone + 'a>(
                 keyboard,
             )
         },
-        Kind::Switch { on } => {
-            let label = format!("{}  ({})", item.name, item.value);
-            stop(
-                paint,
-                checkbox(on)
-                    .label(label)
-                    .size(look::SMALL_TARGET)
-                    .text_size(look::TEXT)
-                    .style(paint.checkbox())
-                    .on_toggle({
-                        let act = item.act.clone();
-                        move |_| press(act.clone())
-                    }),
-                keyboard,
-            )
-        },
-        Kind::Choice { open } => stop(
+        Kind::Switch { on } => stop(
             paint,
-            button(
-                text(format!(
-                    "{}: {} {}",
-                    item.name,
-                    item.value,
-                    if open { "(open)" } else { "" }
-                ))
-                .size(look::TEXT),
-            )
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .style(paint.button())
-            .on_press(press(item.act.clone())),
+            // The knob's place says the state; the word is in the accessibility tree.
+            toggler(on)
+                .size(look::SWITCH_HEIGHT)
+                .style(paint.switch())
+                .on_toggle({
+                    let act = item.act.clone();
+                    move |_| press(act.clone())
+                }),
+            keyboard,
+        ),
+        Kind::Choice { .. } => stop(
+            paint,
+            button(text(item.value.clone()).size(look::TEXT))
+                .width(look::CHOICE_WIDTH)
+                .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .style(paint.button())
+                .on_press(press(item.act.clone())),
             keyboard,
         ),
         Kind::Option { current, .. } => stop(
@@ -185,22 +179,33 @@ fn item<'a, M: Clone + 'a>(
             keyboard,
         ),
         Kind::ModeGroup => text(words::MODE_GROUP)
-            .size(look::TEXT)
+            .size(look::SUBHEADING)
             .font(fonts::BOLD)
             .into(),
-        Kind::Mode { chosen, .. } => stop(
-            paint,
-            checkbox(chosen)
-                .label(item.name.clone())
-                .size(look::SMALL_TARGET)
-                .text_size(look::TEXT)
-                .style(paint.checkbox())
-                .on_toggle({
-                    let act = item.act.clone();
-                    move |_| press(act.clone())
-                }),
-            keyboard,
-        ),
+        Kind::Mode { chosen, .. } => {
+            let act = item.act.clone();
+            let circle = radio("", (), chosen.then_some(()), move |()| press(act.clone()))
+                .size(look::RADIO_SIZE)
+                .spacing(0.0)
+                .style(paint.radio());
+            let mut about = column![text(item.name.clone()).size(look::TEXT).font(fonts::BOLD)]
+                .spacing(look::LINE_GAP)
+                .width(Fill);
+            // The first sentences are quiet; the warning after them is not.
+            for (at, line) in item.description.iter().enumerate() {
+                about = about.push(if at == 0 {
+                    said(paint, line.clone())
+                } else {
+                    text(line.clone()).size(look::SMALL_TEXT).into()
+                });
+            }
+            stop(
+                paint,
+                mouse_area(row![circle, about].spacing(look::ROW_SIDE))
+                    .on_press(press(item.act.clone())),
+                keyboard,
+            )
+        },
         Kind::CheckBox { ticked } => stop(
             paint,
             checkbox(ticked)
@@ -221,12 +226,127 @@ fn item<'a, M: Clone + 'a>(
             .into(),
     };
     // The depth of an item is how far in it stands (a line under a setting, a button of a list).
-    let widget: Element<'a, M> = if item.depth > 1 && item.region != Region::Side {
-        row![Space::new().width(indent(item.depth)), widget].into()
+    let widget: Element<'a, M> = if item.depth > 2 && item.region != Region::Side {
+        row![Space::new().width(indent(item.depth - 1)), widget].into()
     } else {
         widget
     };
     Some(container(widget).id(item_id(index)).into())
+}
+
+/// The category as the design has it: headings, and cards of rows. A row has the name and what
+/// is said of it at the left and its control at the right; a row that holds a list or a field has
+/// them under one another.
+fn cards_of<'a, M: Clone + 'a>(
+    paint: Paint,
+    items: &'a [Item],
+    mut widgets: Vec<Option<Element<'a, M>>>,
+) -> Vec<Element<'a, M>> {
+    let mut parts: Vec<Element<'a, M>> = Vec::new();
+    for block in cards::blocks(items) {
+        match block {
+            Block::Alone(index) => {
+                let Some(widget) = widgets[index].take() else {
+                    continue;
+                };
+                parts.push(match items[index].kind {
+                    Kind::Heading(_) | Kind::ModeGroup => container(widget)
+                        .padding(Padding {
+                            top: look::GROUP_TOP,
+                            bottom: look::GROUP_BOTTOM,
+                            ..Padding::ZERO
+                        })
+                        .into(),
+                    _ => widget,
+                });
+            },
+            Block::Card(rows) => {
+                let mut card = column![];
+                for (number, range) in rows.into_iter().enumerate() {
+                    if number > 0 {
+                        card = card.push(
+                            container(Space::new())
+                                .width(Fill)
+                                .height(look::EDGE_WIDTH)
+                                .style(paint.rule()),
+                        );
+                    }
+                    card = card.push(
+                        container(row_of(paint, items, range, &mut widgets))
+                            .padding([look::ROW_PAD, look::ROW_SIDE])
+                            .width(Fill),
+                    );
+                }
+                // The room of the line, so that the rules of the rows do not cover it.
+                parts.push(
+                    container(card)
+                        .padding(look::EDGE_WIDTH)
+                        .width(Fill)
+                        .style(paint.panel())
+                        .into(),
+                );
+            },
+        }
+    }
+    parts
+}
+
+/// A quiet line under the name of a row.
+fn said<'a, M: 'a>(paint: Paint, words: String) -> Element<'a, M> {
+    container(text(words).size(look::SMALL_TEXT))
+        .style(paint.quiet(true))
+        .into()
+}
+
+fn row_of<'a, M: Clone + 'a>(
+    paint: Paint,
+    items: &'a [Item],
+    range: Range<usize>,
+    widgets: &mut [Option<Element<'a, M>>],
+) -> Element<'a, M> {
+    if cards::stacked(&items[range.clone()]) {
+        let under: Vec<Element<'a, M>> = range.filter_map(|at| widgets[at].take()).collect();
+        return column(under).spacing(look::GAP).width(Fill).into();
+    }
+    let head = range.start;
+    let mut left = column![].spacing(look::LINE_GAP).width(Fill);
+    let mut right = column![].spacing(look::GAP).align_x(iced::Right);
+    let mut marks: Vec<Element<'a, M>> = Vec::new();
+    match items[head].kind {
+        // The control says its value; the name stands at the left.
+        Kind::Switch { .. } | Kind::Choice { .. } | Kind::Button => {
+            left = left.push(
+                text(items[head].name.clone())
+                    .size(look::TEXT)
+                    .font(fonts::BOLD),
+            );
+            right = right.extend(widgets[head].take());
+        },
+        // The widget of a mode holds its circle, its name and its sentences.
+        _ => left = left.extend(widgets[head].take()),
+    }
+    for at in head + 1..range.end {
+        let Some(widget) = widgets[at].take() else {
+            continue;
+        };
+        match items[at].kind {
+            Kind::Text if items[at].name == words::CHANGED_MARK => marks.push(widget),
+            Kind::Button if matches!(items[at].act, Act::Press(Stop::PutBack(_))) => {
+                marks.push(widget)
+            },
+            Kind::Text | Kind::Status => {
+                left = left.push(container(widget).style(paint.quiet(true)))
+            },
+            _ => right = right.push(widget),
+        }
+    }
+    if !marks.is_empty() {
+        left = left.push(row(marks).spacing(look::GAP).align_y(iced::Center));
+    }
+    row![left, right]
+        .spacing(look::ROW_SIDE)
+        .align_y(iced::Center)
+        .into()
 }
 
 /// The sidebar round the page (`sidebar.rs`): the Library rows, and what draws the rows.
@@ -258,7 +378,7 @@ pub fn page<'a, M: Clone + 'a>(
     let mut top = column![].spacing(look::GAP);
     let mut categories: Vec<Element<'a, M>> = Vec::new();
     let mut under: Vec<Element<'a, M>> = Vec::new();
-    let mut main = column![].spacing(look::GAP);
+    let mut main: Vec<Option<Element<'a, M>>> = items.iter().map(|_| None).collect();
     for (index, entry) in items.iter().enumerate() {
         let Some(widget) = item(paint, state, index, entry, send, &around) else {
             continue;
@@ -267,9 +387,12 @@ pub fn page<'a, M: Clone + 'a>(
             Region::Top => top = top.push(widget),
             Region::Side if matches!(entry.kind, Kind::Category { .. }) => categories.push(widget),
             Region::Side => under.push(widget),
-            Region::Main => main = main.push(widget),
+            Region::Main => main[index] = Some(widget),
         }
     }
+    let main = column(cards_of(paint, items, main))
+        .spacing(look::GAP)
+        .width(Fill);
     let main = container(main)
         .padding(look::PAGE_PADDING / 2.0)
         .max_width(look::PAGE_COLUMN * 1.5);
