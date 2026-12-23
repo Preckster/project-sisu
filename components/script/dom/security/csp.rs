@@ -214,7 +214,10 @@ impl CspReporting for Option<CspList> {
             if let Some(container_element) = window_proxy.frame_element() {
                 let container_document = container_element.owner_document();
                 parent_navigable_origins.push(ancestor_url(
-                    &container_document.origin().immutable().ascii_serialization(),
+                    &container_document
+                        .origin()
+                        .immutable()
+                        .ascii_serialization(),
                 ));
                 window_proxy = container_document.window().window_proxy();
                 continue;
