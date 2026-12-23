@@ -15,10 +15,10 @@ use iced::{Element, Fill, Length};
 
 use crate::access::{Part, State};
 use crate::icons::{Icon, Picture};
-use crate::look;
 use crate::menu::{Entry, Item, Menu, Stop};
 use crate::paint::Paint;
 use crate::strings::menu as words;
+use crate::{look, tap};
 
 /// The ids that the survey finds the parts by.
 pub const BUTTON_ID: &str = "menu-button";
@@ -67,7 +67,7 @@ fn before_words<'a, M: 'a>(
 
 /// The menu button, the last of the toolbar (rule MN1), with its dot (rule MN9). It has no
 /// tooltip while the menu is open, which the tip would lie over.
-pub fn menu_button<'a, M: Clone + 'a>(
+pub fn menu_button<'a, M: Clone + 'static>(
     paint: Paint,
     open: bool,
     dot: bool,
@@ -129,7 +129,7 @@ fn ringed<'a, M: 'a>(
 }
 
 /// One of the three buttons of the zoom row.
-fn zoom_button<'a, M: Clone + 'a>(
+fn zoom_button<'a, M: Clone + 'static>(
     paint: Paint,
     stop: Stop,
     face: Element<'a, M>,
@@ -157,7 +157,7 @@ fn zoom_button<'a, M: Clone + 'a>(
 }
 
 /// An entry: its icon, its words, and its key at the right.
-fn entry<'a, M: Clone + 'a>(
+fn entry<'a, M: Clone + 'static>(
     paint: Paint,
     item: &Item,
     keyboard: Option<Stop>,
@@ -192,7 +192,7 @@ fn entry<'a, M: Clone + 'a>(
 
 /// The menu, `width` wide. `keyboard` is the control that has the keyboard. `inside` is what a
 /// click on the menu that is on no control sends, so that it reaches nothing under the menu.
-pub fn menu<'a, M: Clone + 'a>(
+pub fn menu<'a, M: Clone + 'static>(
     paint: Paint,
     menu: &Menu,
     keyboard: Option<Stop>,
@@ -307,10 +307,13 @@ pub fn menu<'a, M: Clone + 'a>(
         .margin(look::EDGE_WIDTH);
     mouse_area(
         container(
-            scrollable(body.padding(iced::Padding::ZERO.right(look::MENU_PADDING)))
-                .direction(scrollable::Direction::Vertical(bar))
-                .id(Id::new(SCROLL_ID))
-                .height(Length::Shrink),
+            scrollable(tap::area(
+                body.padding(iced::Padding::ZERO.right(look::MENU_PADDING)),
+                None,
+            ))
+            .direction(scrollable::Direction::Vertical(bar))
+            .id(Id::new(SCROLL_ID))
+            .height(Length::Shrink),
         )
         .id(Id::new(MENU_ID))
         .padding(iced::Padding::new(look::MENU_PADDING).right(0.0))

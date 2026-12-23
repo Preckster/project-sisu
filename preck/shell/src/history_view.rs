@@ -21,7 +21,7 @@ use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::paint::Paint;
 use crate::settings_view::caret_line;
-use crate::{fonts, look, sidebar_view};
+use crate::{fonts, look, sidebar_view, tap};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -50,7 +50,12 @@ fn stop<'a, M: 'a>(paint: Paint, body: impl Into<Element<'a, M>>, focused: bool)
 
 /// The search field: the text and a bar where the caret is when the field has the keyboard. The
 /// words of its name stand in it while it is empty and has not got the keyboard.
-fn field<'a, M: Clone + 'a>(paint: Paint, item: &Item, keyboard: bool, press: M) -> Element<'a, M> {
+fn field<'a, M: Clone + 'static>(
+    paint: Paint,
+    item: &Item,
+    keyboard: bool,
+    press: M,
+) -> Element<'a, M> {
     let shown = if item.value.is_empty() && !keyboard {
         item.name.clone()
     } else {
@@ -68,7 +73,7 @@ fn field<'a, M: Clone + 'a>(paint: Paint, item: &Item, keyboard: bool, press: M)
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
-fn entry<'a, M: Clone + 'a>(
+fn entry<'a, M: Clone + 'static>(
     paint: Paint,
     page: &Page,
     index: usize,
@@ -138,7 +143,7 @@ fn entry<'a, M: Clone + 'a>(
 /// The page: the heading, the search field, the line of what was done, and the list, which
 /// scrolls. A row of the list is one line: the name of the page, its address, how long ago, and
 /// the two buttons.
-pub fn page<'a, M: Clone + 'a>(
+pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     state: &'a Page,
     items: &'a [Item],
@@ -204,7 +209,10 @@ pub fn page<'a, M: Clone + 'a>(
         let page = container(page).padding(look::PAGE_PADDING).width(Fill);
         return sidebar_view::narrow_page(MAIN_ID, rows, page);
     }
-    let body = scrollable(page).id(MAIN_ID).width(Fill).height(Fill);
+    let body = scrollable(tap::area(page, None))
+        .id(MAIN_ID)
+        .width(Fill)
+        .height(Fill);
     container(body)
         .padding(look::PAGE_PADDING)
         .width(Fill)
