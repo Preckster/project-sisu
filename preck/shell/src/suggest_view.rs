@@ -76,26 +76,34 @@ fn site<'a, M: 'a>(site: &SiteIcon) -> Element<'a, M> {
         .into()
 }
 
-/// A line of the panel: a button as high as the design draws it. It acts when the mouse button
-/// goes down, not when it comes up: the same press takes the keyboard from the address field,
-/// which closes the panel before the button could be released. What is in the button takes the
-/// press; the button itself only gives the face under the pointer.
+/// A line of the panel: a button as high as the design draws it, or, where `grows`, as high as
+/// what is in it. It acts when the mouse button goes down, not when it comes up: the same press
+/// takes the keyboard from the address field, which closes the panel before the button could be
+/// released. What is in the button takes the press; the button itself only gives the face under
+/// the pointer.
 fn line<'a, M: Clone + 'a>(
     paint: Paint,
     content: impl Into<Element<'a, M>>,
+    grows: bool,
     marked: bool,
     lit: bool,
     press: M,
     id: Id,
 ) -> Element<'a, M> {
-    let inside = container(content)
-        .width(Fill)
-        .height(Fill)
-        .center_y(Fill)
-        .padding([0.0, look::SIDE_PAD]);
+    let inside = container(content).width(Fill);
+    let (inside, height) = if grows {
+        let inside = inside.padding([look::GAP / 2.0, look::SIDE_PAD]);
+        (inside, Length::Shrink)
+    } else {
+        let inside = inside
+            .height(Fill)
+            .center_y(Fill)
+            .padding([0.0, look::SIDE_PAD]);
+        (inside, Length::Fixed(look::SUGGESTION_ROW))
+    };
     let face = button(mouse_area(inside).on_press(press.clone()))
         .width(Fill)
-        .height(look::SUGGESTION_ROW)
+        .height(height)
         .padding(0)
         .style(paint.suggestion_row(marked, lit))
         .on_press(press);
@@ -130,7 +138,8 @@ fn enter_line<'a, M: Clone + 'a>(paint: Paint, said: &EnterLine, scale: f32) -> 
             .spacing(look::GAP)
             .align_y(iced::Center);
             if *dropped_user {
-                column![go, plain(paint, strings::USER_DROPPED)].into()
+                // A safety message: it goes on to a second line and is never cut.
+                column![go, text(strings::USER_DROPPED).size(look::TEXT).width(Fill)].into()
             } else {
                 go.into()
             }
@@ -156,9 +165,17 @@ pub fn panel<'a, M: Clone + 'a>(
     let narrow = crate::sidebar::is_narrow(place.window_width);
     let said = open.enter_line();
     let lit = open.highlighted.is_none();
+    let warns = matches!(
+        said,
+        EnterLine::Go {
+            dropped_user: true,
+            ..
+        }
+    );
     let mut lines = column![line(
         paint,
         enter_line(paint, &said, place.scale),
+        warns,
         lit,
         false,
         enter,
@@ -213,6 +230,7 @@ pub fn panel<'a, M: Clone + 'a>(
         lines = lines.push(line(
             paint,
             content,
+            false,
             lit,
             lit,
             choose(index),
