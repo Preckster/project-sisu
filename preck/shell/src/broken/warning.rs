@@ -735,7 +735,7 @@ mod tests {
             turned.rotate_left(turn);
             assert_eq!(choose_reason(turned), dates());
         }
-        let mut reversed = faults.clone();
+        let mut reversed = faults;
         reversed.reverse();
         assert_eq!(choose_reason(reversed), dates());
         assert_eq!(
@@ -853,7 +853,7 @@ mod tests {
             (Bare, "example.org", false, No, vec![], false, ask_typed.clone(), true),
             (Bare, "example.org", false, Bad, vec![], false, warn.clone(), true),
             (Bare, "example.org", false, Answer, vec!["example.org"], false, plain.clone(), false),
-            (Bare, "example.org", false, No, vec!["example.net", "www.example.org"], false, ask_typed.clone(), true),
+            (Bare, "example.org", false, No, vec!["example.net", "www.example.org"], false, ask_typed, true),
             (Https, "example.org", true, No, vec!["example.org"], false, failed.clone(), true),
             (Https, "example.org", false, Bad, vec![], false, warn.clone(), true),
             (Http, "example.org", false, Answer, vec![], false, plain.clone(), false),
@@ -864,12 +864,12 @@ mod tests {
             (Http, "localhost", true, Answer, vec![], false, plain.clone(), false),
             (Http, "192.168.1.1", true, Answer, vec![], false, plain.clone(), false),
             (Http, "printer", true, Answer, vec![], false, plain.clone(), false),
-            (Http, "203.0.113.7", true, No, vec![], false, ask_setting.clone(), true),
-            (Http, "203.0.113.7", false, Answer, vec![], false, plain.clone(), false),
-            (Http, "bank.example", false, Answer, vec![], true, loaded.clone(), true),
+            (Http, "203.0.113.7", true, No, vec![], false, ask_setting, true),
+            (Http, "203.0.113.7", false, Answer, vec![], false, plain, false),
+            (Http, "bank.example", false, Answer, vec![], true, loaded, true),
             (Http, "bank.example", false, No, vec![], true, failed.clone(), true),
-            (Bare, "bank.example", true, No, vec!["bank.example"], true, failed.clone(), true),
-            (Http, "bank.example", true, Bad, vec![], true, warn.clone(), true),
+            (Bare, "bank.example", true, No, vec!["bank.example"], true, failed, true),
+            (Http, "bank.example", true, Bad, vec![], true, warn, true),
         ];
         for (n, (asked, host, https_only, met, agreed, always, result, tried)) in
             table.into_iter().enumerate()

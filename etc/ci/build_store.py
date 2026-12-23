@@ -6,7 +6,7 @@
 
 """A part's own store of compiled crates, kept as an artifact (issue #592, docs/checks.md, "The build cache").
 
-Usage: python3 etc/ci/build_store.py fetch linux-boa|windows-boa
+Usage: python3 etc/ci/build_store.py fetch linux-boa|linux-build|windows-boa
        python3 etc/ci/build_store.py prune linux|windows
        python3 etc/ci/build_store.py handed-on linux|windows
        python3 etc/ci/build_store.py --self-test
@@ -32,7 +32,7 @@ import subprocess
 import sys
 
 DEV = "dev"
-STORES = {"linux-boa": "build-linux.yml", "windows-boa": "build-windows.yml"}
+STORES = {"linux-boa": "build-linux.yml", "linux-build": "build-linux.yml", "windows-boa": "build-windows.yml"}
 # Seconds that one call of `gh` may take. It does not give up a stalled download by itself.
 GH_TIMEOUT = 300
 
@@ -325,6 +325,17 @@ def self_test() -> int:
 
     three = {1: [artifact(10)], 2: [artifact(20)], 3: [artifact(30)]}
     expect("the older stores go", pruned([run(2), run(1)], three), (0, [10]))
+    of_build = {
+        1: [artifact(10), artifact(11, store="linux-build")],
+        2: [artifact(20), artifact(21, store="linux-build")],
+    }
+    expect("the older stores of both Linux parts go", pruned([run(2), run(1)], of_build), (0, [10, 11]))
+    with tempfile.TemporaryDirectory() as temporary:
+        environment = {"GITHUB_REPOSITORY": repository, "SCCACHE_DIR": f"{temporary}/s", "RUNNER_TEMP": temporary}
+        calls = []
+        found = fetch("linux-build", environment, api_of([run(2)], of_build, calls))
+        asked = [c[c.index("--name") + 1] for c in calls if c[0] == "run"]
+        expect("the build part's store", (found, asked), (True, ["sccache-store-linux-build"]))
     both_systems = {1: [artifact(10), artifact(11, store="windows-boa")], 2: [artifact(21, store="windows-boa")]}
     of_windows = [run(number, path=".github/workflows/build-windows.yml") for number in (2, 1)]
     expect("the older Windows stores go", pruned(of_windows, both_systems, system="windows"), (0, [11]))

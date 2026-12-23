@@ -9,8 +9,9 @@
 Usage: python3 etc/ci/check_build_cache.py [--self-test] [root of the checkout]
 
 The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`, and the Boa
-parts with a store of their own, an artifact (issue #592). Six rules keep that safe, and this script reads the
-workflows as text (no YAML library, no Rust, no build) and fails, naming the file and the step, when one is broken:
+parts and the Linux build part with a store of their own, an artifact (issue #592). Six rules keep that safe, and
+this script reads the workflows as text (no YAML library, no Rust, no build) and fails, naming the file and the step,
+when one is broken:
 
 1. Every `uses:` of every workflow names a full commit (40 hexadecimal digits), so that no action can change under
    us. (A tag such as `@v4` or a branch can be moved; a commit cannot.)

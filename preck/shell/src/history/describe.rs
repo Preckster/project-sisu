@@ -10,7 +10,8 @@
 //! screen reader cannot differ.
 
 use super::clear::{Data, Range};
-use super::page::{Page, Stop};
+use super::model::Entry;
+use super::page::{Day, Page, Stop, menu_stops};
 use crate::bookmarks::describe::Kind;
 use crate::strings::history as words;
 
@@ -32,6 +33,8 @@ pub struct Item {
     pub place: Option<(usize, usize)>,
     /// Whether a choice is chosen or a box is ticked (`Kind::Radio`, `Kind::Check`).
     pub checked: bool,
+    /// Whether the menu of a row is open, on the button that opens it.
+    pub expanded: Option<bool>,
 }
 
 impl Item {
@@ -47,6 +50,7 @@ impl Item {
             stop: None,
             place: None,
             checked: false,
+            expanded: None,
         }
     }
 
@@ -66,6 +70,7 @@ pub fn describe(page: &Page) -> Vec<Item> {
     let mut items = vec![
         Item::new(0, Kind::Document, words::TITLE),
         Item::new(1, Kind::Heading, words::TITLE),
+        Item::new(1, Kind::Text, words::SUBTITLE),
     ];
     let mut search = Item::new(1, Kind::Search, words::SEARCH_LABEL).stop(Stop::Search);
     search.value = page.search.clone();
@@ -128,31 +133,64 @@ pub fn describe(page: &Page) -> Vec<Item> {
     if total > rows.len() {
         items.push(Item::new(1, Kind::Text, words::showing(rows.len(), total)));
     }
-    items.push(Item::new(1, Kind::List, words::LIST));
-    let count = rows.len();
-    for (number, entry) in rows.iter().enumerate() {
-        let name = entry.name().to_owned();
-        let mut row = Item::new(2, Kind::Row, words::row_name(&name, &entry.url));
-        row.place = Some((number + 1, count));
-        items.push(row);
-        let mut open = Item::new(3, Kind::Button, &name).stop(Stop::Open(entry.url.clone()));
-        open.description.push(entry.url.clone());
-        items.push(open);
-        items.push(Item::new(3, Kind::Text, entry.url.clone()));
-        items.push(Item::new(3, Kind::Text, page.ago(entry)));
-        let mut delete = Item::new(3, Kind::Button, words::delete_of(&name))
-            .stop(Stop::Delete(entry.url.clone()));
-        delete.label = words::DELETE.to_owned();
-        items.push(delete);
-        let site = entry.site();
-        if !site.is_empty() {
-            let mut all = Item::new(3, Kind::Button, words::delete_site_of(&site, &name))
-                .stop(Stop::DeleteSite(entry.url.clone()));
-            all.label = words::DELETE_SITE.to_owned();
-            items.push(all);
+    let mut days: Vec<(Day, Vec<&Entry>)> = Vec::new();
+    for entry in rows {
+        let day = page.day_of(entry);
+        match days.last_mut() {
+            Some((last, entries)) if *last == day => entries.push(entry),
+            _ => days.push((day, vec![entry])),
+        }
+    }
+    for (day, entries) in days {
+        items.push(Item::new(1, Kind::Subheading, day.heading));
+        if let Some(date) = day.date {
+            items.push(Item::new(1, Kind::Text, date));
+        }
+        items.push(Item::new(1, Kind::List, words::LIST));
+        let count = entries.len();
+        for (number, entry) in entries.into_iter().enumerate() {
+            row(page, entry, (number + 1, count), &mut items);
         }
     }
     items
+}
+
+/// The items of one row: the row, the button that opens the page, its address and time, the
+/// dots (and the menu under them while it is open) and the cross.
+fn row(page: &Page, entry: &Entry, place: (usize, usize), items: &mut Vec<Item>) {
+    let name = entry.name().to_owned();
+    let mut row = Item::new(2, Kind::Row, words::row_name(&name, &entry.url));
+    row.place = Some(place);
+    items.push(row);
+    let mut open = Item::new(3, Kind::Button, &name).stop(Stop::Open(entry.url.clone()));
+    open.description.push(entry.url.clone());
+    items.push(open);
+    let mut address = Item::new(3, Kind::Text, entry.url.clone());
+    address.label = words::shown_address(&entry.url).to_owned();
+    items.push(address);
+    items.push(Item::new(3, Kind::Text, page.time_of(entry)));
+    let open_menu = page.menu.as_ref() == Some(&entry.url);
+    let mut more =
+        Item::new(3, Kind::Button, words::more_of(&name)).stop(Stop::More(entry.url.clone()));
+    more.expanded = Some(open_menu);
+    items.push(more);
+    if open_menu {
+        for stop in menu_stops(&entry.url, &entry.site()) {
+            let (name, label) = match &stop {
+                Stop::DeleteSite(_) => (
+                    words::delete_site_of(&entry.site(), &name),
+                    words::DELETE_SITE,
+                ),
+                _ => (words::new_tab_of(&name), words::NEW_TAB),
+            };
+            let mut item = Item::new(4, Kind::Button, name).stop(stop);
+            item.label = label.to_owned();
+            items.push(item);
+        }
+    }
+    items.push(
+        Item::new(3, Kind::Button, words::delete_of(&name)).stop(Stop::Delete(entry.url.clone())),
+    );
 }
 
 /// Whether the keyboard is on this item.
@@ -262,6 +300,8 @@ mod tests {
                 .collect()
         };
         assert_eq!(stops(&page), page.stops());
+        page.click(Stop::More("file:///tmp/local.html".to_owned()));
+        assert_eq!(stops(&page), page.stops());
         page.click(Stop::Delete("file:///tmp/local.html".to_owned()));
         assert_eq!(stops(&page), page.stops());
         assert!(stops(&page).contains(&Stop::Undo));
@@ -269,22 +309,82 @@ mod tests {
 
     #[test]
     fn rows_say_their_place_and_what_they_are_and_the_buttons_say_which_page() {
-        let items = describe(&page());
+        let mut page = page();
+        let items = describe(&page);
         let rows: Vec<&Item> = items.iter().filter(|item| item.kind == Kind::Row).collect();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "A local page, file:///tmp/local.html");
         assert_eq!(rows[1].place, Some((2, 2)));
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         assert!(names.contains(&"Delete: The Rust Book"));
-        assert!(names.contains(&"Delete all from doc.rust-lang.org: The Rust Book"));
-        // A file has no site, so it has no such button.
+        assert!(names.contains(&"More for The Rust Book"));
+        assert!(names.contains(&"06:00"));
+        assert!(names.contains(&words::SUBTITLE));
+        // The menu is in the list only while it is open.
         assert!(
             !names
                 .iter()
-                .any(|name| name.contains("A local page") && name.starts_with("Delete all"))
+                .any(|name| name.starts_with("Open in a new tab"))
         );
-        assert!(names.contains(&"2 hours ago"));
-        assert!(names.contains(&"Just now"));
+        let dots = |items: &[Item]| -> Vec<Option<bool>> {
+            items
+                .iter()
+                .filter(|item| item.name.starts_with("More for"))
+                .map(|item| item.expanded)
+                .collect()
+        };
+        assert_eq!(dots(&items), [Some(false), Some(false)]);
+        page.click(Stop::More("https://doc.rust-lang.org/book/".to_owned()));
+        let items = describe(&page);
+        assert_eq!(dots(&items), [Some(false), Some(true)]);
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert!(names.contains(&"Open in a new tab: The Rust Book"));
+        assert!(names.contains(&"Delete all from doc.rust-lang.org: The Rust Book"));
+        // A file has no site, so its menu has no such entry.
+        page.click(Stop::More("file:///tmp/local.html".to_owned()));
+        let items = describe(&page);
+        assert!(
+            items
+                .iter()
+                .any(|item| item.name == "Open in a new tab: A local page")
+        );
+        assert!(!items.iter().any(|item| item.name.starts_with("Delete all")));
+    }
+
+    #[test]
+    fn the_rows_stand_under_their_day_and_count_their_place_in_it() {
+        let mut page = page();
+        page.visit("https://old.test/", Some("Older"), NOW - 86_400);
+        let items = describe(&page);
+        type Shape<'a> = (Kind, &'a str, Option<(usize, usize)>);
+        let shape: Vec<Shape> = items
+            .iter()
+            .skip_while(|item| item.kind != Kind::Subheading)
+            .filter(|item| item.depth <= 2)
+            .map(|item| (item.kind, item.name.as_str(), item.place))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (Kind::Subheading, "Today", None),
+                (Kind::Text, "Friday 15 January", None),
+                (Kind::List, words::LIST, None),
+                (
+                    Kind::Row,
+                    "A local page, file:///tmp/local.html",
+                    Some((1, 2))
+                ),
+                (
+                    Kind::Row,
+                    "The Rust Book, https://doc.rust-lang.org/book/",
+                    Some((2, 2))
+                ),
+                (Kind::Subheading, "Yesterday", None),
+                (Kind::Text, "Thursday 14 January", None),
+                (Kind::List, words::LIST, None),
+                (Kind::Row, "Older, https://old.test/", Some((1, 1))),
+            ]
+        );
     }
 
     #[test]
