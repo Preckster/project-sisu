@@ -158,6 +158,12 @@ workspace = true
 name = "blocker_page"
 required-features = ["window"]
 
+# The page test of the requests that are easy to miss (issue #787): beacons, policy reports, the
+# pictures of a notification and the requests of workers, also after their tab has been closed.
+[[test]]
+name = "blocker_no_tab"
+required-features = ["window"]
+
 # The page test of the site button (issue #278): the count of what was stopped, the switch that
 # turns blocking off for the site and reloads the page, the list of such sites, and the switch
 # again.
