@@ -1802,7 +1802,7 @@ fn check_12_an_opaque_answer_is_filtered_for_a_request_of_any_mode() {
         let mut client = client_of(Origin::Origin(origin(&own())));
         if names_a_kept_answer {
             let kept = PreloadId::default();
-            assert!(record.claim_kept_answer(&kept));
+            record.keep_answer(&kept);
             client
                 .preloaded_resources
                 .insert(PreloadKey::new(&builder), kept);

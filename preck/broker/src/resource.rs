@@ -581,8 +581,8 @@ fn every_field_is_known(builder: &RequestBuilder) {
     let RequestBuilder {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
         // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
-        // its answer is kept under (12, `number_of_a_kept_answer_is_free`), and the sender in its
-        // body (39, `replace_body_stream`).
+        // its answer is kept under (12, `number_kept_answers`), and the sender in its body (39,
+        // `replace_body_stream`).
         id: _,
         url: _,
         url_list: _,
@@ -626,7 +626,7 @@ fn every_field_is_known(builder: &RequestBuilder) {
     if let Some(client) = client {
         let RequestClient {
             // Looked at: the origin (7), and the answers that were kept (12,
-            // `a_navigation_names_no_kept_answer` and `only_its_own_kept_answers`).
+            // `a_navigation_names_no_kept_answer` and `number_kept_answers`).
             origin: _,
             preloaded_resources: _,
             // No rule looks at these.
@@ -660,7 +660,7 @@ fn request_rules(
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
 /// not filtered, and its address is believed: the process holds its site from then on (check 8).
 /// So a navigation (`Fetch` or `FetchRedirect`) may not name an answer that was kept of another
-/// request (see [`number_of_a_kept_answer_is_free`]). The network looks for one only for the modes
+/// request (see [`number_kept_answers`]). The network looks for one only for the modes
 /// `same-origin`, `cors` and `no-cors`; this does not depend on that. Servo's own navigations
 /// name none (`components/script/navigation.rs`).
 fn a_navigation_names_no_kept_answer(
@@ -680,54 +680,32 @@ fn a_navigation_names_no_kept_answer(
     Ok(())
 }
 
-/// **Check 12, whose answer was kept.** The network keeps the answer to a request that has a
-/// `preload_id` under that number, in one store for all processes, and gives it to any later
-/// request whose client names the number. An answer that is not opaque, of a site that one process
-/// holds, would so go whole to another process that names it. So a number belongs to the process
-/// that used it first, and nobody uses it a second time: the network would put the new answer in
-/// the place of the old one, and the page that waits for its own would be given another process's.
-/// Servo makes a new number for each preload.
+/// **Check 12, whose answer is kept, and whose is named.** The network keeps the answer to a request
+/// that has a `preload_id` under that number, in one store for all processes, and gives it to any
+/// later request whose client names the number. With a number that a process chose, an answer that
+/// is not opaque, of a site that one process holds, would go whole to another process that names
+/// it, and an answer kept under a number that is in use would take the place of the first one.
 ///
-/// Two processes that use one number at once both pass a look; the claim decides.
-fn number_of_a_kept_answer_is_free(
-    record: &ProcessRecord,
-    message: &'static str,
-    builder: &RequestBuilder,
-    using: Use,
-) -> Result<(), Refused> {
-    let Some(id) = &builder.preload_id else {
-        return Ok(());
+/// So the number that goes to the network is the first process's own, a new one for each request,
+/// and the record notes which number of the process it stands for (`ProcessRecord::keep_answer`).
+/// The names in a request are translated through that note. A name that is not in it is taken out,
+/// and the network fetches the address as if there were no preload. The request is not refused,
+/// because an honest page names such a number too: it notes the number of each preload that it asks
+/// for, also of one that a rule refused (a `file:` address, say), and sends all of them with every
+/// request that it makes from then on.
+///
+/// The names come first: a request that names its own number would wait for its own answer.
+fn number_kept_answers(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
     };
-    let is_free = match using {
-        Use::Look => !record.kept_answer_is_taken(id),
-        Use::UseUp => record.claim_kept_answer(id),
-    };
-    if is_free {
-        return Ok(());
+    if let Some(client) = &mut builder.client {
+        record.translate_kept_answers(&mut client.preloaded_resources);
     }
-    Err(Refused::new(
-        message,
-        format!(
-            "it asked for {} to be kept under {id:?}, a number that was used before",
-            fetched_address(builder)
-        ),
-    ))
-}
-
-/// **Check 12, whose answer is named.** A request goes on with the names of those kept answers
-/// only that this process had kept ([`number_of_a_kept_answer_is_free`]). The others are taken
-/// out, and the network fetches the address as if there were no preload. The request is not
-/// refused, because an honest page names such a number too: it notes the number of each preload
-/// that it asks for, also of one that a rule refused (a `file:` address, say), and sends all of
-/// them with every request that it makes from then on.
-fn only_its_own_kept_answers(record: &ProcessRecord, message: &mut CoreResourceMsg) {
-    if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
-        message &&
-        let Some(client) = &mut builder.client
-    {
-        client
-            .preloaded_resources
-            .retain(|_, id| record.owns_kept_answer(id));
+    if let Some(id) = &mut builder.preload_id {
+        *id = record.keep_answer(id);
     }
 }
 
@@ -785,12 +763,10 @@ fn check_using(
         // The navigation is checked last: it uses up the name that it was given for.
         CoreResourceMsg::Fetch(builder, channels) => {
             request_rules(record, "Fetch", builder, channels)?;
-            number_of_a_kept_answer_is_free(record, "Fetch", builder, using)?;
             navigation_to_a_named_address(record, "Fetch", builder, using)
         },
         CoreResourceMsg::FetchRedirect(builder, answer, _) => {
             request_rules(record, "FetchRedirect", builder, &FetchChannels::Prefetch)?;
-            number_of_a_kept_answer_is_free(record, "FetchRedirect", builder, using)?;
             redirect_that_the_network_answered(record, "FetchRedirect", builder, answer, using)
         },
 
@@ -1180,7 +1156,7 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
         Ok(()) => {
-            only_its_own_kept_answers(record, &mut message);
+            number_kept_answers(record, &mut message);
             note_passed(record, &message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
