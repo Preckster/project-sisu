@@ -539,7 +539,7 @@ impl fmt::Debug for ShapedText {
     }
 }
 
-#[derive(Clone, Debug, MallocSizeOf)]
+#[derive(Clone, Debug, Default, MallocSizeOf)]
 struct GlyphCountAndAdvance {
     count: usize,
     advance: Au,
