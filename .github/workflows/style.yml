@@ -104,20 +104,25 @@ jobs:
       - name: Tests of the binding generator (components/script_bindings/codegen/tests)
         run: python3 -m unittest discover -s components/script_bindings/codegen/tests
 
-      # Reads the workflows as text: every action pinned to a full commit, the build cache saved
-      # only by a push to dev, none in the release build, no secret, `actions: write` only for the
-      # jobs that delete older caches. The first command breaks the
-      # workflows in memory in eighteen ways and checks that the second would fail each time.
       # The wait of the checks for their own small servers (issue #833): a server that starts late
       # is waited for, and none is an error. A few seconds.
       - name: Wait for a server of a check (etc/ci/wait_for_server.py)
         run: python3 etc/ci/wait_for_server.py --self-test
 
+      # Reads the workflows as text: every action pinned to a full commit, the build cache saved
+      # only by a push to dev, none in the release build, no secret, `actions: write` only for the
+      # jobs that delete older caches. The first command breaks the
+      # workflows in memory in twenty ways and checks that the second would fail each time.
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
           python3 etc/ci/prune_build_caches.py --self-test
+
+      # The program that runs the script of a job started by hand (job.yml, issue #758): what it refuses,
+      # the exit code, the time limit and the processes left behind. It needs the runner's Python only.
+      - name: Tests of the runner of a job started by hand (etc/ci/job_run.py)
+        run: python3 etc/ci/job_run.py --self-test
 
       # The build workflows skip their builds for a pull request that changes only documents. A document
       # that a build or a test reads must not be one of those: this reads the code for names of documents.

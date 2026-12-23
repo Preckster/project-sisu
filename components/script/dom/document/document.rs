@@ -217,6 +217,7 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
@@ -626,6 +627,10 @@ pub(crate) struct Document {
     shadow_roots: DomRefCell<FxHashSet<Dom<ShadowRoot>>>,
     /// Whether any of the shadow roots need the stylesheets flushed.
     shadow_roots_styles_changed: Cell<bool>,
+    /// The `<svg>` elements in this document that are drawn from a picture of their own.
+    inline_svg_pictures: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
+    /// The version of this document when `inline_svg_pictures` were last looked through.
+    inline_svg_pictures_version: Cell<u64>,
     /// List of registered media controls.
     /// We need to keep this list to allow the media controls to
     /// access the "privileged" document.servoGetMediaControls(id) API,
@@ -4556,6 +4561,8 @@ impl Document {
             delayed_tasks: Default::default(),
             shadow_roots: Default::default(),
             shadow_roots_styles_changed: Cell::new(false),
+            inline_svg_pictures: Default::default(),
+            inline_svg_pictures_version: Default::default(),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
             has_pending_animated_image_update: Cell::new(false),
@@ -5203,6 +5210,37 @@ impl Document {
     pub(crate) fn unregister_shadow_root(&self, shadow_root: &ShadowRoot) {
         let mut shadow_roots = self.shadow_roots.borrow_mut();
         shadow_roots.remove(&Dom::from_ref(shadow_root));
+    }
+
+    pub(crate) fn register_inline_svg_picture(&self, svg: &SVGSVGElement) {
+        self.inline_svg_pictures
+            .borrow_mut()
+            .insert(Dom::from_ref(svg));
+    }
+
+    pub(crate) fn unregister_inline_svg_picture(&self, svg: &SVGSVGElement) {
+        self.inline_svg_pictures
+            .borrow_mut()
+            .remove(&Dom::from_ref(svg));
+    }
+
+    /// The `<svg>` elements whose picture was made from something that has changed since. The
+    /// inline SVGs that the last reflow has styled anew are in `restyled`.
+    pub(crate) fn take_outdated_inline_svg_pictures(
+        &self,
+        no_gc: &NoGC,
+        restyled: &FxHashSet<OpaqueNode>,
+    ) -> Vec<DomRoot<SVGSVGElement>> {
+        let version = self.upcast::<Node>().inclusive_descendants_version();
+        if self.inline_svg_pictures_version.replace(version) == version && restyled.is_empty() {
+            return Vec::new();
+        }
+        self.inline_svg_pictures
+            .borrow()
+            .iter()
+            .filter(|svg| svg.has_outdated_picture(no_gc, restyled))
+            .map(|svg| DomRoot::from_ref(&**svg))
+            .collect()
     }
 
     pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {
