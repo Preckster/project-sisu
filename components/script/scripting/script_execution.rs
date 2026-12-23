@@ -518,6 +518,10 @@ impl GlobalScope {
 
         // Steps 10-11. A parse error is kept in the compiled script, as its error to rethrow.
         let compiled = js::rust::compile_script(cx, &source, url.as_str(), line_number);
+        // Muted errors: the script's rejected promises are not reported (the rest is `run_a_classic_script`'s).
+        if options.contains(ScriptOptions::MutedErrors) {
+            js::rust::mute_rejections_of(cx, url.as_str());
+        }
         RootedTraceableBox::new(ClassicScript {
             compiled,
             base: Rc::new(BaseScript::new(url, fetch_options)),

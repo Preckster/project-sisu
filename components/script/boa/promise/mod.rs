@@ -19,7 +19,7 @@
 //! | --- | --- |
 //! | `SetPromiseRejectionTrackerCallback(promise_rejection_tracker)`: the engine calls the function **at once**, in the realm of the rejection, with `muted_errors`, the promise and `Unhandled` or `Handled` | The hook of the context (`js::jobs`) cannot call into `script`: it is not in a native function and has no `JSContext`. It keeps the promises it is told about (`js::rust::rejections`, started by [`start_rejection_tracker`]), and [`notify_rejection_tracker`] reads them **at the end of each microtask checkpoint**, in order, before `notify_about_rejected_promises` runs: the lists of the global have what SpiderMonkey's would have, as HTML's step 4 of the checkpoint needs |
 //! | the global of the call (`GlobalScope::from_current_realm`) | the global of the realm that made the promise (`GlobalScope::from_object`): the call is not made in the realm of the rejection |
-//! | `muted_errors` (a classic script with muted errors, step 2) | **Not read**: no script runs on Boa before milestone 5, and the engine does not say it |
+//! | `muted_errors` (a classic script with muted errors, step 2) | The stand-in's hook drops the promise itself (`js::rust::mute_rejections_of`, called when such a script is compiled). Boa keeps no flag on a script, so it goes by the file of the innermost call |
 //!
 //! The steps are the same as SpiderMonkey's. One difference in what the engine tells: a promise that script
 //! handled while it was pending is never told as `Handled` (it was not rejected then), and one that was
@@ -56,7 +56,7 @@ pub(crate) fn notify_rejection_tracker(cx: &mut JSContext) {
 
         // Step 1. Let script be the running script.
         // Step 2. If script is a classic script and script's muted errors is true, then return.
-        // (Not read: see the module's documentation.)
+        // (The stand-in's hook does this: such a promise is not told.)
 
         // Step 3. The global of the promise's realm.
         // SAFETY: the slot roots the promise.
