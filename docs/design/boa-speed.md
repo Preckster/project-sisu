@@ -12,19 +12,21 @@
 
 **In short.**
 
-- **The benchmark is frozen:** the scripts of the 108 heaviest of the 193 recorded sites. One command runs it (section 1). A first visit to all of them takes 324.9 s of processor time, so the goal is 3.2 s.
-- **Now: 1.9 times on a first visit and 2.5 times on hot loops, both measured.** So 53 and 41 times are missing. A later visit is assumed to gain the same 1.9 times, because Boa keeps nothing between two processes; it was measured on ten sites only. Two steps are done (section 5).
-- **Half of all the instructions were one linear search for names** (measured on ten of the heaviest sites, with the C library's allocator). With it gone, half of the time on all 108 sites is the parser, and 46% of what is left is spent on functions that nobody calls.
-- **Next: check a function and parse it only when it is called** (section 8). The check is written as an experiment: it goes through all scripts of the 108 sites in 7.4 s, where the parser took 243 s, and refused each of them that the parser refused. It does not see every early error of Test262 yet.
-- **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what is left, about 50 s) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
+- **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
+- **Now: 3.4 times on a first visit, 3.3 on a later one and 2.3 on hot loops, all measured.** So 29, 30 and 43 times are missing. Three steps are done (section 5); the third is in review in the fork and not in the browser yet.
+- **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
+- **Parsing a script is 26% of a first visit now**, and was 55%. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan).
+- **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s on the first recording) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
 
 ## 1. The benchmark
 
 ### What is measured
 
-The scripts of the 200 target sites were recorded once more on 22 December 2026 with `record_sites.py`; 193 sites gave scripts. The recording is 816.7 MB. It stays outside the repository, because the scripts are other people's work; [`frozen.tsv`](../measurements/boa-speed/frozen.tsv) holds the size and the SHA-256 sum of each one, and the benchmark refuses any other text.
+**The frozen list today is that of the second recording, 23 December 2026:** 99 heavy sites with 6,557 steps, of which 5,778 count (section 2). The rules below made both lists. The numbers of sites and steps in the rest of this section are those of the **first recording**, on which steps 1 and 2 were measured.
 
-**The frozen list is the 108 sites that took over a second on Boa when the list was frozen.** That was before the change of the allocator (below). With the browser's allocator seven of them take less in the baseline (positions 57, 77, 78, 82, 106, 110 and 186, the lightest 770 ms); they stay. The 108 have 7,374 steps (scripts, and one step per site for the timers and listeners that the scripts left). 6,555 of them count: those that ran to their end on Boa and on SpiderMonkey with and without its compilers. The others run too, because later scripts can need them, and are not added up.
+The scripts of the 200 target sites were recorded once more on 22 December 2026 with `record_sites.py`; 193 sites gave scripts. The recording is 816.7 MB. It stays outside the repository, because the scripts are other people's work; [`frozen-20261222.tsv`](../measurements/boa-speed/frozen-20261222.tsv) holds the size and the SHA-256 sum of each one, and the benchmark refuses any other text. This recording is lost; the one of 23 December (section 2) has taken its place.
+
+**The first frozen list was the 108 sites that took over a second on Boa when the list was frozen.** That was before the change of the allocator (below). With the browser's allocator seven of them take less in the baseline (positions 57, 77, 78, 82, 106, 110 and 186, the lightest 770 ms); they stayed. The 108 had 7,374 steps (scripts, and one step per site for the timers and listeners that the scripts left). 6,555 of them counted: those that ran to their end on Boa and on SpiderMonkey with and without its compilers. The others run too, because later scripts can need them, and are not added up. The second list was made in the same way.
 
 Three measures, each reported apart:
 
@@ -52,7 +54,7 @@ python3 docs/measurements/boa-speed/bench.py report results/NAME.tsv results/bas
 
 ### What the list leaves out, and what weighs double
 
-- **Thirteen sites are not in it because Boa does not finish them** (positions 26, 40, 44, 50, 56, 84, 116, 145, 146, 163, 166, 177 and 190). SpiderMonkey finishes all thirteen. The benchmark therefore leaves out Boa's worst sites. Section 3 says where they stop.
+- **Thirteen sites were not in the first list because Boa does not finish them** (positions 26, 40, 44, 50, 56, 84, 116, 145, 146, 163, 166, 177 and 190). SpiderMonkey finishes all thirteen. In the second it is twelve (section 2). The benchmark therefore leaves out Boa's worst sites. Section 3 says where they stop.
 - **Twelve entries of the list are one site**: Google's country domains (positions 1, 66 to 70, 73, 74 and 112 to 115) serve nearly the same scripts. They stay, because the list of sites was not made for this benchmark and is not changed for it; a gain on those scripts counts twelve times.
 - The page is a stand-in, as in the older measurement: it calls fewer functions than a real page does.
 - 18 steps end at a limit on all three engines (a loop that waits for a real page). They never count. They get a twentieth of the limit so that a run does not wait half a minute for each.
@@ -66,6 +68,10 @@ The browser allocates with jemalloc on Linux (`servo-allocator`). `preck-js-meas
 
 ## 2. The baseline
 
+**The goal is counted from the second recording** (the last table of this section): 3,064 ms for a first visit. The tables before it are those of the first recording. Steps 1 and 2 were measured on it, step 3 and all that follows on the second.
+
+### The first recording, 22 December 2026
+
 Boa at the fork's commit `a15823b0`, the release profile that the browser is built with, the browser's allocator. 22 December 2026, five runs, all 108 sites. Milliseconds of processor time; in brackets the smallest and the largest run.
 
 | Measure | Boa | SpiderMonkey, no compilers | SpiderMonkey | Boa is slower by | **100 times as fast is** |
@@ -77,7 +83,7 @@ Boa at the fork's commit `a15823b0`, the release profile that the browser is bui
 - On pages the runs of Boa differ by up to 6.4% from the median and those of SpiderMonkey by up to 7.1%; on the hot loops those of Boa by 19%. A step under 7% needs the instructions to be seen.
 - 54% of Boa's time on a first visit is `Script::parse` (lexer, parser, early errors, scope analysis, optimiser).
 - The middle site takes 2.3 s on Boa, the heaviest (position 135) 11.5 s. Google's twelve entries are 6% of the sum.
-- The older document has 442 s for its 8,161 steps on 188 sites, with the C library's allocator. The two are not comparable, and the goal is counted from this table.
+- The older document has 442 s for its 8,161 steps on 188 sites, with the C library's allocator. The two are not comparable. The goal was counted from this table until the second recording took its place.
 
 Instructions executed, in millions, all 108 sites, one counted run:
 
@@ -100,6 +106,24 @@ The hot loops one by one, milliseconds (median of five):
 | `json(2e4 x5)` | 2,118 | 143 | 126 |
 
 Two of the six are 70% of the sum, and neither is slow because of the interpreter: section 5, step 2.
+
+### The second recording, 23 December 2026
+
+The first recording was lost on 23 December, except for three sites (positions 21, 53 and 135), so the sites were recorded again. **That is another benchmark:** `frozen.tsv` and `baseline.tsv` are those of the new recording, and the files of the first day are called `...-20261222`. **No figure of one recording may be held against a figure of the other.** Steps 1 and 2 were measured on the first, step 3 and all that follows on the second.
+
+190 sites gave scripts. By the same rule as before, 99 of them are heavy (6,557 steps, 558.3 MB, 5,778 steps count). 12 sites do not finish on Boa (positions 26, 40, 44, 50, 56, 84, 145, 146, 163, 166, 169 and 177); SpiderMonkey finishes all of them. Of the 108 sites of the first list, 46, 99, 131, 167 and 170 gave no scripts on the second day.
+
+Boa is `a15823b0` again, five runs, milliseconds of processor time:
+
+| Measure | Boa | SpiderMonkey, no compilers | SpiderMonkey | Boa is slower by | **100 times as fast is** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | **306,353** (303,145 to 330,196) | 42,280 (41,931 to 46,918) | 32,226 (31,743 to 34,821) | 7.2 and 9.5 | **3,064** |
+| Later visit | **304,105** (301,206 to 336,023) | 42,465 (41,426 to 45,830) | 32,308 (32,019 to 34,887) | 7.2 and 9.4 | **3,041** |
+| Hot loops | **10,522** (10,290 to 11,069) | 1,291 (1,273 to 1,327) | 197 (193 to 206) | 8.2 and 53 | **105** |
+
+- 55% of Boa's time on a first visit is `Script::parse`, as on the first day (54%). The middle site takes 2.2 s, the heaviest (position 135) 12.8 s.
+- The runs differ by up to 11% from the median.
+- The instructions of all sites were not counted again.
 
 ## 3. Where the time goes
 
@@ -194,7 +218,7 @@ Both tables are from `profile.py`, and so are the two after step 1 below. Callgr
 
 ## 4. How far each way can go
 
-A limit is what is left when a part costs nothing at all. The shares are those of section 13.3 of the older document (whole list: parse 52.6%, compile 30.3%, running 16.8%) and of the profile above (ten heaviest: 40.8%, 34.9%, 24.3%). They were taken before any step, and each step moves them.
+A limit is what is left when a part costs nothing at all. The shares are those of section 13.3 of the older document (whole list: parse 52.6%, compile 30.3%, running 16.8%) and of the profile above (ten heaviest: 40.8%, 34.9%, 24.3%). They were taken before any step, and each step moves them. **This section was worked out before the second recording and still holds on it:** parsing has the same share there (55% and 54%), and Boa is slower than SpiderMonkey by nearly the same factors (7.2 and 9.5, against 6.9 and 9.6).
 
 | Way | Measure | Most it can bring alone | Why |
 | --- | --- | ---: | --- |
@@ -205,7 +229,7 @@ A limit is what is left when a part costs nothing at all. The shares are those o
 | The same | hot loops | 56 times | measured |
 | Parse and compile on all cores | first visit, on the clock only | the 4 to 6 times above | and never more than the cores there are; the processor time grows a little |
 
-**So, plainly: on a first visit none of the known ways reaches 100 times, and all of them together do not either.** 100 times is 3.2 s for 532 MB of script on 108 sites, 30 ms a site. SpiderMonkey, with thirty years of work and three compilers, takes 34 s. With parse and compile at zero, running would still have to be 17 to 24 times as fast as today, on code that mostly runs once and so gains little from a compiler.
+**So, plainly: on a first visit none of the known ways reaches 100 times, and all of them together do not either.** 100 times is 3.1 s for 558 MB of script on the 99 sites of the second recording, 31 ms a site (3.2 s for 532 MB on the 108 sites of the first). SpiderMonkey, with thirty years of work and three compilers, takes 32 s (34 s). With parse and compile at zero, running would still have to be 17 to 24 times as fast as today, on code that mostly runs once and so gains little from a compiler.
 
 - **Later visit:** kept code alone ends at 4 to 6 times. What goes further is not running the start-up at all (section 7, A).
 - **Hot loops:** 100 times is 1.8 times faster than SpiderMonkey's compiled code. Two of the kernels are slow for reasons of their own and have more room than that; `fib`, `sieve` and `objects` need compiled code, and better code than SpiderMonkey's for the sum to get there.
@@ -214,7 +238,10 @@ A limit is not an end point (the owner, 22 December 2026). Section 7 is about wa
 
 ## 5. Steps
 
-The gain of each step is measured on its own, before and after in turns. The distance is measured on the whole list with everything merged so far; it is never the product of the gains. The files that `bench.py` wrote for the three tables are beside the baseline: `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`. `bench.py report FILE` prints them.
+The gain of each step is measured on its own, before and after in turns. The distance is measured on the whole list with everything merged so far; it is never the product of the gains. The files that `bench.py` wrote for the tables are in [`measurements/boa-speed/`](../measurements/boa-speed/), and `bench.py report FILE` prints them:
+
+- Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
+- Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -263,15 +290,32 @@ Three topics of the fork, on top of step 1. Five runs in turns, processor time; 
 - Pages did not move either. They are measured with it because nothing may get slower there.
 - Test262 with both steps: 44,588 pass, 44,585 before. Nothing broke.
 
+### Step 3: a function is checked, and parsed when it is called
+
+One topic of the fork in three pull requests, on top of steps 1 and 2: the check of the syntax, the late compile, and the switch that turns it on. Section 8 says how it works. All 99 heavy sites of the second recording, five runs in turns, 23 December 2026. Processor time in milliseconds, median (smallest to largest).
+
+| | Before (`a15823b0`) | Steps 1 and 2 | With step 3 | Step 3 alone | All three |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | 372,323 (313,876 to 376,209) | 202,433 (168,079 to 218,065) | **109,340** (88,482 to 115,575) | **1.85** | **3.41** |
+| - of it `Script::parse` | 204,662 | 109,407 | 28,247 | 3.87 | 7.25 |
+| Later visit | 367,087 (313,287 to 374,467) | 206,828 (166,982 to 221,107) | **110,131** (87,768 to 117,730) | **1.88** | **3.33** |
+| Hot loops | 10,908 (10,719 to 19,271) | 4,721 (4,130 to 7,215) | 4,704 (3,903 to 7,018) | 1.00 | 2.32 |
+
+- **The machine was busy:** the runs differ by up to 20% on pages, and "before" took a fifth longer than in the baseline of the same day (306,353 ms). So the gains are read from the runs in turns, and never against section 2. An earlier measurement of the same day, with an older state of the check, gave 1.88 for step 3 and 3.52 for all three.
+- Every script that counts ended as before.
+- Three sites with the instructions counted (positions 53, 135 and 175): step 3 executes 1.19 times fewer on a first visit, all three steps 2.05 times fewer. The hot loops execute the same number (41,356 and 41,437 million). The three are among the sites where running weighs most, so step 3 gives less there than on the list.
+- The time that a function takes when it is parsed at its call is in the rows of the visits, but not in the row of `Script::parse`.
+- Measured with the fork's commit `fe7332aa`. The check changed once more in the review (`98669406`): it refuses fewer right scripts. Test262, the tests and the random programs ran again on that state, the times did not.
+
 ### The distance to 100 times
 
 | Measure | Now, against the baseline | Still missing |
 | --- | ---: | ---: |
-| First visit | 1.9 times, measured in turns on 108 sites | 53 times |
-| Later visit | 1.9 times, **assumed**: Boa keeps nothing between processes, so it is a first visit | 53 times |
-| Hot loops | 2.5 times, measured in the same run (2.1 to 2.8, see step 2) | 41 times |
+| First visit | 3.4 times, measured in turns on 99 sites | 29 times |
+| Later visit | 3.3 times, measured in the same run | 30 times |
+| Hot loops | 2.3 times, measured in the same run (2.1 to 2.8, see step 2) | 43 times |
 
-Step 1 is in the fork's branch `preck-0.22`; step 2 was in review there when this was written. Neither is in the browser before the next move of its pin.
+Steps 1 and 2 are in the fork's branch `preck-0.22`. Step 3 was in review there when this was written.
 
 ### Tried and not merged
 
@@ -286,16 +330,16 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | --- | --- | --- | --- | --- |
 | 1 | The scope search, the copies of the tree, the lexer, one loop for operators | first, later | **done: 1.90 times** | section 5 |
 | 2 | `JSON.parse`, regular expressions, the search in a text | hot loops | **done: 2.1 to 2.8 times** | section 5 |
-| 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | 1.6 to 1.8 times | section 8. The largest piece that is left on a first visit: functions that nobody calls are about 46% of it, which is 1.85 times at most, and the check and the second reading of the called ones take some back. Not measured yet |
+| 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | **done: 1.85 times** | sections 5 and 8 |
 | 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. Measure again after step 3. The profile-guided part makes the release build a two-step one, which is a question for whoever owns the release workflow |
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3 |
 | 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
-| 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured after step 3, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
+| 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
 | 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
 
 After step 3 the profile is taken again and the rest is put in order again.
 
-**What is still missing after steps 3 to 5 (an estimate, nothing of it measured):** a first visit would be at about 5 to 6 times, so **about 16 to 20 times are missing, and no step that is known brings them.** The sum: 1.9 times now; step 3 makes it 3.2 and step 4 3.9; half of what is left then is running, and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
+**What is still missing after steps 4 and 5 (an estimate, nothing of it measured):** a first visit would be at about 5.5 to 7 times, so **about 14 to 18 times are missing, and no step that is known brings them.** The sum: 3.4 times now; step 4 makes it 4.1; a little over half of what is left then is running (the 29% of section 3, of a sum that step 3 has nearly halved), and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
 
 **What step 5 can take from calls and from the collector.** Measured on 22 December 2026 on the counted scripts of the 108 sites, with counters in a build of the fork that is not kept. The raw output of the two tables is not in the repository.
 
@@ -347,7 +391,7 @@ What they are fed by, measured on the recording of 22 December (heavy sites, by 
 
 The right column is the honest one: twelve domains of one company are not twelve sites. The table is from `overlap.py` and `function-overlap`; the raw output is not in the repository.
 
-The share that is the same a day later needs a second recording, on 23 December.
+**The same a day later:** the sites were recorded again on 23 December 2026, about a day after the first time. 54.8% of the bytes were the same file on the same site, and 58.7% without the five sites that gave no scripts on the second day (positions 46, 99, 131, 167 and 170). On the middle site it is 57.4%; two sites had not changed at all, and on 40 less than half was the same. The figures come from the SHA-256 sums of all scripts of both days, compared by a small script; neither the full list of sums of the second day nor the script is in the repository. The two `frozen` lists hold the sums of the heavy sites of each day only. So code that is kept between visits by whole files (step 7 of the plan) can serve little more than half of a site's script on the next day. How much single functions would add is not known: the texts of the first recording are lost.
 
 **Where they stand:** A as a whole picture is dead, with holes it is open. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
 
@@ -397,6 +441,14 @@ It is not dead by the rule that was set before (a few percent for 10,000 functio
 
 ## 8. Step 3: check a function, and parse it when it is called
 
+**Where it stands, 23 December 2026: built, measured (section 5), in review in the fork.** The text below is the design with what came out of it. What was found while building it:
+
+- **A script is checked once, before the parser starts.** The parser then jumps over the body of each function that can wait. Parsed with the script are: a function that is called where it stands, the constructor of a class, a function with a direct `eval` in it, and a function inside one that holds a sloppy direct `eval`. The last was found by random programs: such an `eval` adds its variables to the scope that the compiler keeps, so what a function sees would depend on whether it was called before.
+- **The check may refuse what is right, never accept what is wrong.** Of the 8,596 recorded scripts it refuses one that the parser takes, and it accepts none that the parser refuses.
+- **Boa's parser refuses some scripts that are right** (`let a = 1`, line break, `, b = 2`). Without step 3 the whole script fails. With it, if this stands in a function that waits, the call of that function throws a `SyntaxError` and the rest of the script runs. That is not worse for a page, so the check does not have to copy these faults; issue #694 mends the parser.
+- **A page can write a script that is made to hurt the check.** It has limits for nesting, for reading again what may be the parameters of an arrow function, for the lists of names, and for searches (names that share one hash, names outside ASCII, rows of labels). Past a limit the parser decides.
+- **Test262:** the same with and without late functions, 44,779 pass. The 44,588 of step 2 are from an earlier state of the fork, so the difference between the two is not a gain of step 3.
+
 **The idea.** When the parser comes to the body of a function, a checker runs over it: is it right, where does it end, which names are in it. The function object keeps its place in the source. At its first call it is parsed, analysed and compiled as today. 90.6% of the functions never get that far.
 
 **What was missing was the price of the check.** The older document put it at the least a third of a parse (a lexer alone) and more likely half, and expected 5,000 to 8,000 lines in the parser. So it was written, as an experiment outside Boa: `check.rs`, about 2,400 lines without its tests, the whole grammar of a script and its early errors, with no tree and no copies of names.
@@ -427,16 +479,16 @@ The parser in this comparison is the one before step 1, because the tool is buil
 
 1. *Variables.* A skipped function must say which variables of the functions around it it uses, because those cannot live in registers. `check.rs` gives every name in the body, which is never too few and mostly too many. *Experiment:* let the scope analysis treat those names as captured, skip nothing, and time the running part. If it gets slower by more than a tenth, the checker has to resolve names itself (it already knows the declarations). *Result, 22 December 2026, all 108 sites, five runs in turns:* 70.8 s of running before (62.2 to 87.2) and 72.0 s with it (63.2 to 84.9), 1.018 times; 0.7% more calls make an environment object. Under the limit. The runs differ from each other by more than the result, so the five sites with the most to lose were counted in instructions as well: 0.2% to 1.6% more (positions 135, 131, 125, 119 and 133). The raw output is not in the repository.
 2. *A function that is called is read twice:* once by the checker and once by the parser. With one table for the script, one that is nested in others is not checked again for each that is called around it, only jumped over. *Experiment:* in the prototype. A function that is called on the spot, `(function () { ... })()`, is parsed at once and never checked first.
-3. *The whole gain:* the prototype in the fork on the frozen list.
+3. *The whole gain:* the prototype in the fork on the frozen list. *Result:* 1.85 times, section 5.
 
 **What could break, and what guards it:**
 
-- *An early error that the checker does not see* would come at the first call and not before the script starts. Guard: Test262, and the parser itself: when it parses a skipped body and finds an error, that is a fault of ours, and a debug build stops there.
+- *An early error that the checker does not see* would come at the first call and not before the script starts. Guard: Test262, a test that holds the check against the parser on some ten thousand changed scripts, and generated programs: of 84 million, 97,539 were accepted by the check and refused by the parser, and every one that was listed (56,000) is right for V8. (The first plan was that a debug build stops when the parser finds an error in a body that the check accepted. That is no longer right, because the parser refuses some bodies that are right.)
 - *A right script that is refused* breaks a page. Guard: when the checker refuses a body, the parser reads it and decides. The checker can then only cost time.
 - *`eval` in a skipped body* can read every variable around it. The body counts as using all of them, and the scope that holds the name of a function expression is one of them (#623 is that fault without any skipping). The `eval` counts wherever it is in the body: also in a method of an object or a class, in the value of a class field and in a static block. The tests of step 3 have to hold each of these.
 - *Positions* in messages of errors and `toString` must be those of the whole script.
 - *A function text that is compiled many times.* `items.map(function () { ... })` in a loop makes a thousand function objects of one text. "Not compiled yet" is therefore a state of the code block that they share, never of the function object. Step 3 brings a test that counts the compiles for 1,000 closures of one text; it has to be one.
-- *A late compile that fails though the text is right,* because the stack or the memory ends at that call. It throws at the call, and the code block stays as it was, so that a later call tries again. Only an error of the syntax is a fault of the checker and stops a debug build.
+- *A late compile that fails though the text is right,* because the stack or the memory ends at that call. It throws at the call, and the code block stays as it was, so that a later call tries again. If the body uses a variable that the check did not list, that is a fault of the check, and a debug build stops.
 - *A script that is made to hurt the checker.* It calls itself for each level of nesting and reads what looks like the parameters of an arrow function twice. Both have a limit, after which it refuses and the parser decides.
 - *Memory:* the source is kept anyway; a function that is not called costs its place in it and no tree.
 

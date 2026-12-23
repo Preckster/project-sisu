@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The stubs of the Boa build that script can reach (issue #631, decision D6 of ../milestone-5.md): each throws a
+     NotSupportedError that names the milestone, and the page goes on. On the Boa build it must show what
+     build-check-stubs-expected.html shows; a milestone that ports one of them changes both. It needs an origin
+     (IndexedDB, service workers), so check-page.sh serves it, with the preferences that it names. `reftest-wait`
+     holds the picture back until the last line is there. -->
+<html class="reftest-wait">
+<title>Stubs check</title><pre id="log"></pre>
+<script>
+function log(text) { document.getElementById("log").textContent += text + "\n"; }
+
+async function attempt(name, run) {
+    try {
+        await run();
+        log(name + ": nothing thrown");
+    } catch (error) {
+        const milestone = /not written for Boa yet \((milestone \w+)\)$/.exec(error.message);
+        log(name + ": " + error.name + ", " + (milestone ? milestone[1] : error.message));
+    }
+}
+
+// Adds the element, and throws the error that is reported to the window.
+function reported(name, attributes, text) {
+    return new Promise((_, reject) => {
+        addEventListener("error", event => reject(event.error), { once: true });
+        const element = Object.assign(document.createElement(name), attributes);
+        element.textContent = text;
+        document.head.appendChild(element);
+    });
+}
+
+// The type of the event that a preload ends with.
+function preload(as, href) {
+    return new Promise(resolve => {
+        const link = document.createElement("link");
+        link.rel = "modulepreload";
+        link.setAttribute("as", as);
+        link.addEventListener("load", () => resolve("load"));
+        link.addEventListener("error", () => resolve("error"));
+        link.href = href;
+        document.head.appendChild(link);
+    });
+}
+
+function store() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open("stubs");
+        request.addEventListener("error", () => reject(request.error));
+        request.addEventListener("upgradeneeded", () => {
+            try {
+                resolve(request.result.createObjectStore("store").put({ a: 1 }, 1));
+            } catch (error) {
+                reject(error);
+            }
+        });
+    });
+}
+
+(async () => {
+    await attempt("structuredClone", () => structuredClone({ a: 1 }));
+    await attempt("MessagePort.postMessage", () => new MessageChannel().port1.postMessage("a"));
+    await attempt("BroadcastChannel.postMessage", () => new BroadcastChannel("a").postMessage("a"));
+    await attempt("history.pushState", () => history.pushState({ a: 1 }, ""));
+    await attempt("history.replaceState", () => history.replaceState({ a: 1 }, ""));
+    await attempt("performance.mark", () => performance.mark("a", { detail: { a: 1 } }));
+    await attempt("IDBObjectStore.put", store);
+    await attempt("inline module", () => reported("script", { type: "module" }, "log('a module ran')"));
+    await attempt("external module", () =>
+        reported("script", { type: "module", src: "data:text/javascript,log('a module ran')" }, ""));
+    await attempt("import()", () => import("./build-check-scripts.js"));
+    for (const [as, href] of [
+        ["script", "data:text/javascript,1"],
+        ["json", "data:application/json,1"],
+        ["style", "data:text/css,a{}"],
+        ["text", "data:text/plain,a"],
+    ])
+        log("preload of a module, " + as + ": " + await preload(as, href));
+    const source = URL.createObjectURL(new Blob(["importScripts('build-check-scripts.js')"]));
+    await attempt("Worker with importScripts", () => new Worker(source));
+    await attempt("module Worker", () => new Worker(source, { type: "module" }));
+    await attempt("SharedWorker", () => new SharedWorker("build-check-scripts.js"));
+    await attempt("serviceWorker.register", () => navigator.serviceWorker.register("build-check-scripts.js"));
+    setTimeout(() => {
+        log("the page goes on: 6 x 7 = " + 6 * 7);
+        document.documentElement.classList.remove("reftest-wait");
+    }, 0);
+})();
+</script>

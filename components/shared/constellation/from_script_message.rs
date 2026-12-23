@@ -540,8 +540,6 @@ pub struct IFrameLoadInfo {
     pub webview_id: WebViewId,
     /// The new pipeline ID that the iframe has generated.
     pub new_pipeline_id: PipelineId,
-    ///  Whether this iframe should be considered private
-    pub is_private: bool,
     ///  Whether this iframe should be considered secure
     pub inherited_secure_context: Option<bool>,
     /// Whether this load should replace the current entry (reload). If true, the current

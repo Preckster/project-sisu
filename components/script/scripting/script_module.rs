@@ -68,6 +68,8 @@ use crate::dom::bindings::codegen::Bindings::CSSStyleSheetBinding::{
 };
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::UnionTypes::MediaListOrString;
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::bindings::error::{Error, ErrorToJsval};
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{ErrorToJsval, throw_dom_exception};
 use crate::dom::bindings::inheritance::Castable;
@@ -404,12 +406,23 @@ impl ModuleTree {
 }
 
 /// On Boa the module scripts are stubs: making one means parsing and instantiating a module (and a CSS or a text
-/// module a synthetic one) of the engine, which is milestone 6c's. A page with no script reaches none of them.
+/// module a synthetic one) of the engine, which is milestone 6c's. A page can ask for one, so what is made is a script
+/// that was not parsed, whose error is a `NotSupportedError` (decision D6 of `docs/design/boa-swap/milestone-5.md`).
+/// It has no record, so nothing after it loads, links or runs a module.
 #[cfg(not(feature = "spidermonkey"))]
 impl ModuleTree {
+    fn not_supported(cx: &mut CurrentRealm, message: &str) -> Rc<ModuleTree> {
+        let global = GlobalScope::from_current_realm(cx);
+        let module = Rc::new(ModuleTree::default());
+        rooted!(&in(cx) let mut exception = UndefinedValue());
+        Error::NotSupported(Some(message.to_owned())).to_jsval(cx, &global, exception.handle_mut());
+        module.set_parse_error(cx.no_gc(), exception.handle());
+        module
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn create_a_javascript_module_script(
-        _cx: &mut CurrentRealm,
+        cx: &mut CurrentRealm,
         _source: Cow<'_, str>,
         _global: &GlobalScope,
         _url: &ServoUrl,
@@ -418,29 +431,41 @@ impl ModuleTree {
         _line_number: u32,
         _introduction_type: Option<&'static CStr>,
     ) -> Rc<ModuleTree> {
-        js::boa_stub!("creating a JavaScript module script", "6c")
+        Self::not_supported(
+            cx,
+            js::boa_stub_message!("creating a JavaScript module script", "6c"),
+        )
     }
 
     fn create_a_json_module_script(
-        _cx: &mut CurrentRealm,
+        cx: &mut CurrentRealm,
         _source: &str,
         _url: &ServoUrl,
         _introduction_type: Option<&'static CStr>,
     ) -> Rc<ModuleTree> {
-        js::boa_stub!("creating a JSON module script", "6c")
+        Self::not_supported(
+            cx,
+            js::boa_stub_message!("creating a JSON module script", "6c"),
+        )
     }
 
     fn create_a_css_module_script(
-        _cx: &mut CurrentRealm,
+        cx: &mut CurrentRealm,
         _source: &str,
         _global: &GlobalScope,
         _url: ServoUrl,
     ) -> Rc<ModuleTree> {
-        js::boa_stub!("creating a CSS module script", "6c")
+        Self::not_supported(
+            cx,
+            js::boa_stub_message!("creating a CSS module script", "6c"),
+        )
     }
 
-    fn create_a_text_module_script(_cx: &mut CurrentRealm, _source: &str) -> Rc<ModuleTree> {
-        js::boa_stub!("creating a text module script", "6c")
+    fn create_a_text_module_script(cx: &mut CurrentRealm, _source: &str) -> Rc<ModuleTree> {
+        Self::not_supported(
+            cx,
+            js::boa_stub_message!("creating a text module script", "6c"),
+        )
     }
 }
 

@@ -190,6 +190,8 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             // Step 4. If workerURL is failure, then throw a "SyntaxError" DOMException.
             return Err(Error::Syntax(None));
         };
+        #[cfg(feature = "boa")]
+        crate::dom::workerglobalscope::check_that_workers_start()?;
 
         let (sender, receiver) = unbounded();
         let closing = Arc::new(AtomicBool::new(false));
