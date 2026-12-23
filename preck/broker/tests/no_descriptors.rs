@@ -131,7 +131,7 @@ fn check_532_a_message_whose_descriptors_cannot_be_taken_is_refused_whole() {
     file_token_gates_that_cannot_be_made_are_refused();
 }
 
-/// A record of a process that holds one page of `http://www.own.example`.
+/// A record of a process that holds one page of the site `www.own.example`.
 fn page() -> (Arc<ProcessRecord>, ServoUrl, PipelineId, WebViewId) {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet("no-descriptors-page");
