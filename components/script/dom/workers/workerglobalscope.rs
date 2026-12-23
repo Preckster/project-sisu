@@ -166,6 +166,7 @@ pub(crate) fn prepare_workerscope_init(
         worker_id: worker_id.unwrap_or_else(|| WorkerId(Uuid::new_v4())),
         animation_frame_provider_supported,
         pipeline_id: global.pipeline_id(),
+        top_level_url: global.top_level_url(),
         origin,
         inherited_secure_context: Some(caller_is_secure_context),
         inherited_upgrade_insecure_navigations_set: global
@@ -400,6 +401,10 @@ pub(crate) struct WorkerGlobalScope {
     #[no_trace]
     pipeline_id: PipelineId,
 
+    /// The address of the tab's page that this worker was started for.
+    #[no_trace]
+    top_level_url: Option<ServoUrl>,
+
     /// <https://w3c.github.io/ServiceWorker/#global-caches-attribute>
     caches: MutNullableDom<CacheStorage>,
 
@@ -499,6 +504,7 @@ impl WorkerGlobalScope {
             endpoints_list: Default::default(),
             debugger_global: Default::default(),
             pipeline_id: init.pipeline_id,
+            top_level_url: init.top_level_url,
             task_manager: Rc::new(TaskManager::new(
                 event_loop_sender,
                 init.pipeline_id,
@@ -514,6 +520,10 @@ impl WorkerGlobalScope {
 
     pub(crate) fn online(&self) -> bool {
         self.online.get()
+    }
+
+    pub(crate) fn top_level_url(&self) -> Option<ServoUrl> {
+        self.top_level_url.clone()
     }
 
     #[cfg(feature = "webgl")]
