@@ -101,11 +101,10 @@ fn enter_line<'a, M: Clone + 'a>(paint: Paint, said: &EnterLine, scale: f32) -> 
         EnterLine::Switch(_) => Icon::Forward,
         EnterLine::Refused(_) => Icon::NotSecure,
     };
-    let mut parts = row![icon(shape, scale)]
-        .spacing(look::MENU_ROW_GAP)
-        .align_y(iced::Center);
+    // "Enter:" and what it does are one sentence, closer together than the icon is to them.
+    let mut sentence = row![].spacing(look::GAP).align_y(iced::Center);
     if !matches!(said, EnterLine::Refused(_)) {
-        parts = parts.push(
+        sentence = sentence.push(
             text(strings::ENTER)
                 .size(look::TEXT)
                 .font(fonts::BOLD)
@@ -130,9 +129,10 @@ fn enter_line<'a, M: Clone + 'a>(paint: Paint, said: &EnterLine, scale: f32) -> 
         },
         _ => plain(paint, &said.words()),
     };
-    parts
-        .push(container(body).width(Fill))
-        .spacing(look::GAP)
+    let sentence = sentence.push(container(body).width(Fill));
+    row![icon(shape, scale), sentence]
+        .spacing(look::MENU_ROW_GAP)
+        .align_y(iced::Center)
         .into()
 }
 
