@@ -42,7 +42,7 @@ impl TreeChangeHandler for NoChanges {
 
 fn state() -> State {
     State {
-        window_buttons: None,
+        window_buttons: Some(false),
         title: "Page one - Preck".to_owned(),
         tabs: vec!["Page one".to_owned()],
         active_tab: 0,
@@ -178,6 +178,9 @@ fn page_tree(sent: bool, shown: bool) -> Option<PageTree> {
 fn uia_type(role: Role) -> &'static str {
     match role {
         Role::Window => "Window",
+        Role::TitleBar => "Pane",
+        Role::MenuBar => "MenuBar",
+        Role::MenuItem => "MenuItem",
         Role::TabList => "Tab",
         Role::Tab => "TabItem",
         Role::Toolbar => "ToolBar",
@@ -259,7 +262,7 @@ fn settings_state() -> State {
     let items = describe(&page);
     let keyboard = items.iter().position(|item| has_keyboard(&page, item));
     State {
-        window_buttons: None,
+        window_buttons: Some(false),
         title: "Settings - Preck".to_owned(),
         tabs: vec!["Settings".to_owned()],
         active_tab: 0,

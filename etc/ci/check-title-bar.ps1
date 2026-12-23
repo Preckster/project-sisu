@@ -128,7 +128,7 @@ $script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x60
 try {
     & $Uia --pid $script:process.Id --wait 120 `
         expect Button Minimize expect Button Maximize expect Button Close `
-        expect TitleBar '' expect MenuItem System expect TabItem 'New tab'
+        expect Pane '' expect MenuItem System expect TabItem 'New tab'
     Check ($LASTEXITCODE -eq 0) 'the three buttons, the title bar and the system menu are found by name'
 
     $script:process.Refresh()
@@ -181,7 +181,15 @@ try {
     Click $maximise.X $maximise.Y
     Check (Until { [Title]::IsZoomed($script:hwnd) }) 'the maximise button maximises'
     Start-Sleep -Seconds 1
-    $restore = Place (Read-Tree) 'Button' 'Restore'
+    $tree = Read-Tree
+    $restore = Place $tree 'Button' 'Restore'
+    $minimise = Place $tree 'Button' 'Minimize'
+    $r = Rect
+    Write-Host "maximised: window $($r.Left),$($r.Top) to $($r.Right),$($r.Bottom)"
+    $code = Hit $restore.X $restore.Y
+    Check ($code -eq 9) "the button named Restore answers HTMAXBUTTON (at $($restore.X),$($restore.Y): $code)"
+    $code = Hit $minimise.X $minimise.Y
+    Check ($code -eq 8) "the maximised minimise button answers HTMINBUTTON (at $($minimise.X),$($minimise.Y): $code)"
     Click $restore.X $restore.Y
     Check (Until { -not [Title]::IsZoomed($script:hwnd) }) 'the button, now named Restore, restores'
     Start-Sleep -Seconds 1

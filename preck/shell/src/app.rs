@@ -1072,7 +1072,13 @@ impl App {
                 // Only the toolbar depends on it (the three buttons to the window's own pages
                 // move to a row of their own in a narrow window), and Iced draws it again.
                 self.window_width = width;
-                self.ask_maximised()
+                // The buttons of the title bar stand at the right edge: their places in the
+                // tree are looked for again.
+                if self.chrome.is_some() && self.access.attached {
+                    Task::batch([self.ask_maximised(), self.survey()])
+                } else {
+                    self.ask_maximised()
+                }
             },
             Message::Screenshot(screenshot) => {
                 if let Some(bench) = self.bench.take() {

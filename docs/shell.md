@@ -433,7 +433,7 @@ What the tree holds, for the window as it opens (the control types are those of 
 | The window | the window's title | Window | Window | |
 | The row of tabs | Tabs | TabList | Tab | |
 | A tab | the words on it (`New tab`, or the page's title) | Tab | TabItem | selected when it is the active one |
-| The title bar the window draws | none | TitleBar | TitleBar | not with `--system-title-bar`; holds a MenuBar "System Menu Bar" with a MenuItem "System" (opens the system menu), and the buttons `Minimize`, `Maximize` (`Restore` while maximised) and `Close` (issue #546) |
+| The title bar the window draws | none | TitleBar | Pane | AccessKit has no title bar type for UI Automation; not with `--system-title-bar`; holds a MenuBar "System Menu Bar" with a MenuItem "System" (opens the system menu), and the buttons `Minimize`, `Maximize` (`Restore` while maximised) and `Close` (issue #546) |
 | The toolbar | Navigation | Toolbar | ToolBar | holds the controls below |
 | Back, Forward, Reload | their labels | Button | Button | can be pressed (the Invoke pattern); disabled while Back or Forward has nowhere to go |
 | The site button | Site information | Button | Button | its description is what it says of the page: the sentence about the connection if it is not secure, and the sentence about blocking ("Blocking is on. 11 requests blocked on this page."); says whether its panel is open (issue #278). The number and the words "Not secure" beside its shape are not elements of their own |

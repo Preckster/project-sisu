@@ -514,6 +514,7 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
         .map(|step| step.expect)
         .collect();
     let state = crate::access::State {
+        window_buttons: Some(false),
         tabs: vec!["Page".to_owned()],
         can_go_back: true,
         can_go_forward: true,
