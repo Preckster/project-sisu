@@ -1446,6 +1446,10 @@ fn check_heavy_frames_of_other_sites(
     result
 }
 
+/// How long one of the heavy pages may take to load.
+#[cfg(target_os = "linux")]
+const HEAVY_PAGE_LOAD_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Heavy pages (issue #532), each of which asks for more at once than the first process answers
 /// into for one process (1,024): all of it arrives, because the content process has at most 100
 /// requests under way and the others wait in it.
@@ -1483,7 +1487,13 @@ fn check_all_arrive(
         name,
         problems: Vec::new(),
     };
-    let mut run = match Run::start(options) {
+    // A debug build on a small machine needs minutes for 10,000 images, more than a page is
+    // normally given to load.
+    let options = LoadOptions {
+        page_load_timeout: HEAVY_PAGE_LOAD_TIMEOUT,
+        ..options.clone()
+    };
+    let mut run = match Run::start(&options) {
         Ok(run) => run,
         Err(error) => {
             result
@@ -1495,7 +1505,9 @@ fn check_all_arrive(
     let all = format!("{total} of {total} fetched, 0 failed");
     let all_say = |text: &str| text.matches(&all).count() == frames;
     // Up to 100 rounds, and the work of a debug build.
+    let started = Instant::now();
     let page = collect_text_when(&mut run, url, 20 * PAGE_PATIENCE, all_say);
+    println!("        {}: {} s", result.name, started.elapsed().as_secs());
     run.finish();
     match page {
         Ok(text) if all_say(&text) => {},

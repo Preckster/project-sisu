@@ -25,6 +25,11 @@
   var fetched = 0;
   var failed = 0;
   function show() {
+    // Only every hundredth arrival is shown: with 10,000 images on the page, a new line of text
+    // for each one costs more than the loading.
+    if ((fetched + failed) % 100 !== 0 && fetched + failed !== total) {
+      return;
+    }
     document.getElementById("out").textContent =
       "Gallery: " + fetched + " of " + total + " fetched, " + failed + " failed";
     // In a frame, the page that framed it shows the same (`broker/gallery-frames.html`).
