@@ -104,7 +104,7 @@ mutant "the body stream of a request is used as written" \
 
 mutant "the embedder's callback is read by the router" \
     components/shared/base/generic_channel/callback.rs \
-    's/if !use_ipc() || cfg!(windows) {/if true {/' \
+    's/if !use_ipc() {/if true {/' \
     "${answers[@]}" check_f31_a_process_that_does_not_read_does_not_stop_the_embedder
 
 mutant "the sender of GenerateFontKeys is passed on as the process wrote it" \
