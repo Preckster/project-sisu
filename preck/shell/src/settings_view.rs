@@ -14,11 +14,11 @@ use std::ops::Range;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::LineHeight;
 use iced::widget::{
-    Id, Space, button, checkbox, column, container, mouse_area, radio, row, scrollable, stack,
-    text, toggler,
+    Id, Space, button, column, container, mouse_area, radio, row, scrollable, stack, text, toggler,
 };
 use iced::{Element, Fill, Padding};
 
+use crate::check_box::check_box;
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::settings::cards::{self, Block};
@@ -290,15 +290,10 @@ fn item<'a, M: Clone + 'a>(
         },
         Kind::CheckBox { ticked } => stop(
             paint,
-            checkbox(ticked)
-                .label(item.name.clone())
-                .size(look::SMALL_TARGET)
-                .text_size(look::TEXT)
-                .style(paint.checkbox())
-                .on_toggle({
-                    let act = item.act.clone();
-                    move |_| press(act.clone())
-                }),
+            check_box(paint, around.scale, ticked, item.name.clone(), {
+                let act = item.act.clone();
+                move |_| press(act.clone())
+            }),
             keyboard,
         ),
         Kind::Field => container(text(format!("{}|", item.value)).size(look::TEXT))

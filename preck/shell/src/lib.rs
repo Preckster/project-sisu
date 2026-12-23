@@ -141,6 +141,8 @@ pub mod bookmarks_view;
 #[cfg(feature = "window")]
 pub mod bridge;
 #[cfg(feature = "window")]
+pub mod check_box;
+#[cfg(feature = "window")]
 pub mod check_location;
 #[cfg(feature = "window")]
 pub mod check_system_location;

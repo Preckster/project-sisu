@@ -16,11 +16,12 @@
 
 use iced::advanced::widget;
 use iced::widget::{
-    button, checkbox, column, container, radio, row, scrollable, text, text_editor, text_input,
+    button, column, container, radio, row, scrollable, text, text_editor, text_input,
 };
 use iced::{Element, Fill};
 
 use crate::access::{Part, State};
+use crate::check_box::check_box;
 use crate::paint::Paint;
 use crate::report_page::{Screen, Stop};
 use crate::strings::broken as words;
@@ -100,6 +101,7 @@ pub fn page<'a, M: Clone + 'a>(
     focus: Option<usize>,
     report: &'a text_editor::Content,
     handlers: Handlers<M>,
+    scale: f32,
 ) -> Element<'a, M> {
     let Handlers {
         choose,
@@ -179,12 +181,7 @@ pub fn page<'a, M: Clone + 'a>(
                 part = part.push(stop(
                     paint,
                     index,
-                    checkbox(ticked)
-                        .label(which.words())
-                        .size(look::SMALL_TARGET)
-                        .text_size(look::TEXT)
-                        .style(paint.checkbox())
-                        .on_toggle(move |_| tick(which)),
+                    check_box(paint, scale, ticked, which.words(), move |_| tick(which)),
                     focus,
                 ));
                 body = body.push(part);

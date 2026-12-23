@@ -289,6 +289,7 @@ impl App {
                 stop,
                 Message::Choose,
                 Message::Proceed,
+                self.pixel_scale(),
             ),
             Content::Settings => match &self.settings {
                 Some(page) => settings_view::page(
@@ -322,6 +323,7 @@ impl App {
                 Message::HistoryAct,
                 focus == Focus::Page,
                 rows,
+                self.pixel_scale(),
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
@@ -337,6 +339,7 @@ impl App {
                         edit: Message::ReportEdit,
                         press: Message::ReportPressed,
                     },
+                    self.pixel_scale(),
                 ),
                 None => Space::new().into(),
             },

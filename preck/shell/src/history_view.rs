@@ -10,13 +10,12 @@
 //! the stop that was pressed. Sizes and colours are the palette's (`look.rs`).
 
 use iced::advanced::widget::Id;
-use iced::widget::{
-    Column, Space, button, checkbox, column, container, mouse_area, row, scrollable, text,
-};
+use iced::widget::{Column, Space, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Element, Fill};
 
 use crate::access::{Part, State};
 use crate::bookmarks::describe::Kind;
+use crate::check_box::check_box;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::paint::Paint;
@@ -71,6 +70,7 @@ fn entry<'a, M: Clone + 'a>(
     item: &'a Item,
     send: fn(Stop) -> M,
     active: bool,
+    scale: f32,
 ) -> Option<Element<'a, M>> {
     let keyboard = active && has_keyboard(page, item);
     let press = |stop: &Option<Stop>| send(stop.clone().unwrap_or(Stop::Search));
@@ -85,12 +85,9 @@ fn entry<'a, M: Clone + 'a>(
             let send_stop = send(item.stop.clone().unwrap_or(Stop::Search));
             stop(
                 paint,
-                checkbox(item.checked)
-                    .label(item.label.clone())
-                    .size(look::SMALL_TARGET)
-                    .text_size(look::TEXT)
-                    .style(paint.checkbox())
-                    .on_toggle(move |_| send_stop.clone()),
+                check_box(paint, scale, item.checked, item.label.clone(), move |_| {
+                    send_stop.clone()
+                }),
                 keyboard,
             )
         },
@@ -141,6 +138,7 @@ pub fn page<'a, M: Clone + 'a>(
     send: fn(Stop) -> M,
     active: bool,
     rows: Option<Element<'a, M>>,
+    scale: f32,
 ) -> Element<'a, M> {
     let mut top = column![].spacing(look::GAP);
     let mut list = column![].spacing(look::GAP / 2.0);
@@ -163,7 +161,7 @@ pub fn page<'a, M: Clone + 'a>(
             continue;
         }
         if !in_list {
-            if let Some(widget) = entry(paint, state, index, item, send, active) {
+            if let Some(widget) = entry(paint, state, index, item, send, active, scale) {
                 // What hangs from the form's groups is drawn a step in.
                 let widget: Element<'a, M> = if item.depth > 1 {
                     row![
@@ -183,7 +181,7 @@ pub fn page<'a, M: Clone + 'a>(
             list = flush(list, &mut line);
             continue;
         }
-        if let Some(widget) = entry(paint, state, index, item, send, active) {
+        if let Some(widget) = entry(paint, state, index, item, send, active, scale) {
             line.push(widget);
         }
     }

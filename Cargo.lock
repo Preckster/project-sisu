@@ -8262,6 +8262,7 @@ dependencies = [
  "serde_json",
  "servo",
  "tempfile",
+ "tiny-skia 0.11.4",
  "unicode-segmentation",
  "url",
  "windows",

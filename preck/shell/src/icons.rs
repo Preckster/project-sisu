@@ -81,6 +81,7 @@ icons! {
     Filter => "funnel",
     Opens => "chevron-right",
     OpensDown => "chevron-down",
+    Tick => "check",
 }
 
 impl From<Shape> for Icon {

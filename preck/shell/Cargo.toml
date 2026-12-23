@@ -142,6 +142,9 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 # The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.
 tempfile = { workspace = true }
+# The test of the check box (`tests/check_box.rs`) draws it into a picture in memory with Iced's
+# software renderer, which takes this version's types; the lock file gains no new package.
+tiny-skia = "0.11"
 
 [lints]
 workspace = true
@@ -241,4 +244,10 @@ required-features = ["window"]
 # text stays on one line with its end in view.
 [[test]]
 name = "settings_search_field"
+required-features = ["window"]
+
+# The check box of the window's own pages (issue #500), drawn into memory: its tick stays inside
+# the area that scrolls.
+[[test]]
+name = "check_box"
 required-features = ["window"]
