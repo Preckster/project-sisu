@@ -43,8 +43,9 @@ const SETTINGS_PAGE: &str = "ms-settings:privacy-location";
 pub(super) struct WindowsService;
 
 impl SystemService for WindowsService {
+    /// Windows is not asked while a proxy is set: what it sends would not go through it.
     fn find(&self, high_accuracy: bool) -> Found {
-        found(ask(high_accuracy))
+        servo::unless_proxied(|| found(ask(high_accuracy))).unwrap_or(Found::Nothing)
     }
 }
 

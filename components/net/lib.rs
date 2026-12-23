@@ -35,6 +35,7 @@ pub mod fetch {
     pub mod fetch_params;
     pub mod headers;
     pub mod methods;
+    pub mod preload_store;
 }
 
 /// A module for re-exports of items used in unit tests.
