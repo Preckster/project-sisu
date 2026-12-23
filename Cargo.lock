@@ -8101,6 +8101,7 @@ dependencies = [
  "ipc-channel",
  "keyboard-types",
  "libc",
+ "log",
  "mime",
  "preck-process",
  "serde",

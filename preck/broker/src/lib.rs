@@ -29,6 +29,7 @@ mod admit;
 mod gate;
 mod gpu;
 mod ids;
+mod lifeline;
 mod record;
 
 pub mod answers;
@@ -45,6 +46,8 @@ pub mod resource;
 pub mod storage;
 pub mod webgl;
 pub mod webxr;
+
+pub use crate::lifeline::{CHANNEL as LIFELINE_CHANNEL, LifelineTimes, watch as watch_lifeline};
 
 /// What a record holds image keys of.
 pub use webrender_api::ImageKey;

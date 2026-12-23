@@ -203,7 +203,9 @@ use crate::event_loop::EventLoop;
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
-use crate::sharedworker::{SharedWorkerManagerHost, SharedWorkerUnprivilegedContent};
+use crate::sharedworker::{
+    SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
+};
 use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
@@ -1352,7 +1354,7 @@ where
                     .expect("Unexpected service worker manager channel panic in constellation")
                     .map(|message| Request::ServiceWorkerManager(message, true)),
                 _ => {
-                    // This can only be a error reading on a closed lifeline receiver.
+                    // A process has ended and has been collected.
                     let process_index = index - 7;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
@@ -1379,8 +1381,8 @@ where
                             }
                         },
                         #[cfg(feature = "multiprocess")]
-                        SharedWorkerManagerHost::Process(process) => {
-                            self.process_manager.reap(process, None)
+                        SharedWorkerManagerHost::Process(pid) => {
+                            self.process_manager.collected(pid, None)
                         },
                     }
                 }
@@ -1400,7 +1402,7 @@ where
             },
             #[cfg(feature = "multiprocess")]
             Request::RemoveProcess(index) => {
-                // The lifeline of a content process has closed: the process has ended. If
+                // A content process has ended (the thread of its lifeline collected it). If
                 // pages were still running in it, it did not end because they were done.
                 if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
                     self.process_manager.remove(index)
@@ -2605,7 +2607,7 @@ where
         &self,
         key: &(ImmutableOrigin, bool),
         senders: &mut SharedWorkerManagerSenders,
-    ) {
+    ) -> Option<SharedWorkerRecord> {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess &&
             let Some(channels) = self.shared_worker_channels.get(key)
@@ -2622,9 +2624,11 @@ where
                 record,
                 senders.namespace_request_sender.clone(),
             );
+            return Some(record.clone());
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (key, senders);
+        None
     }
 
     /// The page `pipeline_id` is closed: the shared worker managers that it connected to no longer
@@ -3250,9 +3254,8 @@ where
                         ServiceWorkerUnprivilegedContent::new(sw_senders, origin, Some(sender));
 
                     if let Ok(process) = content.spawn_multiprocess() {
-                        let crossbeam_receiver = receiver.route_preserving_errors();
                         self.process_manager.add(
-                            crossbeam_receiver,
+                            receiver,
                             process,
                             crate::process_manager::ProcessOwner::ServiceWorkerManager,
                             None,
