@@ -1346,6 +1346,16 @@ jobs:
           cargo test --locked -p preck-shaping-check
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shaping-check failed' }
 
+      # The unit tests of the window itself (issue #848), behind the feature `window`; a few of them
+      # are for Windows only.
+      - name: Unit tests of preck-shell with the window (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'window' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-shell --lib
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell --lib failed' }
+
       - name: Unit tests of preck-shell (cargo test)
         if: ${{ !cancelled() && matrix.group == 'window' }}
         env:
