@@ -32,7 +32,7 @@ use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, channel, lazy_callback, use_ipc,
 };
 use servo_base::id::{
-    Index, PainterId, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId,
+    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId,
 };
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -226,8 +226,8 @@ fn check_532_four_processes_with_768_fetches_each() {
     }
 }
 
-/// A `no-cors` request (an image) costs two descriptors more: the first process watches its
-/// answer.
+/// The first process watches the answer of every request (checks 8 and 12), whatever its mode:
+/// that is two descriptors more than the request's sender.
 #[test]
 fn check_532_what_watches_an_answer_is_in_the_budget() {
     let _one = ipc();
@@ -247,7 +247,7 @@ fn check_532_what_watches_an_answer_is_in_the_budget() {
         resource::rule,
         resource::turned_away,
     );
-    for (mode, cost) in [(RequestMode::CorsMode, 4), (RequestMode::NoCors, 6)] {
+    for (mode, cost) in [(RequestMode::CorsMode, 6), (RequestMode::NoCors, 6)] {
         let (callback, _answers) =
             GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
         gate.send(fetch(mode, callback)).expect("the gate takes it");
@@ -371,6 +371,7 @@ fn font_key_request(painter: PainterId) -> PaintMessage {
 #[test]
 fn check_532_key_requests_that_wait_are_in_the_budget() {
     let _one = ipc();
+    PipelineNamespace::install(PipelineNamespaceId(532));
     let painter = PainterId::from(IdNamespace(21));
     let webview = WebViewId::new(painter);
     let budget = DescriptorBudget::for_limit(8192);
@@ -396,9 +397,7 @@ fn check_532_key_requests_that_wait_are_in_the_budget() {
     let (before, counted) = (descriptors(), budget.used());
     for record in [&first, &second] {
         for _ in 0..MOST_PENDING_REPLIES {
-            waiting.push(
-                paint::rule(record, image_key_request(webview)).expect("it is passed on"),
-            );
+            waiting.push(paint::rule(record, image_key_request(webview)).expect("it is passed on"));
         }
     }
     let grown = descriptors().saturating_sub(before);
