@@ -60,6 +60,7 @@ const LEFT_AWAY_PAGE: &str = include_str!("../tests/broker/left-away.html");
 /// #736).
 const LEFT_SCRIPTS_PAGE: &str = include_str!("../tests/broker/left-scripts.html");
 const LEFT_SCRIPTS_FRAME: &str = include_str!("../tests/broker/left-scripts-frame.html");
+const LEFT_BIG_PAGE: &str = include_str!("../tests/broker/left-big.html");
 /// The pages of the check of going back over a frame (issue #740).
 const BACK_FRAMES_PAGE: &str = include_str!("../tests/broker/back-frames.html");
 const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
@@ -443,6 +444,13 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             LEFT_SCRIPTS_PAGE.as_bytes(),
+        ),
+        "/left-big.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_BIG_PAGE.as_bytes(),
         ),
         "/left-scripts-frame.html" => respond(
             &mut stream,

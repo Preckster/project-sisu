@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A page that is left while a frame receives more than is kept</title>
+<!-- The smoke test's check of the limit on what is kept of a response for a page that was left
+     (issue #736). A frame of another site (`localhost`) receives a response larger than the limit
+     while the page is away. The engine then loads the whole page again after Back, and the page
+     makes the frame anew. The frame says which of its scripts ran, and which request it got. -->
+<pre id="state">left big page: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  window.addEventListener("load", function () {
+    const again = sessionStorage.getItem("left") !== null;
+    sessionStorage.setItem("left", "yes");
+    window.addEventListener("message", function ({ data: { who, ran, request } }) {
+      // An `async` script has no fixed place among the others.
+      const names = ran.map(([name]) => name);
+      const ordered = names.filter((name) => name !== "async");
+      state.textContent =
+        "left big page: " + (again ? "loaded again" : "kept") + "; " + who + " ran " +
+        ordered.join(" ") + ", async " + (names.length - ordered.length) +
+        ", request " + request + ".";
+    });
+    const frame = document.createElement("iframe");
+    frame.src = "http://localhost:" + location.port +
+      "/left-scripts-big.html?who=big-cross" + (again ? "" : "&delay=1000");
+    document.body.appendChild(frame);
+    if (!again) {
+      setTimeout(() => location.assign("/left-away.html"), 500);
+    }
+  });
+</script>

@@ -9,12 +9,12 @@
 <meta charset="utf-8">
 <title>A page that is left while the scripts of its frames are on their way</title>
 <!-- The smoke test's check of the scripts of frames that arrive while their page is away (issue
-     #736). Two frames that run scripts are of this origin and three are of another site
+     #736). Two frames that run scripts are of this origin and two are of another site
      (`localhost`). The answers are held back until the page has been left, except that of
      `split-cross`, which gets the first script of its page at once and the rest later.
      `split-held-same` gets the first part while the page is away and the rest while the next page
-     is busy going back. `big-cross` is larger than what is kept for a document, so it is asked for
-     again. `left-refused.html` may not be shown in a frame, so nothing of it is kept, and it is
+     is busy going back.
+     `left-refused.html` may not be shown in a frame, so nothing of it is kept, and it is
      asked for once. Then the next page goes back. Each frame says which of its scripts ran and
      when, and this page shows that. The test reads the text.
      No frame of this origin is still being parsed when the page is left: navigating away aborts
@@ -44,7 +44,6 @@
       [other, "left-scripts-frame.html?delay=1000&who=held-cross"],
       [other, "left-scripts-split.html?who=split-cross"],
       [location.origin, "left-scripts-split.html?delay=1500&who=split-held-same"],
-      [other, "left-scripts-big.html?delay=1000&who=big-cross"],
       [location.origin, "left-refused.html?delay=1000"],
     ];
     for (const [origin, page] of frames) {
@@ -63,15 +62,14 @@
         done = true;
         const away = Number(sessionStorage.getItem("away"));
         const back = Number(sessionStorage.getItem("back"));
-        const lines = Array.from(said, ([who, { ran, request }]) => {
+        const lines = Array.from(said, ([who, { ran }]) => {
           // An `async` script has no fixed place among the others.
           const names = ran.map(([name]) => name);
           const ordered = names.filter((name) => name !== "async");
           const whileAway = ran.filter(([, time]) => time > away && time < back);
           return who + " ran " + ordered.join(" ") +
             ", async " + (names.length - ordered.length) +
-            ", while away " + whileAway.length +
-            (request ? ", request " + request : "");
+            ", while away " + whileAway.length;
         });
         fetch("/left-refused-count").then((response) => response.text()).then((count) => {
           state.textContent =

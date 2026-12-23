@@ -1652,7 +1652,7 @@ impl ScriptThread {
 
     /// Keeps a part of a navigation response as a networking task of its document. Past
     /// [`HELD_RESPONSE_LIMIT`](crate::event_loop::held_responses::HELD_RESPONSE_LIMIT) the fetch
-    /// is cancelled instead, and the document is loaded again once it is fully active.
+    /// is cancelled instead, and the page is loaded again when it is shown (`DiscardLeftPage`).
     fn hold_navigation_response(&self, pipeline_id: PipelineId, message: FetchResponseMsg) {
         // Only a chunk carries bytes, so only a chunk can be one too many.
         let chunk_of = match &message {
@@ -1684,6 +1684,11 @@ impl ScriptThread {
                 .0
                 .borrow_mut()
                 .retain(|&(id, _)| id != pipeline_id);
+            // A frame of another site cannot be loaded again by itself: the whole page is asked
+            // for again. The task below is for a page that is shown again before that is heard.
+            if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
+                window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
+            }
             Box::new(task!(load_again: move |cx| {
                 with_script_thread(|script_thread| script_thread.handle_reload(cx, pipeline_id))
             }))

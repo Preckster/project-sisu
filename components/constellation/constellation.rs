@@ -1951,6 +1951,9 @@ where
             ScriptToConstellationMessage::DiscardDocument => {
                 self.handle_discard_document(webview_id, source_pipeline_id);
             },
+            ScriptToConstellationMessage::DiscardLeftPage => {
+                self.handle_discard_left_page(webview_id, source_pipeline_id);
+            },
             ScriptToConstellationMessage::DiscardTopLevelBrowsingContext => {
                 self.handle_close_top_level_browsing_context(webview_id);
             },
@@ -6991,6 +6994,37 @@ where
             },
         };
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+    }
+
+    /// Discards the top-level page above the frame `pipeline_id`, as `handle_discard_document`
+    /// does, if that page is not the one that is shown (nor about to be). A frame can therefore
+    /// not reload the page that a person is looking at.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_discard_left_page(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let mut top = pipeline_id;
+        while let Some(parent) = self
+            .pipelines
+            .get(&top)
+            .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
+            .and_then(|context| context.parent_pipeline_id)
+        {
+            top = parent;
+        }
+        let Some(webview) = self.webviews.get(&webview_id) else {
+            return warn!("{pipeline_id}: Discarding after closure of {webview_id}");
+        };
+        let is_shown = self.pipelines.get(&top).is_none_or(|pipeline| {
+            self.browsing_contexts
+                .get(&pipeline.browsing_context_id)
+                .is_none_or(|context| context.pipeline_id == top)
+        });
+        let is_coming = webview
+            .pending_changes
+            .iter()
+            .any(|change| change.new_pipeline_id == top);
+        if top != pipeline_id && !is_shown && !is_coming {
+            self.handle_discard_document(webview_id, top);
+        }
     }
 
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.
