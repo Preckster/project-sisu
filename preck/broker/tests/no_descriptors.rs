@@ -211,7 +211,7 @@ fn answers_that_need_a_channel_are_refused_and_not_a_panic() {
     assert_eq!(
         answer
             .try_recv_timeout(Duration::from_secs(10))
-            .expect("the process is answered"),
+            .unwrap_or_else(|_| panic!("the process is answered")),
         PermissionAnswer::NotNow
     );
     let (callback, _answer) =
