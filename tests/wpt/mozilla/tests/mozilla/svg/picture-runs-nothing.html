@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Making the picture of an inline SVG runs nothing of the page</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+  let loads = 0;
+  let constructed = 0;
+  // Each call changes the drawing, so a copy that calls this would go on without end.
+  const imageHasLoaded = () => {
+    loads++;
+    document.getElementById("shape").setAttribute("width", 10 + loads);
+    document.getElementById("used-shape").setAttribute("width", 10 + loads);
+  };
+  customElements.define("x-counted", class extends HTMLElement {
+    constructor() {
+      super();
+      constructed++;
+    }
+  });
+</script>
+<svg width="100" height="100">
+  <rect id="shape" width="10" height="10"/>
+  <use href="#used"/>
+  <foreignObject width="50" height="50">
+    <img src="/images/green.png" onload="imageHasLoaded()">
+    <x-counted></x-counted>
+  </foreignObject>
+</svg>
+<svg width="100" height="100">
+  <g id="used">
+    <rect id="used-shape" width="10" height="10"/>
+    <foreignObject width="50" height="50">
+      <img src="/images/green.png" onload="imageHasLoaded()">
+      <x-counted></x-counted>
+    </foreignObject>
+  </g>
+</svg>
+<script>
+  const pause = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 200));
+  const loaded = new Promise(resolve => window.addEventListener("load", resolve));
+  promise_test(async () => {
+    await loaded;
+    for (let i = 0; i < 4; i++) {
+      await pause();
+      document.getElementById("shape").setAttribute("height", 20 + i);
+      document.getElementById("used-shape").setAttribute("height", 20 + i);
+    }
+    await pause();
+    assert_equals(loads, 2, "Calls of the two onload handlers");
+    assert_equals(constructed, 2, "Custom elements that were made");
+  }, "Handlers and custom elements in an inline SVG run once, however often it is drawn");
+</script>
