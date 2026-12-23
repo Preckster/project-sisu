@@ -24,8 +24,11 @@ use crate::paint::Paint;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::{Page, Stop};
+use crate::settings::place;
 use crate::sidebar::{Entry, Sidebar};
-use crate::strings::{settings as words, sidebar as sidebar_words};
+use crate::strings::{
+    location as location_words, settings as words, sidebar as sidebar_words,
+};
 use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
@@ -117,6 +120,20 @@ pub fn switch<'a, M: Clone + 'a>(
     mouse_area(both).on_press(press).into()
 }
 
+/// The name of the text field of "Add a site" or of the place, if it is open where the keyboard
+/// is and the arrows are not on a town.
+fn open_field(page: &Page) -> Option<&'static str> {
+    match page.focus {
+        Stop::Thing("site_data.keep_for_sites") if page.adding.is_some() => Some(words::ADD_FIELD),
+        Stop::Thing(place::ID) => page
+            .placing
+            .as_ref()
+            .filter(|field| field.chosen.is_none())
+            .map(|_| location_words::PLACE_FIELD),
+        _ => None,
+    }
+}
+
 /// One item as a widget, or nothing for the items that are only in the tree.
 fn item<'a, M: Clone + 'a>(
     paint: Paint,
@@ -126,7 +143,15 @@ fn item<'a, M: Clone + 'a>(
     send: fn(Act) -> M,
     around: &Around<M>,
 ) -> Option<Element<'a, M>> {
-    let keyboard = around.active && has_keyboard(page, item);
+    // While a text field is open it has the keyboard, and the button that opened it has no
+    // ring (one ring for each stop); a town that the arrows are on has the ring instead.
+    let open_field = open_field(page);
+    let keyboard = around.active &&
+        has_keyboard(page, item) &&
+        !(open_field.is_some() &&
+            item.kind == Kind::Button &&
+            !matches!(item.act, Act::Town(_)));
+    let field_keyboard = around.active && open_field == Some(item.name.as_str());
     let press = move |act: Act| send(act);
     let line =
         |words: &str, size: f32| -> Element<'a, M> { text(words.to_owned()).size(size).into() };
@@ -304,11 +329,16 @@ fn item<'a, M: Clone + 'a>(
                 }),
             keyboard,
         ),
-        Kind::Field => container(text(format!("{}|", item.value)).size(look::TEXT))
-            .padding(look::PANEL_PADDING)
-            .width(Fill)
-            .style(paint.panel())
-            .into(),
+        Kind::Field => {
+            let body = container(text(format!("{}|", item.value)).size(look::TEXT))
+                .padding(look::PANEL_PADDING)
+                .width(Fill)
+                .style(paint.panel());
+            container(body)
+                .padding(look::RING_WIDTH + look::RING_GAP)
+                .style(paint.field_ring(field_keyboard))
+                .into()
+        },
     };
     // The depth of an item is how far in it stands (a line under a setting, a button of a list).
     let widget: Element<'a, M> = if item.depth > 2 && item.region != Region::Side {

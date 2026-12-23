@@ -901,7 +901,7 @@ impl App {
     fn keyboard_place(&self) -> impl PartialEq + use<> {
         (
             self.focus,
-            self.settings.as_ref().map(|page| page.focus),
+            self.settings.as_ref().map(SettingsPage::keyboard_place),
             self.bookmarks.focus.clone(),
             self.history.focus.clone(),
         )

@@ -194,7 +194,9 @@ impl App {
             Action::Pointer => self.handle(Message::PointerDown),
             Action::OpenSettingsAtPlace => self.open_settings(OpenAt::Place),
             Action::TypeText(typed) => self.settings_text(&typed),
-            Action::SettingsDown => self.settings_input(SettingsInput::Key(SettingsKey::Down)),
+            Action::SettingsDown => {
+                self.handle(Message::SettingsInput(SettingsInput::Key(SettingsKey::Down)))
+            },
             // A text for the report's description, put in as an assistive tool does it: the
             // request names the node of the stop that holds the field (`SetValue`).
             Action::ReportDescribe(value) => match self.report_stop_index(ReportStop::Describe) {
