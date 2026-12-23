@@ -73,9 +73,7 @@ fn a_request_that_was_passed_on_keeps_its_turn() {
     }
 
     // The one of which nothing was heard stops counting, and the first that waits takes its turn.
-    let Ok(CoreResourceMsg::Fetch(passed, _)) =
-        port.try_recv_timeout(WAIT)
-    else {
+    let Ok(CoreResourceMsg::Fetch(passed, _)) = port.try_recv_timeout(WAIT) else {
         panic!("the request without any answer still counts");
     };
     assert_eq!(passed.id, ids[MOST_FETCHES_AT_ONCE]);
