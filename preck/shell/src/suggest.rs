@@ -372,6 +372,79 @@ mod tests {
         rows.iter().map(|row| row.title.as_str()).collect()
     }
 
+    fn open(list: &[(&str, &str)]) -> Vec<OpenTab> {
+        list.iter()
+            .zip(1..)
+            .map(|((title, url), number)| OpenTab {
+                id: number,
+                title: (*title).to_owned(),
+                url: (*url).to_owned(),
+                used: u64::from(number),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_open_page_is_offered_once_and_only_as_a_tab() {
+        let tabs = open(&[
+            ("Open", "https://example.org/a#one"),
+            ("Open", "https://example.org/a#two"),
+        ]);
+        let bookmarks = bookmarked(&[("Open", "https://example.org/a")]);
+        let history = visited(&[("Open", "https://example.org/a", 10)]);
+        let rows = suggest(&tabs, &bookmarks, &history, "open", NOW);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, Kind::Tab);
+        // The one that was in front later.
+        assert_eq!(rows[0].url, "https://example.org/a#two");
+        assert_eq!(rows[0].tab, Some(tabs[1].id));
+    }
+
+    #[test]
+    fn open_tabs_have_two_rows_of_their_own_and_say_that_enter_switches() {
+        let tabs = open(&[
+            ("Tab 1", "https://t.test/1"),
+            ("Tab 2", "https://t.test/2"),
+            ("Tab 3", "https://t.test/3"),
+        ]);
+        let pages: Vec<(String, String)> = (0..10)
+            .map(|number| {
+                (
+                    format!("Visit {number}"),
+                    format!("https://v.test/{number}"),
+                )
+            })
+            .collect();
+        let visits: Vec<(&str, &str, u64)> = pages
+            .iter()
+            .map(|(title, url)| (title.as_str(), url.as_str(), 10))
+            .collect();
+        let rows = suggest(
+            &tabs,
+            &Bookmarks::default(),
+            &visited(&visits),
+            ".test",
+            NOW,
+        );
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(rows.iter().filter(|row| row.kind == Kind::Tab).count(), 2);
+        assert_eq!(rows[0].name(), "Switch to tab: Tab 3, t.test/3");
+        let mut panel = Panel::new(".test", rows).unwrap();
+        panel.highlighted = Some(0);
+        assert_eq!(panel.enter_line(), EnterLine::Switch("Tab 3".to_owned()));
+    }
+
+    #[test]
+    fn a_pause_in_typing_tells_how_many_rows_there_are() {
+        let history = visited(&[("Plain", "https://example.org/", 10)]);
+        let rows = suggest(&[], &Bookmarks::default(), &history, "plain", NOW);
+        let said = Panel::new("plain", rows).unwrap().announcement();
+        assert!(
+            said.ends_with(&format!(". {}", strings::ONE_SUGGESTION)),
+            "{said}"
+        );
+    }
+
     #[test]
     fn nothing_typed_gives_no_rows_and_every_word_must_be_found_in_a_visited_page() {
         let history = visited(&[
