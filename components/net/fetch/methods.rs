@@ -125,6 +125,8 @@ pub type BackpressureListener = watch::Receiver<u64>;
 pub struct CancellationListener {
     cancelled: AtomicBool,
     notify: Arc<Notify>,
+    /// Set once the answer is a file that is downloaded: the page's end no longer ends it.
+    kept_for_download: AtomicBool,
 }
 
 impl CancellationListener {
@@ -143,6 +145,18 @@ impl CancellationListener {
             self.notify.notify_waiters();
         }
         future
+    }
+
+    /// The fetch is now a download, which belongs to the person and not to the page.
+    pub(crate) fn keep_for_download(&self) {
+        self.kept_for_download.store(true, Ordering::Release);
+    }
+
+    /// A cancel that the page asked for, or that follows from its end.
+    pub(crate) fn cancel_for_page(&self) {
+        if !self.kept_for_download.load(Ordering::Acquire) {
+            self.cancel();
+        }
     }
 
     pub fn cancel(&self) {

@@ -2598,6 +2598,9 @@ impl Document {
         // Step 18. Run any unloading document cleanup steps for oldDocument that are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
 
+        // After `pagehide` and `unload`, so that the fetches which they started are told of.
+        self.window.as_global_scope().fetch_group().page_is_gone();
+
         // https://w3c.github.io/FileAPI/#lifeTime
         self.window.as_global_scope().clean_up_all_file_resources();
 
@@ -3105,6 +3108,7 @@ impl Document {
         let exited_window = self.window();
         // Step 2. Abort document.
         self.abort(cx, AbortReason::Destroy);
+        exited_window.as_global_scope().fetch_group().page_is_gone();
         // Step 3. Set document's salvageable state to false.
         self.salvageable.set(false);
         // Step 4. Let ports be the list of MessagePorts whose relevant

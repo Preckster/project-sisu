@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1902,6 +1902,253 @@ fn test_screenshot_asked_for_while_a_page_is_pending_shows_the_typed_page() {
     });
     let image = screenshot.take().unwrap().expect("No screenshot");
     assert_eq!(image.get_pixel(10, 10).0, [0, 255, 0, 255]);
+}
+
+/// Read a request up to the end of its headers, and give the first line.
+fn read_head(stream: &TcpStream) -> String {
+    let mut reader = BufReader::new(stream);
+    let mut first = String::new();
+    let _ = reader.read_line(&mut first);
+    let mut header = String::new();
+    while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+        header.clear();
+    }
+    first
+}
+
+/// A server that takes one request and never answers it. It tells of the request, and of the
+/// end of its connection.
+fn server_that_never_answers() -> (String, Receiver<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = asked.send(());
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {}
+        let _ = ended.send(());
+    });
+    (url, was_asked, has_ended)
+}
+
+fn wait_for_signal(servo_test: &ServoTest, signal: &Receiver<()>, what: &str) {
+    spin_for(servo_test, what, || signal.try_recv().is_ok());
+}
+
+/// Open a page which `page` makes from the address of a server that never answers, and wait for
+/// its request. A `keepalive` request has `limit_ms` once its page is gone. Gives the signal of
+/// the end of the request's connection.
+fn open_on_a_silent_server(
+    page: impl FnOnce(&str) -> String,
+    limit_ms: u64,
+) -> (ServoTest, WebView, Receiver<()>) {
+    let (url, was_asked, has_ended) = server_that_never_answers();
+    let servo_test = ServoTest::new();
+    servo_test.servo().set_preference(
+        "network_keepalive_page_gone_timeout_ms",
+        PrefValue::UInt(limit_ms),
+    );
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page(&url)).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_asked, "the request");
+    (servo_test, webview, has_ended)
+}
+
+fn beacon_page(url: &str) -> String {
+    format!("data:text/html,<script>navigator.sendBeacon('{url}')</script>")
+}
+
+#[test]
+fn test_a_beacon_to_a_silent_server_is_ended_some_time_after_its_tab_is_closed() {
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(beacon_page, 500);
+    // Longer than the limit, which does not start while the page is there.
+    spin_a_while(&servo_test);
+    assert!(has_ended.try_recv().is_err(), "ended under an open page");
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the beacon");
+}
+
+#[test]
+fn test_a_beacon_of_a_page_that_is_left_is_ended() {
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(beacon_page, 500);
+    webview.load(Url::parse("data:text/html,next").unwrap());
+    wait_for_signal(&servo_test, &has_ended, "the end of the beacon");
+}
+
+#[test]
+fn test_a_beacon_of_a_removed_frame_is_ended() {
+    let page = |url: &str| {
+        format!(
+            "data:text/html,<iframe srcdoc=\"<script>navigator.sendBeacon('{url}')</script>\">\
+             </iframe>"
+        )
+    };
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(page, 500);
+    let removed = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('iframe').remove()",
+    );
+    assert!(removed.is_ok(), "{removed:?}");
+    wait_for_signal(&servo_test, &has_ended, "the end of the beacon");
+}
+
+#[test]
+fn test_a_fetch_without_keepalive_still_ends_with_its_tab() {
+    let page =
+        |url: &str| format!("data:text/html,<script>fetch('{url}', {{mode: 'no-cors'}})</script>");
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(page, 600_000);
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the fetch");
+}
+
+#[test]
+fn test_a_keepalive_fetch_of_a_worker_is_ended_after_its_tab_is_closed() {
+    let page = |url: &str| {
+        format!(
+            "data:text/html,<script>new Worker(`data:text/javascript,\
+             fetch('{url}', {{mode: 'no-cors', keepalive: true}})`)</script>"
+        )
+    };
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(page, 500);
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the fetch");
+}
+
+/// The preflight is answered only when the tab is gone, so the request itself is not out yet
+/// when its page ends.
+#[test]
+fn test_a_keepalive_fetch_arrives_after_its_tab_is_closed() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (preflight, was_preflighted) = channel();
+    let (answer, may_answer) = channel::<()>();
+    let (arrived, has_arrived) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(read_head(&stream).starts_with("OPTIONS "));
+        let _ = preflight.send(());
+        let _ = may_answer.recv();
+        let _ = stream.write_all(
+            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
+              Access-Control-Allow-Headers: x-a\r\nConnection: close\r\n\r\n",
+        );
+        drop(stream);
+        let (stream, _) = listener.accept().unwrap();
+        if read_head(&stream).starts_with("GET ") {
+            let _ = arrived.send(());
+        }
+    });
+
+    let servo_test = ServoTest::new();
+    let page = format!(
+        "data:text/html,<script>fetch('{url}', {{keepalive: true, headers: {{'x-a': '1'}}}})\
+         </script>"
+    );
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_preflighted, "the preflight");
+    drop(webview);
+    spin_a_while(&servo_test);
+    answer.send(()).unwrap();
+    wait_for_signal(&servo_test, &has_arrived, "the request");
+}
+
+#[derive(Default)]
+struct DownloadKeeper(RefCell<Option<net::download::Download>>);
+
+impl WebViewDelegate for DownloadKeeper {
+    fn request_download(&self, _: WebView, download: net::download::Download) {
+        *self.0.borrow_mut() = Some(download);
+    }
+}
+
+/// A server of a file without a `Content-Length`: it sends `first`, and sends the rest and
+/// closes when told to.
+fn server_of_a_held_file() -> (Url, Sender<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (go_on, may_go_on) = channel::<()>();
+    let (gone, was_stopped) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\n\
+              Connection: close\r\n\r\nfirst",
+        );
+        let _ = may_go_on.recv();
+        let _ = stream.write_all(b" rest");
+        // A browser that has stopped the transfer closes; one that has not, takes more.
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut byte = [0];
+        for _ in 0..20 {
+            if matches!(stream.read(&mut byte), Ok(0)) || stream.write_all(b".").is_err() {
+                let _ = gone.send(());
+                return;
+            }
+        }
+    });
+    (url, go_on, was_stopped)
+}
+
+fn start_a_download(servo_test: &ServoTest, url: Url) -> (WebView, net::download::Download) {
+    let keeper = Rc::new(DownloadKeeper::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(keeper.clone())
+        .url(url)
+        .build();
+    spin_for(servo_test, "the download", || keeper.0.borrow().is_some());
+    let download = keeper.0.borrow_mut().take().unwrap();
+    // The page has been told that there is nothing to show, and has cancelled its load.
+    spin_a_while(servo_test);
+    (webview, download)
+}
+
+/// The page's cancel, and the end of the page, leave a download alone (#743).
+#[test]
+fn test_a_download_goes_on_after_its_tab_is_closed() {
+    let (url, go_on, _was_stopped) = server_of_a_held_file();
+    let servo_test = ServoTest::new();
+    let (webview, download) = start_a_download(&servo_test, url);
+    drop(webview);
+    spin_a_while(&servo_test);
+    go_on.send(()).unwrap();
+
+    let file = RefCell::new(Vec::new());
+    let end = RefCell::new(None);
+    spin_for(&servo_test, "the end of the file", || {
+        for event in download.events.try_iter() {
+            match event {
+                net::download::DownloadEvent::Chunk(chunk) => {
+                    file.borrow_mut().extend_from_slice(&chunk)
+                },
+                other => *end.borrow_mut() = Some(format!("{other:?}")),
+            }
+        }
+        end.borrow().is_some()
+    });
+    assert_eq!(end.into_inner().as_deref(), Some("Done"));
+    assert!(file.into_inner().starts_with(b"first rest"));
+}
+
+#[test]
+fn test_a_download_that_the_person_stops_is_ended() {
+    let (url, go_on, was_stopped) = server_of_a_held_file();
+    let servo_test = ServoTest::new();
+    let (_webview, download) = start_a_download(&servo_test, url);
+    drop(download);
+    go_on.send(()).unwrap();
+    wait_for_signal(&servo_test, &was_stopped, "the end of the transfer");
 }
 
 /// A frame that still waits for its server has no document. Closing its tab ends the wait, and

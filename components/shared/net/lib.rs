@@ -818,6 +818,9 @@ pub enum FetchChannels {
 pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
+    /// These `keepalive` fetches belong to a page that is gone. Those that still run after
+    /// `network_keepalive_page_gone_timeout_ms` are cancelled.
+    PageGone(Vec<RequestId>),
     /// The page is gone: forget the answers that are kept for its preloads and that no request
     /// has used. Only the constellation sends this.
     ForgetPreloadsOfPage(PipelineId),
@@ -958,6 +961,11 @@ enum ToFetchThreadMessage {
         /* core resource thread channel */ CoreResourceThread,
     ),
     FetchResponse(FetchResponseMsg),
+    /// Goes through this thread so that it cannot overtake the `StartFetch` of one of them.
+    PageGone {
+        request_ids: Vec<RequestId>,
+        core_resource_thread: CoreResourceThread,
+    },
     /// Stop the background thread.
     Exit,
 }
@@ -1079,6 +1087,13 @@ impl FetchThread {
                     // during this time.
                     let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids));
                 },
+                Ok(ToFetchThreadMessage::PageGone {
+                    request_ids,
+                    core_resource_thread,
+                }) => {
+                    // As for `Cancel`, the networking task may be gone at shutdown.
+                    let _ = core_resource_thread.send(CoreResourceMsg::PageGone(request_ids));
+                },
                 Ok(ToFetchThreadMessage::Exit) | Err(_) => break,
             }
         }
@@ -1162,6 +1177,20 @@ pub fn send_blocking_fetch(
         ))
         .map_err(|_| NetworkError::ConnectionFailure)?;
     Ok(action_receiver)
+}
+
+/// The page that made these `keepalive` requests is gone: they get a time limit.
+pub fn limit_fetches_of_gone_page(
+    request_ids: Vec<RequestId>,
+    core_resource_thread: &CoreResourceThread,
+) {
+    let _ = FETCH_THREAD
+        .get_or_init(FetchThread::spawn)
+        .sender
+        .send(ToFetchThreadMessage::PageGone {
+            request_ids,
+            core_resource_thread: core_resource_thread.clone(),
+        });
 }
 
 /// Instruct the resource thread to cancel an existing request. Does nothing if the

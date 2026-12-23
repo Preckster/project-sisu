@@ -3364,10 +3364,6 @@ impl ScriptThread {
         };
 
         if is_204_205 {
-            // The server has answered, so the exit of this pipeline must not cancel the fetch: a
-            // file that is being downloaded arrives on it (net tells the page "no content").
-            self.incomplete_loads.borrow_mut()[idx].controller.ignore();
-
             // If we have an existing window that is being navigated:
             if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
                 let window_proxy = window.window_proxy();

@@ -11,6 +11,7 @@ use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::thread;
+use std::time::Duration;
 
 use cookie::Cookie;
 use embedder_traits::GenericEmbedderProxy;
@@ -522,8 +523,24 @@ impl ResourceChannelManager {
                     .into_iter()
                     .filter_map(|request_id| self.cancellation_listener(request_id))
                 {
-                    cancellation_listener.cancel();
+                    cancellation_listener.cancel_for_page();
                 }
+            },
+            CoreResourceMsg::PageGone(request_ids) => {
+                // Weak, so that a fetch which ends before the limit leaves nothing behind.
+                let listeners: Vec<_> = request_ids
+                    .into_iter()
+                    .filter_map(|id| self.cancellation_listeners.get(&id).cloned())
+                    .collect();
+                let limit = Duration::from_millis(servo_config::pref!(
+                    network_keepalive_page_gone_timeout_ms
+                ));
+                spawn_task(async move {
+                    tokio::time::sleep(limit).await;
+                    for listener in listeners.iter().filter_map(Weak::upgrade) {
+                        listener.cancel_for_page();
+                    }
+                });
             },
             CoreResourceMsg::SetResponseBackpressure(request_id, num_bytes) => {
                 if let Some(sender) = self.backpressure_sender(request_id) {
