@@ -1183,3 +1183,164 @@ fn test_socks5_password_of_a_variable_is_given_to_the_proxy_only() {
         "{head}"
     );
 }
+
+#[test]
+fn test_a_onion_name_without_a_proxy_is_refused() {
+    let words = NetworkError::HttpError(
+        "Nothing was sent, because an .onion name is never looked up by this computer, and only \
+         a proxy can reach it."
+            .into(),
+    );
+    let refused = Route::Refuse(Refusal::Onion);
+    for host in ["abc.onion", "ABC.Onion", "www.abc.onion.", "onion"] {
+        for secure in [false, true] {
+            assert_eq!(
+                ProxyConfig::direct().route(secure, host),
+                &refused,
+                "{host}"
+            );
+        }
+    }
+    for host in ["onion.invalid", "abc-onion", "abc.onion.invalid"] {
+        assert_eq!(
+            ProxyConfig::direct().route(true, host),
+            &Route::Direct,
+            "{host}"
+        );
+    }
+    // A lookup by the system would fail with words of its own.
+    for scheme in ["http", "https"] {
+        let response = get(ProxyConfig::direct(), &format!("{scheme}://abc.onion/"));
+        assert_eq!(response.get_network_error(), Some(&words), "{scheme}");
+    }
+    for url in ["ws://abc.onion/", "wss://abc.onion/"] {
+        let response = open_websocket(ProxyConfig::direct(), url);
+        let error = format!("{:?}", response.get_network_error());
+        assert!(error.contains("Onion"), "{url}: {error}");
+    }
+}
+
+#[test]
+fn test_a_onion_name_goes_to_the_proxy_whatever_the_exceptions_say() {
+    let (proxy_address, heads) = fake_proxy(&[OK]);
+    let config = manual(&proxy_address, "onion, abc.onion");
+    assert_eq!(
+        config.route(false, "abc.onion"),
+        &proxy(&format!("http://{proxy_address}"))
+    );
+    get(config, "http://abc.onion/");
+    let head = heads.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(head.starts_with("GET http://abc.onion/ "), "{head}");
+}
+
+/// The system looks up the proxy's own host, so it must not be such a name either.
+#[test]
+fn test_a_proxy_at_a_onion_name_is_refused() {
+    for url in ["http://abc.onion:3128", "socks5://abc.onion"] {
+        assert_eq!(
+            routes(&manual(url, "")),
+            both(Route::Refuse(Refusal::Onion)),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn test_a_file_of_another_computer_is_refused_while_not_direct() {
+    let words = NetworkError::HttpError(
+        "Nothing was sent, because a file on another computer cannot be opened while a proxy is \
+         set."
+            .into(),
+    );
+    let not_direct = [
+        manual("127.0.0.1:1", ""),
+        // An exception does not make the connection direct.
+        manual("127.0.0.1:1", "server.invalid"),
+        system(&[("https_proxy", "127.0.0.1:1")]),
+        system(&[("http_proxy", "127.0.0.1:1")]),
+        ProxyConfig::new("refuse", "", "", |_| None),
+    ];
+    for config in not_direct {
+        assert!(!config.is_direct(), "{config:?}");
+        for url in [
+            "file://server.invalid/share/a.txt",
+            "file://192.0.2.1/a.txt",
+        ] {
+            let response = get(config.clone(), url);
+            assert_eq!(
+                response.get_network_error(),
+                Some(&words),
+                "{config:?} {url}"
+            );
+        }
+        // A file of this computer is not refused. It does not exist, which is another error.
+        let response = get(config.clone(), "file:///no/such/file");
+        assert_ne!(response.get_network_error(), Some(&words), "{config:?}");
+    }
+    assert!(ProxyConfig::direct().is_direct());
+    let response = get(ProxyConfig::direct(), "file://server.invalid/share/a.txt");
+    assert_ne!(response.get_network_error(), Some(&words));
+}
+
+/// A proxy that takes the connection and then says nothing, or stops after `replies`.
+fn silent_proxy(replies: &'static [&'static [u8]]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut message = [0; 512];
+            for reply in replies {
+                let _ = stream.read(&mut message);
+                let _ = stream.write_all(reply);
+            }
+            held.push(stream);
+        }
+    });
+    address
+}
+
+#[test]
+fn test_a_silent_proxy_fails_the_request_after_the_time_limit() {
+    let words = NetworkError::HttpError(
+        "Nothing was sent, because the proxy did not answer in time.".into(),
+    );
+    let (port, reached) = trap();
+    let proxies = [
+        // `CONNECT`: no answer, and half of one.
+        silent_proxy(&[]),
+        silent_proxy(&[b"HTTP/1.1 200 "]),
+        // SOCKS5: silent at the greeting, and at the request.
+        format!("socks5://{}", silent_proxy(&[])),
+        format!("socks5://{}", silent_proxy(&[&[5, 0]])),
+    ];
+    for address in proxies {
+        let config = manual(&address, "").with_handshake_limit(Duration::from_millis(500));
+        let response = get(config.clone(), &format!("https://127.0.0.1:{port}/"));
+        assert_eq!(response.get_network_error(), Some(&words), "{address}");
+        let response = open_websocket(config, &format!("ws://127.0.0.1:{port}/"));
+        assert!(response.get_network_error().is_some(), "{address}");
+    }
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn test_a_socks5_proxy_that_rejects_the_password_is_named() {
+    let (port, reached) = trap();
+    // Asks for a user name and password, and then says no.
+    let address = failing_socks(&[&[5, 2], &[1, 1]]);
+    let config = system(&[("all_proxy", &format!("socks5://user:wrong@{address}"))]);
+    for scheme in ["http", "https"] {
+        let response = get(config.clone(), &format!("{scheme}://127.0.0.1:{port}/"));
+        assert_eq!(
+            response.get_network_error(),
+            Some(&NetworkError::HttpError(
+                "Nothing was sent, because the proxy did not accept the user name and password."
+                    .into()
+            )),
+            "{scheme}"
+        );
+    }
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}

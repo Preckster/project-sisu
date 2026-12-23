@@ -333,6 +333,8 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     assert_eq!(end(&slow), changed);
     assert_eq!(end(&unsized_download), changed);
     assert_eq!(end(&silent), changed);
+    // So does the one that was waiting in the cache for the first download.
+    assert_eq!(end(&waiting), changed);
     // The old proxy gets the end of each connection, and nothing else. The one of the WebSocket
     // is told apart by its last head, which is the handshake inside the tunnel.
     assert_eq!(
@@ -347,10 +349,11 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
         ]
     );
 
-    // The one that was waiting in the cache asks anew, under the new proxy, and the part of the
-    // download that was cut off is not taken from the cache.
+    // The part of the download that was cut off is not taken from the cache: the same address is
+    // asked for anew, under the new proxy.
+    let slow = fetch(&thread, "http://download.invalid/slow");
     assert!(request_of(&new).starts_with("GET http://download.invalid/slow "));
-    first_part(&waiting);
+    first_part(&slow);
     let again = fetch(&thread, "http://idle.invalid/idle");
     assert_eq!(end(&again), Ok(()));
     assert!(request_of(&new).starts_with("GET http://idle.invalid/idle "));
@@ -382,7 +385,7 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     drop(hold);
 
     socket.failed();
-    assert_eq!(end(&waiting), changed);
+    assert_eq!(end(&slow), changed);
     let refused = fetch(&thread, "http://refused.invalid/");
     assert!(end(&refused).is_err());
     nothing_happens(&new);

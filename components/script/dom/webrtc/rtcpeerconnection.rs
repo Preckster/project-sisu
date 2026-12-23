@@ -59,6 +59,7 @@ use crate::dom::rtcsessiondescription::RTCSessionDescription;
 use crate::dom::rtctrackevent::RTCTrackEvent;
 use crate::dom::window::Window;
 use crate::dom::{Promise, RootedPromise, TracedPromise};
+use crate::event_loop::script_thread::ScriptThread;
 use crate::realms::enter_auto_realm;
 use crate::tasks::task_source::SendableTaskSource;
 
@@ -216,6 +217,7 @@ impl RTCPeerConnection {
         let signaller = peer_connection.make_signaller();
         *peer_connection.controller.safe_borrow_mut(cx) =
             Some(ServoMedia::get().create_webrtc(signaller));
+        ScriptThread::track_peer_connection(&peer_connection);
         peer_connection
     }
 
@@ -906,6 +908,14 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
     ) -> Fallible<DomRoot<RTCPeerConnection>> {
         // Step 1. If any of the steps enumerated below fails for a reason not specified here, throw
         // an UnknownError with the message attribute set to an appropriate description.
+
+        // WebRTC sends datagrams of its own, which no proxy of ours carries (rule XP12 of
+        // `docs/design/proxy.md`). This holds whatever `dom_webrtc_enabled` says.
+        if !ScriptThread::connection_is_direct() {
+            return Err(Error::NotSupported(Some(
+                "WebRTC is off while a proxy is set".to_owned(),
+            )));
+        }
 
         if !ServoMedia::get().supports_webrtc() {
             return Err(Error::NotSupported(Some(

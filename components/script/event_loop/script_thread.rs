@@ -131,14 +131,17 @@ use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
+use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::RTCPeerConnectionMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{LivePromiseReferences, Trusted};
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::weakref::DOMTracker;
 use crate::dom::csp::{CspReporting, GlobalCspReporting, Violation};
 use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReactionStack,
@@ -156,6 +159,7 @@ use crate::dom::servoparser::{ParserContext, ServoParser};
 use crate::dom::types::DebuggerGlobalScope;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::webrtc::rtcpeerconnection::RTCPeerConnection;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 #[cfg(feature = "devtools")]
@@ -442,6 +446,12 @@ pub struct ScriptThread {
     /// A list of URLs that can access privileged internal APIs.
     #[no_trace]
     privileged_urls: Vec<ServoUrl>,
+
+    /// Whether no proxy is set (XP12).
+    connection_is_direct: Cell<bool>,
+
+    /// Every `RTCPeerConnection` of this event loop, to close them when a proxy is set (XP12).
+    peer_connections: DOMTracker<RTCPeerConnection>,
 
     #[cfg(feature = "devtools")]
     devtools_state: DevtoolsState,
@@ -1060,6 +1070,8 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
+                    connection_is_direct: Cell::new(state.connection_is_direct),
+                    peer_connections: DOMTracker::new(),
                     this: weak_script_thread.clone(),
                     #[cfg(feature = "devtools")]
                     devtools_state: Default::default(),
@@ -1077,6 +1089,27 @@ impl ScriptThread {
         SCRIPT_THREAD_ROOT.with(|root| {
             root.set(Some(Rc::as_ptr(script_thread)));
         });
+    }
+
+    /// Runs the tasks that are queued, and the tasks that they queue, as a turn of the event loop does but
+    /// without waiting for one, for `boa/test_window.rs`.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn run_tasks_for_a_test(&self, cx: &mut JSContext) {
+        loop {
+            let fully_active = self.get_fully_active_document_ids();
+            let Ok(message) = self.task_queue.take_tasks_and_recv(&fully_active) else {
+                return;
+            };
+            let _ = self.handle_message(cx, MixedMessage::FromScript(message));
+        }
+    }
+
+    /// What the constellation's `ExitPipeline` does here, for `boa/test_window.rs`: the page is gone.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn exit_page_for_a_test(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        let webview_id = document.expect("the page has a document").webview_id();
+        self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, DiscardBrowsingContext::Yes);
     }
 
     /// What the constellation's `ExitScriptThread` does here, for `boa/test_window.rs`: every pipeline exits and
@@ -2062,6 +2095,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::RefreshCursor(pipeline_id) => {
                 self.handle_refresh_cursor(cx, pipeline_id);
+            },
+            ScriptThreadMessage::SetConnectionIsDirect(direct) => {
+                self.set_connection_is_direct(cx, direct)
             },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
                 let mut current_preferences = prefs::get().clone();
@@ -4759,6 +4795,32 @@ impl ScriptThread {
             return;
         };
         document.event_handler().handle_refresh_cursor(cx);
+    }
+
+    /// Whether no proxy is set (XP12). Without a script thread to ask, the answer is no.
+    pub(crate) fn connection_is_direct() -> bool {
+        with_script_thread(|script_thread| script_thread.connection_is_direct.get())
+    }
+
+    pub(crate) fn track_peer_connection(connection: &RTCPeerConnection) {
+        with_script_thread(|script_thread| script_thread.peer_connections.track(connection))
+    }
+
+    /// Rule XP12 of `docs/design/proxy.md`, for a change while pages are open.
+    fn set_connection_is_direct(&self, cx: &mut JSContext, direct: bool) {
+        self.connection_is_direct.set(direct);
+        if direct {
+            return;
+        }
+        // Collected first: closing runs script, which may look at the list.
+        let mut connections = vec![];
+        self.peer_connections
+            .for_each(|connection| connections.push(connection));
+        for connection in connections {
+            let global = connection.global();
+            let mut realm = enter_auto_realm(cx, &*global);
+            connection.Close(&mut realm.current_realm());
+        }
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {

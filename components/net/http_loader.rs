@@ -2087,7 +2087,11 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
 
         loop {
             match ch.1.recv().await {
-                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) | Some(Data::Error(_)) => {
+                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) => {},
+                // Only a change of the proxy configuration sends this to a waiting consumer.
+                Some(Data::Error(error)) => {
+                    *response = Some(Response::network_error(error));
+                    break;
                 },
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {

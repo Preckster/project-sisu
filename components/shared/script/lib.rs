@@ -152,12 +152,17 @@ pub enum UpdatePipelineIdReason {
     Navigation,
     /// The pipeline id is being updated due to a history traversal.
     Traversal,
+    /// The pipeline id is being updated due to a history traversal that had to load the
+    /// document again. The `<iframe>` gets a `load` event when that load finishes.
+    Reload,
 }
 
 /// Messages sent to the `ScriptThread` event loop from the `Constellation`, `Paint`, and (for
 /// now) `Layout`.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
 pub enum ScriptThreadMessage {
+    /// Whether no proxy is set, said again when that changes (XP12).
+    SetConnectionIsDirect(bool),
     /// Update the state of a service worker.
     UpdateServiceWorkerState {
         /// The identity of the service worker.
@@ -520,6 +525,9 @@ pub struct InitialScriptState {
     pub player_context: WindowGLContext,
     /// A list of URLs that can access privileged internal APIs.
     pub privileged_urls: Vec<ServoUrl>,
+    /// Whether no proxy is set. It is all that a content process is told of the proxy
+    /// configuration (rules XP11 and XP12 of `docs/design/proxy.md`).
+    pub connection_is_direct: bool,
     /// A copy of constellation's `UserContentManagerId` to `UserContents` map.
     pub user_contents_for_manager_id: FxHashMap<UserContentManagerId, UserContents>,
     /// Whether or not the embedder has indicated that networking is online.

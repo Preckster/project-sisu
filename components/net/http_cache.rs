@@ -25,7 +25,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{CacheMode, Request};
 use net_traits::response::{Response, ResponseBody};
-use net_traits::{CacheEntryDescriptor, Metadata, ResourceFetchTiming};
+use net_traits::{CacheEntryDescriptor, Metadata, NetworkError, ResourceFetchTiming};
 use parking_lot::{Mutex as ParkingLotMutex, RwLock as ParkingLotRwLock};
 use quick_cache::sync::{Cache, PlaceholderGuard};
 use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
@@ -37,6 +37,7 @@ use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unb
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
 
 use crate::disk_cache::DiskCache;
+use crate::door::Refusal;
 use crate::fetch::methods::{Data, DoneChannel};
 
 /// A duration in seconds.
@@ -1076,7 +1077,12 @@ impl HttpCache {
             if awaiting_consumers.is_empty() {
                 continue;
             }
-            let to_send = if cached_resource.aborted.load(Ordering::Acquire) {
+            let changed = NetworkError::HttpError(Refusal::Changed.to_string());
+            let to_send = if actual_response.get_network_error() == Some(&changed) {
+                // XP10: a load that a change of the proxy cuts off fails, for those who wait
+                // for it as well.
+                Data::Error(changed)
+            } else if cached_resource.aborted.load(Ordering::Acquire) {
                 // In the case of an aborted fetch,
                 // wake-up all awaiting consumers.
                 // Each will then start a new network request.
