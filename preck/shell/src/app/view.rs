@@ -23,6 +23,7 @@ impl App {
             variant,
             &self.system,
         ));
+        self.show_rings();
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
@@ -181,7 +182,7 @@ impl App {
         let field = container(field)
             .width(Fill)
             .padding(look::RING_WIDTH)
-            .style(paint.ring(focus == Focus::Address));
+            .style(paint.field_ring(focus == Focus::Address));
 
         let toolbar = row![
             history(Command::Back, Icon::Back, look::ICON_HISTORY),
@@ -604,7 +605,18 @@ fn with_hint(
     .into()
 }
 
-/// Draws a ring round a control if it has the keyboard. The space for the ring is always there
+/// The ring of a text field, drawn whenever it has the keyboard.
+pub(super) fn field_ring<'a>(
+    paint: Paint,
+    control: impl Into<Element<'a, Message>>,
+    focused: bool,
+) -> iced::widget::Container<'a, Message> {
+    container(control)
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(paint.field_ring(focused))
+}
+
+/// Draws a ring round a control if the keyboard brought the keyboard's place there. The space for the ring is always there
 /// (and is empty when the control does not have the keyboard), so that nothing moves when the
 /// keyboard does.
 pub(super) fn ring<'a>(

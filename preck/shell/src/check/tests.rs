@@ -73,6 +73,53 @@ fn to_the_tour(script: &mut Script) -> u64 {
     7
 }
 
+/// Goes through the check of the ring of the keyboard, as a window that does it right would.
+fn through_the_ring(script: &mut Script, page: &PageState, redraws: u64) -> (PageState, Focus) {
+    let mut page = page.clone();
+    let mut focus = Focus::Address;
+    script.see_rings(true);
+    for (index, (action, expect, drawn)) in ring_steps().into_iter().enumerate() {
+        // The first poll after the tour only notices that the tour is over.
+        let mut asked = script.poll(&page, 1, redraws, focus);
+        if asked.is_none() {
+            asked = script.poll(&page, 1, redraws, focus);
+        }
+        assert_eq!(asked, Some(action.clone()), "ring step {index}");
+        focus = expect;
+        script.see_rings(drawn);
+        if action == Action::Reload {
+            // The step is not done before the page has loaded again.
+            assert_eq!(script.poll(&page, 1, redraws + 1, focus), None);
+            page.loads += 1;
+        }
+        assert_eq!(
+            script.poll(&page, 1, redraws + 2, focus),
+            None,
+            "ring step {index}"
+        );
+    }
+    (page, focus)
+}
+
+#[test]
+fn a_ring_that_stays_after_a_click_or_does_not_come_back_with_a_key_fails() {
+    for (index, (_, expect, drawn)) in ring_steps().into_iter().enumerate() {
+        let mut script = script();
+        script.stage = Stage::Ring { index, asked: None };
+        let both = page(TWO, "Page two 0.7", true, 7, 20);
+        assert!(script.poll(&both, 1, 0, expect).is_some());
+        let loaded = page(TWO, "Page two 0.8", true, 8, 24);
+        script.see_rings(!drawn);
+        assert_eq!(script.poll(&loaded, 1, 299, expect), None, "step {index}");
+        match script.poll(&loaded, 1, 300, expect) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains("ring"), "{message}")
+            },
+            other => panic!("step {index}: expected a failure, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_whole_run_passes() {
     let mut script = script();
@@ -113,6 +160,8 @@ fn a_whole_run_passes() {
 
     // The tour is over: an assistive tool works on the address field, and then the keyboard
     // goes to the field and the panel is shown.
+    assert_eq!(focus, Focus::Address);
+    let (both, focus) = through_the_ring(&mut script, &both, redraws);
     let focus = through_the_edits(&mut script, &both, redraws, focus);
     assert_eq!(focus, Focus::Address);
 
@@ -138,9 +187,9 @@ fn a_whole_run_passes() {
         Some(Action::Finish(Ok(())))
     );
     // Seven steps of the pages loading and going back and forth, twenty-one moves of the
-    // keyboard (twelve of them with a picture), seven edits of the address field, four of the
-    // page's tree, and the last picture.
-    assert_eq!(script.report().len(), 7 + 21 + 12 + 7 + 4 + 1);
+    // keyboard (twelve of them with a picture), seven looks at the ring, seven edits of the
+    // address field, four of the page's tree, and the last picture.
+    assert_eq!(script.report().len(), 7 + 21 + 12 + 7 + 7 + 4 + 1);
 }
 
 /// What the reader of the window's tree finds on the second test page.
@@ -421,6 +470,7 @@ fn an_edit_that_never_shows_in_the_field_fails_and_says_what_was_found() {
             script.poll(&both, 1, redraws, focus);
         }
     }
+    let (both, focus) = through_the_ring(&mut script, &both, redraws);
     let first = edits(TWO).remove(0);
     let mut asked = script.poll(&both, 1, redraws, focus);
     if asked.is_none() {
@@ -567,7 +617,9 @@ fn without_a_screenshot_the_tour_still_checks_the_keys() {
         assert_eq!(script.poll(&both, 1, redraws, focus), None);
         redraws += 1;
     }
-    // The tour is over; the first thing an assistive tool does to the address field is next.
+    // The tour is over; the ring is looked at, and then the first thing an assistive tool does
+    // to the address field is next.
+    let (both, focus) = through_the_ring(&mut script, &both, redraws);
     let mut next = script.poll(&both, 1, redraws, focus);
     if next.is_none() {
         next = script.poll(&both, 1, redraws, focus);

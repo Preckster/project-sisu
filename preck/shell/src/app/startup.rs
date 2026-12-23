@@ -73,6 +73,8 @@ impl App {
             blocker_failed,
             panel_closed_by_page: false,
             focus: Focus::default(),
+            by_keyboard: false,
+            keyboard_cues: appearance::keyboard_cues(),
             system,
             paint: Paint::new(look::Colours::new(
                 options.palette,
@@ -119,6 +121,7 @@ impl App {
             downloads_said: None,
             options,
         };
+        app.show_rings();
         app.apply_permission_settings();
         app.apply_blocking();
 

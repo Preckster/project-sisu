@@ -174,7 +174,10 @@ fn item<'a, M: Clone + 'a>(
                 around.scale,
                 press(item.act.clone()),
             );
-            stop(paint, field, keyboard)
+            container(field)
+                .padding(look::RING_WIDTH + look::RING_GAP)
+                .style(paint.field_ring(keyboard))
+                .into()
         },
         Kind::Row => line(&item.name, look::TEXT),
         Kind::Button => {

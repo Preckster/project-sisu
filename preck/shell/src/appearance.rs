@@ -77,6 +77,36 @@ pub fn contrast() -> Option<SystemColours> {
     None
 }
 
+/// Whether the system is set to show where the keyboard is at all times: Windows, "Underline
+/// access keys" (`SPI_GETKEYBOARDCUES`), which programs are to read as "show focus marks without
+/// waiting for a key". No other system that the window runs on says such a thing.
+#[cfg(windows)]
+pub fn keyboard_cues() -> bool {
+    use std::ffi::c_void;
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETKEYBOARDCUES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    use windows::core::BOOL;
+
+    let mut cues = BOOL(0);
+    // SAFETY: `cues` is a BOOL, which is what this call writes, and it outlives the call.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETKEYBOARDCUES,
+            0,
+            Some((&mut cues as *mut BOOL).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    asked.is_ok() && cues.as_bool()
+}
+
+#[cfg(not(windows))]
+pub fn keyboard_cues() -> bool {
+    false
+}
+
 /// Whether the system is set to show less motion, which the line that moves while a page loads
 /// follows (rule NG2 of `docs/design/ux/broken-site.md`). Only Windows says: `SystemParametersInfo`
 /// tells whether animations in the client area are on. Elsewhere there is nothing to read, and
@@ -110,10 +140,10 @@ pub fn reduced_motion() -> bool {
 }
 
 /// What the system says now, each time it says something else: a contrast theme was switched on
-/// or off, or changed to another. It does not say the first thing it finds; the window asks for
+/// or off, or changed to another, or [`keyboard_cues`] changed. It does not say the first thing it finds; the window asks for
 /// that itself when it starts.
 #[cfg(all(windows, feature = "window"))]
-pub fn changes() -> impl iced::futures::Stream<Item = Option<SystemColours>> {
+pub fn changes() -> impl iced::futures::Stream<Item = (Option<SystemColours>, bool)> {
     use std::time::Duration;
 
     use iced::futures::channel::mpsc;
@@ -122,10 +152,10 @@ pub fn changes() -> impl iced::futures::Stream<Item = Option<SystemColours>> {
     iced::stream::channel(4, async |mut output| {
         let (sender, mut receiver) = mpsc::unbounded();
         std::thread::spawn(move || {
-            let mut last = contrast();
+            let mut last = (contrast(), keyboard_cues());
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                let now = contrast();
+                let now = (contrast(), keyboard_cues());
                 if now != last {
                     last = now;
                     if sender.unbounded_send(now).is_err() {
