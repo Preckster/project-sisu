@@ -6467,7 +6467,13 @@ where
                     for diff in diffs_to_close {
                         match diff {
                             SessionHistoryDiff::BrowsingContext { new_reloader, .. } => {
-                                if let Some(pipeline_id) = new_reloader.alive_pipeline_id() {
+                                // A traversal that has to load a document again moves the
+                                // history before that document is there. A navigation in that
+                                // time finds the page still shown among the future entries. It
+                                // is the page of the new past entry, so it stays open.
+                                if let Some(pipeline_id) = new_reloader.alive_pipeline_id() &&
+                                    pipeline_id != old_pipeline_id
+                                {
                                     pipelines_to_close.push(pipeline_id);
                                 }
                             },

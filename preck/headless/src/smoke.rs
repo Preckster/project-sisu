@@ -1032,8 +1032,9 @@ fn check_page_left_while_frames_load(server: &Server, options: &LoadOptions) -> 
 /// Back over a frame whose first page has to be loaded again, in a new process where no other page
 /// keeps the old one: `contentWindow` and `contentDocument` are those of the frame that is shown,
 /// before, during and after that load (issue #740), and the `<iframe>` gets one `load` event for
-/// each load (issue #792). `first` and `mid` say whether the first page and the later ones are of
-/// the page's own origin (`same`) or of another site (`other`).
+/// each load (issue #792). A new address for the frame during such a load leaves no closed page in
+/// the history (issue #793). `first` and `mid` say whether the first page and the later ones are
+/// of the page's own origin (`same`) or of another site (`other`).
 fn check_back_over_a_frame(
     server: &Server,
     first: &str,
@@ -1051,9 +1052,16 @@ fn check_back_over_a_frame(
     let wanted = format!(
         "back frame: before answer 1, document {}; during answer 3, document {}; after answer 1, \
          document {0}; load events 1 1 1 1; kept answer 1, document {0}, load events 0, loaded \
-         again 0 times; removed during the load, load events 0.",
+         again 0 times; new address going back during the load, answer 7, document {}, load \
+         events 1, Back answer 6, document {}; going forward during the load, answer 10, document \
+         {}, load events 1, Back answer 7, document {}; over a shown page during the load, load \
+         events 1; removed during the load, load events 0.",
         document(first, "1"),
         document(mid, "3"),
+        document(mid, "7"),
+        document(mid, "6"),
+        document(mid, "10"),
+        document(mid, "7"),
     );
     let mut options = options.clone();
     // One step of history is kept, so that going back two steps loads the page again.
@@ -1063,8 +1071,8 @@ fn check_back_over_a_frame(
         .push("session_history_max_length=1".to_owned());
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(&options).and_then(|mut run| {
-            // The page takes about 7 seconds by its own delays and pauses.
-            let page = collect_page_when(&mut run, &url, 3 * PAGE_PATIENCE, |page| {
+            // The page takes about 25 seconds by its own delays and pauses.
+            let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
                 !page.text.contains("waiting")
             });
             run.finish();
