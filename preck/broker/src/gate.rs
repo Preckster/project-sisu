@@ -36,13 +36,13 @@ use crate::record::ProcessRecord;
 ///
 /// The thread ends when every copy of the returned sender is gone: the content process's, which
 /// goes with the process, and the first process's, which is dropped once the process has been
-/// started.
+/// started. It ends too when the channel itself fails (`ReceiveError::Io`), and says so in the log;
+/// a message that does not read is refused, and the thread reads on.
 ///
 /// **Since #511 every gate reads its channel itself** ([`gate_direct`]): the senders that a
 /// message carries can be replaced only by the thread that reads the message, and the IPC router
 /// that this function used is one thread for every process. A gate that reads directly also has
-/// no queue that a process can fill with descriptors of the first process. On Windows the read
-/// is still through the router (see [`gate_direct`]).
+/// no queue that a process can fill with descriptors of the first process.
 pub fn gate<T, R>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
@@ -72,10 +72,10 @@ where
 /// The thread that reads is also the one that replaces the senders of the message with the first
 /// process's own (F31, [`crate::answers`]): it reads inside the process's scope.
 ///
-/// **Not on Windows**: there the gate reads through the router (F32 of
-/// `docs/design/process-broker.md`: the direct read made `test_notify_crashed` fail there, and
-/// the cause was not found). So on Windows the router's queue is still unbounded, and the senders
-/// of a message are not replaced: F31 stays open there until the Windows reads of #510.
+/// **On Windows** a message that the gate has not taken yet is bytes in the pipe too, but its
+/// handles are in the first process already, from the moment the process sent them (the table of
+/// `ipc_channel::platform::broker`). There the direct read bounds the messages, and
+/// `MOST_IN_TRANSIT_FOR_A_CHILD` of that module bounds the handles (#510).
 pub fn gate_direct<T, R>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
@@ -178,23 +178,12 @@ where
 {
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own gate");
-    #[cfg(windows)]
-    let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);
-    #[cfg(not(windows))]
     let answers = record.answers().channel(channel);
-    #[cfg(windows)]
-    let _ = turned_away;
     thread::Builder::new()
         .name(format!("Gate:{channel}"))
         .spawn(move || {
             loop {
-                #[cfg(windows)]
-                let received = match routed.recv() {
-                    Ok(received) => received,
-                    Err(_) => break,
-                };
-                #[cfg(not(windows))]
                 let received = {
                     // The senders in the message are read inside the gate's scope (F31). A sender
                     // that the scope will not admit leaves the message complete and marked.
@@ -203,6 +192,13 @@ where
                         Ok(message) => Ok(message),
                         // Every copy of the sender is gone: the process has ended.
                         Err(generic_channel::ReceiveError::Disconnected) => break,
+                        // The channel itself has failed, not one message of it. It may never
+                        // work again, and then every read fails at once: a gate that read on
+                        // would keep a core busy for ever. So this is the end of it too.
+                        Err(generic_channel::ReceiveError::Io(error)) => {
+                            record.note_channel_failed(channel, &error);
+                            break;
+                        },
                         Err(error) => Err(error),
                     };
                     match (received, scope.turned_away()) {

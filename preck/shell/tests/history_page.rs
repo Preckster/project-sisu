@@ -366,7 +366,7 @@ fn the_last_hour_is_cleared_with_the_keys_of_the_form_and_the_rest_is_kept_acros
     assert!(page.history.is_empty());
 }
 
-/// The button "Clear data" of Settings, Privacy and protection is pressed with the keys, and the
+/// The button "Clear browsing data" of Settings, Privacy and protection is pressed with the keys, and the
 /// window is told which button it was (it opens the form on the history page).
 #[test]
 fn the_button_of_settings_asks_the_window_for_the_form() {

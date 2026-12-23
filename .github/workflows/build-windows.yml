@@ -488,6 +488,20 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
+      # are found by name, Windows is told where they are and that a tab is not title bar, and
+      # the window is dragged, maximised, restored, minimised and closed with the mouse.
+      - name: The window's own title bar (check-title-bar.ps1)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 5
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo build --locked -p preck-uia-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build -p preck-uia-check failed' }
+          .\etc\ci\check-title-bar.ps1 -Shell target\debug\preck-shell.exe -Uia target\debug\uia-dump.exe
+          if ($LASTEXITCODE -ne 0) { throw 'check-title-bar.ps1 failed' }
+
       # The page of settings (issue #285), opened by its address with a profile folder of its own,
       # and a picture of it: the window must start on it, draw it and end. The picture is kept
       # with the others below.
@@ -1166,14 +1180,29 @@ jobs:
             Get-Content $_.FullName
           }
 
+      # Rule XP14 of docs/design/proxy.md (issue #585): a root that a workplace installed must
+      # still be trusted while a proxy is set. This root was made for the test and its key does
+      # not exist; it is in the runner's store for the unit tests only, and the step below takes
+      # it out again. Takes about a second.
+      - name: Install the test root (XP14)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: |
+          $added = Import-Certificate -FilePath components\net\tests\certificates\root.crt -CertStoreLocation Cert:\LocalMachine\Root
+          "PRECK_TEST_ROOT_THUMBPRINT=$($added.Thumbprint)" >> $env:GITHUB_ENV
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 3
+          PRECK_TEST_ROOT_INSTALLED: 1
         run: |
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+
+      - name: Remove the test root (XP14)
+        if: ${{ always() && env.PRECK_TEST_ROOT_THUMBPRINT != '' }}
+        run: Remove-Item "Cert:\LocalMachine\Root\$env:PRECK_TEST_ROOT_THUMBPRINT"
 
       # The Boa build on Windows (issue #633, issue 12 of milestone 5 of the Boa plan,
       # docs/design/boa-swap/milestone-5.md, decision D9), so that what Boa breaks on Windows is
@@ -1508,7 +1537,10 @@ jobs:
   windows:
     name: Windows build and test
     needs: [changes, parts]
-    if: ${{ always() }}
+    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
+    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
+    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:

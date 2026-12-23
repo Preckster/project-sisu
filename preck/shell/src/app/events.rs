@@ -40,6 +40,13 @@ impl App {
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
         subscriptions.push(system::theme_changes().map(Message::SystemMode));
         #[cfg(windows)]
+        if self.chrome.is_some() {
+            subscriptions.push(
+                Subscription::run(frame::events)
+                    .map(|button| Message::Chrome(ChromeMessage::Hover(button))),
+            );
+        }
+        #[cfg(windows)]
         subscriptions.push(Subscription::run(appearance::changes).map(Message::SystemContrast));
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
