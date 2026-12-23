@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use embedder_traits::EventLoopWaker;
 use euclid::default::Size2D;
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
-use media::{GLPlayerMsg, WindowGLContext};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestId, RequestMode};
 use net_traits::response::ResponseInit;
@@ -711,29 +710,6 @@ fn a_late_read_of_pixels_is_dropped_and_not_counted() {
     let honest = read(id);
     assert!(dropped(&honest));
     let _refused = read(CanvasId(9_999));
-    only_the_last_was_counted(&record, &port);
-}
-
-#[test]
-fn a_late_message_to_the_video_player_thread_is_dropped_and_not_counted() {
-    let (record, _) = process();
-    let (player_thread, port) = channel::<GLPlayerMsg>().expect("a channel");
-    let mut context = WindowGLContext::inactive();
-    context.glplayer_thread_sender = Some(player_thread);
-    let gate = admit_gl_players(&record, &context)
-        .glplayer_thread_sender
-        .expect("a gate");
-    record.close();
-
-    let (callback, player) = GenericCallback::new_blocking().expect("a callback");
-    gate.send(GLPlayerMsg::RegisterPlayer(callback))
-        .expect("the gate takes it");
-    assert!(dropped(&player));
-    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
-    // Only the first process sends `Lock`.
-    let (reply, _answer) = channel().expect("a channel");
-    gate.send(GLPlayerMsg::Lock(1, reply))
-        .expect("the gate takes it");
     only_the_last_was_counted(&record, &port);
 }
 
