@@ -327,6 +327,8 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
 11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
 
+**Built by #545, and not yet as drawn:** the toolbar's buttons are 8 apart and not 4, because every control has room for its ring round it; the line that fills the downloads button is there only while a file is coming.
+
 ### Words
 
 The drawn words replace the specified ones. Where a shorter label loses a fact that a person needs to decide, the label stays as drawn and the fact goes into the sentence under the setting, or into the list's entry when it is open. A name for a screen reader stays complete where the drawn word only makes sense beside its heading. The issue named changes the specification.

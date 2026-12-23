@@ -1,0 +1,54 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# The page's CSS in an inline SVG: the first step
+
+The engine draws an `<svg>` in a page from a picture of its own. Until issue #660 that picture knew nothing of the page's style sheets, so icons were black or missing on 11 of 40 target sites (issue #622, [`site-looks.md`](site-looks.md)). This page says what the first step does, what it costs, and what is still missing.
+
+## What it does
+
+After each layout in which something in an inline SVG was styled anew, the computed `fill`, `stroke`, `stroke-width`, `color`, `display`, `visibility` and `opacity` of its elements are read and written into the copy that the picture is made from (`components/script/dom/svg/picture_style.rs`). If they are what they were, the picture stays. If not, a new one is made, and the old one is shown until the new one is ready.
+
+- A value is written as an attribute. Only a property that the element's `style` attribute declares is written there, and custom properties are left out of that attribute: the parser of the picture stops reading at the first one.
+- An inherited property is written only where it differs from the parent's, so that a `<symbol>` still takes from its `<use>` what it leaves open.
+- `display`, `visibility` and `opacity` of the outermost `<svg>` are not written. Layout applies them to its box.
+- Inline SVGs with the same source share one picture. It is now removed when the last of them lets go of it; before, one that changed took the picture away from the others.
+- A picture that is removed while it is still being drawn now says so to the elements that wait for it. Before, they waited for ever.
+
+**What `display: none` did on the side.** To read the styles, the engine must no longer give everything inside an `<svg>` `display: none` in its own style sheet. Three things relied on that rule and now ask for themselves: nothing in `<defs>`, `<symbol>`, `<title>` and the like can get the focus; `innerText` has only the text of `<text>`; and the parts of a drawing stay out of the tree for assistive technology. A shape in the drawing itself with a `tabindex` can now get the focus, as the web platform tests ask.
+
+**Visited links.** The values are read from the ordinary computed style and never from the separate one for visited links. Today the engine has no such second style and `:visited` matches nothing, so the test `page-css-visited.html` does not depend on this rule yet. It is there for the day when `:visited` is supported.
+
+## What it costs
+
+[`inline-svg-css/icons.html`](inline-svg-css/icons.html) draws 500 icons of 24 × 24 pixels, each with a group, a path and two circles. CPU seconds (user and system) of the whole browser from start to the finished screenshot, release build, headless, median of ten runs in turn, lowest and highest in brackets, 22 December 2026:
+
+| Page | Before | After |
+| --- | --- | --- |
+| 500 empty boxes | 0.37 (0.32 to 0.38) | 0.35 (0.33 to 0.39) |
+| 500 icons, 20 kinds | 0.51 (0.43 to 0.52) | 0.53 (0.44 to 0.56) |
+| 500 icons, all different | 0.67 (0.62 to 0.84) | 0.71 (0.65 to 1.07) |
+| 500 icons, 20 kinds, then all change color once | 0.51 (0.46 to 0.53) | 0.62 (0.59 to 0.67) |
+
+The first drawing costs about 0.03 s more for 500 icons, which is within the spread of the runs. Changing the color of all 500 costs about 0.1 s. Before, that was free because nothing happened: the icons kept their old color. Other work ran on the same machine, so only CPU time is given.
+
+## Beside Firefox
+
+The page [`site-looks/pages/svg-page-css.html`](site-looks/pages/svg-page-css.html) shows four green squares, as in Firefox 162.0.2. Before, it showed four black ones and a red one that should be hidden.
+
+## What is still missing
+
+For a second step, in which the engine lays out and paints an SVG itself instead of making a picture of it. [`inline-svg-css/missing.html`](inline-svg-css/missing.html) has a box for each of these unless it says otherwise. The boxes were seen to differ from Firefox 162.0.2, except the one for a symbol that is restyled later (see `<use>` below).
+
+- **Other properties** from the page's CSS: `fill-opacity`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`, `stroke-dasharray`, `fill-rule`, `stop-color`, `font-size`, `transform`, and sizes such as `r`. As attributes in the SVG they are not affected.
+- **`vector-effect: non-scaling-stroke`** (no box). The width of a stroke now arrives, but not the wish that it is not scaled. So a stroke from the page's CSS can be too thick where it was missing before. The web platform tests `non-scaling-stroke-006.html` and `non-scaling-stroke-outer-svg-transform.html` passed before only because neither they nor their references had a stroke, and fail now.
+- **A `<style>` inside the SVG** is read by the picture's parser alone. It does not know `:not()` or custom properties, and such a `<style>` does not reach other SVGs of the page.
+- **`<use>`**: the content of a symbol gets the page's styles for the place where it is written, not for the place where it is used, so a custom property set on the `<svg>` that uses it does not arrive. And when the style of a symbol changes and nothing else on the page does, the SVGs that use it keep their old picture. (Seen on a page with only that change. The box in `missing.html` turns green, but other things on that page change at the same moment.)
+- **Symbols that use each other** (no box): a drawing that uses a circle of two or more symbols is missing as a whole, its other shapes too. It does not hang the page. With a symbol that uses itself directly, the other shapes stay.
+- **A sprite with `display: none`**: its content has no computed style, so the page's CSS does not reach the symbols in it.
+- **Changed attributes** deep in an SVG that are not styles, such as `points`, do not redraw it. This was so before. (`fill` and the other six do now.)
+- **Transitions** (no box) are drawn in steps, one picture after another, as fast as pictures are made.
+- **No boxes inside**: `elementFromPoint()` finds the `<svg>` and never a shape in it, and there is no `getBBox()`.

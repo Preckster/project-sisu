@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>A change of style draws an inline SVG again</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  :root { --brand: red; }
+  .dark { --brand: #00aa00; }
+  .by-variable { fill: var(--brand); }
+  .by-color { color: red; }
+  .dark .by-color { color: #00aa00; }
+  .above { fill: red; }
+  .above.now { fill: #00aa00; }
+  .shown { fill: #00aa00; display: none; }
+  .now .shown { display: inline; }
+  .same { fill: #00aa00; }
+  .same.now { fill: #00aa01; }
+</style>
+<!-- A custom property, the text color, and a class on an ancestor. -->
+<svg viewBox="0 0 10 10"><rect class="by-variable" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10" class="by-color"><rect width="10" height="10" fill="currentColor"/></svg>
+<svg viewBox="0 0 10 10"><g id="above" class="above"><rect width="10" height="10"/></g></svg>
+<svg viewBox="0 0 10 10" id="with-shown"><rect class="shown" width="10" height="10"/></svg>
+<!-- These two are the same picture until the second one changes and goes. The first one stays. -->
+<svg viewBox="0 0 10 10"><rect class="same" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10" id="other"><rect class="same" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg>
+<script>
+  // The pictures have to be on the screen before the change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  window.onload = async () => {
+    await drawn();
+    document.documentElement.classList.add("dark");
+    document.getElementById("above").classList.add("now");
+    document.getElementById("with-shown").classList.add("now");
+    document.querySelector("#other .same").classList.add("now");
+    await drawn();
+    document.getElementById("other").remove();
+    await drawn();
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>
