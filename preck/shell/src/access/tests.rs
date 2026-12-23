@@ -29,6 +29,7 @@ mod pages;
 mod question;
 mod report;
 mod settings;
+mod sidebar;
 mod site_panel;
 
 struct NoChanges;
@@ -60,6 +61,7 @@ fn state() -> State {
         focus: Focus::Page,
         page_tree: None,
         settings: None,
+        side: None,
         question: None,
         blocked: None,
         notification: None,
@@ -276,6 +278,7 @@ fn settings_state() -> State {
         focus: Focus::Page,
         page_tree: None,
         settings: Some(SettingsTree { items, keyboard }),
+        side: None,
         question: None,
         blocked: None,
         notification: None,
@@ -294,6 +297,7 @@ fn settings_state() -> State {
 fn plain_state() -> State {
     State {
         settings: None,
+        side: None,
         ..settings_state()
     }
 }

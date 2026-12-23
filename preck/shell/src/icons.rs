@@ -68,6 +68,12 @@ icons! {
     Downloads => "download",
     Failed => "circle-exclamation-point",
     Camera => "video",
+    General => "sliders-horizontal",
+    Search => "search",
+    Appearance => "palette",
+    Keyboard => "keyboard",
+    Accessibility => "person-wheelchair-mobility",
+    About => "info",
 }
 
 impl From<Shape> for Icon {

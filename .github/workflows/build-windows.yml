@@ -779,6 +779,8 @@ jobs:
             'expect', 'Edit', 'Search bookmarks',
             'expect-focused', 'Edit', 'Search bookmarks',
             'expect', 'Button', 'Bookmark this page',
+            'expect', 'Hyperlink', 'History',
+            'expect', 'Hyperlink', 'Downloads',
             'expect-bounds', 'Document', 'Bookmarks',
             'dump'
           )

@@ -44,7 +44,7 @@ use embedder_traits::{
 use euclid::{Scale, Size2D};
 use fonts::SystemFontServiceProxySender;
 use js::context::JSContext;
-use js::jsval::UndefinedValue;
+use js::jsval::{ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::{CompileOptionsWrapper, evaluate_script};
 use layout_api::LayoutFactory;
@@ -77,13 +77,17 @@ use style::thread_state::{self, ThreadState};
 use crate::ScriptThread;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::utils::set_dictionary_property;
+use crate::dom::dissimilaroriginwindow::DissimilarOriginWindow;
 use crate::dom::document::Document;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
+use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 use crate::realms::enter_auto_realm;
 
 /// Starts the engine the first time it is asked, in the process, as `script::init` does for the browser.
@@ -232,6 +236,9 @@ pub struct RealWindow<'a> {
     document: DomRoot<Document>,
 }
 
+/// The `WindowProxy` that [`RealWindow::add_remote_window`] made.
+pub struct RemoteWindow(DomRoot<WindowProxy>);
+
 /// What an event is fired at ([`RealWindow::fire_trusted_event`]).
 pub enum Target<'a> {
     /// The `Window`.
@@ -246,6 +253,46 @@ impl RealWindow<'_> {
     /// The context, entered in nothing in particular: a function that needs the window's realm enters it itself.
     pub fn cx(&mut self) -> &mut JSContext {
         self.cx
+    }
+
+    /// Makes the `WindowProxy` of a browsing context of another script thread, as the script thread does for a
+    /// frame of another process (`WindowProxy::new_dissimilar_origin`), and makes it the property `name` of the
+    /// window's global object.
+    pub fn add_remote_window(&mut self, name: &str) -> RemoteWindow {
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm;
+        let webview_id = WebViewId::new(PainterId::next());
+        let proxy = WindowProxy::new_dissimilar_origin(
+            cx,
+            window.upcast::<GlobalScope>(),
+            BrowsingContextId::from(webview_id),
+            webview_id,
+            None,
+            None,
+            CreatorBrowsingContextInfo::from(None, None),
+        );
+        rooted!(&in(cx) let global = window.reflector().get_jsobject().get());
+        rooted!(&in(cx) let value = ObjectValue(proxy.reflector().get_jsobject().get()));
+        let name = CString::new(name).expect("no nul");
+        set_dictionary_property(cx, global.handle(), &name, value.handle())
+            .expect("the property is set");
+        RemoteWindow(proxy)
+    }
+
+    /// The browsing context of `remote` navigates to a page of this thread: this window.
+    pub fn navigate_here(&mut self, remote: &RemoteWindow) {
+        remote.0.set_currently_active(self.cx, &self.window);
+    }
+
+    /// The browsing context of `remote` navigates to a page of another script thread again.
+    pub fn navigate_away(&mut self, remote: &RemoteWindow) {
+        remote.0.unset_currently_active(self.cx);
+    }
+
+    /// Whether the global of `remote` is a `DissimilarOriginWindow`, as Rust code that asks for it gets it.
+    pub fn is_remote(&self, remote: &RemoteWindow) -> bool {
+        remote.0.global().is::<DissimilarOriginWindow>()
     }
 
     /// The URL of the window's document.

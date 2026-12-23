@@ -114,6 +114,7 @@ pub mod report_page;
 pub mod resting;
 pub mod scroll;
 pub mod settings;
+pub mod sidebar;
 pub mod site;
 pub mod site_button;
 pub mod site_icon;
@@ -168,6 +169,8 @@ pub mod report_view;
 pub mod resting_view;
 #[cfg(feature = "window")]
 pub mod settings_view;
+#[cfg(feature = "window")]
+pub mod sidebar_view;
 #[cfg(feature = "window")]
 pub mod site_view;
 #[cfg(feature = "window")]

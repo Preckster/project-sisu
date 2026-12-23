@@ -28,8 +28,11 @@
 //!   at"). A realm's `this` that is the browsing context's one proxy for every `Window` it has had needs the engine
 //!   to let the host change it, which is 6e's as well.
 //!
-//! The objects are made for the realms of `Window`s only (`Globals::WINDOW`): a worker's global is its own `this`,
-//! and the global of a `DissimilarOriginWindow` has no proxy of this kind.
+//! A realm's `this` is made for the realms of `Window`s only (`Globals::WINDOW`): a worker's global is its own
+//! `this`. The `WindowProxy` of a browsing context whose page is in another script thread is an object of the same
+//! kind that is no realm's `this` ([`new_window_proxy_object`]): it points at the global object of a
+//! `DissimilarOriginWindow`, and it is empty, with no prototype, so that nothing can be read from it until 6e
+//! (decision D5 of `docs/design/boa-swap/milestone-5.md`).
 
 use std::cell::Cell;
 
@@ -156,6 +159,36 @@ pub fn window_proxy_object(cx: &mut impl ContextAccess) -> *mut JSObject {
     );
     drop(data);
     object_to_raw(&this)
+}
+
+/// A window proxy's object that is no realm's `this`, pointed at the global object `window`: an object with no
+/// properties and no prototype. It is what the `WindowProxy` of a browsing context of another script thread is
+/// (SpiderMonkey's `NewWindowProxy` over a `DissimilarOriginWindow`); [`set_window_proxy_target`] points it at a
+/// `Window` when the browsing context navigates to a page of this thread.
+///
+/// # Panics
+/// If `window` is null.
+pub fn new_window_proxy_object(window: HandleObject<'_>) -> *mut JSObject {
+    let window = std::ptr::NonNull::new(window.get()).expect("the window is not null");
+    // SAFETY: the handle holds a live object.
+    let window = unsafe { object_from_raw(window) };
+    object_to_raw(&JsObject::from_proto_and_data(
+        None::<JsObject>,
+        WindowProxyData {
+            target: GcRefCell::new(Some(window)),
+            // It is its `WindowProxy`'s from the start.
+            taken: Cell::new(true),
+        },
+    ))
+}
+
+/// The global object that `object` points at, if it is a window proxy's object. `realm_of` asks it: the realm of a
+/// window proxy is that of the `Window` it points at, as on SpiderMonkey, so that the global of a `WindowProxy`
+/// is that window's and not whatever is current.
+pub(crate) fn proxied_global(object: &JsObject) -> Option<JsObject> {
+    object
+        .downcast_ref::<WindowProxyData>()
+        .and_then(|data| data.target.borrow().clone())
 }
 
 /// The global object of the `Window` that the window proxy `proxy` points at, or null if `proxy` is not a window

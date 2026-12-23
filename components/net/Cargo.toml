@@ -47,6 +47,7 @@ hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-rustls = { workspace = true }
 hyper-util = { workspace = true }
 hyper_serde = { workspace = true }
+ipnet = { workspace = true }
 imsz = { workspace = true }
 ipc-channel = { workspace = true }
 itertools = { workspace = true }
@@ -60,6 +61,7 @@ net_traits = { workspace = true }
 nom = { workspace = true }
 paint_api = { workspace = true }
 parking_lot = { workspace = true }
+percent-encoding = { workspace = true }
 pixels = { workspace = true }
 profile_traits = { workspace = true }
 postcard = { workspace = true }

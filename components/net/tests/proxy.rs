@@ -1,0 +1,573 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The proxy configuration and the door (`docs/design/proxy.md`, XT6).
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+use net::connector::{CACertificates, create_http_client, create_tls_config};
+use net::door::{ProxyAddress, ProxyConfig, Refusal, Route};
+use net::fetch::methods::{FetchContext, WebSocketChannel};
+use net_traits::NetworkError;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::response::Response;
+use parking_lot::Mutex;
+use servo_base::generic_channel::lazy_callback;
+use servo_url::ServoUrl;
+
+use crate::{fetch_with_context, mock_origin, new_fetch_context};
+
+/// A configuration in the mode `system`, with these environment variables and no others.
+fn system(variables: &[(&str, &str)]) -> ProxyConfig {
+    ProxyConfig::new("system", "", "", |name| {
+        variables
+            .iter()
+            .find(|(variable, _)| *variable == name)
+            .map(|(_, value)| OsString::from(value))
+    })
+}
+
+fn manual(url: &str, bypass: &str) -> ProxyConfig {
+    ProxyConfig::new("manual", url, bypass, |_| {
+        panic!("the environment is read in the mode `system` only")
+    })
+}
+
+/// The route of `http:` and of `https:`.
+fn routes(config: &ProxyConfig) -> (Route, Route) {
+    (
+        config.route(false, "example.org").clone(),
+        config.route(true, "example.org").clone(),
+    )
+}
+
+fn proxy(uri: &str) -> Route {
+    Route::Proxy(ProxyAddress {
+        uri: uri.parse().unwrap(),
+        authorization: None,
+    })
+}
+
+fn both(route: Route) -> (Route, Route) {
+    (route.clone(), route)
+}
+
+#[test]
+fn test_proxy_modes() {
+    let environment = |name: &str| (name == "http_proxy").then(|| OsString::from("env:1"));
+    let config = |mode, url| routes(&ProxyConfig::new(mode, url, "", environment));
+
+    assert_eq!(config("none", "http://pref:2"), both(Route::Direct));
+    assert_eq!(
+        config("manual", "http://pref:2"),
+        both(proxy("http://pref:2"))
+    );
+    assert_eq!(
+        config("manual", ""),
+        both(Route::Refuse(Refusal::Unreadable))
+    );
+    assert_eq!(
+        config("manual", "http://user:secret@pref:2"),
+        both(Route::Refuse(Refusal::PasswordInPreference))
+    );
+    for mode in ["system", ""] {
+        assert_eq!(
+            config(mode, "http://pref:2"),
+            (proxy("http://env:1"), Route::Refuse(Refusal::NotNamed))
+        );
+    }
+    for mode in ["refuse", "Manual", "direct"] {
+        assert_eq!(
+            config(mode, "http://pref:2"),
+            both(Route::Refuse(Refusal::Mode)),
+            "{mode}"
+        );
+    }
+    assert_eq!(routes(&ProxyConfig::direct()), both(Route::Direct));
+}
+
+#[test]
+fn test_proxy_environment() {
+    let not_named = Route::Refuse(Refusal::NotNamed);
+
+    // No proxy variable.
+    assert_eq!(routes(&system(&[])), both(Route::Direct));
+    assert_eq!(routes(&system(&[("no_proxy", "a")])), both(Route::Direct));
+    assert_eq!(routes(&system(&[("http_proxy", "")])), both(Route::Direct));
+
+    // Any variable: each pair takes its own, or else `all_proxy`, or else nothing leaves.
+    assert_eq!(
+        routes(&system(&[("http_proxy", "h:1")])),
+        (proxy("http://h:1"), not_named.clone())
+    );
+    assert_eq!(
+        routes(&system(&[("https_proxy", "s:2")])),
+        (not_named, proxy("http://s:2"))
+    );
+    assert_eq!(
+        routes(&system(&[("all_proxy", "a:3")])),
+        both(proxy("http://a:3"))
+    );
+    assert_eq!(
+        routes(&system(&[("all_proxy", "a:3"), ("http_proxy", "h:1")])),
+        (proxy("http://h:1"), proxy("http://a:3"))
+    );
+    assert_eq!(
+        routes(&system(&[("all_proxy", "a:3"), ("https_proxy", "s:2")])),
+        (proxy("http://a:3"), proxy("http://s:2"))
+    );
+    // A value of its own that cannot be read is not replaced by `all_proxy`.
+    assert_eq!(
+        routes(&system(&[
+            ("all_proxy", "a:3"),
+            ("http_proxy", "socks://h")
+        ])),
+        (Route::Refuse(Refusal::UnknownScheme), proxy("http://a:3"))
+    );
+
+    // Either case; the small letters win, unless that variable is empty.
+    assert_eq!(
+        routes(&system(&[("HTTP_PROXY", "h:1"), ("HTTPS_PROXY", "s:2")])),
+        (proxy("http://h:1"), proxy("http://s:2"))
+    );
+    assert_eq!(
+        routes(&system(&[("ALL_PROXY", "a:3")])),
+        both(proxy("http://a:3"))
+    );
+    assert_eq!(
+        routes(&system(&[("all_proxy", "low:1"), ("ALL_PROXY", "up:2")])),
+        both(proxy("http://low:1"))
+    );
+    assert_eq!(
+        routes(&system(&[("all_proxy", ""), ("ALL_PROXY", "up:2")])),
+        both(proxy("http://up:2"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_proxy_environment_that_is_not_text() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let config = ProxyConfig::new("system", "", "", |name| {
+        (name == "http_proxy").then(|| OsString::from_vec(vec![b'h', 0xff]))
+    });
+    assert_eq!(
+        routes(&config),
+        (
+            Route::Refuse(Refusal::Unreadable),
+            Route::Refuse(Refusal::NotNamed)
+        )
+    );
+}
+
+#[test]
+fn test_proxy_addresses() {
+    let read = |value| routes(&manual(value, "")).0;
+
+    for (value, uri) in [
+        ("proxy:3128", "http://proxy:3128"),
+        ("http://proxy:3128/", "http://proxy:3128"),
+        ("HTTP://Proxy:3128", "http://proxy:3128"),
+        ("http://proxy", "http://proxy:80"),
+        (" proxy:80 ", "http://proxy:80"),
+        ("192.0.2.1:8080", "http://192.0.2.1:8080"),
+        ("http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"),
+    ] {
+        assert_eq!(read(value), proxy(uri), "{value}");
+    }
+
+    for (value, reason) in [
+        ("https://proxy:3128", Refusal::TlsToProxy),
+        ("socks5://proxy", Refusal::Socks),
+        ("socks5h://proxy", Refusal::Socks),
+        ("socks4://proxy", Refusal::UnknownScheme),
+        ("socks://proxy", Refusal::UnknownScheme),
+        ("ftp://proxy", Refusal::UnknownScheme),
+        ("http://", Refusal::Unreadable),
+        ("http:///proxy", Refusal::Unreadable),
+        ("http://:3128", Refusal::Unreadable),
+        ("proxy:65536", Refusal::Unreadable),
+        ("proxy:0", Refusal::Unreadable),
+        ("proxy:port", Refusal::Unreadable),
+        ("pro xy:3128", Refusal::Unreadable),
+    ] {
+        assert_eq!(read(value), Route::Refuse(reason), "{value}");
+    }
+}
+
+#[test]
+fn test_proxy_password_of_a_variable_is_used_and_not_printed() {
+    let authorization = |value| match routes(&system(&[("all_proxy", value)])).0 {
+        Route::Proxy(address) => address.authorization,
+        route => panic!("{route:?}"),
+    };
+
+    // "user:p@ss", and a user name alone.
+    let with_password = authorization("http://user:p%40ss@proxy:1").unwrap();
+    assert_eq!(with_password, "Basic dXNlcjpwQHNz");
+    assert!(with_password.is_sensitive());
+    assert_eq!(authorization("user@proxy:1").unwrap(), "Basic dXNlcjo=");
+    assert_eq!(authorization("proxy:1"), None);
+
+    let printed = format!(
+        "{:?}",
+        system(&[("all_proxy", "http://user:secret@proxy:1")])
+    );
+    assert!(
+        !printed.contains("secret") && !printed.contains("dXNlcjpzZWNyZXQ"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn test_proxy_exceptions() {
+    let list = "example.com, .dot.test,*.star.test,192.0.2.7,198.51.100.0/24,[2001:db8::1],\
+                2001:db8:1::/48,bücher.test,*,a.*,10.1.*,host:80";
+    let config = manual("proxy:1", list);
+    let direct = |host: &str| *config.route(false, host) == Route::Direct;
+
+    for host in [
+        "example.com",
+        "a.b.EXAMPLE.com",
+        "dot.test",
+        "a.dot.test",
+        "star.test",
+        "a.star.test",
+        "192.0.2.7",
+        "198.51.100.200",
+        "[2001:db8::1]",
+        "[2001:db8:1::5]",
+        "xn--bcher-kva.test",
+    ] {
+        assert!(direct(host), "{host}");
+        assert_eq!(*config.route(true, host), Route::Direct, "{host}");
+    }
+    for host in [
+        "notexample.com",
+        "example.com.invalid",
+        "192.0.2.8",
+        "198.51.101.1",
+        "[2001:db8::2]",
+        "a.b",
+        "10.1.2.3",
+        "host",
+        // Nothing covers these unless the person wrote it.
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "192.168.1.1",
+        // An entry with `*` is ignored, not taken as a name.
+        "*",
+        "a.*",
+        "b.a.*",
+    ] {
+        assert!(!direct(host), "{host}");
+    }
+
+    // A range is never filled by looking a name up, and a name never covers an address.
+    let config = manual("proxy:1", "127.0.0.0/8,1");
+    assert_ne!(*config.route(false, "localhost"), Route::Direct);
+    assert_ne!(*config.route(false, "10.0.0.1"), Route::Direct);
+
+    // `no_proxy` is read in the same way, and `*` does not send everything directly.
+    let config = system(&[("all_proxy", "proxy:1"), ("NO_PROXY", "*,example.com")]);
+    assert_eq!(*config.route(false, "example.com"), Route::Direct);
+    assert_eq!(*config.route(false, "example.org"), proxy("http://proxy:1"));
+
+    // An exception opens no way for a scheme that is refused.
+    let config = system(&[("http_proxy", "proxy:1"), ("no_proxy", "example.com")]);
+    assert_eq!(
+        *config.route(true, "example.com"),
+        Route::Refuse(Refusal::NotNamed)
+    );
+}
+
+/// A proxy that reads one request head for each reply, and records it.
+fn fake_proxy(replies: &'static [&'static str]) -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            for reply in replies {
+                let Some(head) = read_head(&mut stream) else {
+                    break;
+                };
+                let _ = sender.send(head);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        }
+    });
+    (address, receiver)
+}
+
+fn read_head(stream: &mut TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).ok()?;
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).ok()
+}
+
+/// A destination that can be reached directly, and counts how often somebody does.
+fn trap() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    (port, count)
+}
+
+/// An address on this computer where nothing listens.
+fn nothing_listens() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().to_string()
+}
+
+fn context(config: ProxyConfig) -> FetchContext {
+    let mut context = new_fetch_context(None, None, None);
+    let state = Arc::get_mut(&mut context.state).unwrap();
+    let config = Arc::new(config);
+    state.client = create_http_client(
+        create_tls_config(
+            CACertificates::Default,
+            false,
+            state.override_manager.clone(),
+        ),
+        config.clone(),
+    );
+    state.proxy = config;
+    context
+}
+
+fn get(config: ProxyConfig, url: &str) -> Response {
+    let url = ServoUrl::parse(url).unwrap();
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .build();
+    fetch_with_context(request, &mut context(config))
+}
+
+fn open_websocket(config: ProxyConfig, url: &str) -> Response {
+    let url = ServoUrl::parse(url).unwrap();
+    // As `resource_thread` hands it to fetch: `ws:` as `http:`, `wss:` as `https:`.
+    let mut as_http = url.clone();
+    let scheme = if url.scheme() == "ws" {
+        "http"
+    } else {
+        "https"
+    };
+    as_http.as_mut_url().set_scheme(scheme).unwrap();
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(as_http),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .mode(RequestMode::WebSocket {
+        protocols: vec![],
+        original_url: url,
+    })
+    .build();
+
+    let mut context = context(config);
+    // Kept until the fetch is over: without it the page would seem to have closed the socket.
+    let (_from_page, to_network) = lazy_callback();
+    context.websocket_chan = Some(Arc::new(Mutex::new(WebSocketChannel::new(
+        profile_traits::generic_callback::GenericCallback::new(|_| {}).unwrap(),
+        Some(to_network),
+    ))));
+    fetch_with_context(request, &mut context)
+}
+
+const TUNNEL: &str = "HTTP/1.1 200 Connection established\r\n\r\n";
+
+#[test]
+fn test_fetch_through_the_proxy_of_the_environment() {
+    let (address, heads) = fake_proxy(&[
+        TUNNEL,
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ]);
+    let url = format!("http://user:secret@{address}");
+    // Only the proxy can answer for this name.
+    let response = get(
+        system(&[("http_proxy", &url)]),
+        "http://destination.invalid/page",
+    );
+    assert!(response.get_network_error().is_none(), "{response:?}");
+
+    let connect = heads.recv().unwrap();
+    assert!(
+        connect.starts_with("CONNECT destination.invalid:"),
+        "{connect}"
+    );
+    assert!(
+        connect.contains("Proxy-Authorization: Basic dXNlcjpzZWNyZXQ=\r\n"),
+        "{connect}"
+    );
+    let request = heads.recv().unwrap();
+    assert!(request.starts_with("GET /page "), "{request}");
+    assert!(
+        !request.to_lowercase().contains("proxy-authorization"),
+        "{request}"
+    );
+}
+
+#[test]
+fn test_fetch_of_an_exception_is_direct() {
+    let (port, reached) = trap();
+    let dead = nothing_listens();
+    get(
+        manual(&dead, "127.0.0.1"),
+        &format!("http://127.0.0.1:{port}/"),
+    );
+    assert!(reached.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn test_a_proxy_that_fails_never_leads_to_a_direct_connection() {
+    let failing = [
+        nothing_listens(),
+        fake_proxy(&["HTTP/1.1 502 Bad Gateway\r\n\r\n"]).0,
+        fake_proxy(&["HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"]).0,
+        fake_proxy(&["this is not HTTP\r\n\r\n"]).0,
+        fake_proxy(&[""]).0,
+    ];
+    let (port, reached) = trap();
+    let mut configs: Vec<ProxyConfig> = failing.iter().map(|proxy| manual(proxy, "")).collect();
+    // And nothing to use at all: refused, or no proxy named for the scheme.
+    configs.push(manual("socks5://127.0.0.1:1", "127.0.0.1"));
+    configs.push(ProxyConfig::new("refuse", "", "", |_| None));
+
+    for config in configs {
+        for scheme in ["http", "https"] {
+            let url = format!("{scheme}://127.0.0.1:{port}/");
+            let response = get(config.clone(), &url);
+            assert!(response.get_network_error().is_some(), "{config:?} {url}");
+        }
+        for scheme in ["ws", "wss"] {
+            let url = format!("{scheme}://127.0.0.1:{port}/");
+            let response = open_websocket(config.clone(), &url);
+            assert!(response.get_network_error().is_some(), "{config:?} {url}");
+        }
+    }
+    for url in [
+        format!("https://127.0.0.1:{port}/"),
+        format!("wss://127.0.0.1:{port}/"),
+    ] {
+        let config = system(&[("http_proxy", "127.0.0.1:1")]);
+        if url.starts_with("wss") {
+            open_websocket(config, &url);
+        } else {
+            get(config, &url);
+        }
+    }
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn test_a_refused_request_says_why() {
+    for (config, words) in [
+        (
+            system(&[("all_proxy", "socks5://user:secret@127.0.0.1:1")]),
+            "Nothing was sent, because the proxy that is set is a SOCKS5 proxy, which this \
+             browser cannot use yet.",
+        ),
+        (
+            manual("http://user:secret@127.0.0.1:1", ""),
+            "Nothing was sent, because the proxy setting holds a password, which is not allowed \
+             there.",
+        ),
+    ] {
+        for url in ["http://page.invalid/", "https://page.invalid/"] {
+            let response = get(config.clone(), url);
+            assert_eq!(
+                response.get_network_error(),
+                Some(&NetworkError::HttpError(words.into())),
+                "{url}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_websocket_goes_through_the_proxy() {
+    // The connector looks only at the scheme to choose between the two values.
+    for (url, variable, connect) in [
+        (
+            "ws://destination.invalid/chat",
+            "http_proxy",
+            "CONNECT destination.invalid:80 ",
+        ),
+        (
+            "wss://destination.invalid/chat",
+            "https_proxy",
+            "CONNECT destination.invalid:443 ",
+        ),
+        (
+            "ws://destination.invalid:8001/chat",
+            "http_proxy",
+            "CONNECT destination.invalid:8001 ",
+        ),
+    ] {
+        let (address, heads) = fake_proxy(&[TUNNEL, "HTTP/1.1 403 Forbidden\r\n\r\n"]);
+        open_websocket(system(&[(variable, &address)]), url);
+        let head = heads.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(head.starts_with(connect), "{url}: {head}");
+        if url.starts_with("ws:") {
+            let handshake = heads.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(handshake.starts_with("GET /chat "), "{handshake}");
+        }
+    }
+}
+
+#[test]
+fn test_websocket_without_a_proxy_is_direct() {
+    let (port, reached) = trap();
+    open_websocket(ProxyConfig::direct(), &format!("ws://127.0.0.1:{port}/"));
+    assert!(reached.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn test_proxy_configuration_of_the_preferences() {
+    let before = servo_config::prefs::get().clone();
+    let mut preferences = before.clone();
+    preferences.network_proxy_mode = "manual".into();
+    preferences.network_proxy_url = "proxy:1".into();
+    preferences.network_proxy_bypass = "example.com".into();
+    servo_config::prefs::set(preferences);
+    let config = ProxyConfig::from_preferences();
+    servo_config::prefs::set(before);
+
+    assert_eq!(routes(&config), both(proxy("http://proxy:1")));
+    assert_eq!(*config.route(false, "example.com"), Route::Direct);
+}
