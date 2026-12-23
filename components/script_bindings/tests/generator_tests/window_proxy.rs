@@ -324,7 +324,10 @@ fn a_window_that_has_no_principals_is_reached_from_its_own_realm_only() {
         let global = global_of(&other);
         let proxy = this_in(page, global);
         page.define_object("other", proxy);
-        page.check("try { other.window; } catch (error) { return error === 'SecurityError'; } return false;");
+        // The page has no principals either, so no `DOMException` is made for it: it is a `TypeError`.
+        page.check(
+            "try { other.window; } catch (error) { return error instanceof TypeError; } return false;",
+        );
         page.check("window.mine = 1; return window.mine === 1;");
     });
 }
@@ -466,7 +469,9 @@ fn navigation_replaces_the_window_that_the_proxy_points_at_and_the_proxy_stays()
 #[test]
 fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
     with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
         let second = new_window_in(page.cx(), origin);
+        set_origin(page, &second, origin);
         let first_global = global_of(first);
         let second_global = global_of(&second);
         rooted!(&in(page.cx()) let target = second_global.as_ptr());
@@ -474,10 +479,11 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
         assert_eq!(window_proxy_target(proxy.handle()), second_global.as_ptr());
 
         // Its realm is that of the window it points at, not the one that is current or was when it was made.
-        {
-            let realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
+        // (It is entered only from a realm that may reach that window: here, from the first window's.)
+        page.in_the_realm(|cx| {
+            let realm = AutoRealm::new(cx, NonNull::new(proxy.get()).unwrap());
             assert_eq!(realm.global().get(), second_global.as_ptr());
-        }
+        });
 
         // Script of another window finds nothing on it, not even what every object inherits.
         rooted!(&in(page.cx()) let first_object = first_global.as_ptr());
@@ -493,8 +499,10 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
         // The browsing context navigates to a page of this thread: the same object points at it.
         rooted!(&in(page.cx()) let next = first_global.as_ptr());
         set_window_proxy_target(proxy.handle(), next.handle());
-        let realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
-        assert_eq!(realm.global().get(), first_global.as_ptr());
+        page.in_the_realm(|cx| {
+            let realm = AutoRealm::new(cx, NonNull::new(proxy.get()).unwrap());
+            assert_eq!(realm.global().get(), first_global.as_ptr());
+        });
     });
 }
 
