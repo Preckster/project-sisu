@@ -39,6 +39,7 @@ fn shape_like(name: &str, text: &'static str) -> Vec<Glyph> {
 
 #[test]
 fn golden_file_holds_exactly_the_cases() {
+    let planted_unused = 1;
     let recorded: Vec<String> = golden().into_iter().map(|(name, _)| name).collect();
     let cases: Vec<String> = CASES.iter().map(|case| case.name.to_owned()).collect();
     assert_eq!(
