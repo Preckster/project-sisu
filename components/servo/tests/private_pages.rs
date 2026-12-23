@@ -10,17 +10,22 @@
 
 mod common;
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use http::header::{CONTENT_TYPE, HeaderValue};
+use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
-use servo::{JSValue, Opts, WebView, WebViewBuilder};
+use servo::{
+    CreateNewWebViewRequest, JSValue, LoadStatus, Opts, RenderingContext, WebView, WebViewBuilder,
+    WebViewDelegate,
+};
 use url::Url;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
@@ -602,4 +607,287 @@ fn test_frames() {
         );
         assert_eq!(other_kind.await_string(read), "none", "private: {from}");
     }
+}
+
+/// A server that notes the path of each request and lets the browser keep every answer.
+fn counting_server() -> (Server, Url, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            record.lock().unwrap().push(request.uri().path().to_owned());
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("max-age=3600"));
+            *response.body_mut() = make_body(b"<!DOCTYPE html><title>page</title>".to_vec());
+        },
+    );
+    (server, url.url().into_url(), seen)
+}
+
+fn requests(seen: &Mutex<Vec<String>>, path: &str) -> usize {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|seen| *seen == path)
+        .count()
+}
+
+/// A cookie, a file in the HTTP cache, a cache of the Cache API and `localStorage`.
+#[test]
+fn test_cookies_cached_files_and_local_storage() {
+    let servo_test = servo_test();
+    for (from, to) in BOTH_WAYS {
+        // Another origin for each round: another server.
+        let (_server, url, seen) = counting_server();
+        let writer = Page::open(&servo_test, &url, from);
+        let same_kind = Page::open(&servo_test, &url, from);
+        let other_kind = Page::open(&servo_test, &url, to);
+        let fetch = "await (await fetch('/file')).text(); return 'fetched'";
+
+        assert_eq!(
+            writer.await_string(
+                "document.cookie = 'secret=1; max-age=1000';
+                 localStorage.setItem('secret', '1');
+                 await caches.open('secret');
+                 return 'stored'"
+            ),
+            "stored"
+        );
+        assert_eq!(writer.await_string(fetch), "fetched");
+
+        // `Cache` cannot hold files yet (it has no `put`), so the cache's name is what can leak.
+        let stored = "return [document.cookie, localStorage.getItem('secret'),
+                              await caches.has('secret'),
+                              (await caches.keys()).join()].join()";
+        assert_eq!(
+            other_kind.await_string(stored),
+            ",,false,",
+            "private: {from}"
+        );
+        assert_eq!(
+            same_kind.await_string(stored),
+            "secret=1,1,true,secret",
+            "private: {from}"
+        );
+
+        assert_eq!(same_kind.await_string(fetch), "fetched");
+        assert_eq!(requests(&seen, "/file"), 1, "private: {from}");
+        assert_eq!(other_kind.await_string(fetch), "fetched");
+        assert_eq!(requests(&seen, "/file"), 2, "private: {from}");
+        // Cookies do not heed the port, so the next round's server would be sent this one.
+        writer.run("document.cookie = 'secret=1; max-age=0'");
+    }
+}
+
+/// Keeps the pages that a page opens.
+#[derive(Default)]
+struct OpenerDelegate {
+    loaded: Cell<bool>,
+    opened: RefCell<Vec<(WebView, Rc<WebViewDelegateImpl>)>>,
+    rendering_context: RefCell<Option<Rc<dyn RenderingContext>>>,
+    private: Cell<bool>,
+}
+
+impl WebViewDelegate for OpenerDelegate {
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Complete {
+            self.loaded.set(true);
+        }
+    }
+
+    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        let delegate = Rc::new(WebViewDelegateImpl::default());
+        let webview = request
+            .builder(self.rendering_context.borrow().clone().unwrap())
+            .delegate(delegate.clone())
+            // What the embedder says here is not listened to.
+            .private(self.private.get())
+            .build();
+        self.opened.borrow_mut().push((webview, delegate));
+    }
+}
+
+/// A page that a page opened has its opener's kind, also once it has left the opener's process.
+#[test]
+fn test_opened_pages() {
+    let servo_test = servo_test();
+    for (from, to) in BOTH_WAYS {
+        let (_server, url) = server();
+        let delegate = Rc::new(OpenerDelegate::default());
+        *delegate.rendering_context.borrow_mut() = Some(servo_test.rendering_context.clone());
+        delegate.private.set(to);
+        let opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .private(from)
+            .url(url.clone())
+            .build();
+        spin(&servo_test, "the opener to load", || delegate.loaded.get());
+        evaluate_javascript(
+            &servo_test,
+            opener.clone(),
+            "localStorage.setItem('k', 'secret'); window.open(location.href); null",
+        )
+        .unwrap();
+        spin(&servo_test, "the opened page", || {
+            !delegate.opened.borrow().is_empty()
+        });
+        let (opened, opened_delegate) = delegate.opened.borrow()[0].clone();
+        spin(&servo_test, "the opened page to load", || {
+            opened_delegate.load_status_changed.get()
+        });
+        let read = "String(localStorage.getItem('k'))";
+        assert_eq!(
+            evaluate_javascript(&servo_test, opened.clone(), read),
+            Ok(JSValue::String("secret".into())),
+            "private: {from}"
+        );
+        let other_kind = Page::open(&servo_test, &url, to);
+        assert_eq!(other_kind.string(read), "null", "private: {from}");
+
+        // Until here it ran beside its opener. A page of another host gets an event loop of
+        // its own, whose kind is the one that was noted for the opened page.
+        let mut elsewhere = url.clone();
+        elsewhere.set_host(Some("127.0.0.1")).unwrap();
+        let same_kind = Page::open(&servo_test, &elsewhere, from);
+        same_kind.run("localStorage.setItem('k', 'there')");
+        opened_delegate.load_status_changed.set(false);
+        opened.load(elsewhere.clone());
+        spin(&servo_test, "the opened page on another host", || {
+            opened_delegate.load_status_changed.get()
+        });
+        assert_eq!(
+            evaluate_javascript(&servo_test, opened, read),
+            Ok(JSValue::String("there".into())),
+            "private: {from}"
+        );
+    }
+}
+
+/// The page that replaces a crashed one has its kind, and so has what is loaded after it.
+#[test]
+fn test_crashed_page() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_servo_helpers_enabled = true;
+        let opts = Opts {
+            hard_fail: false,
+            ..Default::default()
+        };
+        builder.preferences(preferences).opts(opts)
+    });
+    servo_test.servo().setup_logging();
+    // The panic reaches the constellation through the log.
+    std::panic::set_hook(Box::new(|info| log::error!("{info}")));
+
+    for (from, to) in BOTH_WAYS {
+        let (_server, url, seen) = counting_server();
+        let page = Page::open(&servo_test, &url, from);
+        let other_kind = Page::open(&servo_test, &url, to);
+        // Each kind keeps a file of its own in its HTTP cache.
+        for (page, path) in [(&page, "/mine"), (&other_kind, "/theirs")] {
+            assert_eq!(
+                page.await_string(&format!(
+                    "localStorage.setItem('k', '{path}');
+                     await (await fetch('{path}')).text();
+                     return 'kept'"
+                )),
+                "kept"
+            );
+        }
+
+        page.delegate.load_status_changed.set(false);
+        page.webview
+            .evaluate_javascript("ServoTestUtils.panic()", |_| {});
+        spin(&servo_test, "the crash page", || {
+            page.delegate.crashes.get() == 1 && page.delegate.load_status_changed.get()
+        });
+
+        // The crash page has no origin, so it cannot read what its kind has stored. It can ask
+        // for a file, and the server sees whether the cache of its kind held it.
+        for path in ["mine", "theirs"] {
+            let address = url.join(path).unwrap();
+            assert_eq!(
+                page.await_string(&format!(
+                    "await fetch('{address}', {{ mode: 'no-cors' }}); return 'fetched'"
+                )),
+                "fetched"
+            );
+        }
+        assert_eq!(requests(&seen, "/mine"), 1, "private: {from}");
+        assert_eq!(requests(&seen, "/theirs"), 2, "private: {from}");
+
+        page.delegate.load_status_changed.set(false);
+        page.webview.load(url.clone());
+        spin(&servo_test, "the page after the crash", || {
+            page.delegate.load_status_changed.get()
+        });
+        assert_eq!(
+            page.string("String(localStorage.getItem('k'))"),
+            "/mine",
+            "private: {from}"
+        );
+    }
+}
+
+/// A new service worker is activated when the pages of its origin and its kind have heard of
+/// it. A page of the other kind is not told, so one that is busy does not hold it back.
+///
+/// One test for each pair of kinds: more rounds in one take longer than a test may.
+fn service_worker_install_waits_for_its_kind_only(from: bool, busy_kind: bool) {
+    let servo_test = servo_test();
+    let (_server, url) = server();
+    let registrant = Page::open(&servo_test, &url, from);
+    let busy = Page::open(&servo_test, &url, busy_kind);
+    busy.run(
+        "setTimeout(() => {
+             const end = Date.now() + 5000;
+             while (Date.now() < end) {}
+         }, 0)",
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    assert_eq!(
+        registrant.await_string(
+            "const reg = await navigator.serviceWorker.register('/worker.js');
+             window.worker = reg.installing || reg.waiting || reg.active;
+             return 'registered'"
+        ),
+        "registered"
+    );
+    registrant.wait_for("worker.state === 'activated'");
+    let waited = start.elapsed();
+    // The same kind waits, which shows that the busy page is one that would be told.
+    assert_eq!(
+        waited > Duration::from_secs(3),
+        busy_kind == from,
+        "private: {from}, busy page private: {busy_kind}, waited {waited:?}"
+    );
+    // Let the busy page finish before the test ends.
+    assert_eq!(busy.string("'done'"), "done");
+}
+
+#[test]
+fn test_service_worker_install_of_a_private_page_beside_an_ordinary_one() {
+    service_worker_install_waits_for_its_kind_only(true, false);
+}
+
+#[test]
+fn test_service_worker_install_of_a_private_page_beside_a_private_one() {
+    service_worker_install_waits_for_its_kind_only(true, true);
+}
+
+#[test]
+fn test_service_worker_install_of_an_ordinary_page_beside_a_private_one() {
+    service_worker_install_waits_for_its_kind_only(false, true);
+}
+
+#[test]
+fn test_service_worker_install_of_an_ordinary_page_beside_an_ordinary_one() {
+    service_worker_install_waits_for_its_kind_only(false, false);
 }

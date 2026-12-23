@@ -128,6 +128,22 @@ pub struct SessionHistoryChange {
 
     /// The size and hidpi scale factor of the viewport for the browsing context.
     pub viewport_details: ViewportDetails,
+
+    /// Set if the tab's history is on another entry than the document that it shows. A traversal
+    /// that has to load a document again moves the history before that document is there, and a
+    /// change that replaces such a traversal starts from the entry that the history is on.
+    pub entry_behind: Option<NeedsToReload>,
+}
+
+impl SessionHistoryChange {
+    /// The [`Self::entry_behind`] of a change that replaces this one before it is applied.
+    pub fn entry_behind_replacement(&self) -> Option<NeedsToReload> {
+        self.entry_behind.clone().or_else(|| {
+            self.replace
+                .clone()
+                .filter(|reloader| matches!(reloader, NeedsToReload::Yes(..)))
+        })
+    }
 }
 
 /// Represents a pipeline or discarded pipeline in a history entry.
