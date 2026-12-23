@@ -103,7 +103,9 @@ fn told_after(script: &str) -> String {
         PLANNED_UPDATES.0.load(Ordering::Relaxed) > 0,
         "The planning of rendering updates is not seen, so nothing can be said about it"
     );
-    let told = match evaluate_javascript(&servo_test, webview, "told.join(' ')") {
+    // The clone keeps the page open: it closes with the last handle, and a closed page
+    // is quiet whatever the engine does.
+    let told = match evaluate_javascript(&servo_test, webview.clone(), "told.join(' ')") {
         Ok(JSValue::String(told)) => told,
         other => panic!("Expected a string, got {other:?}"),
     };
