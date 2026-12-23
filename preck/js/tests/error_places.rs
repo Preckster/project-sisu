@@ -210,6 +210,42 @@ fn a_script_with_muted_errors_tells_no_rejection() {
 }
 
 #[test]
+fn the_page_hears_of_its_own_eval_beside_a_muted_script() {
+    in_a_realm(|cx| {
+        const MUTED: &str = "https://other.example/muted.js";
+        const OWN: &str = "https://example.org/own.js";
+        rejections::track(cx);
+        mute_rejections_of(cx, MUTED);
+        run(cx, "eval('globalThis.muted = () => 0');", MUTED);
+        for code in [
+            "eval('Promise.reject(1)');",
+            r#"eval("eval('Promise.reject(2)')");"#,
+            "new Function('Promise.reject(3)')();",
+            r#"eval("new Function('Promise.reject(4)')")();"#,
+        ] {
+            run(cx, code, OWN);
+            assert_eq!(rejections::take(cx).len(), 1, "{code}");
+        }
+        // The same through several levels of the muted script.
+        for code in [
+            r#"eval("eval('Promise.reject(5)')");"#,
+            r#"eval("new Function('eval(\"Promise.reject(6)\")')")();"#,
+        ] {
+            run(cx, code, MUTED);
+            assert_eq!(rejections::take(cx).len(), 0, "{code}");
+        }
+        // No script is running when this `eval` makes its code, so it may be the muted script's.
+        run(
+            cx,
+            "Promise.resolve('Promise.reject(7)').then(eval);",
+            MUTED,
+        );
+        assert!(js::jobs::run_jobs(cx));
+        assert_eq!(rejections::take(cx).len(), 0);
+    });
+}
+
+#[test]
 fn code_that_a_muted_script_made_from_a_string_is_muted() {
     in_a_realm(|cx| {
         const MUTED: &str = "https://other.example/muted.js";

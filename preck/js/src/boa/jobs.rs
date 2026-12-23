@@ -275,29 +275,30 @@ impl HostHooks for Hooks {
 }
 
 impl Hooks {
-    /// From now on the host is not told of a promise that is rejected or handled while a script of `filename` is
-    /// the innermost one running, nor, from then on, while code made from a string is.
+    /// From now on the host is not told of a promise that is rejected or handled while code of the script of
+    /// `filename` is the innermost one running.
     pub(crate) fn mute(&self, filename: &str) {
         self.muted.borrow_mut().insert(filename.to_owned());
     }
 
-    /// Whether the innermost script that is running has muted errors, or may have.
+    /// Whether the code that is running has muted errors, or may have.
     ///
-    /// The code of `eval` and `new Function` has the muted errors of the script that made it, which Boa does not
-    /// keep. So once a muted script was compiled on this thread, all such code counts as muted, the page's own
-    /// too: the page is told too little, never too much. The file of a caller further out must not decide, as it
-    /// may be the page's own while the function is a muted script's.
+    /// The innermost call answers, by the script that its code belongs to (`CallFrame::script_or_module`): the
+    /// code of `eval` and `new Function` belongs to the script that made it, also when another script calls it.
+    /// Code that belongs to none was made while no script was running (`promise.then(eval)`), so it may be a muted
+    /// script's: it counts as muted once one was compiled on this thread. The page is then told too little, never
+    /// too much.
     fn runs_muted(&self, context: &Context) -> bool {
         let muted = self.muted.borrow();
         !muted.is_empty() &&
-            context
-                .stack_trace()
-                .map(|frame| frame.position().path.to_string())
-                // A native function and `JSON.parse` are no script.
-                .find(|name| !name.starts_with("native") && !name.starts_with("json at"))
-                .is_some_and(|name| {
-                    super::script::values::rust::is_no_file(&name) || muted.contains(&name)
+            context.stack_trace().next().is_some_and(|frame| {
+                frame.script_or_module().is_none_or(|maker| {
+                    maker
+                        .path()
+                        .and_then(|path| path.to_str())
+                        .is_some_and(|path| muted.contains(path))
                 })
+            })
     }
 }
 
