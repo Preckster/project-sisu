@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>The use element of an inline SVG gets another file later</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; color: #00aa00; }
+  .aside { position: absolute; }
+</style>
+<svg viewBox="0 0 10 10"><use id="without"/></svg>
+<svg viewBox="0 0 10 10"><use id="changed" href="resources/red.svg#red"/></svg>
+<svg viewBox="0 0 10 10"><g id="group"></g></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use id="taken-away" href="resources/red.svg#red"/></svg>
+<div id="added"></div>
+<script>
+  // The pictures have to be on the screen before the change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  const byId = id => document.getElementById(id);
+  window.onload = async () => {
+    await drawn();
+    // Nothing else asks for this address, and the file comes when the page has been drawn without it.
+    byId("without").setAttribute("href", "resources/icons.svg?pipe=trickle(d1)#nested");
+    byId("changed").setAttribute("href", "resources/icons.svg#green");
+    byId("group").innerHTML = '<use xlink:href="resources/icons.svg#green"/>';
+    byId("taken-away").removeAttribute("href");
+    await drawn();
+    // The file is there already.
+    const svg = '<svg viewBox="0 0 10 10"><use href="resources/icons.svg#green"/></svg>';
+    byId("added").innerHTML = svg + svg;
+    // Without a file there is no entry, and the test fails with the missing square.
+    const isSlowFile = entry => entry.name.includes("trickle");
+    for (let i = 0; i < 10 && !performance.getEntriesByType("resource").some(isSlowFile); i++) {
+      await drawn();
+    }
+    await drawn();
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>

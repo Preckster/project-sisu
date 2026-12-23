@@ -14,6 +14,12 @@
 //! is told when a page goes ([`PreloadStore::forget_page`]), and it is bounded for each page and
 //! for all pages together. The oldest goes first. A request that names a preload which is gone
 //! fetches the address as if there had been none.
+//!
+//! A preload and the end of its page reach the network on different channels, so a preload can
+//! arrive after its page was forgotten. The network remembers the pages that went last and keeps
+//! nothing for them.
+
+use std::collections::VecDeque;
 
 use net_traits::request::{PreloadEntry, PreloadId};
 use net_traits::response::{Response, ResponseBody};
@@ -29,6 +35,9 @@ pub const MOST_PRELOAD_BYTES_OF_A_PAGE: usize = 64 * 1024 * 1024;
 pub const MOST_PRELOADS: usize = 2048;
 /// The most bytes of answers that are kept for all pages together.
 pub const MOST_PRELOAD_BYTES: usize = 256 * 1024 * 1024;
+/// How many of the pages that are gone are remembered, the last ones. A preload that is late is
+/// behind the end of its page by moments, not by this many other pages.
+pub const MOST_FORGOTTEN_PAGES: usize = 1024;
 
 struct Kept {
     id: PreloadId,
@@ -46,32 +55,54 @@ fn is_awaited(entry: &PreloadEntry) -> bool {
         .is_some_and(|sender| !sender.is_closed())
 }
 
-/// The bytes that `response` holds: its body, its headers and its addresses.
+/// The bytes that `response` holds: its body, and the headers, addresses and certificate chain
+/// of each copy of them. A filtered response has its own copies besides those of its internal
+/// response, and shares the body with it or has none.
 fn size_of_answer(response: &Response) -> usize {
-    let response = response.actual_response();
-    let body = match &*response.body.lock() {
+    let body = match &*response.actual_response().body.lock() {
         ResponseBody::Empty => 0,
         ResponseBody::Receiving(bytes) | ResponseBody::Done(bytes) => bytes.len(),
     };
+    let copies: usize = std::iter::successors(Some(response), |response| {
+        response.internal_response.as_deref()
+    })
+    .map(size_beside_body)
+    .sum();
+    body + copies
+}
+
+fn size_beside_body(response: &Response) -> usize {
     let headers: usize = response
         .headers
         .iter()
         .map(|(name, value)| name.as_str().len() + value.len())
         .sum();
     let addresses: usize = response.url_list.iter().map(|url| url.as_str().len()).sum();
-    body + headers + addresses
+    let certificates: usize = response
+        .tls_security_info
+        .iter()
+        .flat_map(|info| &info.certificate_chain_der)
+        .map(Vec::len)
+        .sum();
+    headers + addresses + certificates
 }
 
 /// The preloads of all pages, the oldest first.
 #[derive(Default)]
 pub struct PreloadStore {
     kept: Vec<Kept>,
+    /// The last [`MOST_FORGOTTEN_PAGES`] pages that are gone, the oldest first.
+    forgotten: VecDeque<PipelineId>,
 }
 
 impl PreloadStore {
-    /// A preload of `page` has begun; its answer will be kept under `id`.
+    /// A preload of `page` has begun; its answer will be kept under `id`, unless the page is
+    /// gone already.
     pub fn insert(&mut self, page: Option<PipelineId>, id: PreloadId, entry: PreloadEntry) {
         self.remove(&id);
+        if page.is_some_and(|page| self.forgotten.contains(&page)) {
+            return;
+        }
         self.kept.push(Kept {
             id,
             page,
@@ -120,6 +151,10 @@ impl PreloadStore {
     /// The page `page` is gone, and its preloads with it.
     pub fn forget_page(&mut self, page: PipelineId) {
         self.kept.retain(|kept| kept.page != Some(page));
+        self.forgotten.push_back(page);
+        if self.forgotten.len() > MOST_FORGOTTEN_PAGES {
+            self.forgotten.pop_front();
+        }
     }
 
     /// How many preloads are kept for all pages, and how many bytes of answers.

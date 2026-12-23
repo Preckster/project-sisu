@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     What build-check-trusted-eval.html shows once its script has run. -->
+<title>Build check</title><pre id="log">without a default policy
+eval of a string: EvalError
+eval of a TrustedScript: 42
+indirect eval of a TrustedScript: 48
+Function of TrustedScripts: 2
+Function with no arguments: EvalError
+Function with a string parameter: EvalError
+Function with a string body: EvalError
+with a default policy
+default: eval "1"
+eval of a string: 1
+default: eval "3"
+eval that the policy changes: EvalError
+default: eval "boom"
+eval where the policy throws: EvalError
+default: Function "function anonymous(a,b\n) {\nreturn a + b\n}"
+Function of strings: 3
+default: Function "async function anonymous(\n) {\nreturn 1\n}"
+async Function of strings: function
+require-trusted-types-for trusted-types-sink "eval|1"
+require-trusted-types-for trusted-types-sink "Function|(
+) {
+
+}"
+require-trusted-types-for trusted-types-sink "Function|(a
+) {
+return a
+}"
+require-trusted-types-for trusted-types-sink "Function|(
+) {
+return 1
+}"
+</pre>

@@ -553,15 +553,13 @@ fn check_f31_a_stream_that_is_dropped_ends_and_never_resumes() {
     // The service answers on, and the process is reading: nothing more arrives, and the channel
     // is closed.
     LATER.store(true, Ordering::SeqCst);
-    loop {
-        match answers.try_recv_timeout(Duration::from_secs(10)) {
-            Ok(answer) => panic!(
-                "answer {} arrived after the stream was dropped at {arrived}",
-                number_of(&answer)
-            ),
-            Err(TryReceiveError::ReceiveError(ReceiveError::Disconnected)) => break,
-            Err(_) => panic!("the stream did not end"),
-        }
+    match answers.try_recv_timeout(Duration::from_secs(10)) {
+        Ok(answer) => panic!(
+            "answer {} arrived after the stream was dropped at {arrived}",
+            number_of(&answer)
+        ),
+        Err(TryReceiveError::ReceiveError(ReceiveError::Disconnected)) => {},
+        Err(_) => panic!("the stream did not end"),
     }
 }
 
@@ -709,7 +707,7 @@ fn check_f31_a_fetch_that_is_turned_away_is_answered_with_a_network_error() {
     });
     let passed = held.lock().unwrap_or_else(PoisonError::into_inner).len();
     assert!(
-        passed >= 1 && passed <= 4,
+        (1..=4).contains(&passed),
         "{passed} fetches passed a bound of 4"
     );
     // Each fetch that was turned away got its answer: a network error, and then the end.

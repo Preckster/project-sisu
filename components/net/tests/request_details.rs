@@ -94,6 +94,7 @@ fn test_pages_own_request_has_no_marks() {
     assert!(!seen.is_background_refresh);
     assert!(!seen.keeps_connection_open);
     assert!(!seen.is_redirect);
+    assert!(!seen.is_own_download);
     assert_eq!(seen.redirect_url, None);
     assert!(!seen.is_already_refused);
     // No document made it, so none names a page.
@@ -235,6 +236,28 @@ fn test_purpose_is_kept_by_the_builder() {
             .purpose,
         RequestPurpose::BackgroundRefresh
     );
+}
+
+/// The embedder's own download says that it is one, so that the window does not put it to the
+/// content blocker (issue #787).
+#[test]
+fn test_own_download_is_marked() {
+    let (server, url) = make_server(plain_page_handler);
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    let request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .purpose(RequestPurpose::OwnDownload)
+        .build();
+    let response = fetch_with_context(request, &mut context);
+    let _ = server.close();
+    assert!(!response.is_network_error());
+
+    let seen = requests.recv_timeout(WAIT).unwrap();
+    assert!(seen.is_own_download);
+    assert!(!seen.is_background_refresh && !seen.is_reading_ahead);
 }
 
 /// When the engine serves a kept copy and fetches a fresh one in the background, the
