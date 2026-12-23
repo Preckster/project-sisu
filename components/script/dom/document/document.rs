@@ -233,7 +233,7 @@ use crate::dom::xpathexpression::XPathExpression;
 use crate::dom::{FlatTreeParent, RootedPromise, WeakRangeVec};
 use crate::event_loop::document_loader::{DocumentLoader, LoadType};
 use crate::event_loop::script_thread::{ScriptThread, SharedRwLocks};
-use crate::event_loop::timers::{OneshotTimerCallback, OneshotTimers};
+use crate::event_loop::timers::{OneshotTimerCallback, OneshotTimerHandle, OneshotTimers};
 use crate::fetch::fetch::DeferredFetchRecordInvokeState;
 use crate::fetch::network_listener::FetchResponseListener;
 use crate::mime::{APPLICATION, CHARSET};
@@ -419,6 +419,8 @@ bitflags! {
         /// one more rendering update possibility after this happens, so that any potential screenshot
         /// reflects the up-to-date contents.
         const FontReadyPromiseFulfilled = 1 << 2;
+        /// The `delay` of an `IntersectionObserver` held a target back, and that delay is over.
+        const IntersectionObserverDelayEnded = 1 << 3;
     }
 }
 
@@ -692,6 +694,10 @@ pub(crate) struct Document {
     /// The lifetime of an intersection observer is specified at
     /// <https://github.com/w3c/IntersectionObserver/issues/525>.
     intersection_observers: DomRefCell<Vec<Dom<IntersectionObserver>>>,
+    /// The timer that asks for a rendering update when the first target that a `delay` held
+    /// back is due, and that time.
+    #[no_trace]
+    intersection_observer_delay_timer: Cell<Option<(OneshotTimerHandle, CrossProcessInstant)>>,
     /// <https://html.spec.whatwg.org/multipage/#lazy-load-intersection-observer>
     lazy_load_intersection_observer: MutNullableDom<IntersectionObserver>,
     /// The node that is currently highlighted by the devtools
@@ -3876,9 +3882,43 @@ impl Document {
             .reflow_for_non_flushing_update_the_rendering_queries(cx);
 
         // Step 1-2
+        let mut held_back_until: Option<CrossProcessInstant> = None;
         for intersection_observer in &*self.intersection_observers.borrow() {
-            self.update_single_intersection_observer_steps(cx, intersection_observer, time);
+            let due =
+                self.update_single_intersection_observer_steps(cx, intersection_observer, time);
+            held_back_until = held_back_until.into_iter().chain(due).min();
         }
+        self.plan_update_for_delayed_intersection_targets(held_back_until);
+    }
+
+    /// Have the rendering updated again at `due`, or not at all if no target that a `delay`
+    /// held back has something to tell. There is one timer for all targets of all observers.
+    fn plan_update_for_delayed_intersection_targets(&self, due: Option<CrossProcessInstant>) {
+        let planned = self.intersection_observer_delay_timer.get();
+        if planned.map(|(_, planned_due)| planned_due) == due {
+            return;
+        }
+
+        let global = self.window.as_global_scope();
+        if let Some((handle, _)) = planned {
+            global.unschedule_callback(handle);
+        }
+        self.intersection_observer_delay_timer.set(due.map(|due| {
+            let duration = (due - CrossProcessInstant::now())
+                .try_into()
+                .unwrap_or_default();
+            let handle = global.schedule_callback(
+                OneshotTimerCallback::IntersectionObserverDelayEnded,
+                duration,
+            );
+            (handle, due)
+        }));
+    }
+
+    /// The timer of [`Self::plan_update_for_delayed_intersection_targets`] has fired.
+    pub(crate) fn intersection_observer_delay_ended(&self) {
+        self.intersection_observer_delay_timer.set(None);
+        self.add_rendering_update_reason(RenderingUpdateReason::IntersectionObserverDelayEnded);
     }
 
     /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
@@ -3887,7 +3927,7 @@ impl Document {
         cx: &mut JSContext,
         intersection_observer: &IntersectionObserver,
         time: CrossProcessInstant,
-    ) {
+    ) -> Option<CrossProcessInstant> {
         // Step 1
         // > Let rootBounds be observer’s root intersection rectangle.
         let root_bounds = intersection_observer.root_intersection_rectangle();
@@ -3895,7 +3935,7 @@ impl Document {
         // Step 2
         // > For each target in observer’s internal [[ObservationTargets]] slot,
         // > processed in the same order that observe() was called on each target:
-        intersection_observer.update_intersection_observations_steps(cx, self, time, root_bounds);
+        intersection_observer.update_intersection_observations_steps(cx, self, time, root_bounds)
     }
 
     /// <https://w3c.github.io/IntersectionObserver/#notify-intersection-observers-algo>
@@ -4584,6 +4624,7 @@ impl Document {
             has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
             intersection_observer_task_queued: Cell::new(false),
             intersection_observers: Default::default(),
+            intersection_observer_delay_timer: Default::default(),
             lazy_load_intersection_observer: Default::default(),
             highlighted_dom_node: Default::default(),
             lcp_candidates: DomRefCell::new(Default::default()),
