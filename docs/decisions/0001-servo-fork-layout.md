@@ -544,6 +544,7 @@ git diff --stat HEAD -- $OURS                # must print nothing
 #    The page census (docs/checks.md, "The page census") fails if Servo's tree of a page has
 #    changed: read each changed line of docs/design/accessibility-page-content/census/expected-tree.txt, then
 #    update the file with CENSUS_UPDATE=1; do not regenerate it unread.
+#    uv.lock stays ours, conflict or not: see "Python packages with known faults" below.
 git status
 git diff --name-only --diff-filter=U    # must print nothing before the commit
 #    The template of the licence page, etc/about.hbs, is Servo's file with one paragraph of ours:
@@ -571,6 +572,24 @@ If step 3 shows a `push:` trigger with no `branches:` list, or a list that would
 Step 6 uses `git rm` and then `git checkout HEAD --`, where `git restore --source=HEAD` would look simpler.[46] In scratch runs `git restore` refused unmerged paths that our side had deleted, and stopped when a listed path did not exist.
 
 Whoever merges the pull request uses `gh pr merge <number> --merge --repo Preckster/project-sisu`, never `--squash` or `--rebase`. A reviewer checks it with the two commands at the end of step 8, and with `git merge-base --is-ancestor origin/servo-upstream upstream/main`, which succeeds only if `servo-upstream` holds nothing but Servo's commits.
+
+### Python packages with known faults
+
+Since 23 December 2026 ([#753](https://github.com/preck-dev/project-sisu/issues/753)) our `uv.lock`, the Python packages that `mach`, tidy and the Web Platform Tests run with, is newer than Servo's: Servo's versions have known faults. `uv.lock` and `[tool.uv]` in `pyproject.toml` are the whole difference. Servo's requirement files, those under `tests/wpt/tests` included, are not changed; where one of them pins a version with a fault, `override-dependencies` in `pyproject.toml` sets a floor in its place.
+
+At every merge, whether Git reports a conflict or not, take our lock file and let `uv` add what Servo's requirement files now ask for. Run this in step 7, before `git add`:
+
+```sh
+git checkout HEAD -- uv.lock
+uv lock          # changes only what the merged requirement files make it change
+uv lock --check
+```
+
+Never take Servo's `uv.lock`: it would bring the old versions back without a word. An override also hides what Servo asks for. So compare each name in `override-dependencies` with Servo's requirement files: if Servo now wants a newer version, raise the floor to it; if every file of Servo's that names the package is at the floor or above, drop the override.
+
+`pillow` 13.0.0 stays although GHSA-rr9w-vmjp-9cg9 names it: no release mends it yet, and the fault is in `ImageMath`'s divide and modulo, which nothing here calls.
+
+`etc/ci/scenario/uv.lock` is left as Servo has it. No check of ours installs it, so its warnings are dismissed as not used. Raise it before anything of ours runs those scripts.
 
 ### A single fix between merges
 
