@@ -2445,8 +2445,18 @@ impl GlobalScope {
             upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
             has_trustworthy_ancestor_origin: false,
             network_partition_key: None,
-            top_level_url: None,
+            top_level_url: self.top_level_url(),
         }
+    }
+
+    /// The address of the tab's page that this global belongs to: a document's own answer, and
+    /// for a worker the page it was started for. `None` where it is not known.
+    pub(crate) fn top_level_url(&self) -> Option<ServoUrl> {
+        if let Some(window) = self.downcast::<Window>() {
+            return window.Document().top_level_url();
+        }
+        self.downcast::<WorkerGlobalScope>()
+            .and_then(WorkerGlobalScope::top_level_url)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-settings-object-policy-container>

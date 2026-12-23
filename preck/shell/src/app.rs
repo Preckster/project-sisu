@@ -89,6 +89,7 @@ use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, Row as Suggested};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
+use crate::tab::saved::SavedTabs;
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
@@ -727,11 +728,11 @@ struct App {
     hand: Hand,
     /// How far the row of tabs is scrolled.
     tab_scroll: f32,
-    /// The addresses of the tabs of last time that are not opened yet, after the first (rule
-    /// TB11), until the engine has started.
-    restore: Vec<String>,
-    /// The addresses of the tabs that were last written for the next start (rule TB11).
-    remembered: Vec<String>,
+    /// The tabs of last time and which of them the window started with (rules TB11 and GR11),
+    /// until the engine has started and the others are opened.
+    restore: Option<(SavedTabs, usize)>,
+    /// The tabs that were last written for the next start (rule TB11).
+    remembered: SavedTabs,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
@@ -1232,6 +1233,11 @@ impl App {
             Message::SystemContrast(contrast) => {
                 self.system.contrast = contrast;
                 self.restyle();
+                let facts = self.settings_facts();
+                if let Some(page) = self.settings.as_mut() {
+                    page.facts = facts;
+                }
+                self.refresh_settings();
                 Task::none()
             },
         }

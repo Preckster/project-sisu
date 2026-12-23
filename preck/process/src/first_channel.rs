@@ -170,6 +170,14 @@ mod system {
             let link = ChildLink::new()?;
             let (reports, from_child) = ipc::channel::<FromChild<P>>()?;
             let (to_child, hears) = ipc::channel::<ToChild<P>>()?;
+            // What is sent there counts for this child, and is closed with the rest when the
+            // child has ended (issue #772). The child inherits the receiving end, so only this
+            // process can say whose it is.
+            if !to_child.is_read_by(&link) {
+                return Err(io::Error::other(
+                    "the channel on which the child is told things cannot be put on its account",
+                ));
+            }
             let reports = OwnedHandle::from(reports);
             // The receiving end is new and has read nothing, so it can be a handle.
             let hears = OwnedHandle::try_from(hears)?;
@@ -324,6 +332,8 @@ mod system {
         use std::path::PathBuf;
         use std::time::{Duration, Instant};
 
+        use ipc_channel::ipc::IpcSharedMemory;
+        use ipc_channel::platform::broker::MOST_SHARED_IN_TRANSIT_TO_A_CHILD;
         use ipc_channel::{IpcError, TryRecvError};
 
         use super::*;
@@ -387,6 +397,23 @@ mod system {
                 "{NOTICED_WITHIN:?} after the child ended, the channel on which it reports \
                  has not closed: the launcher holds the child's sending end itself"
             );
+        }
+
+        /// What the launcher sends to a child on the first channel is on that child's account in
+        /// the `ipc-channel` fork (issue #772): shared memory that the child does not take is
+        /// bounded there. The regions are one piece of memory, counted once for each message.
+        #[test]
+        fn what_is_sent_on_the_first_channel_counts_for_the_child() {
+            const FIT: u64 = 4;
+            let size = MOST_SHARED_IN_TRANSIT_TO_A_CHILD / FIT;
+            let region = IpcSharedMemory::from_byte(0, size as usize);
+            let meeting = Meeting::<IpcSharedMemory>::new().expect("the three ends can be made");
+            for _ in 0..FIT {
+                let sent = meeting.to_child.send(ToChild::Payload(region.clone()));
+                sent.expect("as much as may wait for a child");
+            }
+            let refused = meeting.to_child.send(ToChild::Payload(region.clone()));
+            assert!(refused.is_err(), "more than may wait for a child was sent");
         }
 
         #[test]
