@@ -99,6 +99,7 @@ pub mod download;
 pub mod download_list;
 pub mod download_page;
 pub mod download_transfer;
+pub mod ellipsis;
 pub mod field;
 pub mod find;
 pub mod focus;
@@ -131,6 +132,7 @@ pub mod suggest;
 pub mod switch;
 pub mod tab;
 pub mod tab_row;
+pub mod title_bar;
 pub mod toolbar;
 pub mod zoom;
 
@@ -152,6 +154,8 @@ pub mod download_view;
 pub mod engine;
 #[cfg(feature = "window")]
 pub mod fonts;
+#[cfg(feature = "window")]
+pub mod frame;
 #[cfg(feature = "window")]
 pub mod history_view;
 #[cfg(feature = "window")]
@@ -186,5 +190,7 @@ pub mod start_view;
 pub mod tab_view;
 #[cfg(feature = "window")]
 pub mod tap;
+#[cfg(feature = "window")]
+pub mod title_bar_view;
 #[cfg(feature = "window")]
 pub mod watch;

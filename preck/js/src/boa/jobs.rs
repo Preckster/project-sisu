@@ -12,9 +12,10 @@
 //! them, and the trial uses these.
 //!
 //! - [`Jobs`] is a queue of the jobs that the engine enqueues, run by whoever calls [`run_jobs`] (the
-//!   page's microtask checkpoint), in order, and nothing else. Boa's own default runs the same queue
-//!   with more kinds of job; promise jobs, generic ones and the job of an `import()` are all that is
-//!   needed so far, and it says so if it meets another.
+//!   page's microtask checkpoint), in order, and nothing else. It holds promise jobs, generic ones and the
+//!   job of an `import()`. The job of a `FinalizationRegistry` is no microtask: it is kept beside the queue,
+//!   and the host, which has the page's event loop, asks which are ready ([`take_ready_cleanups`]) and runs
+//!   each in a task ([`run_cleanup`]).
 //! - [`Hooks`] writes down what the engine tells the host about rejected promises: a promise that is
 //!   rejected with no handler, and a handler that is added to a promise that was rejected
 //!   (HostPromiseRejectionTracker). [`take_rejections`] gives what it wrote for a runtime.
@@ -37,21 +38,46 @@ use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
 use boa_engine::context::HostHooks;
 #[cfg(target_pointer_width = "64")]
 use boa_engine::context::intrinsics::Intrinsics;
-use boa_engine::job::{Job, JobExecutor};
+use boa_engine::job::{
+    FinalizationRegistryCleanupJob, GenericJob, Job, JobExecutor, NativeAsyncJob, PromiseJob,
+};
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::{Context, JsNativeError, JsResult};
 
 use super::context::{JSContext, in_native_function};
+use super::gc::Heap;
+use super::jsapi::JSObject;
+use super::object::object_to_raw;
 
 /// A job executor: a queue of the jobs that the engine enqueues, run by whoever calls `run_jobs` (the
-/// page's microtask checkpoint), in order, and nothing else.
+/// page's microtask checkpoint), in order, and nothing else. The jobs of the `FinalizationRegistry`s are kept
+/// beside it, for the host ([`take_ready_cleanups`]).
 #[derive(Default)]
 pub struct Jobs {
-    queue: RefCell<VecDeque<Job>>,
+    queue: RefCell<VecDeque<Queued>>,
     enqueued: Cell<usize>,
     ran: Cell<usize>,
+    cleanups: RefCell<Vec<Cleanup>>,
+    next_cleanup: Cell<u64>,
+}
+
+/// A job of the queue.
+enum Queued {
+    Promise(PromiseJob),
+    Generic(GenericJob),
+    /// An `import()`.
+    Import(NativeAsyncJob),
+}
+
+/// The job of a `FinalizationRegistry`: there is one for each that script has made, for as long as it lives.
+struct Cleanup {
+    id: u64,
+    job: FinalizationRegistryCleanupJob,
+    /// Whether [`take_ready_cleanups`] has given it to the host. It is given once: when it has run, the engine
+    /// enqueues it again, as a new one.
+    given: bool,
 }
 
 impl Jobs {
@@ -75,9 +101,30 @@ impl Jobs {
 }
 
 impl JobExecutor for Jobs {
+    /// Every kind of job has an arm, and there is no wildcard: a new kind in Boa does not compile here.
     fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+        let queued = match job {
+            Job::PromiseJob(job) => Queued::Promise(job),
+            Job::GenericJob(job) => Queued::Generic(job),
+            Job::AsyncJob(job) => Queued::Import(job),
+            Job::FinalizationRegistryCleanupJob(job) => {
+                let id = self.next_cleanup.get();
+                self.next_cleanup.set(id + 1);
+                self.cleanups.borrow_mut().push(Cleanup {
+                    id,
+                    job,
+                    given: false,
+                });
+                return;
+            },
+            // `Atomics.waitAsync` with a time limit is the one thing in the engine that makes a job with a time,
+            // and a page has no `Atomics` (`remove_shared_memory` in `dom/wrap.rs`).
+            Job::TimeoutJob(_) | Job::IntervalJob(_) => {
+                unreachable!("nothing that a page has makes a job with a time")
+            },
+        };
         self.enqueued.set(self.enqueued.get() + 1);
-        self.queue.borrow_mut().push_back(job);
+        self.queue.borrow_mut().push_back(queued);
     }
 
     fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
@@ -88,10 +135,10 @@ impl JobExecutor for Jobs {
                 return Ok(());
             };
             match job {
-                Job::PromiseJob(job) => job.call(context)?,
-                Job::GenericJob(job) => job.call(context)?,
-                // An `import()`. `NoModules` answers at once, so the job ends the first time it is polled.
-                Job::AsyncJob(job) => {
+                Queued::Promise(job) => job.call(context)?,
+                Queued::Generic(job) => job.call(context)?,
+                // `NoModules` answers at once, so the job ends the first time it is polled.
+                Queued::Import(job) => {
                     let context = RefCell::new(&mut *context);
                     let polled = pin!(job.call(&context))
                         .poll(&mut task::Context::from_waker(Waker::noop()));
@@ -102,9 +149,6 @@ impl JobExecutor for Jobs {
                         },
                     }
                 },
-                _ => panic!(
-                    "the job executor of js::jobs runs promise jobs, generic jobs and imports only"
-                ),
             };
             self.ran.set(self.ran.get() + 1);
         }
@@ -384,11 +428,91 @@ pub(crate) fn hooks_of(ctx: &Context) -> Option<Rc<Hooks>> {
 /// stay queued.
 ///
 /// # Panics
-/// If the context is not a [`Runtime`](super::rust::Runtime)'s, or if a job is not a promise job, a
-/// generic one or an `import()`.
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
 pub fn run_jobs(cx: &mut JSContext) -> bool {
     let result = cx.state().ctx.run_jobs();
     // A Rust panic that a native function of the DOM caught goes on here, as after `evaluate_script`.
+    super::panic::maybe_resume_unwind();
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            super::value::set_pending(cx, error);
+            false
+        },
+    }
+}
+
+/// The `FinalizationRegistry`s that have something to clean up since the collector last ran, each with the global
+/// object of its realm: HostEnqueueFinalizationRegistryCleanupJob, which the engine cannot call from the middle of a
+/// collection. The host queues a task for each, which calls [`run_cleanup`] with the number. A registry is given once
+/// until it has been cleaned up; one that the host never cleans up stays as it is, which ECMAScript allows.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+#[must_use]
+pub fn take_ready_cleanups(cx: &mut JSContext) -> Vec<(u64, Box<Heap<*mut JSObject>>)> {
+    let jobs = runtime_jobs(cx).jobs.clone();
+    let mut ready = Vec::new();
+    {
+        let mut cleanups = jobs.cleanups.borrow_mut();
+        cleanups.retain(|cleanup| !cleanup.job.is_dead());
+        for cleanup in cleanups.iter_mut() {
+            if !cleanup.given &&
+                cleanup.job.is_ready() &&
+                let Some(realm) = cleanup.job.realm()
+            {
+                cleanup.given = true;
+                ready.push((cleanup.id, realm));
+            }
+        }
+    }
+    let ctx = &mut cx.state().ctx;
+    ready
+        .into_iter()
+        .map(|(id, realm)| {
+            // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
+            let left = ctx.enter_realm(realm);
+            let global = ctx.global_object();
+            ctx.enter_realm(left);
+            (id, Heap::boxed(object_to_raw(&global)))
+        })
+        .collect()
+}
+
+/// The callback of the registry that [`take_ready_cleanups`] gave as `id`, or `None` if the registry has been
+/// collected since.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+#[must_use]
+pub fn cleanup_callback(cx: &mut JSContext, id: u64) -> Option<Box<Heap<*mut JSObject>>> {
+    let jobs = runtime_jobs(cx).jobs.clone();
+    let cleanups = jobs.cleanups.borrow();
+    let cleanup = cleanups.iter().find(|cleanup| cleanup.id == id)?;
+    let callback = cleanup.job.callback()?;
+    Some(Heap::boxed(object_to_raw(&callback)))
+}
+
+/// CleanupFinalizationRegistry of the registry that [`take_ready_cleanups`] gave as `id`: its callback is called for
+/// each object that was collected. Returns false, with the exception pending, if a call throws; the objects after that
+/// one are left for a task of their own, for which the registry is ready at once. Nothing is done if the registry has
+/// been collected since.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn run_cleanup(cx: &mut JSContext, id: u64) -> bool {
+    let jobs = runtime_jobs(cx).jobs.clone();
+    let cleanup = {
+        let mut cleanups = jobs.cleanups.borrow_mut();
+        let position = cleanups.iter().position(|cleanup| cleanup.id == id);
+        position.map(|position| cleanups.remove(position))
+    };
+    let Some(cleanup) = cleanup else {
+        return true;
+    };
+    // The borrow has ended: the job enqueues itself again.
+    let result = cleanup.job.run(&mut cx.state().ctx);
+    // As in `run_jobs`.
     super::panic::maybe_resume_unwind();
     match result {
         Ok(()) => true,
