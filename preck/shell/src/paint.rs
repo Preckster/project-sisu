@@ -19,6 +19,12 @@ use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
 
+#[cfg(test)]
+thread_local! {
+    /// How many lit rings this thread has styled, for `ring_tests.rs`.
+    pub(crate) static LIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The colours of the variant that is on. It is `Copy`, and each style is a closure that holds a
 /// copy, so a window page and the toolbar are drawn from the same one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,6 +208,10 @@ impl Paint {
     /// The ring that shows which control has the keyboard. It is there, transparent, when the
     /// control does not have it, so that nothing moves when it does.
     pub fn ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        #[cfg(test)]
+        if focused {
+            LIT.set(LIT.get() + 1);
+        }
         move |_| container::Style {
             border: Border {
                 color: if focused {
