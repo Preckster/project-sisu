@@ -10575,6 +10575,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "rustls-webpki",
  "schannel",
  "sea-query",
  "sea-query-rusqlite",

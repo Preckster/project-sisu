@@ -24,7 +24,7 @@ use crate::paint::Paint;
 use crate::repaint::repainted;
 use crate::settings_view::caret_line;
 use crate::strings::bookmarks as words;
-use crate::{fonts, look, sidebar_view};
+use crate::{fonts, look, sidebar_view, tap};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -64,7 +64,7 @@ pub fn wanted(state: &State, items: usize) -> Vec<(Id, Part)> {
 /// The star, at the right end of the address field: an outline, or filled when the page is kept
 /// (the words are never left to the picture: the button's name changes too, rule BK1). A page
 /// that cannot be kept has a star that does nothing.
-pub fn star<'a, M: Clone + 'a>(
+pub fn star<'a, M: Clone + 'static>(
     paint: Paint,
     kept: bool,
     scale: f32,
@@ -90,7 +90,7 @@ pub fn star<'a, M: Clone + 'a>(
 
 /// The rows under the address field (rule BK11): the title, the address, and the kind in words,
 /// each at least as high as a target.
-pub fn suggestions<'a, M: Clone + 'a>(
+pub fn suggestions<'a, M: Clone + 'static>(
     paint: Paint,
     highlighted: Option<usize>,
     rows: &'a [crate::suggest::Row],
@@ -158,7 +158,7 @@ fn indent(items: u8) -> f32 {
 
 /// A field that holds text: the text and a bar where the caret is when the field has the
 /// keyboard. The words of its name stand in an empty search field until the keyboard is there.
-fn field<'a, M: Clone + 'a>(
+fn field<'a, M: Clone + 'static>(
     paint: Paint,
     item: &Item,
     keyboard: bool,
@@ -179,7 +179,7 @@ fn field<'a, M: Clone + 'a>(
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
-fn entry<'a, M: Clone + 'a>(
+fn entry<'a, M: Clone + 'static>(
     paint: Paint,
     page: &Page,
     index: usize,
@@ -248,7 +248,7 @@ fn entry<'a, M: Clone + 'a>(
 /// The page: the heading, the search field, "New folder", the line of what was done, and the
 /// list, which scrolls. A row of the list is one line: the name of the page (or of the folder),
 /// its address, "Edit" and "Delete"; the form of an edit stands under the row.
-pub fn page<'a, M: Clone + 'a>(
+pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     state: &'a Page,
     items: &'a [Item],
@@ -317,7 +317,12 @@ pub fn page<'a, M: Clone + 'a>(
             .width(Fill);
         return sidebar_view::narrow_page(MAIN_ID, rows, page);
     }
-    let body = repainted(scrollable(list).id(MAIN_ID).width(Fill).height(Fill));
+    let body = repainted(
+        scrollable(tap::area(list, None))
+            .id(MAIN_ID)
+            .width(Fill)
+            .height(Fill),
+    );
     container(column![top, body].spacing(look::GAP * 2.0))
         .padding(look::PAGE_PADDING)
         .width(Fill)

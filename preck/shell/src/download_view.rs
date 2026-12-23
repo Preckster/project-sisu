@@ -23,7 +23,7 @@ use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::repaint::repainted;
 use crate::strings::downloads as words;
-use crate::{fonts, look, sidebar_view};
+use crate::{fonts, look, sidebar_view, tap};
 
 /// The ids that the survey finds the places of the button, the panel and the page by.
 pub const BUTTON_ID: &str = "downloads-button";
@@ -122,7 +122,7 @@ fn line_room(bar: &Bar) -> f32 {
 
 /// The downloads button, after the address field: its words and, near its lower edge, the line
 /// that fills. `narrow` leaves the words out.
-pub fn button_of<'a, M: Clone + 'a>(
+pub fn button_of<'a, M: Clone + 'static>(
     paint: Paint,
     bar: &Bar,
     narrow: bool,
@@ -174,7 +174,7 @@ pub fn button_of<'a, M: Clone + 'a>(
 
 /// The buttons of one row, each with its ring if it has the keyboard. `first` is the number of
 /// the row's first button among the screen's stops.
-fn row_buttons<'a, M: Clone + 'a>(
+fn row_buttons<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     row_at: usize,
@@ -206,7 +206,7 @@ fn row_buttons<'a, M: Clone + 'a>(
 }
 
 /// The rows of a list of downloads and the buttons after them.
-fn list<'a, M: Clone + 'a>(
+fn list<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,
@@ -257,11 +257,11 @@ fn list<'a, M: Clone + 'a>(
             focus == Some(at),
         )));
     }
-    body.push(row(foot).spacing(look::GAP).wrap()).into()
+    tap::area(body.push(row(foot).spacing(look::GAP).wrap()), None).into()
 }
 
 /// The panel that hangs from the button: the last five and the way to all of them (rule DL6).
-pub fn panel<'a, M: Clone + 'a>(
+pub fn panel<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,
@@ -288,7 +288,7 @@ pub fn panel<'a, M: Clone + 'a>(
 
 /// The page `about:downloads` (rule DL7): every row, with the same buttons, and a note under
 /// "Clear the list" that says what it does not do.
-pub fn page<'a, M: Clone + 'a>(
+pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,

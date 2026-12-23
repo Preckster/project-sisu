@@ -260,7 +260,15 @@ fn every_stop_of_history_draws_one_ring() {
             let items = crate::history::describe::describe(&page);
             for paint in looks() {
                 let count = lit(|| {
-                    drop(history_view::page(paint, &page, &items, |_| (), true, None, 1.0));
+                    drop(history_view::page(
+                        paint,
+                        &page,
+                        &items,
+                        |_| (),
+                        true,
+                        None,
+                        1.0,
+                    ));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);
             }
