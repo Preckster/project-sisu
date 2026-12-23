@@ -4,7 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The time limit of a check of the window (issue #646).
+//! The time limit of a check of the window (issue #646) and of a run that saves a picture and ends
+//! (issue #701).
 //!
 //! The script of a check has a limit of its own, but it is looked at by the window's event loop,
 //! so it says nothing when that loop is what hangs. The limit here has a thread of its own: it

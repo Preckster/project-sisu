@@ -89,6 +89,8 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 use crate::realms::enter_auto_realm;
+use crate::scripting::fetching_options::ScriptFetchOptions;
+use crate::scripting::script_module::fetch_inline_module_script;
 
 /// Starts the engine the first time it is asked, in the process, as `script::init` does for the browser.
 fn start_the_engine() {
@@ -387,6 +389,24 @@ impl RealWindow<'_> {
             None,
             None,
         )
+    }
+
+    /// Makes an inline module script of `code` and runs it, as a `<script type=module>` does (without the task
+    /// between the two).
+    pub fn run_module_script(&mut self, code: &str) {
+        let window = self.window.clone();
+        let global = window.upcast::<GlobalScope>();
+        let module = fetch_inline_module_script(
+            self.cx,
+            global,
+            code.into(),
+            self.document.url(),
+            ScriptFetchOptions::default(),
+            1,
+            None,
+            |_, _| {},
+        );
+        global.run_a_module_script(self.cx, module, false);
     }
 
     /// Fires an event of type `type_` at `target` as the browser fires one of its own: `isTrusted` is true (the

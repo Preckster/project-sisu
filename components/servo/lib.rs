@@ -83,6 +83,7 @@ pub use paint::WebRenderDebugOption;
 pub use paint_api::rendering_context::{
     OffscreenRenderingContext, RenderingContext, SoftwareRenderingContext, WindowRenderingContext,
 };
+pub use pixels::{DecodedRasterImage, ImageCodec, ImageFrame, ImageMetadata, PixelFormat};
 // Expose our profile traits for servoshell, so we can instrument code there, but don't
 // add it as an official API.
 #[doc(hidden)]
@@ -117,7 +118,7 @@ pub use crate::geolocation_delegate::{
 };
 pub use crate::network_manager::{CacheEntry, DownloadFetch, NetworkManager};
 #[cfg(feature = "multiprocess")]
-pub use crate::servo::run_content_process;
+pub use crate::servo::{ContentProcessParameters, run_content_process};
 pub use crate::servo::{Servo, ServoBuilder};
 pub use crate::servo_delegate::{ServoDelegate, ServoError};
 pub use crate::site_data_manager::{SiteData, SiteDataManager, StorageType};
@@ -139,6 +140,7 @@ pub mod webxr {
     #[cfg(target_os = "windows")]
     pub use webxr::openxr::{AppInfo as OpenXrAppInfo, OpenXrDiscovery};
     pub use webxr::{Discovery, MainThreadRegistry, WebXrRegistry};
+    pub use webxr_api::Quitter;
 }
 
 // TODO: The protocol handler interface needs to be cleaned and simplified.

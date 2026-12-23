@@ -84,7 +84,6 @@ use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
 use servo_arc::Arc as ServoArc;
-use servo_base::Epoch;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{self, GenericCallback, GenericSender};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
@@ -99,7 +98,7 @@ use servo_constellation_traits::{
     ScriptToConstellationSender, StructuredSerializedData, WindowSizeType,
 };
 use servo_geometry::DeviceIndependentIntRect;
-use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
+use servo_url::{ImmutableOrigin, MutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageType;
 use style::dom::OpaqueNode;
@@ -663,6 +662,30 @@ impl Window {
 
     pub(crate) fn parent_info(&self) -> Option<PipelineId> {
         self.parent_info
+    }
+
+    /// The origin and the internal ancestor origin objects list of the container document of
+    /// this window's frame, asked of the script thread that has that document.
+    ///
+    /// <https://html.spec.whatwg.org/multipage/#nav-container-document>
+    ///
+    /// A frame's window stays a child of the document that holds its frame while that document
+    /// is not fully active: a page that was left is kept for history, with its frames, and can
+    /// come back. So the question names that document (`parent_info`). The `WindowProxy` of the
+    /// parent says what the parent shows now, which is nothing, or another page. `None` once
+    /// the document is gone: its frames went with it.
+    pub(crate) fn parent_document_origin_details(
+        &self,
+    ) -> Option<(OriginSnapshot, Vec<ImmutableOrigin>)> {
+        let parent = self.parent_info?;
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        self.as_global_scope()
+            .script_to_constellation_chan()
+            .send(ScriptToConstellationMessage::GetDocumentOriginDetails(
+                parent, sender,
+            ))
+            .ok()?;
+        receiver.recv().ok()?
     }
 
     pub(crate) fn new_script_pair(&self) -> (ScriptEventLoopSender, ScriptEventLoopReceiver) {
@@ -1897,6 +1920,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             None,
             options,
             realm,
+            move |buffer| self.image_cache().decode_image(buffer),
         )
     }
 
@@ -1920,6 +1944,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             Some(sh),
             options,
             realm,
+            move |buffer| self.image_cache().decode_image(buffer),
         )
     }
 
@@ -3384,8 +3409,7 @@ impl Window {
         element: TrustedNodeAddress,
     ) -> Option<accesskit::Node> {
         debug_assert!(pref!(accessibility_enabled));
-        self.layout()
-            .set_accessibility_active(true, Epoch::default());
+        self.layout().set_accessibility_active(true, None);
         self.layout_reflow(cx, QueryMsg::AccessKitNodeQuery);
         self.layout().query_accesskit_node(element)
     }

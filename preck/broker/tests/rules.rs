@@ -443,6 +443,34 @@ fn check_2_storage_of_an_origin_that_the_process_does_not_hold_is_refused() {
     );
 }
 
+/// Check 2, the handle of a cache: `cache_api_is_on` in `src/storage.rs`. What is sent through the
+/// handle does not come past a gate, so no process is given one while the Cache API is off, not
+/// even for its own origin and a bottle of its own.
+#[test]
+fn check_2_no_handle_to_a_cache_is_given_while_the_cache_api_is_off() {
+    // The default, which no test of this program changes.
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    let record = holding_one_site();
+    record.grant_bottle(41);
+    let (callback, _answers) = GenericCallback::new_blocking().expect("a callback");
+    let open = CacheStorageThreadMessage::OpenCache {
+        cache_name: "c".to_owned(),
+        callback,
+        proxy: proxy(41),
+        origin: origin(&own()),
+    };
+    let refused = storage::check_cache_storage(&record, &open).expect_err("the Cache API is off");
+    assert_eq!(refused.message, "OpenCache");
+    assert!(
+        refused.reason.contains("the Cache API is off"),
+        "{}",
+        refused.reason
+    );
+    // The gate's rule drops it and counts it.
+    assert!(storage::cache_storage_rule(&record, open).is_none());
+    assert_eq!(record.refused(), 1);
+}
+
 /// Check 3, bottles: `bottle_of` in `src/storage.rs`.
 #[test]
 fn check_3_a_bottle_that_the_first_process_did_not_give_is_refused() {

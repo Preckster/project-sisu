@@ -79,7 +79,20 @@ fn other() -> ImmutableOrigin {
     url("https://shop.other.example/basket").origin()
 }
 
+/// `OpenCache` is refused outright while the preference of the Cache API is off, which is the
+/// default (`rules.rs` shows that). Here it is on, so that the origin and the bottle of the message
+/// are what is looked at. No test of this program switches it off again.
+fn switch_the_cache_api_on() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut preferences = servo_config::prefs::get().clone();
+        preferences.dom_serviceworker_enabled = true;
+        servo_config::prefs::set(preferences);
+    });
+}
+
 fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
+    switch_the_cache_api_on();
     let record = ProcessRecord::quiet("test");
     record.hold_url(&url("http://www.own.example/page.html"));
     record
@@ -384,7 +397,7 @@ fn arms_with_an_origin(of: &ImmutableOrigin, bottle: i64) -> Vec<Arm> {
         ),
     ]);
 
-    // The Cache API: 5 of its 6 (the 6th is `Exit`).
+    // The Cache API: 4 of its 5 (the 5th is `Exit`).
     arms.extend([
         named(
             "cache-storage",
@@ -403,15 +416,6 @@ fn arms_with_an_origin(of: &ImmutableOrigin, bottle: i64) -> Vec<Arm> {
                 cache_name: "c".to_owned(),
                 callback: blocking(),
                 proxy: proxy(bottle),
-                origin: o(),
-            }),
-        ),
-        named(
-            "cache-storage",
-            "Keys",
-            Message::Cache(CacheStorageThreadMessage::Keys {
-                cache_name: "c".to_owned(),
-                callback: blocking(),
                 origin: o(),
             }),
         ),
@@ -608,8 +612,8 @@ fn check_2_every_arm_that_carries_an_origin_is_refused_for_another_site() {
     record.grant_bottle(41);
 
     let foreign = arms_with_an_origin(&other(), 41);
-    // 7 of web storage, 16 + 3 of IndexedDB, 4 of client storage, 5 of the Cache API.
-    assert_eq!(foreign.len(), 7 + 16 + 3 + 4 + 5);
+    // 7 of web storage, 16 + 3 of IndexedDB, 4 of client storage, 4 of the Cache API.
+    assert_eq!(foreign.len(), 7 + 16 + 3 + 4 + 4);
     for (name, message) in &foreign {
         let refused = message
             .check(&record)

@@ -34,6 +34,8 @@
 //! * [`licences`] is the page of third-party licences, and the address of the source.
 //! * [`icons`] is the icons of the window's controls, and the one place where they are drawn.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
+//! * [`menu`] is the one menu as data: its entries, the line about an update and the dot, and
+//!   where the keys go in it.
 //! * [`notice`] is what the window says when a site does not work: the page for a load that
 //!   failed, the two warnings and the line under the toolbar, as data and rules.
 //! * [`notice_view`] draws them (built with the window).
@@ -53,8 +55,9 @@
 //!   opened again.
 //! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
 //!   scroll, and what dragging one does.
-//! * [`toolbar`] is the width of the window as the toolbar counts it, and when it has two rows.
 //! * [`resting`] is the address at rest: which part of it is strong, and what is cut.
+//! * [`toolbar`] is the width of the window, also after the text size was changed, and whether
+//!   the downloads button still has its words.
 //! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
 //! * [`strings`] has every word the window shows.
 //! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
@@ -68,6 +71,7 @@
 //!   engine's key from Iced's.
 //! * [`resting_view`] draws the address at rest over the address field.
 //! * [`tab_view`] draws the row of tabs.
+//! * [`menu_view`] draws the menu button and the menu.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
 //! * [`press_watch`] says that the left button was pressed over a part of the window, whatever
 //!   that part did with it.
@@ -104,6 +108,7 @@ pub mod licences;
 pub mod limit;
 pub mod loading;
 pub mod look;
+pub mod menu;
 pub mod notice;
 pub mod notification;
 pub mod page;
@@ -151,6 +156,8 @@ pub mod fonts;
 pub mod history_view;
 #[cfg(feature = "window")]
 pub mod keys;
+#[cfg(feature = "window")]
+pub mod menu_view;
 #[cfg(feature = "window")]
 pub mod notice_view;
 #[cfg(feature = "window")]

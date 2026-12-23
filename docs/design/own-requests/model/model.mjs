@@ -317,7 +317,7 @@ export function throughPageLoading(who, kept = {}) {
   const system = who.platform.startsWith("windows") ? "Windows NT 10.0; Win64; x64" : "X11; Linux x86_64";
   const headers = [
     ["Host", HOST],
-    ["User-Agent", `Mozilla/5.0 (${system}; rv:153.0) Servo/${who.version} Firefox/153.0`],
+    ["User-Agent", `Mozilla/5.0 (${system}; rv:153.0) Gecko/20100101 Servo/${who.version} UnnamedBrowser/${who.version} Firefox/153.0`],
     ["Accept", "*/*"],
     ["Accept-Language", who.language],
     ["Accept-Encoding", "gzip, deflate, br"],

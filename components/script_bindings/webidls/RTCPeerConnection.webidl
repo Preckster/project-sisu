@@ -24,8 +24,8 @@ interface RTCPeerConnection : EventTarget {
     // readonly attribute RTCPeerConnectionState connectionState;
     // readonly attribute boolean?               canTrickleIceCandidates;
     // static sequence<RTCIceServer>      getDefaultIceServers();
-    // RTCConfiguration                   getConfiguration();
-    // void                               setConfiguration(RTCConfiguration configuration);
+    RTCConfiguration getConfiguration();
+    [Throws] undefined setConfiguration(optional RTCConfiguration configuration = {});
     undefined                               close();
              attribute EventHandler           onnegotiationneeded;
              attribute EventHandler           onicecandidate;
@@ -39,15 +39,21 @@ interface RTCPeerConnection : EventTarget {
     undefined addStream (MediaStream stream);
 };
 
+// https://w3c.github.io/webrtc-pc/#dom-rtcconfiguration
 dictionary RTCConfiguration {
-    sequence<RTCIceServer>   iceServers;
-    RTCIceTransportPolicy    iceTransportPolicy = "all";
-    RTCBundlePolicy          bundlePolicy = "balanced";
-    RTCRtcpMuxPolicy         rtcpMuxPolicy = "require";
-    DOMString                peerIdentity;
-    // sequence<RTCCertificate> certificates;
-    [EnforceRange]
-    octet                    iceCandidatePoolSize = 0;
+  sequence<RTCIceServer> iceServers = [];
+  RTCIceTransportPolicy iceTransportPolicy = "all";
+  RTCBundlePolicy bundlePolicy = "balanced";
+  RTCRtcpMuxPolicy rtcpMuxPolicy = "require";
+  // sequence<RTCCertificate> certificates = [];
+  [EnforceRange] octet iceCandidatePoolSize = 0;
+};
+
+// https://w3c.github.io/webrtc-pc/#dom-rtciceserver
+dictionary RTCIceServer {
+  required (USVString or sequence<USVString>) urls;
+  DOMString username;
+  DOMString credential;
 };
 
 enum RTCIceTransportPolicy {
@@ -61,22 +67,9 @@ enum RTCBundlePolicy {
     "max-bundle"
 };
 
+// https://w3c.github.io/webrtc-pc/#dom-rtcrtcpmuxpolicy
 enum RTCRtcpMuxPolicy {
-    // At risk due to lack of implementers' interest.
-    "negotiate",
-    "require"
-};
-
-dictionary RTCIceServer {
-    required (DOMString or sequence<DOMString>) urls;
-             DOMString                          username;
-             DOMString /*(DOMString or RTCOAuthCredential)*/  credential;
-             RTCIceCredentialType               credentialType = "password";
-};
-
-enum RTCIceCredentialType {
-    "password",
-    "oauth"
+  "require"
 };
 
 dictionary RTCOfferAnswerOptions {

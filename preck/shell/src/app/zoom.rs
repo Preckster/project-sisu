@@ -179,6 +179,16 @@ impl App {
         task
     }
 
+    /// The zoom of the page that is shown, in percent, if it is a page that can be zoomed.
+    pub(super) fn zoom_percent(&self) -> Option<u32> {
+        let tab = self.tabs.active();
+        let place = self.zoom_place(tab)?;
+        if self.ours().is_some() || self.engine.is_none() {
+            return None;
+        }
+        Some(zoom::percent_of(self.zoom.memory.effective(tab.id, &place)))
+    }
+
     /// What the address field shows for the page that is shown: the indicator, if its zoom is not
     /// the default (rule PZ5).
     pub(super) fn zoom_indicator(&self) -> Option<Indicator> {

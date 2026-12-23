@@ -1,0 +1,433 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `RemotePlayer` and the server, over the real channel, with a pretended player.
+
+mod common;
+
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use common::*;
+use ipc_channel::ipc;
+use preck_media::{FromMedia, MAX_PLAYERS, MAX_PUSH, Timeouts, ToMedia};
+use servo_media::{Backend, SupportsMediaType};
+use servo_media_player::{PlaybackState, PlayerError, PlayerEvent, StreamType};
+use servo_media_traits::ClientContextId;
+
+#[test]
+fn a_clip_plays_from_start_to_end() {
+    let (to_media, from_media, world, refusals, server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    {
+        let player = element.player.lock().unwrap();
+        assert!(player.paused() && !player.muted() && !player.can_resume());
+        assert_eq!((player.volume(), player.playback_rate()), (1.0, 1.0));
+        player.set_download_buffering_enabled(true).unwrap();
+        player.set_input_size(3000).unwrap();
+        player.set_seekable(true).unwrap();
+        player.set_mute(true).unwrap();
+        player.set_volume(0.5).unwrap();
+        player.set_playback_rate(2.0).unwrap();
+        player.set_audio_track(0, true).unwrap();
+        player.set_video_track(0, false).unwrap();
+        player.play().unwrap();
+        // The answers do not wait for the media process.
+        assert!(!player.paused() && player.muted());
+        assert_eq!((player.volume(), player.playback_rate()), (0.5, 2.0));
+    }
+    element.wait_for("playing", |event| {
+        matches!(event, PlayerEvent::StateChanged(PlaybackState::Playing))
+    });
+    element
+        .player
+        .lock()
+        .unwrap()
+        .push_data(vec![1; 1000])
+        .unwrap();
+    let events = element.wait_for("the first frame", |event| {
+        matches!(event, PlayerEvent::VideoFrameUpdated)
+    });
+    assert!(
+        matches!(
+            &events[..],
+            [
+                PlayerEvent::MetadataUpdated(metadata),
+                PlayerEvent::DurationChanged(Some(_)),
+                PlayerEvent::PositionChanged(_),
+                PlayerEvent::VideoFrameUpdated,
+            ] if metadata.width == 2
+        ),
+        "{events:?}"
+    );
+    assert_eq!(*element.frames.lock().unwrap(), [(2, 2, 1)]);
+    until("the buffered range", || {
+        element.player.lock().unwrap().buffered() == [0.0..1000.0]
+    });
+    assert_eq!(element.player.lock().unwrap().seekable(), [0.0..10.0]);
+    element.player.lock().unwrap().end_of_stream().unwrap();
+    element.wait_for("the end", |event| matches!(event, PlayerEvent::EndOfStream));
+    element.player.lock().unwrap().pause().unwrap();
+    assert!(element.player.lock().unwrap().can_resume());
+    element.player.lock().unwrap().stop().unwrap();
+    assert!(element.player.lock().unwrap().paused());
+    until("the stop", || {
+        handle.asked().last().map(String::as_str) == Some("stop")
+    });
+    assert_eq!(
+        handle.asked(),
+        [
+            "download false",
+            "download false",
+            "size 3000",
+            "seekable true",
+            "mute true",
+            "volume 0.5",
+            "rate 2",
+            "audio track 0 true",
+            "video track 0 false",
+            "play",
+            "pause",
+            "stop",
+        ]
+    );
+    drop(element);
+    until("the player to go", || handle.dropped.load(Ordering::SeqCst));
+    assert_eq!(refusals.count(), 0);
+    assert_eq!(backend.refusals().count(), 0);
+    // The server ends with its content process.
+    drop(backend);
+    server.join().unwrap();
+}
+
+#[test]
+fn bytes_arrive_whole_and_in_order_while_the_player_is_full() {
+    let (to_media, from_media, world, refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    handle.full.store(true, Ordering::SeqCst);
+    let mut sent = Vec::new();
+    let sizes = [3, MAX_PUSH * 2 + 5, 1, 1, MAX_PUSH - 1, 7].into_iter();
+    for (number, size) in sizes.cycle().take(40).enumerate() {
+        let piece: Vec<u8> = (0..size).map(|at| (at + number) as u8).collect();
+        sent.extend_from_slice(&piece);
+        let player = element.player.lock().unwrap();
+        // Never refused: the element would drop it.
+        assert_eq!(player.push_data(piece), Ok(()));
+    }
+    element.player.lock().unwrap().end_of_stream().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(handle.received.lock().unwrap().is_empty());
+    assert!(!handle.ended.load(Ordering::SeqCst));
+    handle.full.store(false, Ordering::SeqCst);
+    element.wait_for("the end", |event| matches!(event, PlayerEvent::EndOfStream));
+    assert!(*handle.received.lock().unwrap() == sent);
+    assert_eq!(refusals.count(), 0);
+}
+
+#[test]
+fn a_seek_asks_for_data_and_drops_what_came_before() {
+    let (to_media, from_media, world, refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    handle.full.store(true, Ordering::SeqCst);
+    // More than are in flight at once, so that some wait on either side.
+    for _ in 0..20 {
+        let player = element.player.lock().unwrap();
+        player.push_data(vec![1; MAX_PUSH]).unwrap();
+    }
+    element.player.lock().unwrap().seek(5.0).unwrap();
+    let lock = match element
+        .wait_for("the seek's data", |event| {
+            matches!(event, PlayerEvent::SeekData(1000, _))
+        })
+        .pop()
+    {
+        Some(PlayerEvent::SeekData(_, lock)) => lock,
+        _ => unreachable!(),
+    };
+    // Still from the old place: the element has not begun the new fetch.
+    element
+        .player
+        .lock()
+        .unwrap()
+        .push_data(vec![2; 9])
+        .unwrap();
+    element.player.lock().unwrap().end_of_stream().unwrap();
+    handle.full.store(false, Ordering::SeqCst);
+    lock.unlock(true);
+    element
+        .player
+        .lock()
+        .unwrap()
+        .push_data(vec![3; 5])
+        .unwrap();
+    element.wait_for("the seek to end", |event| {
+        matches!(event, PlayerEvent::SeekDone(5.0))
+    });
+    until("the new bytes", || {
+        !handle.received.lock().unwrap().is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(*handle.received.lock().unwrap(), [3; 5]);
+    assert_eq!(*handle.unlocked.lock().unwrap(), Some(true));
+    assert!(!handle.ended.load(Ordering::SeqCst));
+    assert_eq!(refusals.count(), 0);
+}
+
+#[test]
+fn a_stop_drops_the_bytes_that_wait() {
+    let (to_media, from_media, world, refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    handle.full.store(true, Ordering::SeqCst);
+    for _ in 0..20 {
+        let player = element.player.lock().unwrap();
+        player.push_data(vec![1; MAX_PUSH]).unwrap();
+    }
+    element.player.lock().unwrap().stop().unwrap();
+    until("the stop", || handle.asked().contains(&"stop".to_owned()));
+    handle.full.store(false, Ordering::SeqCst);
+    element
+        .player
+        .lock()
+        .unwrap()
+        .push_data(vec![3; 5])
+        .unwrap();
+    until("the new bytes", || {
+        !handle.received.lock().unwrap().is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(*handle.received.lock().unwrap(), [3; 5]);
+    assert_eq!(refusals.count(), 0);
+}
+
+#[test]
+fn script_is_never_made_to_wait() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    // The server is in this call for the rest of the test.
+    handle.play_takes.store(3000, Ordering::SeqCst);
+    let start = Instant::now();
+    let player = element.player.lock().unwrap();
+    player.play().unwrap();
+    for turn in 0..2000 {
+        player.set_mute(turn % 2 == 0).unwrap();
+        player.push_data(vec![0; 100]).unwrap();
+        let _ = (player.paused(), player.muted(), player.volume());
+        let _ = (player.playback_rate(), player.can_resume());
+        let _ = (player.buffered(), player.seekable());
+    }
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_server_that_ends_gives_every_player_an_error_at_once() {
+    let (to_media, from_content) = ipc::channel::<ToMedia>().unwrap();
+    let (to_content, from_media) = ipc::channel::<FromMedia>().unwrap();
+    // Long timeouts: what tells is that the channel ends.
+    let backend = remote(to_media, from_media, patient());
+    let elements = [
+        Element::new(&backend, 1, StreamType::Seekable),
+        Element::new(&backend, 2, StreamType::Stream),
+    ];
+    let start = Instant::now();
+    drop(to_content);
+    drop(from_content);
+    for element in &elements {
+        element.wait_for_error();
+    }
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(matches!(
+        elements[0].player.lock().unwrap().play(),
+        Err(PlayerError::Backend(_))
+    ));
+    // A player made afterwards is told at once.
+    let late = Element::new(&backend, 1, StreamType::Seekable);
+    assert!(matches!(late.events.try_recv(), Ok(PlayerEvent::Error(_))));
+    // And each only once.
+    assert!(elements[0].events.try_recv().is_err());
+}
+
+#[test]
+fn a_server_that_stops_answering_gives_every_player_an_error() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let timeouts = Timeouts {
+        ping_every: Duration::from_millis(50),
+        answer_within: Duration::from_millis(500),
+    };
+    let backend = remote(to_media, from_media, timeouts);
+    let elements = [
+        Element::new(&backend, 1, StreamType::Seekable),
+        Element::new(&backend, 2, StreamType::Seekable),
+    ];
+    world.player(1);
+    // While it answers, nothing happens.
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(elements[0].events.try_recv().is_err());
+    world.player(0).play_takes.store(5000, Ordering::SeqCst);
+    let start = Instant::now();
+    elements[0].player.lock().unwrap().play().unwrap();
+    for element in &elements {
+        element.wait_for_error();
+    }
+    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn a_client_context_is_muted_suspended_and_resumed() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let first = Element::new(&backend, 1, StreamType::Seekable);
+    let other = Element::new(&backend, 2, StreamType::Seekable);
+    let context = ClientContextId::build(1, 1);
+    first.player.lock().unwrap().play().unwrap();
+    other.player.lock().unwrap().play().unwrap();
+    backend.mute(&context, true);
+    backend.suspend(&context);
+    assert!(first.player.lock().unwrap().muted() && first.player.lock().unwrap().paused());
+    assert!(!other.player.lock().unwrap().muted() && !other.player.lock().unwrap().paused());
+    backend.resume(&context);
+    assert!(!first.player.lock().unwrap().paused());
+    let handle = world.player(0);
+    until("the calls", || handle.asked().len() == 5);
+    assert_eq!(
+        handle.asked(),
+        ["download false", "play", "mute true", "pause", "play"]
+    );
+    assert_eq!(world.player(1).asked(), ["download false", "play"]);
+}
+
+#[test]
+fn what_the_proxy_refuses_by_itself() {
+    let (to_media, from_media, world, refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let live = Element::new(&backend, 1, StreamType::Stream);
+    {
+        let player = live.player.lock().unwrap();
+        assert_eq!(player.seek(1.0), Err(PlayerError::NonSeekableStream));
+        assert_eq!(
+            player.set_playback_rate(2.0),
+            Err(PlayerError::NonSeekableStream)
+        );
+        assert!(player.set_volume(2.0).is_err());
+        assert!(player.set_input_size(u64::MAX).is_err());
+        assert_eq!(
+            player.set_audio_track(-1, true),
+            Err(PlayerError::SetTrackFailed)
+        );
+        assert_eq!(
+            player.set_video_track(-1, true),
+            Err(PlayerError::SetTrackFailed)
+        );
+        assert!(!player.render_use_gl());
+    }
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let player = element.player.lock().unwrap();
+    assert_eq!(player.seek(f64::NAN), Err(PlayerError::SeekOutOfRange));
+    assert_eq!(player.seek(-1.0), Err(PlayerError::SeekOutOfRange));
+    assert!(player.set_playback_rate(f64::INFINITY).is_err());
+    player.push_data(vec![0]).unwrap();
+    element.wait_for("the duration", |event| {
+        matches!(event, PlayerEvent::DurationChanged(_))
+    });
+    assert_eq!(player.seek(11.0), Err(PlayerError::SeekOutOfRange));
+    drop(player);
+    assert!(world.player(0).asked().len() == 1);
+    assert_eq!(refusals.count(), 0);
+}
+
+#[test]
+fn no_more_players_than_the_limit() {
+    let (to_media, from_media, world, refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let mut elements: Vec<_> = (0..MAX_PLAYERS)
+        .map(|_| Element::new(&backend, 1, StreamType::Seekable))
+        .collect();
+    let one_too_many = Element::new(&backend, 1, StreamType::Seekable);
+    one_too_many.wait_for_error();
+    until("the players", || world.count() == MAX_PLAYERS);
+    // One goes, and there is room again.
+    elements.pop();
+    let next = Element::new(&backend, 1, StreamType::Seekable);
+    until("the next player", || world.count() == MAX_PLAYERS + 1);
+    assert!(next.events.try_recv().is_err());
+    assert_eq!(refusals.count(), 0);
+}
+
+#[test]
+fn can_play_type_is_answered_from_the_table() {
+    let (to_media, from_media, _world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let answer = |media_type| backend.can_play_type(media_type);
+    assert_eq!(answer("video/webm"), SupportsMediaType::Maybe);
+    assert_eq!(
+        answer("video/webm; codecs=\"vp9, avc1.4d\""),
+        SupportsMediaType::Probably
+    );
+    assert_eq!(
+        answer("video/webm; codecs=\"vp9, av1\""),
+        SupportsMediaType::No
+    );
+    assert_eq!(answer("video/mp4"), SupportsMediaType::No);
+    assert_eq!(answer("nonsense"), SupportsMediaType::No);
+    assert!(!backend.supports_webrtc());
+}
+
+/// Seeks, and pushes more than is in flight at once, and the end, as soon as `unlock` returns.
+fn push_right_after_a_seek(handle: &Handle, element: &Element) {
+    element.player.lock().unwrap().seek(5.0).unwrap();
+    let lock = match element
+        .wait_for("the seek's data", |event| {
+            matches!(event, PlayerEvent::SeekData(..))
+        })
+        .pop()
+    {
+        Some(PlayerEvent::SeekData(_, lock)) => lock,
+        _ => unreachable!(),
+    };
+    lock.unlock(true);
+    let player = element.player.lock().unwrap();
+    for _ in 0..10 {
+        player.push_data(vec![3; MAX_PUSH]).unwrap();
+    }
+    player.end_of_stream().unwrap();
+    drop(player);
+    until("the end", || handle.ended.load(Ordering::SeqCst));
+    assert_eq!(handle.received.lock().unwrap().len(), 10 * MAX_PUSH);
+}
+
+#[test]
+fn what_is_pushed_after_a_seek_waits_until_the_player_has_finished_it() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    handle.seek_takes.store(50, Ordering::SeqCst);
+    push_right_after_a_seek(&handle, &element);
+    assert!(!handle.early.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_seek_that_the_player_does_not_finish_does_not_hold_the_bytes_for_ever() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    handle.seek_breaks.store(true, Ordering::SeqCst);
+    push_right_after_a_seek(&handle, &element);
+}

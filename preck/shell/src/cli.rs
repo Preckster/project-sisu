@@ -74,6 +74,7 @@ Options:
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
+                       A run that has not ended after 180 seconds ends with an error.
   --after-notification
                        With --screenshot and an address: wait until the page has been allowed
                        to show a notification and the window shows it, then take the picture.
@@ -188,9 +189,11 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Whether the run is a check in the window, which has a time limit (`limit.rs`).
-    pub fn is_window_check(&self) -> bool {
-        self.check ||
+    /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
+    /// ends by itself once it has saved a picture.
+    pub fn has_time_limit(&self) -> bool {
+        self.screenshot.is_some() ||
+            self.check ||
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
@@ -595,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn the_checks_in_the_window_are_those_that_have_its_time_limit() {
+    fn the_checks_and_the_runs_for_a_picture_have_a_time_limit() {
         for args in [
             &["--check"][..],
             &["--check-start-pages"],
@@ -609,13 +612,16 @@ mod tests {
                 "files",
             ],
             &["--check-place", "--profile", "folder"],
+            &["about:report", "--screenshot", "a.png"],
+            &["--screenshot", "a.png"],
         ] {
             let Ok(Command::Run(options)) = parse_all(args) else {
                 panic!("{args:?} is a run");
             };
-            assert!(options.is_window_check(), "{args:?}");
+            assert!(options.has_time_limit(), "{args:?}");
         }
-        assert!(!Options::default().is_window_check());
+        // A person's own start is never ended by the limit.
+        assert!(!Options::default().has_time_limit());
     }
 
     #[test]
