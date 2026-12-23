@@ -85,6 +85,9 @@ enum LazyLoadResumptionSteps {
     },
 }
 
+/// A page, and what part of its frame it was told can be seen.
+type ToldVisiblePart = (PipelineId, Option<Rect<f32, CSSPixel>>);
+
 #[dom_struct]
 pub(crate) struct HTMLIFrameElement {
     htmlelement: HTMLElement,
@@ -100,7 +103,7 @@ pub(crate) struct HTMLIFrameElement {
     /// seen, and what it was told.
     #[no_trace]
     #[ignore_malloc_size_of = "plain numbers"]
-    told_visible_part: Cell<Option<(PipelineId, Option<Rect<f32, CSSPixel>>)>>,
+    told_visible_part: Cell<Option<ToldVisiblePart>>,
     #[no_trace]
     reloaded_pipeline_id: Cell<Option<PipelineId>>,
     #[no_trace]
