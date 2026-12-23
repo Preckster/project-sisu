@@ -22,9 +22,8 @@ use net_traits::request::{
     RequestBuilder, RequestId, RequestMode, ServiceWorkersMode,
 };
 use net_traits::{
-    CoreResourceThread, ExposedMetadata, FetchMetadata,
-    FetchResponseMsg, FilteredMetadata, Metadata, NetworkError, ResourceFetchTiming, fetch_async,
-    send_blocking_fetch,
+    CoreResourceThread, ExposedMetadata, FetchMetadata, FetchResponseMsg, FilteredMetadata,
+    Metadata, NetworkError, ResourceFetchTiming, fetch_async, send_blocking_fetch,
 };
 use pixels::CorsStatus;
 use rustc_hash::FxHashMap;
