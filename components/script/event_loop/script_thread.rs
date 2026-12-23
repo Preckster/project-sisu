@@ -1429,7 +1429,18 @@ impl ScriptThread {
         // If animations are running and a reflow in this event loop iteration
         // produced a display list, rely on the renderer to inform us of the
         // next animation tick / rendering opportunity.
-        if running_animations && built_any_display_lists {
+        //
+        // Not so for script animations: the renderer only ticks after it has repainted, and
+        // it does not repaint a display list that shows nothing new (a change too small to
+        // see, or of something invisible). The animation would stop until something else
+        // woke the page, and `finished` would not come. So the timer below is set as well;
+        // a tick from the renderer comes first and cancels it.
+        let script_animations = self.documents.borrow().iter().any(|(_, document)| {
+            document.is_fully_active() &&
+                !document.window().throttled() &&
+                document.animation_manager().script_animations_present()
+        });
+        if running_animations && built_any_display_lists && !script_animations {
             return;
         }
 

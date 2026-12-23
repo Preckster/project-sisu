@@ -230,13 +230,14 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
     );
     comes_to_rest(&engine);
 
-    // A canceled CSS animation rejects `finished` without waiting for another cause.
+    // A CSS animation that the style drops rejects `finished` without waiting for another
+    // cause. The style finds that out in the layout, after the animations were updated.
     read(
         &engine,
         "(function () { window.e = make('slides'); window.said = ''; \
          var a = e.getAnimations()[0]; a.pause(); \
          a.finished.catch((error) => said = error.name); \
-         setTimeout(() => a.cancel(), 1000); return ''; })()",
+         setTimeout(() => e.className = '', 1000); return ''; })()",
     );
     spin_for(&engine, Duration::from_secs(4));
     let said = read(&engine, "said");
