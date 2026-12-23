@@ -79,14 +79,14 @@ fn answer(mut stream: TcpStream, port: u16, server: Arc<Server>) {
             kind = "text/html";
             extra = format!(
                 "Content-Security-Policy: style-src 'self'; report-uri {other}/csp-{run}\r\n\
-                 Content-Security-Policy: font-src 'self'; report-to ep\r\n\
+                 Content-Security-Policy: img-src http://localhost:{port}; report-to ep\r\n\
                  Reporting-Endpoints: ep=\"{other}/report-to-{run}\"\r\n"
             );
             format!(
                 "<!doctype html><title>all</title>\
                  <style>p {{ color: red }}</style>\
                  <script>\
-                 new FontFace('f', 'url(data:font/woff2;base64,AAAA)').load().catch(() => {{}});\
+                 new Image().src = 'data:image/gif;base64,AAAA';\
                  navigator.sendBeacon('{other}/beacon-{run}', 'x');\
                  fetch('{other}/keepalive-{run}', {{ keepalive: true, mode: 'no-cors' }});\
                  new Worker('/worker.js?{run}');\
@@ -200,11 +200,12 @@ fn work(engine: &Engine, seen: &mut Vec<Seen>, limit: Duration, done: impl Fn() 
 #[test]
 fn requests_that_are_easy_to_miss_go_through_the_blocker() {
     // A failed check ends the process at once: stopping the engine after a panic with work on
-    // the way may not come back.
-    let report = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        report(info);
-        std::process::exit(1);
+    // the way may not come back. The message goes straight to standard error, which the test
+    // harness does not hold back (`eprintln!` would be lost with the process), and `abort` runs
+    // none of the engine's exit handlers, which crash with its threads still at work.
+    std::panic::set_hook(Box::new(|info| {
+        let _ = writeln!(std::io::stderr(), "{info}");
+        std::process::abort();
     }));
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
     let port = listener.local_addr().unwrap().port();
