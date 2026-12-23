@@ -55,6 +55,11 @@ impl SVGUseElement {
     ///
     /// <https://svgwg.org/svg2-draft/linking.html#XLinkRefAttrs>
     pub(crate) fn reference(&self) -> Option<UseReference> {
+        self.reference_in(&self.owner_document())
+    }
+
+    /// Like [`Self::reference`], for the copy of an element of `document` in another document.
+    pub(crate) fn reference_in(&self, document: &Document) -> Option<UseReference> {
         let element = self.upcast::<Element>();
         let href = [ns!(), ns!(xlink)].iter().find_map(|namespace| {
             element.get_attribute_string_value_with_namespace(namespace, &local_name!("href"))
@@ -69,7 +74,6 @@ impl SVGUseElement {
         if href.is_empty() {
             return None;
         }
-        let document = self.owner_document();
         let url = document.encoding_parse_a_url(href).ok()?;
         if url.is_equal_excluding_fragments(&document.url()) {
             return url.fragment().and_then(in_page);

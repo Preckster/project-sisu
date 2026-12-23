@@ -24,7 +24,8 @@
   const byId = id => document.getElementById(id);
   window.onload = async () => {
     await drawn();
-    byId("without").setAttribute("href", "resources/icons.svg#nested");
+    // Nothing else asks for this address, and the file comes when the page has been drawn without it.
+    byId("without").setAttribute("href", "resources/icons.svg?pipe=trickle(d1)#nested");
     byId("changed").setAttribute("href", "resources/icons.svg#green");
     byId("group").innerHTML = '<use xlink:href="resources/icons.svg#green"/>';
     byId("taken-away").removeAttribute("href");
@@ -32,6 +33,11 @@
     // The file is there already.
     const svg = '<svg viewBox="0 0 10 10"><use href="resources/icons.svg#green"/></svg>';
     byId("added").innerHTML = svg + svg;
+    // Without a file there is no entry, and the test fails with the missing square.
+    const isSlowFile = entry => entry.name.includes("trickle");
+    for (let i = 0; i < 10 && !performance.getEntriesByType("resource").some(isSlowFile); i++) {
+      await drawn();
+    }
     await drawn();
     document.documentElement.classList.remove("reftest-wait");
   };

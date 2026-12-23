@@ -101,15 +101,15 @@ impl UsedElement {
     }
 }
 
-/// Give each `<use>` in the copy of a tree the id that what it refers to has in the picture. Returns
-/// what has to come from other files.
-fn name_used_elements(cx: &mut JSContext, root: &Node) -> FileDefinitions {
+/// Give each `<use>` in the copy of a tree of `document` the id that what it refers to has in the
+/// picture. Returns what has to come from other files.
+fn name_used_elements(cx: &mut JSContext, root: &Node, document: &Document) -> FileDefinitions {
     let mut definitions = FileDefinitions::default();
     for node in root.traverse_preorder(ShadowIncluding::No) {
         let Some(use_element) = node.downcast::<SVGUseElement>() else {
             continue;
         };
-        let id = match use_element.reference() {
+        let id = match use_element.reference_in(document) {
             Some(UseReference::InPage(id)) => id.to_string(),
             Some(UseReference::InFile(reference)) => definitions.name(reference),
             None => continue,
@@ -327,14 +327,14 @@ impl SVGSVGElement {
             }
             let _ = cloned_node.AppendChild(cx, definitions.upcast());
         }
-        let definitions_from_files = name_used_elements(cx, &cloned_node);
+        let document = self.owner_document();
+        let definitions_from_files = name_used_elements(cx, &cloned_node, &document);
         remove_doubled_attributes(cx, &cloned_node);
 
         let mut xml_source: String = cloned_node
             .xml_serialize(TraversalScope::IncludeNode)
             .map_err(|_| ())?
             .into();
-        let document = self.owner_document();
         let definitions = definitions_from_files.into_source(|url| document.loaded_svg_file(url));
         const END: &str = "</svg>";
         if !definitions.is_empty() && xml_source.ends_with(END) {
