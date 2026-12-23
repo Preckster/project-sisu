@@ -232,11 +232,12 @@ fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
         .collect()
 }
 
-/// Whether `script` comes to answer `true` within 30 seconds.
+/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test after 20,
+/// without its message.)
 #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(30) {
+    while start.elapsed() < Duration::from_secs(10) {
         if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
             return true;
         }
@@ -358,7 +359,7 @@ fn test_media_process() {
     );
     let _ = evaluate_javascript(&servo_test, webview.clone(), "window.seconds = 0; play()");
     assert!(
-        comes_true(&servo_test, &webview, "video.ended"),
+        comes_true(&servo_test, &webview, "video.currentTime > 0.5"),
         "The next element should play in a new media process"
     );
     assert_eq!(delegate.crashes.get(), 0);

@@ -21,7 +21,7 @@ use preck_broker::ProcessRecord;
 use preck_media::{FromMedia, MediaProcessRequest, ToMedia, TypeTable};
 use preck_process::{ChildKind, Confinement, Launcher, Lockdown};
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, GenericSender};
+use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::ScriptEventLoopId;
 use servo_config::opts::{self, Opts};
 use servo_config::prefs::{self, Preferences};
@@ -132,7 +132,8 @@ fn run(registry: PathBuf, reply: GenericSender<preck_media::MediaChannels>, ende
 
     let lifeline = lifeline.route_preserving_errors();
     // The content process's ends leave this process with the answer: it keeps neither.
-    if reply.send(Some((to_media, from_media))).is_ok() {
+    let channels = (to_media, GenericReceiver::from_ipc(from_media));
+    if reply.send(Some(channels)).is_ok() {
         select! {
             recv(lifeline) -> _ => {},
             recv(ended) -> _ => {},
@@ -146,7 +147,9 @@ fn run(registry: PathBuf, reply: GenericSender<preck_media::MediaChannels>, ende
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 fn media_lockdown(registry: PathBuf) -> Option<Arc<dyn Lockdown>> {
-    Some(Arc::new(preck_process::MediaLockdown::new().registry(registry)))
+    Some(Arc::new(
+        preck_process::MediaLockdown::new().registry(registry),
+    ))
 }
 
 /// Only Linux has the lockdown of a media process; without it none is started.

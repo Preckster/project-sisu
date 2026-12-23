@@ -115,7 +115,9 @@ fn check_19_the_channel_reaches_the_process_through_the_gate() {
     let (_, reply) = process.started();
     let (to_media, at_media) = ipc::channel().unwrap();
     let (_from_media, at_content) = ipc::channel().unwrap();
-    reply.send(Some((to_media, at_content))).unwrap();
+    reply
+        .send(Some((to_media, GenericReceiver::from_ipc(at_content))))
+        .unwrap();
     let (to_media, _from_media) = answer.try_recv_timeout(PATIENCE).ok().unwrap().unwrap();
     to_media.send(ToMedia::Ping).unwrap();
     assert!(matches!(

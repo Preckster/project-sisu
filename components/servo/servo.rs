@@ -1640,7 +1640,8 @@ impl Starter for FirstProcessStarter {
             number: 0,
             reply,
         })?;
-        answer.recv().ok().flatten()
+        let (to_media, from_media) = answer.recv().ok().flatten()?;
+        Some((to_media, from_media.into_ipc()?))
     }
 
     fn lost(&self) {

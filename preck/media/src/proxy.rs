@@ -848,10 +848,9 @@ fn write(connection: Weak<Connection>, link: Link, queued: Receiver<ToMedia>) {
         return;
     };
     connected.started.store(true, Ordering::SeqCst);
-    let weak = connection.clone();
     if let Err(error) = thread::Builder::new()
         .name("preck-media reader".to_owned())
-        .spawn(move || read(weak, from_media))
+        .spawn(move || read(connection, from_media))
     {
         log::warn!("preck-media: no thread to read the media process with: {error}");
         return;
