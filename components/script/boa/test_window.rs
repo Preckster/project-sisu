@@ -218,6 +218,7 @@ fn initial_script_state() -> (InitialScriptState, Others) {
         cross_process_paint_api: CrossProcessPaintApi::dummy(),
         player_context: WindowGLContext::inactive(),
         privileged_urls: vec![],
+        connection_is_direct: true,
         user_contents_for_manager_id: Default::default(),
         online: true,
     };
