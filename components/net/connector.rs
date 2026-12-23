@@ -283,10 +283,10 @@ fn is_cut_off_in_handshake(error: &BoxError) -> bool {
         .is_some_and(|inner| {
             matches!(
                 inner.kind(),
-                io::ErrorKind::ConnectionReset |
-                    io::ErrorKind::ConnectionAborted |
-                    io::ErrorKind::BrokenPipe |
-                    io::ErrorKind::UnexpectedEof
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::UnexpectedEof
             )
         })
 }
@@ -409,8 +409,8 @@ pub fn local_roots() -> Vec<CertificateDer<'static>> {
     let roots = store
         .certs()
         .filter(|certificate| {
-            certificate.is_time_valid().unwrap_or(false) &&
-                match certificate.valid_uses() {
+            certificate.is_time_valid().unwrap_or(false)
+                && match certificate.valid_uses() {
                     Ok(ValidUses::All) => true,
                     Ok(ValidUses::Oids(uses)) => {
                         uses.iter().any(|oid| oid == SERVER_AUTHENTICATION)
@@ -439,33 +439,146 @@ pub fn local_roots() -> Vec<CertificateDer<'static>> {
     Vec::new()
 }
 
-/// The engine's own verifier: the built-in roots, the `local` roots of the system and those
-/// `added` by the person. It fetches nothing: no revocation request, and no certificate that the
-/// server left out.
-pub fn roots_verifier(
+/// The certificates that this system distrusts, read from its stores without using the network.
+/// On Windows this is the `Disallowed` store of the user, which includes those of the machine and
+/// of its administrator. An expired certificate, or one that is not for servers, counts too.
+#[cfg(windows)]
+pub fn local_distrusted() -> Vec<CertificateDer<'static>> {
+    use schannel::cert_store::CertStore;
+
+    let store = match CertStore::open_current_user("Disallowed") {
+        Ok(store) => store,
+        Err(error) => {
+            warn!("Could not read the system's distrusted certificates: {error}");
+            return Vec::new();
+        },
+    };
+    let distrusted = store
+        .certs()
+        .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
+        .collect();
+    distrusted
+}
+
+/// Elsewhere none are read (see XP14 for macOS).
+#[cfg(not(windows))]
+pub fn local_distrusted() -> Vec<CertificateDer<'static>> {
+    Vec::new()
+}
+
+/// The roots of the engine's own verifier: the built-in ones, the `local` ones of the system and
+/// those `added` by the person, without the `distrusted` ones.
+pub fn trusted_roots(
     local: Vec<CertificateDer<'static>>,
     added: Vec<CertificateDer<'static>>,
-) -> Arc<dyn ServerCertVerifier> {
+    distrusted: &[CertificateDer<'static>],
+) -> rustls::RootCertStore {
     let mut root_store =
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // A system's store may hold certificates that cannot be a root here; they are left out.
-    root_store.add_parsable_certificates(local);
+    root_store.add_parsable_certificates(
+        local
+            .into_iter()
+            .filter(|certificate| !distrusted.contains(certificate)),
+    );
     for certificate in added {
-        if root_store.add(certificate).is_err() {
+        if !distrusted.contains(&certificate) && root_store.add(certificate).is_err() {
             log::error!("Could not add an override certificate.");
         }
     }
-    rustls::client::WebPkiServerVerifier::builder_with_provider(
-        root_store.into(),
+    // A built-in root is held as a name and a key, not as a certificate, so it is matched by
+    // those. Only a distrusted certificate that names itself as its issuer counts here: one that
+    // another authority issued for a root (a cross-certificate) distrusts that path, not the root.
+    let mut distrusted_roots = rustls::RootCertStore::empty();
+    distrusted_roots.add_parsable_certificates(
+        distrusted
+            .iter()
+            .filter(|certificate| {
+                webpki::EndEntityCert::try_from(*certificate)
+                    .is_ok_and(|parsed| parsed.issuer() == parsed.subject())
+            })
+            .cloned(),
+    );
+    root_store.roots.retain(|root| {
+        !distrusted_roots.roots.iter().any(|distrusted| {
+            distrusted.subject == root.subject
+                && distrusted.subject_public_key_info == root.subject_public_key_info
+        })
+    });
+    root_store
+}
+
+/// The engine's own verifier. A chain that holds a distrusted certificate is not accepted.
+#[derive(Debug)]
+struct RootsVerifier {
+    webpki: Arc<rustls::client::WebPkiServerVerifier>,
+    distrusted: Vec<CertificateDer<'static>>,
+}
+
+impl ServerCertVerifier for RootsVerifier {
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.webpki.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.webpki.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.webpki.supported_verify_schemes()
+    }
+
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if self.distrusted.contains(end_entity) {
+            return Err(rustls::CertificateError::Revoked.into());
+        }
+        // Without the distrusted ones, no path that is found can hold one.
+        let intermediates: Vec<_> = intermediates
+            .iter()
+            .filter(|certificate| !self.distrusted.contains(certificate))
+            .cloned()
+            .collect();
+        self.webpki
+            .verify_server_cert(end_entity, &intermediates, server_name, ocsp_response, now)
+    }
+}
+
+/// The engine's own verifier with the [`trusted_roots`]. It fetches nothing: no revocation
+/// request, and no certificate that the server left out.
+pub fn roots_verifier(
+    local: Vec<CertificateDer<'static>>,
+    added: Vec<CertificateDer<'static>>,
+    distrusted: Vec<CertificateDer<'static>>,
+) -> Arc<dyn ServerCertVerifier> {
+    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        trusted_roots(local, added, &distrusted).into(),
         CRYPTO_PROVIDER_CACHE.clone(),
     )
     .build()
-    .expect("Could not initialize the certificate verifier.")
+    .expect("Could not initialize the certificate verifier.");
+    Arc::new(RootsVerifier { webpki, distrusted })
 }
 
-/// Reading the system's store is not free, and a configuration is made for every WebSocket.
+/// Reading the system's stores is not free, and a configuration is made for every WebSocket.
 static LOCAL_ROOTS_VERIFIER_CACHE: LazyLock<Arc<dyn ServerCertVerifier>> =
-    LazyLock::new(|| roots_verifier(local_roots(), Vec::new()));
+    LazyLock::new(|| roots_verifier(local_roots(), Vec::new(), local_distrusted()));
 
 /// The verifier of a [`VerifierChoice`].
 pub fn verifier_of(
@@ -492,12 +605,14 @@ pub fn verifier_of(
             },
         },
         VerifierChoice::BuiltInRoots => match ca_certificates {
-            CACertificates::Default => roots_verifier(Vec::new(), Vec::new()),
-            CACertificates::Override(added) => roots_verifier(Vec::new(), added),
+            CACertificates::Default => roots_verifier(Vec::new(), Vec::new(), Vec::new()),
+            CACertificates::Override(added) => roots_verifier(Vec::new(), added, Vec::new()),
         },
         VerifierChoice::BuiltInAndLocalRoots => match ca_certificates {
             CACertificates::Default => LOCAL_ROOTS_VERIFIER_CACHE.clone(),
-            CACertificates::Override(added) => roots_verifier(local_roots(), added),
+            CACertificates::Override(added) => {
+                roots_verifier(local_roots(), added, local_distrusted())
+            },
         },
     }
 }
