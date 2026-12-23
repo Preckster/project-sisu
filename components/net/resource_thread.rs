@@ -311,21 +311,32 @@ impl ResourceChannelManager {
                                 log::error!("Blob revocation channel received unexpected message");
                                 continue;
                             };
-                            self.resource_manager.filemanager.invalidate_token(
-                                &FileTokenCheck::Required(revocation_request.token),
-                                &revocation_request.blob_id,
-                            )
+                            // The channel serves both kinds of page. A token is a random
+                            // number that only the store which gave it knows.
+                            for is_private in [false, true] {
+                                self.resource_manager
+                                    .filemanager(is_private)
+                                    .invalidate_token(
+                                        &FileTokenCheck::Required(revocation_request.token),
+                                        &revocation_request.blob_id,
+                                    );
+                            }
                         } else if id == refresh_id {
                             let CoreResourceMsg::RefreshTokenForFile(refresh_request) = msg else {
                                 log::error!("Blob revocation channel received unexpected message");
                                 continue;
                             };
 
-                            let FileTokenCheck::Required(refreshed_token) = self
-                                .resource_manager
-                                .filemanager
-                                .get_token_for_file(&refresh_request.blob_id, true)
-                            else {
+                            // The blob is in one of the two stores.
+                            let refreshed = [false, true]
+                                .into_iter()
+                                .map(|is_private| {
+                                    self.resource_manager
+                                        .filemanager(is_private)
+                                        .get_token_for_file(&refresh_request.blob_id, true)
+                                })
+                                .find(|token| matches!(token, FileTokenCheck::Required(_)));
+                            let Some(FileTokenCheck::Required(refreshed_token)) = refreshed else {
                                 unreachable!();
                             };
                             let _ = refresh_request.new_token_sender.send(refreshed_token);
@@ -347,7 +358,8 @@ impl ResourceChannelManager {
                                 assert_eq!(id, public_id);
                                 &public_http_state
                             };
-                            if !self.process_msg(msg, group, Arc::clone(&protocols)) {
+                            let is_private = id == private_id;
+                            if !self.process_msg(msg, group, is_private, Arc::clone(&protocols)) {
                                 return;
                             }
                         }
@@ -429,6 +441,7 @@ impl ResourceChannelManager {
         &mut self,
         msg: CoreResourceMsg,
         http_state: &Arc<HttpState>,
+        is_private: bool,
         protocols: Arc<ProtocolRegistry>,
     ) -> bool {
         match msg {
@@ -452,6 +465,7 @@ impl ResourceChannelManager {
                         None,
                         target,
                         http_state,
+                        is_private,
                         cancellation_listener,
                         backpressure_listener,
                         protocols,
@@ -469,6 +483,7 @@ impl ResourceChannelManager {
                         event_sender,
                         action_receiver,
                         http_state,
+                        is_private,
                         cancellation_listener,
                         protocols,
                     )
@@ -482,6 +497,7 @@ impl ResourceChannelManager {
                         None,
                         DiscardFetch,
                         http_state,
+                        is_private,
                         Arc::new(Default::default()),
                         None,
                         protocols,
@@ -548,6 +564,7 @@ impl ResourceChannelManager {
                     Some(res_init),
                     target,
                     http_state,
+                    is_private,
                     cancellation_listener,
                     backpressure_listener,
                     protocols,
@@ -676,7 +693,7 @@ impl ResourceChannelManager {
             CoreResourceMsg::NetworkMediator(mediator_chan, origin) => {
                 self.resource_manager
                     .sw_managers
-                    .insert(origin, mediator_chan);
+                    .insert((origin, is_private), mediator_chan);
             },
             CoreResourceMsg::ListCookies(sender) => {
                 let mut cookie_jar = http_state.cookie_jar.write();
@@ -706,7 +723,9 @@ impl ResourceChannelManager {
                     sender.send_or_ignore(());
                 }
             },
-            CoreResourceMsg::ToFileManager(msg) => self.resource_manager.filemanager.handle(msg),
+            CoreResourceMsg::ToFileManager(msg) => {
+                self.resource_manager.filemanager(is_private).handle(msg)
+            },
             CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline_id, sender) => {
                 let total = self
                     .resource_manager
@@ -784,8 +803,13 @@ type DevtoolsMessage = ();
 
 pub struct CoreResourceManager {
     devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
-    sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
+    /// The service worker manager of each origin and kind of page. A manager exits when its sender
+    /// here is dropped, so a private one must not take the place of an ordinary one.
+    sw_managers: HashMap<(ImmutableOrigin, bool), GenericSender<CustomResponseMediator>>,
+    /// The blobs and chosen files of ordinary pages.
     filemanager: FileManager,
+    /// The blobs and chosen files of private pages. Each kind of page reaches only its own.
+    private_filemanager: FileManager,
     request_interceptor: RequestInterceptor,
     /// Where an answer that is a file goes (`download.rs`).
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
@@ -808,7 +832,8 @@ impl CoreResourceManager {
         CoreResourceManager {
             devtools_sender,
             sw_managers: Default::default(),
-            filemanager: FileManager::new(embedder_proxy.clone(), blob_token_communicator),
+            filemanager: FileManager::new(embedder_proxy.clone(), blob_token_communicator.clone()),
+            private_filemanager: FileManager::new(embedder_proxy.clone(), blob_token_communicator),
             request_interceptor: RequestInterceptor::new(embedder_proxy.clone()),
             embedder_proxy,
             ca_certificates,
@@ -840,6 +865,14 @@ impl CoreResourceManager {
         }
     }
 
+    fn filemanager(&self, is_private: bool) -> &FileManager {
+        if is_private {
+            &self.private_filemanager
+        } else {
+            &self.filemanager
+        }
+    }
+
     /// Exit the core resource manager.
     pub fn exit(&mut self) {
         debug!("Exited CoreResourceManager");
@@ -865,6 +898,7 @@ impl CoreResourceManager {
         res_init_: Option<ResponseInit>,
         sender: Target,
         http_state: &Arc<HttpState>,
+        is_private: bool,
         cancellation_listener: Arc<CancellationListener>,
         backpressure_listener: Option<BackpressureListener>,
         protocols: Arc<ProtocolRegistry>,
@@ -872,7 +906,7 @@ impl CoreResourceManager {
         let http_state = http_state.clone();
         #[cfg(feature = "devtools")]
         let devtools_chan = self.devtools_sender.clone();
-        let filemanager = self.filemanager.clone();
+        let filemanager = self.filemanager(is_private).clone();
         let request_interceptor = self.request_interceptor.clone();
         // An answer to a navigation of a tab that is a file, not a page, goes to the embedder
         // (`download.rs`); every other answer goes on to the target as it is.
@@ -904,7 +938,7 @@ impl CoreResourceManager {
                     log::warn!(
                         "Failed to claim blob URL entry of valid blob URL before passing it to `net`. This causes race conditions."
                     );
-                    (self.filemanager.get_token_for_file(&id, false), Some(id))
+                    (filemanager.get_token_for_file(&id, false), Some(id))
                 } else {
                     (FileTokenCheck::ShouldFail, None)
                 }
@@ -988,19 +1022,21 @@ impl CoreResourceManager {
     }
 
     /// <https://websockets.spec.whatwg.org/#concept-websocket-establish>
+    #[expect(clippy::too_many_arguments)]
     fn websocket_connect(
         &self,
         mut request: RequestBuilder,
         event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
         action_receiver: CallbackSetter<WebSocketDomAction>,
         http_state: &Arc<HttpState>,
+        is_private: bool,
         cancellation_listener: Arc<CancellationListener>,
         protocols: Arc<ProtocolRegistry>,
     ) {
         let http_state = http_state.clone();
         #[cfg(feature = "devtools")]
         let devtools_chan = self.devtools_sender.clone();
-        let filemanager = self.filemanager.clone();
+        let filemanager = self.filemanager(is_private).clone();
         let request_interceptor = self.request_interceptor.clone();
 
         let ca_certificates = self.ca_certificates.clone();

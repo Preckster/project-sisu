@@ -31,7 +31,6 @@ use servo_url::ServoUrl;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_rustls::TlsConnector;
-use tower::Service;
 use tungstenite::error::{Error, ProtocolError, UrlError};
 use tungstenite::handshake::client::Response;
 use tungstenite::protocol::CloseFrame;
@@ -339,7 +338,7 @@ pub(crate) async fn start_websocket(
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
         let socket = door
-            .call(destination)
+            .tunnel(destination)
             .await
             .map_err(|error| Error::Io(std::io::Error::other(error)))?
             .into_inner();

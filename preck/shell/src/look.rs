@@ -277,6 +277,14 @@ mod tests {
         let high = Colours::new(Scheme::Fjord, Variant::HighContrast, &none);
         assert_ne!(light.get(Role::Background), dark.get(Role::Background));
         assert_ne!(light.get(Role::Background), high.get(Role::Background));
+        // Every palette that has a light variant draws it unlike its dark one.
+        for scheme in [Scheme::Fjord, Scheme::Birch, Scheme::Aurora] {
+            let light = Colours::new(scheme, Variant::Light, &none);
+            let dark = Colours::new(scheme, Variant::Dark, &none);
+            for role in [Role::Background, Role::Text] {
+                assert_ne!(light.get(role), dark.get(role), "{scheme:?}");
+            }
+        }
         // High contrast wins over every palette, Kaamos is dark whatever is asked, and no two
         // palettes look alike.
         for scheme in Scheme::ALL {
