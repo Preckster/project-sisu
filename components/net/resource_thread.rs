@@ -532,6 +532,10 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id) => {
                 self.resource_manager
+                    .in_flight_keep_alive_records
+                    .lock()
+                    .page_gone(pipeline_id);
+                self.resource_manager
                     .preloaded_resources
                     .lock()
                     .unwrap()
@@ -751,14 +755,9 @@ impl ResourceChannelManager {
                     .resource_manager
                     .in_flight_keep_alive_records
                     .lock()
-                    .get(&pipeline_id)
-                    .map(|records| {
-                        records
-                            .iter()
-                            .map(|record| record.keep_alive_body_length)
-                            .sum()
-                    })
-                    .unwrap_or_default();
+                    .of_page(pipeline_id)
+                    .map(|record| record.keep_alive_body_length)
+                    .sum();
                 sender.send_or_ignore(total);
             },
             CoreResourceMsg::Exit(sender) => {

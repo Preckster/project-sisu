@@ -787,7 +787,12 @@ async fn obtain_response(
 
     #[cfg(feature = "tracing")]
     let client_future = client_future.instrument(trace_span!("HyperRequest"));
-    let result = client_future.await;
+    // A `keepalive` request whose time without its page is over is dropped here, which closes
+    // its connection, also while the server says nothing.
+    let result = tokio::select! {
+        result = client_future => result,
+        _ = context.cancellation_listener.given_up() => return Err(NetworkError::LoadCancelled),
+    };
 
     // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
     // is not built.
@@ -1548,32 +1553,22 @@ async fn http_network_or_cache_fetch(
         // Step 8.10.2. Let group be httpRequest’s client’s fetch group.
         // Step 8.10.3. Let inflightRecords be the set of fetch records
         // in group whose request’s keepalive is true and done flag is unset.
+        // Step 8.10.4. For each fetchRecord of inflightRecords:
+        // Step 8.10.4.1. Let inflightRequest be fetchRecord’s request.
+        // Step 8.10.4.2. Increment inflightKeepaliveBytes by inflightRequest’s body’s length.
         let in_flight_keep_alive_bytes: u64 = context
             .in_flight_keep_alive_records
             .lock()
-            .get(
-                &http_request
+            .of_page(
+                http_request
                     .pipeline_id
                     .expect("Must always set a pipeline ID for keep-alive requests"),
             )
-            .map(|records| {
-                // Step 8.10.4. For each fetchRecord of inflightRecords:
-                // Step 8.10.4.1. Let inflightRequest be fetchRecord’s request.
-                // Step 8.10.4.2. Increment inflightKeepaliveBytes by inflightRequest’s body’s length.
-                records
-                    .iter()
-                    .map(|record| {
-                        if record.request_id == http_request.id {
-                            // Don't double count for this request. We have already added it in
-                            // `fetch::methods::fetch`
-                            0
-                        } else {
-                            record.keep_alive_body_length
-                        }
-                    })
-                    .sum()
-            })
-            .unwrap_or_default();
+            // Don't double count this request. We have already added it in
+            // `fetch::methods::fetch`
+            .filter(|record| record.request_id != http_request.id)
+            .map(|record| record.keep_alive_body_length)
+            .sum();
         // Step 8.10.5. If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
         if content_length + in_flight_keep_alive_bytes > 64 * 1024 {
             return Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests);
@@ -2535,7 +2530,8 @@ async fn handle_response_stream(
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
-    let _ = async move {
+    let listener = cancellation_listener.clone();
+    let reading = async move {
         while let Some(chunk) = body_stream.try_next().await? {
             if cancellation_listener.cancelled() {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
@@ -2601,7 +2597,17 @@ async fn handle_response_stream(
             }
         }
         Ok(())
-    }.await.map(|_| {
+    };
+    let result = tokio::select! {
+        result = reading => result,
+        // The server may send nothing more for a long time: do not wait for the next chunk.
+        _ = listener.given_up() => {
+            *response_body.lock() = ResponseBody::Done(vec![]);
+            let _ = done_sender.send(Data::Cancelled);
+            Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Fetch given up"))
+        },
+    };
+    let _ = result.map(|_| {
         debug!("successfully finished response for {:?}", url);
         let mut body = response_body.lock();
         let mut completed_body = match *body {

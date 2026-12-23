@@ -592,7 +592,6 @@ impl Request {
         builder.body = None;
         builder.headers = self.Headers(cx).get_headers_list();
         builder.url_list = request.url_list.clone();
-        builder.keep_alive = request.keep_alive;
         builder.origin = request.origin.clone();
         builder.client = request.client.clone();
         builder.policy_container = request.policy_container.clone();
