@@ -6,7 +6,7 @@
 
 """A part's own store of compiled crates, kept as an artifact (issue #592, docs/checks.md, "The build cache").
 
-Usage: python3 etc/ci/build_store.py fetch linux-boa
+Usage: python3 etc/ci/build_store.py fetch linux-boa|windows-boa
        python3 etc/ci/build_store.py prune linux|windows
        python3 etc/ci/build_store.py handed-on linux|windows
        python3 etc/ci/build_store.py --self-test
@@ -32,7 +32,7 @@ import subprocess
 import sys
 
 DEV = "dev"
-STORES = {"linux-boa": "build-linux.yml"}
+STORES = {"linux-boa": "build-linux.yml", "windows-boa": "build-windows.yml"}
 # Seconds that one call of `gh` may take. It does not give up a stalled download by itself.
 GH_TIMEOUT = 300
 
@@ -100,7 +100,8 @@ def fetch(store: str, environment: dict[str, str], api=gh) -> bool:
         if code != 0:
             raise OSError(error.strip())
         os.makedirs(folder, exist_ok=True)
-        subprocess.run(["tar", "-xf", os.path.join(download, "store.tar"), "-C", folder], check=True)
+        # A relative name: GNU tar, which a Windows runner has, takes `D:` in an archive's name for a host.
+        subprocess.run(["tar", "-xf", "store.tar", "-C", os.path.abspath(folder)], cwd=download, check=True)
         return True
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"::warning::The store could not be had, so the part builds without it: {error}")
@@ -186,14 +187,14 @@ def self_test() -> int:
         }
         return {**made, **changes}
 
-    def artifact(number: int, expired: bool = False) -> dict:
-        return {"id": number, "name": "sccache-store-linux-boa", "size_in_bytes": 1, "expired": expired}
+    def artifact(number: int, expired: bool = False, store: str = "linux-boa") -> dict:
+        return {"id": number, "name": artifact_name(store), "size_in_bytes": 1, "expired": expired}
 
     def api_of(runs, artifacts, calls, download_code=0, list_code=0, cut_off=False):
         def api(arguments):
             calls.append(arguments)
             if arguments[0] == "run":
-                folder = arguments[arguments.index("--dir") + 1]
+                folder = os.path.abspath(arguments[arguments.index("--dir") + 1])
                 os.makedirs(folder)
                 source = os.path.join(os.path.dirname(folder), "entry")
                 with open(source, "w") as file:
@@ -224,7 +225,9 @@ def self_test() -> int:
             if "/runs/" in url:
                 number = int(url.split("/runs/")[1].split("/")[0])
                 return 0, json.dumps({"artifacts": artifacts.get(number, [])}), ""
-            return 0, json.dumps({"artifacts": [a for found in artifacts.values() for a in found]}), ""
+            named = url.split("name=")[1].split("&")[0]
+            every = [a for found in artifacts.values() for a in found]
+            return 0, json.dumps({"artifacts": [a for a in every if a["name"] == named]}), ""
 
         return api
 
@@ -268,6 +271,24 @@ def self_test() -> int:
 
     expect("a cut-off store", fetched([run(1)], one, cut_off=True), (False, [], ["1"]))
 
+    # A Windows runner's temporary folder begins with `D:`, which GNU tar reads as a host.
+    with tempfile.TemporaryDirectory() as temporary:
+        before = os.getcwd()
+        os.chdir(temporary)
+        try:
+            os.mkdir("D:t")
+            environment = {"GITHUB_REPOSITORY": repository, "SCCACHE_DIR": "D:t/sccache", "RUNNER_TEMP": "D:t"}
+            expect("a folder with a drive letter", fetch("linux-boa", environment, api_of([run(1)], one, [])), True)
+        finally:
+            os.chdir(before)
+
+    windows = {1: [artifact(10, store="windows-boa")]}
+    of_windows = run(1, path=".github/workflows/build-windows.yml")
+    with tempfile.TemporaryDirectory() as temporary:
+        environment = {"GITHUB_REPOSITORY": repository, "SCCACHE_DIR": f"{temporary}/s", "RUNNER_TEMP": temporary}
+        found = fetch("windows-boa", environment, api_of([of_windows], windows, []))
+        expect("the Windows store", found, True)
+
     calls = []
     found = newest("linux-boa", repository, api_of([run(2, conclusion="cancelled"), run(1)], both, calls))
     asked = [c[-1].split("/runs/")[1].split("/")[0] for c in calls if "/runs/" in c[-1]]
@@ -296,14 +317,22 @@ def self_test() -> int:
         finally:
             os.environ["PATH"], GH_TIMEOUT = path, limit
 
-    def pruned(runs, artifacts, event="push", ref="refs/heads/dev"):
+    def pruned(runs, artifacts, event="push", ref="refs/heads/dev", system="linux"):
         environment = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_REPOSITORY": repository}
         calls = []
-        code = prune("linux", environment, api_of(runs, artifacts, calls))
+        code = prune(system, environment, api_of(runs, artifacts, calls))
         return code, [int(c[-1].rsplit("/", 1)[1]) for c in calls if "--method" in c]
 
     three = {1: [artifact(10)], 2: [artifact(20)], 3: [artifact(30)]}
     expect("the older stores go", pruned([run(2), run(1)], three), (0, [10]))
+    both_systems = {1: [artifact(10), artifact(11, store="windows-boa")], 2: [artifact(21, store="windows-boa")]}
+    of_windows = [run(number, path=".github/workflows/build-windows.yml") for number in (2, 1)]
+    expect("the older Windows stores go", pruned(of_windows, both_systems, system="windows"), (0, [11]))
+    calls = []
+    environment = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/dev", "GITHUB_REPOSITORY": repository}
+    prune("windows", environment, api_of(of_windows, both_systems, calls))
+    asked = {c[-1].split("/workflows/")[1].split("/")[0] for c in calls if "/workflows/" in c[-1]}
+    expect("a system's stores only", asked, {"build-windows.yml"})
     expect("no trusted store", pruned([run(2, event="pull_request")], three), (0, []))
     expect("prune for a pull request", pruned([run(2)], three, "pull_request"), (1, []))
     expect("prune for a push to main", pruned([run(2)], three, ref="refs/heads/main"), (1, []))
