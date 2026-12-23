@@ -36,6 +36,7 @@ use hyper::Response as HyperResponse;
 use hyper::body::{Bytes, Frame};
 use hyper::ext::ReasonPhrase;
 use hyper::header::{HeaderName, TRANSFER_ENCODING};
+use hyper_util::client::legacy::connect::capture_connection;
 use ipc_channel::IpcError;
 use ipc_channel::ipc::{self, IpcSender};
 use ipc_channel::router::ROUTER;
@@ -85,6 +86,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
+use crate::connections;
 use crate::connector::{
     CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, ServoClient,
     TlsHandshakeInfo, create_tls_config,
@@ -706,8 +708,8 @@ async fn obtain_response(
         .timing_info
         .set_attribute(ResourceAttribute::RequestStart);
 
-    let client_future = client
-        .request(request)
+    let captured = capture_connection(&mut request);
+    let client_future = connections::track(client.request(request), captured)
         .and_then(move |res| {
             // TODO(#21271) response_start: immediately after receiving first byte of response
             #[cfg(feature = "devtools")]

@@ -1,0 +1,264 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The bound on open connections, seen from the servers.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use net::connections::ConnectionLimits;
+use net::connector::{
+    CACertificates, ServoClient, create_http_client_with_limits, create_tls_config,
+};
+use net::door::ProxyConfig;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::response::{Response, ResponseBody};
+use servo_url::ServoUrl;
+
+use crate::http_loader::mock_origin;
+use crate::{fetch_with_context, new_fetch_context};
+
+fn client(total: usize, per_site: usize) -> (ServoClient, Arc<ConnectionLimits>) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let limits = ConnectionLimits::new(total, per_site);
+    let tls = create_tls_config(CACertificates::Default, false, Default::default());
+    let client =
+        create_http_client_with_limits(tls, Arc::new(ProxyConfig::direct()), limits.clone());
+    (client, limits)
+}
+
+/// Fetch `url` with `client` on a thread of its own, and give the body.
+fn get(client: &ServoClient, url: String) -> JoinHandle<String> {
+    let client = client.clone();
+    std::thread::spawn(move || {
+        let mut context = new_fetch_context(None, None, None);
+        Arc::get_mut(&mut context.state).unwrap().client = client;
+        let request = RequestBuilder::new(
+            None,
+            UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(&url).unwrap()),
+            Referrer::NoReferrer,
+        )
+        .origin(mock_origin())
+        .policy_container(Default::default())
+        .build();
+        let response: Response = fetch_with_context(request, &mut context);
+        match &*response.actual_response().body.lock() {
+            ResponseBody::Done(body) => String::from_utf8_lossy(body).into_owned(),
+            other => panic!("{url}: {other:?}"),
+        }
+    })
+}
+
+fn answer(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Whether the other end of a connection with nothing to read has closed it.
+fn is_closed(stream: &TcpStream) -> bool {
+    match stream.peek(&mut [0]) {
+        Ok(read) => read == 0,
+        Err(error) => error.kind() != ErrorKind::WouldBlock,
+    }
+}
+
+/// `count` servers on one thread, which answer every request and keep their connections. The
+/// thread records the most connections that were open at once, and the order in which the other
+/// end closed them.
+struct Servers {
+    urls: Vec<String>,
+    most: Arc<AtomicUsize>,
+    closed: Receiver<usize>,
+}
+
+fn servers(count: usize) -> Servers {
+    let listeners: Vec<_> = (0..count)
+        .map(|_| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        })
+        .collect();
+    let urls = listeners
+        .iter()
+        .map(|listener| format!("http://{}/", listener.local_addr().unwrap()))
+        .collect();
+    let most = Arc::new(AtomicUsize::new(0));
+    let seen = most.clone();
+    let (report, closed) = channel();
+    std::thread::spawn(move || serve(&listeners, &seen, &report));
+    Servers { urls, most, closed }
+}
+
+fn serve(listeners: &[TcpListener], most: &AtomicUsize, report: &Sender<usize>) {
+    let mut open: Vec<(usize, TcpStream, Vec<u8>)> = Vec::new();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(120) {
+        for (server, listener) in listeners.iter().enumerate() {
+            let Ok((stream, _)) = listener.accept() else {
+                continue;
+            };
+            stream.set_nonblocking(true).unwrap();
+            // The end of a connection that was closed before this one was made has arrived, so
+            // it is not counted with it.
+            open.retain(|(server, stream, _)| {
+                let closed = is_closed(stream);
+                if closed {
+                    let _ = report.send(*server);
+                }
+                !closed
+            });
+            open.push((server, stream, Vec::new()));
+            most.fetch_max(open.len(), Ordering::SeqCst);
+        }
+        open.retain_mut(|(server, stream, request)| {
+            let mut bytes = [0; 4096];
+            match stream.read(&mut bytes) {
+                Ok(0) => {},
+                Ok(read) => {
+                    request.extend_from_slice(&bytes[..read]);
+                    if request.ends_with(b"\r\n\r\n") {
+                        request.clear();
+                        let _ = stream.write_all(answer("here").as_bytes());
+                    }
+                    return true;
+                },
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return true,
+                Err(_) => {},
+            }
+            let _ = report.send(*server);
+            false
+        });
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn test_150_servers_stay_within_the_bound_and_all_answer() {
+    let (client, limits) = client(16, 16);
+    let servers = servers(150);
+    let requests: Vec<_> = servers
+        .urls
+        .iter()
+        .map(|url| get(&client, url.clone()))
+        .collect();
+    for request in requests {
+        assert_eq!(request.join().unwrap(), "here");
+    }
+    let most = servers.most.load(Ordering::SeqCst);
+    assert!(most <= 16, "{most} connections were open at once");
+    assert!(limits.open() <= 16);
+}
+
+#[test]
+fn test_the_oldest_idle_connection_makes_room() {
+    let (client, _) = client(2, 2);
+    let servers = servers(3);
+    for url in &servers.urls[..2] {
+        assert_eq!(get(&client, url.clone()).join().unwrap(), "here");
+    }
+    assert_eq!(
+        get(&client, servers.urls[2].clone()).join().unwrap(),
+        "here"
+    );
+    assert_eq!(
+        servers
+            .closed
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap(),
+        0
+    );
+    assert!(
+        servers
+            .closed
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    // The one that was kept is used again.
+    assert_eq!(
+        get(&client, servers.urls[1].clone()).join().unwrap(),
+        "here"
+    );
+    assert_eq!(servers.most.load(Ordering::SeqCst), 2);
+}
+
+/// A server that answers its one request in two steps, each when it is told to.
+fn slow_server() -> (String, Sender<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (step, steps) = channel::<()>();
+    let (asked, was_asked) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let whole = answer("first, then the rest");
+        let (start, rest) = whole.split_at(whole.len() - 10);
+        let _ = asked.send(());
+        let _ = steps.recv();
+        let _ = stream.write_all(start.as_bytes());
+        let _ = steps.recv();
+        let _ = stream.write_all(rest.as_bytes());
+        // Kept open, as a server that allows the connection to be used again does.
+        let _ = stream.read(&mut byte);
+    });
+    (url, step, was_asked)
+}
+
+#[test]
+fn test_a_connection_with_a_request_on_it_is_not_closed() {
+    let (client, _) = client(1, 1);
+    let (slow, step, was_asked) = slow_server();
+    let servers = servers(1);
+    let first = get(&client, slow);
+    was_asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = get(&client, servers.urls[0].clone());
+    // No header of the response yet, and then only a part of its body.
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!second.is_finished());
+        assert_eq!(servers.most.load(Ordering::SeqCst), 0);
+        step.send(()).unwrap();
+    }
+    assert_eq!(first.join().unwrap(), "first, then the rest");
+    assert_eq!(second.join().unwrap(), "here");
+}
+
+#[test]
+fn test_one_site_leaves_room_for_another() {
+    let (client, _) = client(3, 2);
+    let held: Vec<_> = (0..2).map(|_| slow_server()).collect();
+    let _busy: Vec<_> = held
+        .iter()
+        .map(|(url, ..)| get(&client, url.clone()))
+        .collect();
+    for (_, _, was_asked) in &held {
+        was_asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    let servers = servers(2);
+    let same_site = get(&client, servers.urls[0].clone());
+    let other_site = get(&client, servers.urls[1].replace("127.0.0.1", "localhost"));
+    assert_eq!(other_site.join().unwrap(), "here");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!same_site.is_finished());
+    for (_, step, _) in &held {
+        step.send(()).unwrap();
+        step.send(()).unwrap();
+    }
+    assert_eq!(same_site.join().unwrap(), "here");
+}

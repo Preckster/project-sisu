@@ -41,6 +41,7 @@ use tokio::net::TcpStream;
 use tower::Service;
 use url::{Host, Url};
 
+use crate::connections::{ConnectionLimits, Counted, site_of};
 use crate::connector::ConnectionError;
 use crate::hosts::replace_host;
 
@@ -410,29 +411,54 @@ fn parse_exceptions(list: &str) -> Vec<Exception> {
 }
 
 /// Opens a TCP connection to the host and port of the URI, looking the name up with the system.
+/// Every socket of the browser is made here, and takes its place among the open ones here.
 #[derive(Clone)]
 struct DirectConnector {
     inner: HyperHttpConnector,
+    limits: Arc<ConnectionLimits>,
+    /// The site that the next connection counts under, when it is not that of the address: the
+    /// destination, for a connection to a proxy.
+    site: Option<Arc<str>>,
 }
 
 impl DirectConnector {
-    fn new() -> Self {
+    fn new(limits: Arc<ConnectionLimits>) -> Self {
         let mut inner = HyperHttpConnector::new();
         inner.enforce_http(false);
         inner.set_happy_eyeballs_timeout(None);
         inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
-        Self { inner }
+        Self {
+            inner,
+            limits,
+            site: None,
+        }
+    }
+
+    fn for_destination(&self, dest: &Destination) -> Self {
+        Self {
+            site: Some(site_of(dest.host().unwrap_or_default())),
+            ..self.clone()
+        }
     }
 }
+
+/// A TCP connection that the door opened, counted until it is dropped.
+pub(crate) type Socket = TokioIo<Counted<TcpStream>>;
 
 type Connecting<T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send>>;
 
 impl Service<Destination> for DirectConnector {
-    type Response = TokioIo<TcpStream>;
+    type Response = Socket;
     type Error = ConnectionError;
-    type Future = Connecting<TokioIo<TcpStream>>;
+    type Future = Connecting<Socket>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
+        let site = self
+            .site
+            .clone()
+            .unwrap_or_else(|| site_of(dest.host().unwrap_or_default()));
+        let limits = self.limits.clone();
+
         // Perform host replacement when making the actual TCP connection.
         let mut new_dest = dest.clone();
         let mut parts = dest.into_parts();
@@ -455,11 +481,16 @@ impl Service<Destination> for DirectConnector {
             }
         }
 
-        Box::pin(
-            self.inner
+        let mut inner = self.inner.clone();
+        Box::pin(async move {
+            // The connect timeout starts after the wait.
+            let place = limits.place(site).await;
+            let stream = inner
                 .call(new_dest)
-                .map_err(|error| ConnectionError::HttpError(Box::new(error))),
-        )
+                .await
+                .map_err(|error| ConnectionError::HttpError(Box::new(error)))?;
+            Ok(TokioIo::new(Counted::new(stream.into_inner(), place)))
+        })
     }
 
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
@@ -469,7 +500,7 @@ impl Service<Destination> for DirectConnector {
 
 /// A connection that the door opened for the HTTP connector.
 pub struct DoorStream {
-    stream: TokioIo<TcpStream>,
+    stream: Socket,
     /// Whether the other end is a proxy that requests are sent to, rather than the destination or
     /// a tunnel to it. hyper then writes the whole address in the request line.
     to_forwarding_proxy: bool,
@@ -477,7 +508,13 @@ pub struct DoorStream {
 
 impl Connection for DoorStream {
     fn connected(&self) -> Connected {
-        self.stream.connected().proxy(self.to_forwarding_proxy)
+        // hyper asks this once, when the connection is set up (TLS included).
+        let handle = self.stream.inner().handle();
+        handle.established();
+        self.stream
+            .connected()
+            .proxy(self.to_forwarding_proxy)
+            .extra(handle)
     }
 }
 
@@ -536,8 +573,12 @@ pub struct Door {
 
 impl Door {
     pub(crate) fn new(config: Arc<ProxyConfig>) -> Self {
+        Self::with_limits(config, ConnectionLimits::of_the_process())
+    }
+
+    pub(crate) fn with_limits(config: Arc<ProxyConfig>, limits: Arc<ConnectionLimits>) -> Self {
         Self {
-            direct: DirectConnector::new(),
+            direct: DirectConnector::new(limits),
             config,
         }
     }
@@ -545,16 +586,17 @@ impl Door {
     /// A connection that carries bytes to the destination and back: direct, or a tunnel through
     /// the proxy. `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as
     /// well. For an HTTP proxy it writes out its port unless it is 443.
-    pub(crate) fn tunnel(&mut self, dest: Destination) -> Connecting<TokioIo<TcpStream>> {
+    pub(crate) fn tunnel(&mut self, dest: Destination) -> Connecting<Socket> {
+        let mut direct = self.direct.for_destination(&dest);
         let secure = dest.scheme_str() == Some("https");
         match self.config.route(secure, dest.host().unwrap_or_default()) {
-            Route::Direct => self.direct.call(dest),
+            Route::Direct => direct.call(dest),
             // Either kind of proxy is given the name and looks it up (XP5).
             Route::Proxy(ProxyAddress {
                 uri,
                 protocol: Protocol::Http { authorization },
             }) => {
-                let mut tunnel = Tunnel::new(uri.clone(), self.direct.clone());
+                let mut tunnel = Tunnel::new(uri.clone(), direct);
                 if let Some(authorization) = authorization {
                     tunnel = tunnel.with_auth(authorization.clone());
                 }
@@ -568,7 +610,7 @@ impl Door {
                 uri,
                 protocol: Protocol::Socks5 { credentials },
             }) => {
-                let mut socks = SocksV5::new(uri.clone(), self.direct.clone());
+                let mut socks = SocksV5::new(uri.clone(), direct);
                 if let Some(credentials) = credentials {
                     socks = socks.with_auth(credentials.user.clone(), credentials.password.clone());
                 }
@@ -613,6 +655,7 @@ impl Service<Destination> for Door {
             Some(proxy) => {
                 let connecting = self
                     .direct
+                    .for_destination(&dest)
                     .call(proxy.uri.clone())
                     .map_err(|error| ConnectionError::ProxyError(Box::new(error)));
                 (Box::pin(connecting) as Connecting<_>, true)

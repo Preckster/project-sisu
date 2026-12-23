@@ -31,6 +31,7 @@ use servo_config::pref;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
+use crate::connections::ConnectionLimits;
 use crate::door::{Door, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
@@ -608,12 +609,21 @@ impl std::error::Error for ConnectionError {
 pub type ServoClient = Client<InstrumentedConnector<Door>, BoxedBody>;
 
 pub fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>) -> ServoClient {
+    create_http_client_with_limits(tls_config, proxy, ConnectionLimits::of_the_process())
+}
+
+/// [`create_http_client`] with bounds of its own on its open connections, for tests.
+pub fn create_http_client_with_limits(
+    tls_config: TlsConfig,
+    proxy: Arc<ProxyConfig>,
+    limits: Arc<ConnectionLimits>,
+) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(Door::new(proxy));
+        .wrap_connector(Door::with_limits(proxy, limits));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)

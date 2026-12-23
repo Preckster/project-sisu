@@ -10552,6 +10552,7 @@ dependencies = [
  "ipnet",
  "itertools 0.15.0",
  "jiff 1.0.3",
+ "libc",
  "log",
  "malloc_size_of_derive",
  "mime",
