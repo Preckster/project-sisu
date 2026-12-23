@@ -15,7 +15,7 @@
 //! `preck_broker::ProcessSender` puts the message into the process's own queue, which a thread of
 //! its own writes.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread;

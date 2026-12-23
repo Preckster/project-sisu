@@ -48,9 +48,10 @@
 //!   ([`ChannelAnswers::refuse_whole`]); a message that is owed an answer (a fetch) is answered
 //!   with the refusal, through the queue, never by the gate's own thread.
 //!
-//! Windows: the gates read there through the IPC router, which is shared and reads before a gate
-//! can set a scope, so the senders are not replaced there (F32, F36 of the design note; the
-//! reads of #510).
+//! Windows: a send into a pipe whose buffer is full waits as one into a socket does, and the gates
+//! read and replace in the same way (since #510). The handles of a message that no gate has read
+//! yet are in the first process there; the `ipc-channel` fork bounds them
+//! (`MOST_IN_TRANSIT_FOR_A_CHILD`).
 
 use std::any::Any;
 use std::collections::HashMap;

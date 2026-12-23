@@ -20,7 +20,7 @@
 //! answer is 64 KiB, so the socket's buffer (about 200 KiB) is full after a few of them; without
 //! the scope the stand-in is stopped at the fourth answer.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
