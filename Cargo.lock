@@ -8210,6 +8210,7 @@ version = "0.1.0"
 dependencies = [
  "data-url",
  "ipc-channel",
+ "libc",
  "log",
  "malloc_size_of_derive",
  "serde",
