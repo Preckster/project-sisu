@@ -1036,10 +1036,9 @@ fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -
     });
     match page {
         Ok(page) if page.text.contains(wanted) => {},
-        Ok(page) => result.problems.push(format!(
-            "expected {wanted:?}, got {:?}",
-            page.text.trim()
-        )),
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
