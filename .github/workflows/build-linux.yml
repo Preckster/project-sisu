@@ -253,11 +253,6 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
 
-      - name: Temporary for issue 753 (./mach test-wpt, one directory)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
-        timeout-minutes: 20
-        run: xvfb-run ./mach test-wpt tests/wpt/tests/url
-
       # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
       # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,

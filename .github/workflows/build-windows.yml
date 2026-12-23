@@ -315,13 +315,6 @@ jobs:
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
 
-      - name: Temporary for issue 753 (.\mach test-wpt, one directory)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
-        timeout-minutes: 20
-        run: |
-          .\mach test-wpt tests\wpt\tests\url
-          if ($LASTEXITCODE -ne 0) { throw 'mach test-wpt failed' }
-
       - name: Build the headless test program (.\mach build --media-stack dummy -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
