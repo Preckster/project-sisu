@@ -1161,7 +1161,8 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
 /// Every request is written over, so that a process cannot have its messages counted against
 /// another.
 fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
-    if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) = message
+    if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
+        message
     {
         builder.unreadable_report = record.unreadable_report(CHANNEL);
     }

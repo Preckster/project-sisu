@@ -34,8 +34,11 @@ use crate::response::{RedirectTaint, Response};
 /// Currently consists of a top-level site, or null if unpartitioned.
 pub type NetworkPartitionKey = Option<Site>;
 
+/// What a listener does with the error of a message that could not be read.
+type UnreadableHandler = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// What an [`UnreadableReport`] tells, for each listener that lives.
-static UNREADABLE_LISTENERS: LazyLock<Mutex<FxHashMap<u64, Arc<dyn Fn(&str) + Send + Sync>>>> =
+static UNREADABLE_LISTENERS: LazyLock<Mutex<FxHashMap<u64, UnreadableHandler>>> =
     LazyLock::new(Default::default);
 
 /// Who the network tells that a message of a request's own channel (a chunk of its body, an

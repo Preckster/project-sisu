@@ -199,8 +199,7 @@ fn a_request_body_that_cannot_be_read(source: BodySource) {
     record.hold_url(&own);
 
     let (stream, asked) = ipc::channel::<BodyChunkRequest>().expect("a channel");
-    let mut builder = request(&own, url.url())
-        .body(Some(RequestBody::new(stream, source, None)));
+    let mut builder = request(&own, url.url()).body(Some(RequestBody::new(stream, source, None)));
     builder.method = http::Method::POST;
     let (sender, answers) = unbounded();
     let callback = GenericCallback::new(move |message| {
