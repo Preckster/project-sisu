@@ -1207,6 +1207,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py prune linux
 
+      # What each part added to the cache is in the cache now (docs/checks.md, "What is stored").
+      - name: Delete what the parts handed on (etc/ci/build_store.py)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 etc/ci/build_store.py handed-on linux
+
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
   # It passes when all five parts passed and the two builds render the same picture, or when the first
   # job said that the builds are not needed. It runs (and fails) also when a job before it has failed or

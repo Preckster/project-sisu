@@ -8,6 +8,7 @@
 
 Usage: python3 etc/ci/build_store.py fetch linux-boa
        python3 etc/ci/build_store.py prune linux|windows
+       python3 etc/ci/build_store.py handed-on linux|windows
        python3 etc/ci/build_store.py --self-test
 
 A push to `dev` uploads the folder of sccache as `store.tar` in the artifact `sccache-store-<store>`. `fetch`
@@ -17,7 +18,11 @@ artifact is never looked up by its name alone: only the runs that `trusted` acce
 
 `prune` deletes every store of a system that is older than the newest trusted one. It needs `actions: write`.
 
-Both need `gh`, `GH_TOKEN` and the `GITHUB_*` variables of the run.
+`handed-on` deletes what the jobs of this run handed to later jobs of it, once they have taken it: what each part
+added to the build cache, and on Windows, when PUBLISHED is `true`, the folder that the download was made from.
+It needs `actions: write` too.
+
+All need `gh`, `GH_TOKEN` and the `GITHUB_*` variables of the run.
 """
 
 import json
@@ -107,6 +112,37 @@ def fetch(store: str, environment: dict[str, str], api=gh) -> bool:
         shutil.rmtree(download, ignore_errors=True)
 
 
+def delete(label: str, artifact: dict, repository: str, api) -> int:
+    """Delete one artifact. One that is gone already is no failure."""
+    code, _, error = api(["api", "--method", "DELETE", f"repos/{repository}/actions/artifacts/{artifact['id']}"])
+    if code == 0:
+        print(f"{label}: deleted {artifact['id']} ({artifact['size_in_bytes']} bytes)")
+    elif "HTTP 404" not in error:
+        print(f"{label}: not deleted: {artifact['id']}: {error.strip()}")
+        return 1
+    return 0
+
+
+def handed_on(system: str, environment: dict[str, str], api=gh) -> int:
+    if environment.get("GITHUB_EVENT_NAME") != "push" or environment.get("GITHUB_REF") != f"refs/heads/{DEV}":
+        print("Not a push to dev: nothing is deleted.")
+        return 1
+    repository = environment["GITHUB_REPOSITORY"]
+    url = f"repos/{repository}/actions/runs/{environment['GITHUB_RUN_ID']}/artifacts?per_page=100"
+    try:
+        artifacts = ask(api, url)["artifacts"]
+    except (OSError, ValueError, KeyError) as error:
+        print(f"The artifacts of this run could not be listed, so nothing is deleted: {error}")
+        return 1
+    failed = 0
+    for artifact in artifacts:
+        name = artifact["name"]
+        staged = name == "windows-programs-staged" and system == "windows" and environment.get("PUBLISHED") == "true"
+        if name.startswith(f"sccache-added-{system}-") or staged:
+            failed |= delete(name, artifact, repository, api)
+    return failed
+
+
 def prune(system: str, environment: dict[str, str], api=gh) -> int:
     if environment.get("GITHUB_EVENT_NAME") != "push" or environment.get("GITHUB_REF") != f"refs/heads/{DEV}":
         print("Not a push to dev: nothing is deleted.")
@@ -129,14 +165,7 @@ def prune(system: str, environment: dict[str, str], api=gh) -> int:
             continue
         print(f"{store}: kept {kept['id']} ({kept['size_in_bytes']} bytes)")
         for artifact in older:
-            code, _, error = api(
-                ["api", "--method", "DELETE", f"repos/{repository}/actions/artifacts/{artifact['id']}"]
-            )
-            if code == 0:
-                print(f"{store}: deleted {artifact['id']} ({artifact['size_in_bytes']} bytes)")
-            elif "HTTP 404" not in error:
-                print(f"{store}: not deleted: {artifact['id']}: {error.strip()}")
-                failed = 1
+            failed |= delete(store, artifact, repository, api)
     return failed
 
 
@@ -278,6 +307,33 @@ def self_test() -> int:
     expect("no trusted store", pruned([run(2, event="pull_request")], three), (0, []))
     expect("prune for a pull request", pruned([run(2)], three, "pull_request"), (1, []))
     expect("prune for a push to main", pruned([run(2)], three, ref="refs/heads/main"), (1, []))
+
+    def cleared(system, published="true", event="push", ref="refs/heads/dev", list_code=0):
+        names = [
+            "sccache-added-linux-unit",
+            "sccache-added-windows-unit",
+            "windows-programs-staged",
+            "sccache-store-linux-boa",
+            "windows-test-build-0",
+        ]
+        of_run = {7: [{"id": n, "name": name, "size_in_bytes": 1} for n, name in enumerate(names)], 8: [artifact(80)]}
+        environment = {
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_REF": ref,
+            "GITHUB_REPOSITORY": repository,
+            "GITHUB_RUN_ID": "7",
+            "PUBLISHED": published,
+        }
+        calls = []
+        code = handed_on(system, environment, api_of([], of_run, calls, list_code=list_code))
+        return code, [names[int(c[-1].rsplit("/", 1)[1])] for c in calls if "--method" in c]
+
+    expect("handed on, Linux", cleared("linux"), (0, ["sccache-added-linux-unit"]))
+    expect("handed on, Windows", cleared("windows"), (0, ["sccache-added-windows-unit", "windows-programs-staged"]))
+    expect("no download was made", cleared("windows", "false"), (0, ["sccache-added-windows-unit"]))
+    expect("handed on for a pull request", cleared("linux", event="pull_request"), (1, []))
+    expect("handed on for a push to main", cleared("linux", ref="refs/heads/main"), (1, []))
+    expect("the run's list fails", cleared("linux", list_code=1), (1, []))
     return failed
 
 
@@ -290,8 +346,9 @@ def main() -> int:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"found={'true' if found else 'false'}\n")
         return 0
-    if len(arguments) == 2 and arguments[0] == "prune" and arguments[1] in ("linux", "windows"):
-        return prune(arguments[1], dict(os.environ))
+    if len(arguments) == 2 and arguments[0] in ("prune", "handed-on") and arguments[1] in ("linux", "windows"):
+        command = prune if arguments[0] == "prune" else handed_on
+        return command(arguments[1], dict(os.environ))
     print(__doc__)
     return 2
 

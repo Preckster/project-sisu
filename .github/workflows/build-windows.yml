@@ -1646,7 +1646,7 @@ jobs:
   # step that compiles, has the permission to delete.
   windows-cache-prune:
     name: Windows build cache, older ones deleted
-    needs: [windows-cache]
+    needs: [windows-cache, windows-publish]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.windows-cache.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1663,6 +1663,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/prune_build_caches.py windows
+
+      # What each part added to the cache is in the cache now, and the folder of programs is in the download once
+      # that was made (docs/checks.md, "What is stored").
+      - name: Delete what the jobs handed on (etc/ci/build_store.py)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ needs.windows-publish.result == 'success' }}
+        run: python3 etc/ci/build_store.py handed-on windows
 
   # Offers the test build for download, after a push to dev and only when every part passed. The
   # programs were built, collected and tried (preck-shell.exe with `--check` only) by the build part.
@@ -1681,18 +1690,18 @@ jobs:
           name: windows-programs-staged
           path: ${{ runner.temp }}/windows-test-build
 
-      - name: Upload the programs (kept for 30 days)
+      - name: Upload the programs (kept for 7 days)
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-test-build-${{ github.sha }}
           path: ${{ runner.temp }}/windows-test-build
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
       - name: Say where the download is
         env:
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: |
-          echo "Windows test build (unsigned, kept for 30 days): $ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Windows test build (unsigned, kept for 7 days): $ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
           echo "Download: $ARTIFACT_URL"

@@ -89,7 +89,7 @@ You do not need to build anything to try the window, or to test servoshell with 
 2. At the bottom of the run's page, under **Artifacts**, click `windows-test-build-<commit>`. The name ends with the commit that was built.
 3. **You must be signed in to GitHub** to download an artifact, even though the repository is public. That is GitHub's rule, not ours.
 4. The download is a zip file of **158 MiB (166 million bytes)** (**509 MiB, 42 files** once unpacked). Right-click it and choose **Extract All**. Do not run the programs from inside the zip.
-5. **It is kept for 30 days** after the run. After that GitHub deletes it, and you must take a newer one (every merge into `dev` makes one).
+5. **It is kept for 7 days** after the run. After that GitHub deletes it, and you must take a newer one (every merge into `dev` makes one).
 
 **What is in it.** `preck-shell.exe` (the window of this page), `servoshell.exe` (the engine's own test shell, which has its own interface), the DLLs that both load (the graphics layer ANGLE and the Visual C++ runtime: five DLLs, and no GStreamer), a `resources` folder and a `README.txt` that names the commit. Keep the files together in one folder: each program fails to start, or stops, if a DLL or the `resources` folder is missing. Each program contains the whole engine, which is why the folder is so large.
 
