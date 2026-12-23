@@ -1381,7 +1381,8 @@ pub(crate) fn add_interrupt_callback(_cx: &mut JSContext) {
     js::boa_stub!("interrupting the script of a worker", "7")
 }
 
-/// What `new Worker()`, `new SharedWorker()` and `ServiceWorkerContainer.register()` ask on Boa before they make a
+/// What `new Worker()`, `new SharedWorker()`, `ServiceWorkerContainer.register()` and `CSS.paintWorklet` (whose
+/// worklet has threads with a global of their own, like a worker) ask on Boa before they make a
 /// thread: **a stub marked `7`,** which is always an error (decisions D6 and D8 of
 /// `docs/design/boa-swap/milestone-5.md`). So nothing that only a worker has, `importScripts()` for one, is reached.
 #[cfg(not(feature = "spidermonkey"))]

@@ -236,6 +236,12 @@ impl ServiceWorkerContainer {
         }
     }
 
+    /// How many calls wait for a result, for `boa/test_window.rs`.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn waiting_for_a_test(&self) -> usize {
+        self.pending_algorithm_results.borrow().len()
+    }
+
     /// Setup the callback to the backend service, if this hasn't been done already.
     fn get_or_setup_callback(
         &self,
@@ -403,23 +409,20 @@ impl ServiceWorkerContainer {
             },
         };
 
-        #[cfg(feature = "boa")]
-        if let Err(error) = crate::dom::workerglobalscope::check_that_workers_start() {
-            promise.reject_error(realm, error);
-            return;
-        }
-
         // Step 6. Let storage key be the result of running obtain a storage key given client.
         let Some(storage_key) = client.obtain_storage_key() else {
             promise.reject_error(
                 realm,
                 Error::Type(c"Failed to obtain a storage key".to_owned()),
             );
-            // Note: pop the promise we just pushed,
-            // since we will not get a result back to handle it.
-            self.pending_algorithm_results.borrow_mut().pop_back();
             return;
         };
+
+        #[cfg(feature = "boa")]
+        if let Err(error) = crate::dom::workerglobalscope::check_that_workers_start() {
+            promise.reject_error(realm, error);
+            return;
+        }
 
         // Step 7. Let job be the result of running Create Job with register,
         // storage key, scopeURL, scriptURL, promise, and client.
