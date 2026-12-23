@@ -286,18 +286,18 @@ jobs:
           check=docs/design/boa-swap/pictures/check-page.sh
           time bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/build-check/spidermonkey.png"
           for page in scripts scripts-expected handlers handlers-expected handler-order handler-order-expected \
-            handler-onerror handler-onerror-expected eval eval-expected trusted-eval trusted-eval-expected muted muted-expected; do
+            handler-onerror handler-onerror-expected eval eval-expected trusted-eval trusted-eval-expected; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page.png" "build-check-$page.html"
           done
           bash "$check" same "$RUNNER_TEMP/scripts.png" "$RUNNER_TEMP/scripts-expected.png"
           bash "$check" same "$RUNNER_TEMP/handlers.png" "$RUNNER_TEMP/handlers-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-order.png" "$RUNNER_TEMP/handler-order-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-onerror.png" "$RUNNER_TEMP/handler-onerror-expected.png"
+          # Not build-check-muted.html (issue 767): SpiderMonkey tells the page of the muted script's rejections too
+          # when a timer or a job calls eval, so only the Boa part renders that page.
           # A content security policy and Trusted Types on eval and Function (issue 630).
           bash "$check" same "$RUNNER_TEMP/eval.png" "$RUNNER_TEMP/eval-expected.png"
           bash "$check" same "$RUNNER_TEMP/trusted-eval.png" "$RUNNER_TEMP/trusted-eval-expected.png"
-          # Muted errors and code made from a string (issue 767).
-          bash "$check" same "$RUNNER_TEMP/muted.png" "$RUNNER_TEMP/muted-expected.png"
           # The page with a <details> and a slot (issue 540): the same, for the Boa build to compare with.
           bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
