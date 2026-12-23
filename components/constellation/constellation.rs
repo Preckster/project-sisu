@@ -6671,7 +6671,7 @@ where
             // A document that history loads again was asked for by no `<iframe>`, so none waits for
             // it: told as a navigation, the parent would drop it and keep the old document's id.
             let reason = match change.replace {
-                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Traversal,
+                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Reload,
                 _ => UpdatePipelineIdReason::Navigation,
             };
             let msg = ScriptThreadMessage::UpdatePipelineId(
