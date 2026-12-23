@@ -128,6 +128,7 @@ mod tests {
             place: None,
             changed: false,
             fixed: false,
+            disabled: false,
         }
     }
 

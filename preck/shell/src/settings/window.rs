@@ -14,7 +14,7 @@
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
 //! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
-//! search engine, the colours, the bookmarks bar, motion, the stronger focus outline, contrast,
+//! search engine, the bookmarks bar, motion, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
 //! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is
 //! shown: it opens the page that `--licences` opens, in the window (issue #179).
@@ -29,6 +29,7 @@ use super::profile::{Context, Profile};
 use super::store::Store;
 use super::tree::Build;
 use crate::commands::Command;
+use crate::look::Scheme;
 use crate::strings::settings as words;
 
 /// The things of the page that this browser carries out today.
@@ -41,6 +42,8 @@ pub const SHOWN: &[&str] = &[
     "history.keep",
     "clear data",
     "search.engine",
+    "appearance.palette",
+    "appearance.theme",
     "appearance.text_size",
     "keys.changed",
     "accessibility.zoom",
@@ -228,6 +231,7 @@ impl Loaded {
             private: false,
             file_lines: fixed::unread_lines(&self.fixed),
             notices,
+            contrast_theme: false,
         }
     }
 }
@@ -236,6 +240,22 @@ impl Loaded {
 pub fn fixed_file_beside_the_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.parent()?.join(fixed::FILE))
+}
+
+/// The palette of the browser's own windows (`appearance.palette`); Fjord for a value that is
+/// not one of the four.
+pub fn palette(profile: &Profile, context: &Context) -> Scheme {
+    Scheme::parse(&profile.in_force(context, "appearance.palette")).unwrap_or_default()
+}
+
+/// Whether the browser's own windows are dark (`appearance.theme`), given what the system is
+/// set to.
+pub fn dark(profile: &Profile, context: &Context, system_dark: bool) -> bool {
+    match profile.in_force(context, "appearance.theme").as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => system_dark,
+    }
 }
 
 /// How large the browser's own windows are drawn: the setting `appearance.text_size`, as a
@@ -318,6 +338,25 @@ pub const SOURCE: &str = "location.source";
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_profile_is_fjord_and_follows_the_system() {
+        let context = super::context();
+        let profile = super::Profile::new(&context);
+        assert_eq!(super::palette(&profile, &context), super::Scheme::Fjord);
+        assert!(super::dark(&profile, &context, true));
+        assert!(!super::dark(&profile, &context, false));
+        for scheme in super::Scheme::ALL {
+            let chosen = profile
+                .clone()
+                .with_own(&[("appearance.palette", scheme.name())]);
+            assert_eq!(super::palette(&chosen, &context), scheme);
+        }
+        let light = profile.clone().with_own(&[("appearance.theme", "light")]);
+        assert!(!super::dark(&light, &context, true));
+        let dark = profile.with_own(&[("appearance.theme", "dark")]);
+        assert!(super::dark(&dark, &context, false));
+    }
+
     use super::*;
     use crate::settings::tree::thing;
 

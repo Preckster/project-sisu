@@ -394,6 +394,14 @@ jobs:
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
 
+      # A page must not learn which palette the window has (issue #550): the window is started
+      # with each palette, light and dark, on a page of a server on the loopback address, which
+      # must be told the same each time. About a minute (eight starts).
+      - name: A page is not told which palette is on (check_pages_not_told_palette.py)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_pages_not_told_palette.py target/debug/preck-shell
+
       # The second asks the kernel: `strace` records every network system call of the program and
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do

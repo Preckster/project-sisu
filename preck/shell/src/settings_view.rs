@@ -20,6 +20,7 @@ use iced::widget::{
 use iced::{Element, Fill, Padding};
 
 use crate::icons::{Icon, Picture};
+use crate::look::{Colours, Role, Scheme, System, Variant};
 use crate::paint::Paint;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
@@ -115,6 +116,23 @@ pub fn switch<'a, M: Clone + 'a>(
         .spacing(look::GAP)
         .align_y(iced::Center);
     mouse_area(both).on_press(press).into()
+}
+
+/// The small sample of a palette: its background, surface, raised and accent colours, in the
+/// light or dark that the window would draw it in.
+fn sample<'a, M: 'a>(scheme: Scheme, variant: Variant) -> Element<'a, M> {
+    let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+    row(
+        [Role::Background, Role::Panel, Role::Strip, Role::Check].map(|role| {
+            container(Space::new())
+                .width(look::SWATCH)
+                .height(look::SWATCH)
+                .style(paint.swatch(role))
+                .into()
+        }),
+    )
+    .spacing(look::GAP)
+    .into()
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
@@ -245,7 +263,7 @@ fn item<'a, M: Clone + 'a>(
             .height(look::TARGET)
             .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
             .style(paint.button())
-            .on_press(press(item.act.clone())),
+            .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))),
             keyboard,
         ),
         Kind::Option { current, .. } => stop(
@@ -260,7 +278,7 @@ fn item<'a, M: Clone + 'a>(
             .on_press(press(item.act.clone())),
             keyboard,
         ),
-        Kind::ModeGroup => text(words::MODE_GROUP)
+        Kind::ModeGroup => text(item.name.clone())
             .size(look::SUBHEADING)
             .font(fonts::BOLD)
             .into(),
@@ -281,10 +299,15 @@ fn item<'a, M: Clone + 'a>(
                     text(line.clone()).size(look::SMALL_TEXT).into()
                 });
             }
+            let mut both = row![circle, about].spacing(look::ROW_SIDE);
+            if let Act::Choose("appearance.palette", id) = &item.act &&
+                let Some(scheme) = Scheme::parse(id)
+            {
+                both = both.push(sample(scheme, around.sample));
+            }
             stop(
                 paint,
-                mouse_area(row![circle, about].spacing(look::ROW_SIDE))
-                    .on_press(press(item.act.clone())),
+                mouse_area(both).on_press(press(item.act.clone())),
                 keyboard,
             )
         },
@@ -469,6 +492,8 @@ pub struct Around<M> {
     pub scale: f32,
     /// Whether the keyboard is on the page, so that its stop has the ring.
     pub active: bool,
+    /// Light or dark: what the samples of the palettes are drawn in.
+    pub sample: Variant,
     pub press: fn(Entry) -> M,
 }
 

@@ -1198,6 +1198,11 @@ impl App {
             Message::SystemContrast(contrast) => {
                 self.system.contrast = contrast;
                 self.restyle();
+                let facts = self.settings_facts();
+                if let Some(page) = self.settings.as_mut() {
+                    page.facts = facts;
+                }
+                self.refresh_settings();
                 Task::none()
             },
         }

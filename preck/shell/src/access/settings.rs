@@ -163,6 +163,9 @@ fn settings_item_node(item: &SettingsItem) -> Node {
             let mut node = named(Role::ComboBox);
             node.set_value(item.value.clone());
             node.set_expanded(open);
+            if item.disabled {
+                node.set_disabled();
+            }
             node
         },
         SettingsKind::Option { current, .. } => {

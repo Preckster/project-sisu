@@ -9,7 +9,7 @@
 //! (`docs/design/ux/settings.md`, sections 3.3, 4 to 7, 11.2).
 
 use super::tree::{Back, Cat, Control, Kind, Thing, Usual};
-use crate::strings::location as location_words;
+use crate::strings::{location as location_words, settings as words};
 
 /// What leaves the computer with the setting `location.source` (rule LS2 of
 /// `docs/design/location.md`): the words differ by system, since what is sent differs. With the
@@ -21,7 +21,7 @@ const LEAVES_WITH_THE_SYSTEMS_SERVICE: &str = if cfg!(windows) {
     location_words::SET_LEAVES_LINUX
 };
 
-pub static THINGS: [Thing; 44] = [
+pub static THINGS: [Thing; 45] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -785,13 +785,40 @@ pub static THINGS: [Thing; 44] = [
         check: false,
     },
     Thing {
+        id: "appearance.palette",
+        cat: Cat::Appearance,
+        group: "",
+        kind: Kind::Setting,
+        control: Control::Choice,
+        name: words::PALETTE_NAME,
+        says: words::PALETTE_SAYS,
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[
+            ("fjord", words::PALETTE_FJORD),
+            ("birch", words::PALETTE_BIRCH),
+            ("aurora", words::PALETTE_AURORA),
+            ("kaamos", words::PALETTE_KAAMOS),
+        ],
+        usual: Usual::Same("fjord"),
+        no_usual: false,
+        free: false,
+        leaves: "Nothing",
+        sent: false,
+        words: &["palette", "oled", "fjord", "birch", "aurora", "kaamos"],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
         id: "appearance.theme",
         cat: Cat::Appearance,
         group: "",
         kind: Kind::Setting,
         control: Control::Choice,
         name: "Colours",
-        says: "Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match.",
+        says: words::THEME_SAYS,
         extra: &[],
         always: &[],
         folded: &[],
@@ -803,7 +830,7 @@ pub static THINGS: [Thing; 44] = [
         usual: Usual::Same("system"),
         no_usual: false,
         free: false,
-        leaves: "Nothing is sent. A page can find out whether light or dark is in use",
+        leaves: "Nothing",
         sent: false,
         words: &["theme", "dark mode", "night", "color", "colors", "scheme"],
         back: Back::Usual,
