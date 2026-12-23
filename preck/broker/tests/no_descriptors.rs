@@ -95,6 +95,9 @@ fn check_532_a_message_whose_descriptors_cannot_be_taken_is_refused_whole() {
         multiprocess: true,
         ..Opts::default()
     });
+    // The first process's shared router runs long before there is a content process. Here it
+    // would be started by whatever uses it first, which may be a moment without descriptors.
+    std::sync::LazyLock::force(&ipc_channel::router::ROUTER);
     let record = ProcessRecord::quiet("no-descriptors");
     let (target, port) = channel::<Vec<GenericCallback<u32>>>().expect("a channel");
     let gate: GenericSender<Vec<GenericCallback<u32>>> =
