@@ -31,7 +31,7 @@ use hyper::body::{Bytes, Incoming};
 #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-use net::test_util::{make_body, make_server};
+use net::test_util::{Server, make_body, make_server};
 use servo::{
     ContentProcessParameters, JSValue, LoadStatus, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate, run_content_process,
@@ -56,6 +56,11 @@ const TESTS: &[(&str, fn())] = &[
     ),
     #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
     ("test_media_process", test_media_process),
+    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+    (
+        "test_media_process_that_does_not_answer",
+        test_media_process_that_does_not_answer,
+    ),
 ];
 
 /// The name of the environment variable that tells a content process where to write down its
@@ -115,6 +120,18 @@ fn kill(pid: u32) {
     assert!(
         status.is_ok_and(|status| status.success()),
         "Could not kill process {pid}"
+    );
+}
+
+/// Send a signal to a process.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn signal(pid: u32, signal: &str) {
+    let status = Command::new("kill")
+        .args([signal, &pid.to_string()])
+        .status();
+    assert!(
+        status.is_ok_and(|status| status.success()),
+        "Could not send {signal} to process {pid}"
     );
 }
 
@@ -256,12 +273,20 @@ fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) ->
     false
 }
 
-/// Issue #460: with the preference, the players of a locked-down content process run in a media
-/// process. `canPlayType` is answered without one; a clip with sound plays to its end, with its
-/// picture in the page; the first process holds no end of the channel; and after the media
-/// process is killed the element gets an error and the next one a new process.
+/// A page that can play a clip, in a locked-down content process whose players run in a media
+/// process.
 #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn test_media_process() {
+struct MediaPage {
+    servo_test: ServoTest,
+    webview: WebView,
+    delegate: Rc<WebViewDelegateImpl>,
+    server: Server,
+    /// Where the content processes write down their process ids.
+    list: PathBuf,
+}
+
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn media_page() -> MediaPage {
     let list = PathBuf::from(
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
             .expect("The test program should have been started with a list of content processes"),
@@ -290,6 +315,17 @@ fn test_media_process() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/movie_5.webm"),
     )
     .expect("The clip should be read");
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        opts.sandbox = true;
+        opts.hard_fail = false;
+        let mut prefs = prefs::Preferences::default();
+        prefs.media_process_enabled = true;
+        builder.opts(opts).preferences(prefs)
+    });
+    // After Servo: the server takes its async runtime, which only Servo may start.
     let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
@@ -303,22 +339,35 @@ fn test_media_process() {
             *response.body_mut() = make_body(body);
         },
     );
-
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        opts.sandbox = true;
-        opts.hard_fail = false;
-        let mut prefs = prefs::Preferences::default();
-        prefs.media_process_enabled = true;
-        builder.opts(opts).preferences(prefs)
-    });
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .url(url.url().into_url())
         .delegate(delegate.clone())
         .build();
     assert!(wait_for_title(&servo_test, &webview, "media"));
+
+    MediaPage {
+        servo_test,
+        webview,
+        delegate,
+        server,
+        list,
+    }
+}
+
+/// Issue #460: with the preference, the players of a locked-down content process run in a media
+/// process. `canPlayType` is answered without one; a clip with sound plays to its end, with its
+/// picture in the page; the first process holds no end of the channel; and after the media
+/// process is killed the element gets an error and the next one a new process.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn test_media_process() {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate,
+        server,
+        list,
+    } = media_page();
 
     let can_play = evaluate_javascript(
         &servo_test,
@@ -391,6 +440,44 @@ fn test_media_process() {
         "The next element should play in a new media process"
     );
     assert_eq!(delegate.crashes.get(), 0);
+    server.close();
+}
+
+/// Issue #460: a media process that stops answering is reported by its content process and
+/// ended by the first process. It is stopped, not killed: it keeps its ends of every channel,
+/// so only the report can end it.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn test_media_process_that_does_not_answer() {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate: _delegate,
+        server,
+        list,
+    } = media_page();
+    let before = content_processes(&list);
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0.5"));
+    let media = *content_processes(&list)
+        .iter()
+        .find(|process| !before.contains(process))
+        .expect("A media process should have been started");
+
+    signal(media, "-STOP");
+    assert!(
+        comes_true(&servo_test, &webview, "video.error !== null"),
+        "The element should get an error when its media process does not answer"
+    );
+    let process = PathBuf::from(format!("/proc/{media}"));
+    let start = Instant::now();
+    while process.exists() && start.elapsed() < Duration::from_secs(3) {
+        spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
+    }
+    assert!(
+        !process.exists(),
+        "The first process should end a media process that is reported lost"
+    );
     server.close();
 }
 
