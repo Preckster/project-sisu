@@ -14,7 +14,7 @@
 
 use std::io::Read;
 use std::net::TcpListener;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,7 +38,7 @@ use preck_broker::{ProcessRecord, resource};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, CallbackSetter, GenericCallback};
 use servo_base::id::TEST_WEBVIEW_ID;
 use servo_config::opts::{self, Opts};
@@ -49,7 +49,7 @@ use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(20);
 
-fn network() -> &'static ResourceThreads {
+fn network() -> &'static Mutex<ResourceThreads> {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         opts::initialize_options(Opts {
@@ -60,7 +60,7 @@ fn network() -> &'static ResourceThreads {
             .install_default()
             .expect("the cryptography of the network");
     });
-    static NETWORK: OnceLock<ResourceThreads> = OnceLock::new();
+    static NETWORK: OnceLock<Mutex<ResourceThreads>> = OnceLock::new();
     NETWORK.get_or_init(|| {
         let (time, _) = generic_channel::channel().expect("a channel");
         let (memory, _) = generic_channel::channel().expect("a channel");
@@ -78,7 +78,7 @@ fn network() -> &'static ResourceThreads {
             Arc::new(ProtocolRegistry::default()),
         );
         std::mem::forget(runtime);
-        threads
+        Mutex::new(threads)
     })
 }
 
@@ -159,6 +159,8 @@ fn ask(record: &Arc<ProcessRecord>, message: CoreResourceMsg) {
         panic!("the request was refused: {:?}", record.refusals());
     });
     network()
+        .lock()
+        .expect("the network")
         .core_thread
         .send(message)
         .expect("the network takes it");
@@ -227,7 +229,7 @@ fn an_unreadable_chunk_of_a_streamed_body_ends_only_its_request() {
 
 /// What the content process sends in the place of the receiver of a WebSocket's actions: a
 /// channel of its own, of which it keeps the sending end.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 enum ReceiverOfActions {
     Ipc(IpcReceiver<u32>),
 }
@@ -276,7 +278,7 @@ fn a_websocket_action_that_cannot_be_read(handshake: bool) {
         original_url: url,
     });
     let (sender, events) = unbounded();
-    let event_sender = ProfileGenericCallback::new(ProfilerChan(None), move |event| {
+    let event_sender = ProfileGenericCallback::new(move |event| {
         let _ = sender.send(event.expect("an event of the network"));
     })
     .expect("a callback");
