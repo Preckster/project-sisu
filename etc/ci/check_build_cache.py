@@ -8,9 +8,9 @@
 
 Usage: python3 etc/ci/check_build_cache.py [--self-test] [root of the checkout]
 
-The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`. Five rules
-keep that safe, and this script reads the workflows as text (no YAML library, no Rust, no build) and fails, naming
-the file and the step, when one is broken:
+The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`, and the Boa
+part on Linux with a store of its own, an artifact (issue #592). Six rules keep that safe, and this script reads the
+workflows as text (no YAML library, no Rust, no build) and fails, naming the file and the step, when one is broken:
 
 1. Every `uses:` of every workflow names a full commit (40 hexadecimal digits), so that no action can change under
    us. (A tag such as `@v4` or a branch can be moved; a commit cannot.)
@@ -27,10 +27,15 @@ the file and the step, when one is broken:
 
 5. `actions: write` (which deletes caches) and `write-all` are given only to a job `...-cache-prune` of the two build
    workflows, whose `if:` is a plain `&&` that holds the two tests of rule 2.
+6. A store is uploaded (an artifact `sccache-store-...`) only by a step whose `if:` passes rule 2. No workflow
+   takes an artifact of another run itself; `etc/ci/build_store.py` does, and it chooses only a run of the build
+   workflow for a push to `dev` of this repository (this script runs that choice on made-up runs).
 
-`--self-test` changes the workflows in memory in eighteen ways and fails unless the check fails each time.
+`--self-test` changes the workflows and that script in memory in twenty-nine ways and fails unless the check fails
+each time.
 """
 
+import json
 import os
 import re
 import sys
@@ -38,6 +43,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_ROOT = os.path.dirname(os.path.dirname(HERE))
 WORKFLOWS = os.path.join(".github", "workflows")
+STORE_SCRIPT = "etc/ci/build_store.py"
 CACHED = ("build-linux.yml", "build-windows.yml")
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)")
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
@@ -92,6 +98,59 @@ def check_permissions(name: str, text: str) -> list[str]:
     return problems
 
 
+def check_save_condition(where: str, step: str) -> list[str]:
+    """What may write something that later runs read: only a push to dev."""
+    problems = []
+    condition = next((x for x in step.split("\n") if re.match(r"^\s+if:", x)), "")
+    if "github.event_name == 'push'" not in condition or "github.ref == 'refs/heads/dev'" not in condition:
+        problems.append(
+            f"{where}: a save must run only for `github.event_name == 'push'` and `github.ref == 'refs/heads/dev'`"
+        )
+    if "pull_request" in condition:
+        problems.append(f"{where}: the condition of a save must not name a pull request")
+    if "||" in condition or "always()" in condition:
+        problems.append(f"{where}: the condition of a save must be a plain `&&` of its tests (no `||`, no `always()`)")
+    return problems
+
+
+def check_store_script(source: str) -> list[str]:
+    """Rule 6, the reading side: run the script's choice of a store against made-up runs. Only the store of a push
+    to dev of this repository, made by the build workflow itself, may be chosen."""
+    good = {
+        "id": 1,
+        "event": "push",
+        "head_branch": "dev",
+        "head_repository": {"full_name": "o/r"},
+        "path": ".github/workflows/build-linux.yml",
+    }
+    wrong = {
+        "a run of a pull request": {"event": "pull_request"},
+        "a run of another branch": {"head_branch": "x"},
+        "a run of another repository": {"head_repository": {"full_name": "x/r"}},
+        "a run of another workflow": {"path": ".github/workflows/x.yml"},
+    }
+    script: dict = {"__name__": "build_store"}
+    exec(compile(source, STORE_SCRIPT, "exec"), script)
+
+    def chosen(run: dict) -> bool:
+        def api(arguments):
+            if "/workflows/" in arguments[-1]:
+                return 0, json.dumps({"workflow_runs": [run]}), ""
+            artifact = {"id": 2, "name": "sccache-store-linux-boa", "expired": False}
+            # Only a list of one run's artifacts is answered: a list by name would hold a pull request's.
+            return 0, json.dumps({"artifacts": [artifact] if "/runs/1/artifacts" in arguments[-1] else []}), ""
+
+        return script["newest"]("linux-boa", "o/r", api) is not None
+
+    problems = []
+    if not chosen(good):
+        problems.append(f"{STORE_SCRIPT}: the store of a push to dev is not chosen")
+    for what, change in wrong.items():
+        if chosen({**good, **change}):
+            problems.append(f"{STORE_SCRIPT}: the store of {what} would be unpacked")
+    return problems
+
+
 def check_workflow(name: str, text: str) -> list[str]:
     problems = check_permissions(name, text)
     cached = name in CACHED
@@ -110,22 +169,16 @@ def check_workflow(name: str, text: str) -> list[str]:
                 elif not re.match(r"^actions/cache/(restore|save)@", action):
                     problems.append(f"{where}: use actions/cache/restore and actions/cache/save, not `{action}`")
                 elif action.startswith("actions/cache/save@"):
-                    condition = next((x for x in step.split("\n") if re.match(r"^\s+if:", x)), "")
-                    if (
-                        "github.event_name == 'push'" not in condition
-                        or "github.ref == 'refs/heads/dev'" not in condition
-                    ):
-                        problems.append(
-                            f"{where}: a save must run only for `github.event_name == 'push'` and `github.ref == 'refs/heads/dev'`"
-                        )
-                    if "pull_request" in condition:
-                        problems.append(f"{where}: the condition of a save must not name a pull request")
-                    if "||" in condition or "always()" in condition:
-                        problems.append(
-                            f"{where}: the condition of a save must be a plain `&&` of its tests (no `||`, no `always()`)"
-                        )
+                    problems += check_save_condition(where, step)
+            if action.startswith("actions/upload-artifact@") and "sccache-store-" in step:
+                problems += check_save_condition(where, step)
             if action.startswith("actions/checkout@") and "persist-credentials: false" not in step:
                 problems.append(f"{where}: the checkout must have `persist-credentials: false`")
+    # A job takes artifacts of its own run only. Another run's could be a pull request's: the stores are
+    # fetched by STORE_SCRIPT, which chooses the run.
+    for word in ("run-id:", "github-token:", "gh run download", "/artifacts"):
+        if word in text:
+            problems.append(f"{name}: `{word}`: only {STORE_SCRIPT} takes an artifact of another run")
     if "secrets." in text:
         problems.append(f"{name}: a workflow of the checks gives a secret to a step (`secrets.`)")
     if cached:
@@ -144,7 +197,12 @@ def check_workflow(name: str, text: str) -> list[str]:
 def check_all(files: dict[str, str]) -> list[str]:
     problems = []
     for name in sorted(files):
-        problems += check_workflow(name, files[name])
+        if name != STORE_SCRIPT:
+            problems += check_workflow(name, files[name])
+    if STORE_SCRIPT in files:
+        problems += check_store_script(files[STORE_SCRIPT])
+    else:
+        problems.append(f"{STORE_SCRIPT}: the file is missing")
     for name in CACHED:
         if name not in files:
             problems.append(f"{name}: the file is missing")
@@ -160,11 +218,15 @@ def read(root: str) -> dict[str, str]:
         if name.endswith((".yml", ".yaml")):
             with open(os.path.join(folder, name), encoding="utf-8") as file:
                 files[name] = file.read()
+    script = os.path.join(root, STORE_SCRIPT)
+    if os.path.exists(script):
+        with open(script, encoding="utf-8") as file:
+            files[STORE_SCRIPT] = file.read()
     return files
 
 
 def self_test(files: dict[str, str]) -> list[str]:
-    """Break the workflows in eighteen ways, in memory; each must be found. Returns what was not."""
+    """Break the workflows and the store's script, in memory; each must be found. Returns what was not."""
     linux, windows, release = files["build-linux.yml"], files["build-windows.yml"], files["release-build.yml"]
     save = re.search(r"uses: actions/cache/save@\S+", linux)
     restore = re.search(r"uses: actions/cache/restore@\S+", linux)
@@ -248,6 +310,34 @@ def self_test(files: dict[str, str]) -> list[str]:
             "build-windows.yml": re.sub(r"SCCACHE_SHA256: [0-9a-f]{64}", "SCCACHE_SHA256: none", windows)
         },
     }
+    upload = re.search(r"if: \$\{\{ [^\n]*steps\.pack\.outcome == 'success' \}\}", linux)
+    if not upload:
+        return ["the self-test cannot find the condition of the store's upload in build-linux.yml"]
+    for what, old, new in (
+        ("a store uploaded with no test of the event", "github.event_name == 'push' && ", ""),
+        ("a store uploaded with no test of the branch", " && github.ref == 'refs/heads/dev'", ""),
+        ("a store uploaded also for a pull request", " }}", " || github.event_name == 'pull_request' }}"),
+    ):
+        mutations[what] = {"build-linux.yml": linux.replace(upload.group(0), upload.group(0).replace(old, new))}
+    for what, step in (
+        ("an artifact of a run by its number", "      - with:\n          run-id: 1"),
+        ("an artifact of a run with `gh`", "      - run: gh run download 1"),
+        ("an artifact by the API", "      - run: gh api repos/o/r/actions/artifacts/1/zip"),
+    ):
+        mutations[what] = {"build-linux.yml": linux.replace("    steps:\n", f"    steps:\n{step}\n", 1)}
+    store = files[STORE_SCRIPT]
+    for what, old, new in (
+        ("a store of any event", 'run.get("event") == "push"', "True"),
+        ("a store of any branch", 'run.get("head_branch") == DEV', "True"),
+        (
+            "a store of any repository",
+            '(run.get("head_repository") or {}).get("full_name") == repository',
+            "True",
+        ),
+        ("a store of any workflow", 'run.get("path") == f".github/workflows/{workflow}"', "True"),
+        ("a store of a run that is not asked about", "if not trusted(run, repository, workflow):", "if False:"),
+    ):
+        mutations[what] = {STORE_SCRIPT: store.replace(old, new)}
     missed = []
     for what, changed in mutations.items():
         if all(files[name] == text for name, text in changed.items()):
@@ -274,7 +364,7 @@ def main() -> int:
         if missed:
             print("\n".join(missed))
             return 1
-        print("self-test: all eighteen mutations were found")
+        print("self-test: all the mutations were found")
         return 0
     problems = check_all(files)
     if problems:
