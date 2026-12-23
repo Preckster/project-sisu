@@ -105,8 +105,8 @@ impl App {
             chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
             hand: Hand::default(),
             tab_scroll: 0.0,
-            restore: Vec::new(),
-            remembered: Vec::new(),
+            restore: None,
+            remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::open(options.profile.as_deref()),
             downloads: Downloads::new(
@@ -286,18 +286,21 @@ impl App {
             }
             return blank;
         }
-        // The tabs of last time, when the person asked for them (the setting `startup.open`): the
-        // first is this window's first tab, the others are opened after it (rule TB11).
+        // The tabs of last time, when the person asked for them (the setting `startup.open`): one
+        // of them is this window's first tab, and the others are opened round it (rules TB11 and
+        // GR11).
         if self.options.address.is_none() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
             settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
             let Some(store) = &self.loaded.store
         {
-            let mut last = store.last_tabs().into_iter();
-            if let Some(first) = last.next() {
-                self.options.address = Some(first);
-                self.restore = last.collect();
+            let mut last = store.last_tabs();
+            last.retain(|address| parse_address(address).is_ok());
+            let shown = last.shown_at_start();
+            if let Some((address, _)) = last.tabs.get(shown) {
+                self.options.address = Some(address.clone());
+                self.restore = Some((last, shown));
             }
         }
         let Some(typed) = self.options.address.clone() else {

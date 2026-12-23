@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 
 use super::profile::{Answer, Context, Lists, Made, Profile, TakenBackNote};
 use super::tree::Mode;
+use crate::tab::saved::SavedTabs;
 
 /// The name of the file in the profile.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -104,16 +105,10 @@ impl Store {
         std::fs::rename(&temporary, self.file())
     }
 
-    /// The addresses of the tabs of last time (setting `startup.open`), one to a line.
-    pub fn last_tabs(&self) -> Vec<String> {
+    /// The tabs of last time (setting `startup.open`) and their groups.
+    pub fn last_tabs(&self) -> SavedTabs {
         std::fs::read_to_string(self.directory.join(LAST_TABS_FILE))
-            .map(|text| {
-                text.lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
+            .map(|text| SavedTabs::read(&text))
             .unwrap_or_default()
     }
 
@@ -126,10 +121,9 @@ impl Store {
         }
     }
 
-    pub fn write_last_tabs(&self, addresses: &[String]) -> io::Result<()> {
+    pub fn write_last_tabs(&self, tabs: &SavedTabs) -> io::Result<()> {
         std::fs::create_dir_all(&self.directory)?;
-        let mut text = addresses.join("\n");
-        text.push('\n');
+        let text = tabs.text();
         let temporary = self.directory.join(format!("{LAST_TABS_FILE}.new"));
         std::fs::write(&temporary, text)?;
         std::fs::rename(&temporary, self.directory.join(LAST_TABS_FILE))
@@ -390,16 +384,13 @@ mod tests {
     fn the_tabs_of_last_time_are_kept_one_to_a_line() {
         let (_directory, store) = store();
         assert!(store.last_tabs().is_empty());
-        store
-            .write_last_tabs(&[
-                "https://example.org/".to_owned(),
-                "https://example.net/".to_owned(),
-            ])
-            .expect("written");
+        let tabs = SavedTabs::read("https://example.org/\nhttps://example.net/\n");
+        store.write_last_tabs(&tabs).expect("written");
         assert_eq!(
-            store.last_tabs(),
-            ["https://example.org/", "https://example.net/"]
+            std::fs::read_to_string(store.directory().join(LAST_TABS_FILE)).expect("the file"),
+            "https://example.org/\nhttps://example.net/\n"
         );
+        assert_eq!(store.last_tabs(), tabs);
     }
 
     #[test]
