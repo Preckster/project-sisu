@@ -392,7 +392,6 @@ impl<'a> Page<'a> {
     ///
     /// # Panics
     /// If the script throws.
-    #[cfg(not(feature = "spidermonkey"))]
     #[track_caller]
     pub fn with_value<R>(
         &mut self,

@@ -137,6 +137,7 @@ phf = { workspace = true }
 pixels = { workspace = true }
 postcard = { workspace = true }
 preck-js = { workspace = true }
+precis-profiles = { workspace = true }
 profile_traits = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }

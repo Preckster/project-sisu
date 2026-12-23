@@ -1127,7 +1127,7 @@ impl<'a> TableLayout<'a> {
                 layout_context,
                 &mut positioning_context,
                 &containing_block_for_children,
-                containing_block_for_table,
+                &containing_block_for_table.into(),
                 preferred_aspect_ratio,
                 &LazySize::intrinsic(),
             );
@@ -1565,7 +1565,7 @@ impl<'a> TableLayout<'a> {
         layout_context: &LayoutContext,
         positioning_context: &mut PositioningContext,
         containing_block_for_children: &ContainingBlock,
-        containing_block_for_table: &ContainingBlock,
+        containing_block_for_table: &IndefiniteContainingBlock,
     ) -> IndependentFormattingContextLayoutResult {
         let table_writing_mode = containing_block_for_children.style.writing_mode;
         self.compute_border_collapse(table_writing_mode);
@@ -1574,7 +1574,7 @@ impl<'a> TableLayout<'a> {
         self.pbm = layout_style
             .padding_border_margin_with_writing_mode_and_containing_block_inline_size(
                 table_writing_mode,
-                containing_block_for_table.inline_size(),
+                containing_block_for_table.inline_size().unwrap_or_default(),
             );
         self.compute_measures(layout_context, table_writing_mode);
         self.compute_table_width(containing_block_for_children);
@@ -1649,7 +1649,7 @@ impl<'a> TableLayout<'a> {
                     &grid_fragment.padding_border_margin(),
                     table_writing_mode,
                 );
-                table_layout.baselines = grid_fragment.baselines(table_writing_mode).offset(
+                table_layout.baselines = grid_fragment.baselines().offset(
                     current_block_offset +
                         grid_content_rect.start_corner.block +
                         grid_pbm.block_start,
@@ -1899,7 +1899,11 @@ impl<'a> TableLayout<'a> {
             PhysicalBoxSides::from_pbm(&self.pbm, LogicalSides::zero(), table_writing_mode),
             self.specific_layout_info_for_grid(),
         )
-        .with_baselines(baselines);
+        .with_baselines(
+            baselines,
+            table_writing_mode,
+            false, /* is_block_container */
+        );
         WithLogicalRect::new(fragment, logical_content_rect)
     }
 
@@ -2681,7 +2685,7 @@ impl Table {
         layout_context: &LayoutContext,
         positioning_context: &mut PositioningContext,
         containing_block_for_children: &ContainingBlock,
-        containing_block_for_table: &ContainingBlock,
+        containing_block_for_table: &IndefiniteContainingBlock,
     ) -> IndependentFormattingContextLayoutResult {
         TableLayout::new(self).layout(
             layout_context,
@@ -2944,7 +2948,11 @@ impl TableSlotCell {
             ),
             specific_layout_info,
         )
-        .with_baselines(layout.layout.baselines)
+        .with_baselines(
+            layout.layout.baselines,
+            table_style.writing_mode,
+            self.context.is_block_container(),
+        )
     }
 }
 

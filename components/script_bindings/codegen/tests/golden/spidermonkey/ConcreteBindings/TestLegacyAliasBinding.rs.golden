@@ -26,8 +26,8 @@ impl IDLInterface for TestLegacyAlias {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestLegacyAlias;
 
-    const PROTO_FIRST: u16 = 19;
-    const PROTO_LAST: u16 = 19;
+    const PROTO_FIRST: u16 = 20;
+    const PROTO_LAST: u16 = 20;
 }
 
 
