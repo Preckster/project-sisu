@@ -13,6 +13,7 @@
 - **Changed:** 9 December 2026, [#25](https://github.com/Preckster/project-sisu/issues/25), by [0002](0002-dev-and-main.md). Pull requests and the monthly Servo merge now land on `dev`, and `main` moves at releases. The places that named `main` as that target say `dev`. The passages that tell what was done earlier, such as the first steps for #3, are as they were.
 - **Changed:** 17 December 2026, [#406](https://github.com/Preckster/project-sisu/issues/406), decided by the orchestrator (the owner can reverse it). The merge is no longer tied to Servo's monthly version bump: see [How often](#how-often). The sections that describe the monthly rhythm as it was written are as they were.
 - **Corrected:** 22 December 2026, [#559](https://github.com/Preckster/project-sisu/issues/559). Steps 1 and 6 of [A later upstream merge](#a-later-upstream-merge): step 1 still chose the version bump, where "How often" had said since #406 that the target is the newest commit that is a day old and whose checks passed; step 6 removes Servo's files from the paths that are ours by name.
+- **Added:** 23 December 2026, [#678](https://github.com/preck-dev/project-sisu/issues/678). [What the merge of 21 December 2026 taught](#what-the-merge-of-21-december-2026-taught). The repository has been at `preck-dev/project-sisu` since 22 December, so the commands to be run and the rule of section 7 name that address. The old one, `Preckster/project-sisu`, forwards; it stays where this record tells what was done or measured.
 - **Corrected:** 9 December 2026, [#19](https://github.com/Preckster/project-sisu/issues/19). The record had said that workflows cannot run on this fork until the owner enables them. They ran. Cost 5 of section 0, section 6 and the places that depended on them are corrected; the rest is unchanged.
 
 This record describes how Servo's source sits in this repository and how changes from Servo keep arriving. The fork changes Servo's own files from the first day, so the layout is hard to change later.
@@ -401,13 +402,13 @@ Standard GitHub-hosted runners are free for public repositories.[44] These comma
 
 This is the whole rule. Every ticket can copy it as it stands.
 
-> **Every pull request is opened in `Preckster/project-sisu`. None is ever opened in `servo/servo`.**
+> **Every pull request is opened in `preck-dev/project-sisu`. None is ever opened in `servo/servo`.**
 >
-> 1. Once in every clone, before any other `gh` command: `gh repo set-default Preckster/project-sisu`
-> 2. Open the pull request with the repository, the base and the head all named: `gh pr create --repo Preckster/project-sisu --base dev --head <branch> --title "<title>" --body-file <file>`
-> 3. Read the address that `gh` prints. It must start with `https://github.com/Preckster/project-sisu/pull/`.
-> 4. Every other `gh` command that reads or changes a pull request or an issue carries `--repo Preckster/project-sisu` as well (`gh pr view`, `gh pr merge`, `gh pr close`, `gh issue comment` and the rest).
-> 5. On the website, open a pull request only from `https://github.com/Preckster/project-sisu/compare/dev...<branch>?expand=1`, and check that the page names `Preckster/project-sisu` as the base repository before pressing the button. Do not use the "Contribute" button or the "Compare & pull request" banner.
+> 1. Once in every clone, before any other `gh` command: `gh repo set-default preck-dev/project-sisu`
+> 2. Open the pull request with the repository, the base and the head all named: `gh pr create --repo preck-dev/project-sisu --base dev --head <branch> --title "<title>" --body-file <file>`
+> 3. Read the address that `gh` prints. It must start with `https://github.com/preck-dev/project-sisu/pull/`.
+> 4. Every other `gh` command that reads or changes a pull request or an issue carries `--repo preck-dev/project-sisu` as well (`gh pr view`, `gh pr merge`, `gh pr close`, `gh issue comment` and the rest).
+> 5. On the website, open a pull request only from `https://github.com/preck-dev/project-sisu/compare/dev...<branch>?expand=1`, and check that the page names `preck-dev/project-sisu` as the base repository before pressing the button. Do not use the "Contribute" button or the "Compare & pull request" banner.
 > 6. If a pull request is opened in `servo/servo` by mistake, close it at once with `gh pr close <number> --repo servo/servo --comment "Opened by mistake; please ignore."` and say so in the handoff.
 
 Why each step is there:
@@ -428,10 +429,10 @@ Every block below was run, except for the corrections of 9 December (#19): see [
 ### Setting up a clone
 
 ```sh
-git clone --filter=blob:none https://github.com/Preckster/project-sisu.git
+git clone --filter=blob:none https://github.com/preck-dev/project-sisu.git
 cd project-sisu
-gh repo set-default Preckster/project-sisu
-gh repo set-default --view    # must print: Preckster/project-sisu
+gh repo set-default preck-dev/project-sisu
+gh repo set-default --view    # must print: preck-dev/project-sisu
 
 # Servo as the remote `upstream`: its main branch only, no tags, and no pushing.
 git remote add upstream https://github.com/servo/servo.git
@@ -439,7 +440,7 @@ git config remote.upstream.fetch '+refs/heads/main:refs/remotes/upstream/main'
 git config remote.upstream.tagOpt --no-tags
 git config remote.upstream.pushurl DISABLED
 git fetch upstream
-gh repo set-default --view    # must still print: Preckster/project-sisu
+gh repo set-default --view    # must still print: preck-dev/project-sisu
 ```
 
 A ticket that never touches Servo's side needs only the first four lines.
@@ -518,13 +519,13 @@ git grep -n -A4 -E '^  push:' "$NEW" -- .github/workflows
 #    Forms the line above cannot see. Must print nothing:
 git grep -n -E '^on:.*(push|create|delete|workflow_run)|^  (create|delete|workflow_run):' "$NEW" -- .github/workflows
 #    No run may exist for the branch yet. Must print: 0
-gh api 'repos/Preckster/project-sisu/actions/runs?branch=servo-upstream' --jq .total_count
+gh api 'repos/preck-dev/project-sisu/actions/runs?branch=servo-upstream' --jq .total_count
 
 # 4. Move the pristine branch forward, then check that nothing started (give GitHub a minute).
 git push origin "$NEW:refs/heads/servo-upstream"
 sleep 60
-gh api 'repos/Preckster/project-sisu/actions/runs?branch=servo-upstream' --jq .total_count   # must print: 0
-gh api "repos/Preckster/project-sisu/actions/runs?head_sha=$NEW" --jq .total_count           # must print: 0
+gh api 'repos/preck-dev/project-sisu/actions/runs?branch=servo-upstream' --jq .total_count   # must print: 0
+gh api "repos/preck-dev/project-sisu/actions/runs?head_sha=$NEW" --jq .total_count           # must print: 0
 
 # 5. Merge into a branch cut from dev. Git stops with conflicts wherever Servo changed
 #    a file we removed or replaced. That is expected.
@@ -561,16 +562,16 @@ git diff --stat origin/dev HEAD -- $OURS     # must print nothing
 
 # 9. Push the branch and open the pull request in our repository (section 7).
 git push -u origin "upstream-merge/$NAME"
-gh pr create --repo Preckster/project-sisu --base dev --head "upstream-merge/$NAME" \
+gh pr create --repo preck-dev/project-sisu --base dev --head "upstream-merge/$NAME" \
     --title "Merge Servo $NAME" \
     --body "Merges Servo up to $NEW. Conflicts and how each was resolved: <list them here>"
 ```
 
-If step 3 shows a `push:` trigger with no `branches:` list, or a list that would match `servo-upstream`, or prints anything for the second command, or the run count is not `0`, stop before step 4. Workflows on the fork are active, so that workflow of Servo's would run in our repository each time the pristine branch moves. Raise it before going on. If a run is listed after step 4, do not delete it or re-run it: tell the owner, and read `event` and `path` of the run with `gh api repos/Preckster/project-sisu/actions/runs/<id>`. At `5118b4a` the answer to all of this is that nothing starts; see [What a push of `servo-upstream` starts](#what-a-push-of-servo-upstream-starts).
+If step 3 shows a `push:` trigger with no `branches:` list, or a list that would match `servo-upstream`, or prints anything for the second command, or the run count is not `0`, stop before step 4. Workflows on the fork are active, so that workflow of Servo's would run in our repository each time the pristine branch moves. Raise it before going on. If a run is listed after step 4, do not delete it or re-run it: tell the owner, and read `event` and `path` of the run with `gh api repos/preck-dev/project-sisu/actions/runs/<id>`. At `5118b4a` the answer to all of this is that nothing starts; see [What a push of `servo-upstream` starts](#what-a-push-of-servo-upstream-starts).
 
 Step 6 uses `git rm` and then `git checkout HEAD --`, where `git restore --source=HEAD` would look simpler.[46] In scratch runs `git restore` refused unmerged paths that our side had deleted, and stopped when a listed path did not exist.
 
-Whoever merges the pull request uses `gh pr merge <number> --merge --repo Preckster/project-sisu`, never `--squash` or `--rebase`. A reviewer checks it with the two commands at the end of step 8, and with `git merge-base --is-ancestor origin/servo-upstream upstream/main`, which succeeds only if `servo-upstream` holds nothing but Servo's commits.
+Whoever merges the pull request uses `gh pr merge <number> --merge --repo preck-dev/project-sisu`, never `--squash` or `--rebase`. A reviewer checks it with the two commands at the end of step 8, and with `git merge-base --is-ancestor origin/servo-upstream upstream/main`, which succeeds only if `servo-upstream` holds nothing but Servo's commits.
 
 ### A single fix between merges
 
@@ -581,6 +582,61 @@ git cherry-pick -x -s <commit id on Servo's main>
 ```
 
 This lands as an ordinary, squashed pull request, opened by the rule in section 7. `servo-upstream` does not move.
+
+### What the merge of 21 December 2026 taught
+
+Written on 23 December 2026 ([#678](https://github.com/preck-dev/project-sisu/issues/678)), from the merge of `8750753` (#559, pull request 682). It adds to the steps above and changes none of them.
+
+**1. Plan for the queue at GitHub.** The checks of pull request 682 were created at 03:42 UTC and the last of the six turned green at 07:17, three and a half hours later. No single job ran for more than 45 minutes; the rest was waiting for a runner. The summary checks wait too: `Clippy`, which takes three seconds, started 37 minutes after the job that it sums up. So:
+
+- Run everything on our own build machines before the push, and push once. Each push starts the six checks again and goes to the back of the queue.
+- Do not merge `dev` in only to be up to date. Do it for a conflict, or when something on `dev` is needed.
+- Agree with the reviewer beforehand on what he runs himself, so that his runs and the checks go side by side.
+
+**2. Green checks do not cover the merge with a `dev` that has moved.** GitHub tests a pull request merged with `dev` as it was at the push. Nothing runs again when `dev` moves (`strict_required_status_checks_policy` is off, [`checks.md`](../checks.md)), and switching that on would send a merge back into the queue at each landing. Between the last push of 682 and its landing, eight pull requests landed on `dev`. Git saw no conflict with any, though the two sides had changed nine files in common, among them the layout of flex rows (671 and Servo). So whoever lands the merge first does this, with the newest `dev`:
+
+```sh
+git fetch origin
+git switch --no-track -c landing-check origin/dev      # a throwaway branch, never pushed
+git merge --signoff --no-edit <reviewed head>          # a conflict: back to the author
+git log --oneline <dev at the last push>..origin/dev   # what has landed since
+# Files that both sides changed, and that no check has seen together:
+comm -12 <(git diff --name-only <dev at the last push> origin/dev | sort) \
+         <(git diff --name-only <dev at the last push>...<reviewed head> | sort)
+cargo metadata --locked --format-version 1 > /dev/null  # the lock file still fits
+```
+
+- If the second list names Rust code, compile on both JavaScript engines and run the tests of that area. If it names only `Cargo.lock` and documents, `cargo metadata --locked` is enough.
+- `dev` moves on during that too. Do it once, note on the ticket which commit of `dev` it was done with, and land. Do not start again for a landing that shares no file.
+- Afterwards read the run on `dev`. The run of the merge commit itself may be cancelled because something landed right after it (this happened with `fad5513`); then the next run of `dev` that finishes is the one to read.
+
+**3. Our other forks have to move along.** Servo moves the packages that we have forked. In step 7, compare each row with what Servo's `Cargo.toml` says at the target.
+
+| Fork, and what `dev` pins | When a merge of Servo has to move it | How |
+| --- | --- | --- |
+| `Preckster/stylo`, branch `preck-main` (new, for [#664](https://github.com/preck-dev/project-sisu/issues/664); `dev` pins Servo's Stylo until that lands) | **Each time that Servo changes the `rev` of Stylo**, which it did seven times between 9 and 18 December | See below |
+| `Preckster/webrender`, branch `preck-0.70` ([`fonts-skrifa.md`](../design/fonts-skrifa.md)) | When Servo asks for another version of WebRender. A `[patch]` for a version that nobody asks for is ignored with only a warning, and FreeType would be back | A new branch from that release, each topic that is still needed applied again |
+| `Preckster/ipc-channel`, branch `preck-0.23.1` ([0004](0004-windows-transport.md)) | When Servo asks for another version of `ipc-channel` | The same |
+| `Preckster/boa`, branch `preck-0.22` ([0003](0003-boa-and-wasmtime.md)) | Not by Servo's version of anything, but its ICU4X range has to hold what SpiderMonkey asks for (0003, section 1) | A topic in the fork, then the pin |
+
+**Stylo is the one that cannot simply be merged.** Servo puts its changes on top of Mozilla's Stylo again about once a month, by a rebase, so the new `main` does not contain the old one. The revisions that Servo pinned on 9 and on 16 December show it: they part at a commit of 1 November, with 28 commits on one side and 122 on the other. So, before the merge, in the fork:
+
+1. `git merge-base --is-ancestor <the rev that preck-main stands on> <Servo's new rev>`.
+2. **If it succeeds** (Servo only added commits): merge the new `rev` into `preck-main` with a merge commit.
+3. **If it fails** (Servo has rebased): cut a new branch from the new `rev`, named after Servo's date for it (`preck-2027-01-01`), and apply each topic that `PRECK.md` lists and that is still needed again with `git cherry-pick -x -s`. Never merge across a rebase: that brings the old copies of Servo's commits beside the new ones. The old branch stays, so that old commits of `dev` keep building.
+4. A pull request in the fork, reviewed there. Then all entries of Stylo in our `Cargo.toml` (`selectors`, `servo_arc`, `stylo` and the five `stylo_*`) go to the one new commit of the fork, in the merge itself. One entry left at Servo's address gives two copies of the crate, and types that do not fit each other.
+5. In `Cargo.lock`, no package may come from `servo/stylo` any more.
+
+The fork's pull request needs a reviewer before the merge can be finished, so begin with it as soon as the target is chosen.
+
+**4. A field that Servo adds can be a way round a gate, and still compile.** The rules for messages have no wildcard arm, so a new message does not compile. That did not hold for a new field in a request or an answer. Since #678 the gate of the network names every field of `RequestBuilder`, `RequestClient` and, for an opaque answer, `Metadata` ([`process-broker.md`](../design/process-broker.md), section 4.1s). For the other types that cross between processes, read every field and type name that Servo added:
+
+```sh
+git diff <merge base> "$NEW" -- components/shared |
+    grep -E '^\+pub type |^\+ +(pub(\([a-z]+\))? )?[a-z_]+: [A-Z][^=;]*,$'
+```
+
+Do not search for `Sender` and `Callback` only. Both ways round our gates that this month brought, the handle of a cache and the body of an opaque answer, are callbacks behind a name of their own (`CacheHandle`, `OpaqueResponseBody`).
 
 ## What was run to check this record
 
