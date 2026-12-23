@@ -18,11 +18,12 @@ use net::test::parse_hostsfile;
 use net::test_util::{make_frame_body, make_server};
 use net_traits::CoreResourceMsg::{self, Fetch};
 use net_traits::request::{BackpressureMode, Referrer, RequestBuilder};
-use net_traits::{FetchChannels, FetchResponseMsg};
+use net_traits::{CookieSource, FetchChannels, FetchResponseMsg, ResourceThreads};
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_base::id::TEST_PIPELINE_ID;
+use servo_url::ServoUrl;
 use tempfile::TempDir;
 
 use crate::create_generic_embedder_proxy;
@@ -269,4 +270,42 @@ fn test_backpressure_end_to_end() {
             _ => {},
         }
     }
+}
+
+/// The thread of private pages keeps no cookie once their session is over (PV4).
+#[test]
+fn test_end_of_private_session_drops_the_private_state() {
+    let (tx, _rx) = generic_channel::channel().unwrap();
+    let (mtx, _mrx) = generic_channel::channel().unwrap();
+    let temporary_directory = TempDir::new().unwrap();
+    let (public_thread, private_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(tx)),
+        MemProfilerChan(mtx),
+        create_generic_embedder_proxy(),
+        temporary_directory.path().to_owned(),
+        temporary_directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        std::sync::Arc::new(ProtocolRegistry::default()),
+    );
+    let threads = ResourceThreads::new(private_thread);
+    let url = ServoUrl::parse("http://example.com/").unwrap();
+    let kept = || threads.cookies_for_url(url.clone(), CookieSource::HTTP).len();
+    threads.set_cookie_for_url(
+        url.clone(),
+        cookie::Cookie::new("kept", "private"),
+        CookieSource::HTTP,
+    );
+    assert_eq!(kept(), 1);
+
+    threads
+        .core_thread
+        .send(CoreResourceMsg::EndPrivateSession)
+        .unwrap();
+    assert_eq!(kept(), 0);
+
+    let (sender, receiver) = generic_channel::oneshot().unwrap();
+    public_thread.send(CoreResourceMsg::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
 }

@@ -552,7 +552,7 @@ impl ResourceChannelManager {
         self.cancellation_listeners
             .retain(|_, (is_private, listener)| {
                 if *is_private && let Some(listener) = listener.upgrade() {
-                    listener.cancel();
+                    listener.end_session();
                 }
                 !*is_private
             });
@@ -588,7 +588,7 @@ impl ResourceChannelManager {
 
         let cancellation_listener: Arc<CancellationListener> = Default::default();
         if is_private && self.private_session_over {
-            cancellation_listener.cancel();
+            cancellation_listener.end_session();
         }
         self.cancellation_listeners.insert(
             request_id,

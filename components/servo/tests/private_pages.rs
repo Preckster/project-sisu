@@ -941,7 +941,9 @@ fn test_end_of_private_session() {
     for round in 1..=2 {
         let first = Page::open(&servo_test, &url, PRIVATE);
         assert_eq!(first.await_string(KEPT), NOTHING, "round {round}");
-        assert_eq!(first.await_string(WRITE), "written");
+        // Version 2: the read above has made the database, without the store, at version 1.
+        let write = WRITE.replace("open('db')", "open('db', 2)");
+        assert_eq!(first.await_string(&write), "written");
         assert_eq!(first.await_string(KEEP), "kept");
         let second = Page::open(&servo_test, &url, PRIVATE);
 

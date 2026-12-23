@@ -138,7 +138,9 @@ impl RunningAppState {
         while let Ok(msg) = webdriver_receiver.try_recv() {
             match msg {
                 WebDriverCommandMsg::ResetAllCookies(sender) => {
-                    self.servo().site_data_manager().clear_cookies(PageKind::Both, None);
+                    self.servo()
+                        .site_data_manager()
+                        .clear_cookies(PageKind::Both, None);
                     let _ = sender.send(());
                 },
                 WebDriverCommandMsg::Shutdown => {
