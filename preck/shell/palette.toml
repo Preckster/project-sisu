@@ -47,8 +47,24 @@ panel_padding = 8.0
 # puts them in the middle of a button as high as `target`.
 button_padding = 7.5
 button_side = 12.0
-# The space above and below the text of the address field, which makes the field 36 high.
-field_padding = 9.5
+# The toolbar and the address field (issue #545). The space round the toolbar, inside which
+# every control has the 4 of its ring: with it the design's 6 above and below and 8 at the sides.
+toolbar_padding = 4.0
+# The address field: how high it is with its edge, the space above and below its text, and how
+# high the buttons in it are (the site button and the star; the zoom button). The space round a
+# button's ring inside the field is that of the ring, 4, as the design has it.
+field_height = 36.0
+field_padding = 8.5
+field_button = 26.0
+zoom_button = 24.0
+zoom_padding = 8.0
+# The site button: the space at its sides, and between its shape and what stands beside it.
+site_padding = 7.0
+site_gap = 5.0
+# The button of the downloads: the space at its sides, and where its line is.
+downloads_padding = 10.0
+downloads_line_inset = 9.0
+downloads_line_bottom = 4.0
 # The size of the text of the toolbar and of the pages, of small text, of a heading and of a
 # heading within a page.
 text = 13.0
@@ -75,7 +91,7 @@ new_tab_target = 28.0
 strip_padding = 4.0
 # The height that the tab row, the toolbar and the padding take from the window, used only to
 # guess the size of the page before the window has reported the real one.
-chrome_height = 110
+chrome_height = 103
 # The pages of the window itself: the width of their text column and the space round it, the
 # width of the list of categories of Settings, and the largest height of the panel of downloads.
 page_column = 640.0
@@ -99,6 +115,16 @@ side_narrow_gap = 6.0
 side_narrow_top = 16.0
 side_narrow_edge = 22.0
 side_narrow_below = 760.0
+# The settings page: the room inside a row of a card and between its two sides, the width
+# of a list that opens, the height of a switch, the room over and under the heading of a
+# group, and the circle of a choice between two.
+row_pad = 11.0
+row_side = 14.0
+choice_width = 200.0
+switch_height = 22.0
+group_top = 14.0
+group_bottom = 2.0
+radio_size = 18.0
 panel_max_height = 460.0
 # The panels that open from the toolbar (the site's, the downloads, a notification), the card of
 # a question, the find bar's field and count, and the button of the downloads with its line.
@@ -106,7 +132,6 @@ panel_width = 380.0
 question_width = 540.0
 find_field_width = 320.0
 find_count_width = 96.0
-downloads_button_width = 128.0
 downloads_line_height = 3.0
 # The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
 # opens one, on a tab, the star in the address field, and the site button's shape.
@@ -115,14 +140,17 @@ icon_new_tab = 16.0
 icon_tab = 14.0
 icon_star = 16.0
 icon_site = 15.0
-# The room that the star and the
-# zoom take at the end of the address field, and where the suggestions under the field begin.
-star_room = 30.0
-zoom_room = 64.0
-suggestions_left = 170.0
+# The sides of the icons in the field and on the rows and lists of Settings.
+icon_field = 15.0
+# Back and Forward, Reload, and the button of the downloads when it has no share to show.
+icon_history = 17.0
+icon_reload = 16.0
+icon_download = 16.0
+# Where the suggestions under the address field begin.
+suggestions_left = 126.0
 # How far from the left edge of the page area the address field begins, as near as the window has
 # it: the message about an address that was refused is put there, under the field.
-address_field_left = 312.0
+address_field_left = 126.0
 # The ring that shows which control has the keyboard: its width, the roundness of its corners,
 # and the clear space between it and the control. It is drawn on every control, in a space that
 # every control has round it all the time, so that nothing moves when it appears.
@@ -140,6 +168,27 @@ check_radius = 4.0
 # The soft shadow under the tab that is shown: how far down and how blurred.
 shadow_offset = 1.0
 shadow_blur = 3.0
+# The menu: its width and the space inside it; the height of a row, the space at its sides and
+# between the icon, the words and the key; the side of an icon; the height of the zoom row, the
+# side of its two buttons and the space beside its number; the button of the line about an
+# update and the space above and below that line; the dot on the menu button, the line round it
+# and how far it is from the button's corner.
+menu_width = 330.0
+menu_padding = 6.0
+menu_row = 34.0
+menu_row_side = 10.0
+menu_row_gap = 12.0
+menu_icon = 16.0
+menu_button_icon = 18.0
+menu_zoom_icon = 14.0
+menu_zoom_row = 38.0
+menu_zoom_target = 28.0
+menu_zoom_side = 9.0
+menu_line_button = 30.0
+menu_line_padding = 10.0
+menu_dot = 7.0
+menu_dot_ring = 2.0
+menu_dot_inset = 3.0
 
 # Two colours that say nothing and that no text or line is read against, so nothing measures
 # them: the white that a page is shown on until it has painted, and the shadow under the tab that
@@ -378,7 +427,7 @@ danger_on_panel = ["danger", "panel"]
 info_on_background = ["info", "background"]
 info_on_panel = ["info", "panel"]
 
-# What a person recognises only by its outline (an empty circle, a box, the ring) and the shapes.
+# What a person recognises only by its outline (an empty circle, a box, the ring).
 # Each must reach 3 to 1.
 [edge-pairs]
 outline_on_background = ["outline", "background"]

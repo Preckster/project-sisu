@@ -60,7 +60,7 @@ impl App {
             NoticePressed::Report => self.open_report(report_rules::Kind::Site),
             NoticePressed::Load(url) => {
                 let tab = self.tabs.active_mut();
-                tab.address = url.to_string();
+                tab.address = crate::address::shown_address(url.as_str());
                 tab.address_edited = false;
                 tab.notice = None;
                 if let Some(engine) = &self.engine {

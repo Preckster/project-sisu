@@ -23,6 +23,7 @@ mod downloads;
 mod failure_pages;
 mod find;
 mod keyboard;
+mod menu;
 mod notification;
 mod page_tree;
 mod pages;
@@ -67,6 +68,8 @@ fn state() -> State {
         notification: None,
         downloads: None,
         downloads_page: None,
+        menu: None,
+        menu_dot: false,
         star: Star::default(),
         find: None,
         zoom: None,
@@ -284,6 +287,8 @@ fn settings_state() -> State {
         notification: None,
         downloads: None,
         downloads_page: None,
+        menu: None,
+        menu_dot: false,
         star: Star::default(),
         find: None,
         zoom: None,

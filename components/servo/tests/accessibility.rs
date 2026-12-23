@@ -925,6 +925,22 @@ fn test_accessibility_bounds_omitted_for_display_none() {
 }
 
 #[test]
+fn test_accessibility_content_of_inline_svg_is_hidden() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <svg width='20' height='20'><g><rect width='20' height='20'/></g></svg>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let is_hidden = |tag| {
+        find_first_matching_node(root, |node| node.data().html_tag() == Some(tag))
+            .unwrap_or_else(|| panic!("Should have a <{tag}>"))
+            .is_hidden()
+    };
+    assert!(!is_hidden("svg"));
+    assert!(is_hidden("g"));
+}
+
+#[test]
 fn test_accessibility_bounds_updated_after_relayout() {
     let url = "data:text/html,<!DOCTYPE html>\
                <div id='box' style='position:absolute;left:10px;top:20px;\

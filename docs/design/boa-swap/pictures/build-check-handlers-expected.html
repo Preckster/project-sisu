@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     What build-check-handlers.html shows. The last number of an `onerror` line is the count of its arguments; the
+     `true` behind the file name says that there is a line: Servo does not yet take it from the attribute (its TODO
+     9604), and the two engines count it differently. -->
+<title>Build check</title><pre id="log">function onclick 1
+button b 1 build-check-handlers.html click
+read back true
+set by script
+set as an attribute by button
+removed null
+onerror string build-check-handlers.html true number object 5
+bad null
+onerror string build-check-handlers.html true number object 5
+load load
+</pre>

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>What the page's CSS says about an inline SVG, and what it must leave alone</title>
+<link rel="match" href="page-css-values-ref.html">
+<!-- Half-transparent colors may differ by one. -->
+<meta name="fuzzy" content="0-1;0-8000">
+<style>
+  body { margin: 0; --brand: #00aa00; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  br { clear: both; }
+  .stroke { fill: none; stroke: #00aa00; stroke-width: 10px; }
+  .invisible { visibility: hidden; }
+  .visible { visibility: visible; }
+  .half { opacity: 0.5; }
+  .new-syntax { fill: color(srgb 0 0.66667 0); }
+  .see-through { fill: rgb(0 170 0 / 50%); }
+  .gradient { fill: url("#green"); }
+  .no-gradient { fill: url("#nothing") #00aa00; }
+  .current { color: red; fill: currentColor; }
+  .green-text { color: #00aa00; }
+  .red { fill: red; }
+  .green { fill: #00aa00; }
+  .important { fill: #00aa00 !important; }
+</style>
+
+<!-- Stroke and its width. -->
+<svg viewBox="0 0 10 10"><path class="stroke" d="M0 5h10"/></svg>
+<!-- Visibility, which a descendant can set back. -->
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><rect class="invisible" width="10" height="10" fill="red"/></svg>
+<svg viewBox="0 0 10 10"><g class="invisible"><rect width="10" height="10" fill="red"/><rect class="visible" width="10" height="10" fill="#00aa00"/></g></svg>
+<!-- A color that the picture's own parser does not know. -->
+<svg viewBox="0 0 10 10"><rect class="new-syntax" width="10" height="10"/></svg>
+<!-- A paint server in the same picture, and one that is not there. -->
+<svg viewBox="0 0 10 10"><linearGradient id="green"><stop stop-color="#00aa00"/></linearGradient><rect class="gradient" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect class="no-gradient" width="10" height="10"/></svg>
+<!-- An inherited currentColor is the color of the element that inherits it. -->
+<svg viewBox="0 0 10 10"><g class="current"><rect class="green-text" width="10" height="10"/></g></svg>
+<br>
+
+<!-- The page's rule wins over an attribute, also where it only repeats the parent's value. -->
+<svg viewBox="0 0 10 10"><rect class="green" fill="red" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10" fill="#00aa00"><rect class="green" fill="red" width="10" height="10"/></svg>
+<!-- The style attribute: a semicolon that ends nothing, a declaration that is none, an important
+     value, a rule that beats it. -->
+<svg viewBox="0 0 10 10"><rect style="--x: (;fill:red;); 1: 2; fill: var(--brand) !important" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect style="fill: red" class="important" width="10" height="10"/></svg>
+<!-- What else the style attribute says is kept: the round ends fill the square. -->
+<svg viewBox="0 0 10 10"><path style="--x: 1; stroke: var(--brand); stroke-linecap: square" stroke-width="10" d="M5 5h0.01"/></svg>
+<!-- A style element in the SVG wins over what the picture gets from the page. -->
+<svg viewBox="0 0 10 10"><style>.inner { fill: #00aa00 }</style><rect class="inner" width="10" height="10"/></svg>
+<!-- The style attribute wins over both. -->
+<svg viewBox="0 0 10 10"><style>.below { fill: red }</style><rect class="below" style="fill: #00aa00" width="10" height="10"/></svg>
+<br>
+
+<!-- Half-transparent: once, and not a second time in the picture of an <svg> that is itself. -->
+<svg viewBox="0 0 10 10"><rect class="half" width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect class="see-through" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10" class="half"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10" opacity="0.5"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10" style="opacity: 0.5"><rect width="10" height="10" fill="#00aa00"/></svg>
+<br>
+
+<!-- The elements in an <svg> without a box have none either. -->
+<svg style="display: contents"><text>red</text></svg>

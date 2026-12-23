@@ -13,6 +13,7 @@ use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
+use script_bindings::cell::DomRefCell;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
 use style::parser::ParserContext;
@@ -38,6 +39,7 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
+use crate::dom::svg::picture_style::{PictureRoot, PictureStyle};
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
 #[dom_struct]
@@ -51,6 +53,14 @@ pub(crate) struct SVGSVGElement {
     // on each layout and must be invalidated when the subtree changes.
     #[no_trace]
     cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
+    /// The picture before the current one. It is shown until the current one can be, so that a
+    /// change of style does not leave a gap.
+    #[no_trace]
+    previous_serialized_data_url: AtomicRefCell<Option<ServoUrl>>,
+    /// The page's styles that the cached source was made with: those of this element's subtree,
+    /// followed by those of each tree that a `<use>` brings in from elsewhere.
+    #[no_trace]
+    serialized_styles: DomRefCell<Vec<PictureStyle>>,
 }
 
 impl SVGSVGElement {
@@ -64,6 +74,8 @@ impl SVGSVGElement {
             uuid: Uuid::new_v4(),
             viewbox_ratio: Default::default(),
             cached_serialized_data_url: Default::default(),
+            previous_serialized_data_url: Default::default(),
+            serialized_styles: Default::default(),
         }
     }
 
@@ -83,7 +95,54 @@ impl SVGSVGElement {
         )
     }
 
-    pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) {
+    /// Serialize the subtree if that was not done yet, or if the page's styles for it have changed
+    /// since. Returns whether there is a new source. This is called after a reflow, when the
+    /// styles are up to date.
+    pub(crate) fn update_serialized_subtree(&self, cx: &mut js::context::JSContext) -> bool {
+        let is_serialized = self.cached_serialized_data_url.borrow().is_some();
+        // One picture at a time: with a new one for each frame of a transition, none would ever
+        // be ready. This element is laid out again when the picture is, and then comes back here.
+        if is_serialized && self.owner_window().is_waiting_for_image(self.upcast()) {
+            return false;
+        }
+
+        let used_elements = self.used_elements_from_elsewhere(cx);
+        let styles: Vec<_> =
+            std::iter::once(PictureStyle::collect(self.upcast(), PictureRoot::Yes))
+                .chain(
+                    used_elements
+                        .iter()
+                        .map(|element| PictureStyle::collect(element.upcast(), PictureRoot::No)),
+                )
+                .collect();
+        if is_serialized && *self.serialized_styles.borrow() == styles {
+            let previous = self.previous_serialized_data_url.borrow_mut().take();
+            if let Some(previous) = previous {
+                self.evict_picture(&previous);
+            }
+            return false;
+        }
+
+        let old = self.cached_serialized_data_url.borrow_mut().take();
+        self.serialize_and_cache_subtree(cx, &used_elements, &styles);
+        *self.serialized_styles.borrow_mut() = styles;
+
+        let stale = std::mem::replace(
+            &mut *self.previous_serialized_data_url.borrow_mut(),
+            old.and_then(Result::ok),
+        );
+        if let Some(stale) = stale {
+            self.evict_picture(&stale);
+        }
+        true
+    }
+
+    fn serialize_and_cache_subtree(
+        &self,
+        cx: &mut js::context::JSContext,
+        used_elements: &[DomRoot<Element>],
+        styles: &[PictureStyle],
+    ) {
         let document_fragment = self.owner_document().CreateDocumentFragment(cx);
         let cloned_node = Node::clone(
             cx,
@@ -102,7 +161,21 @@ impl SVGSVGElement {
             return;
         }
 
-        self.process_use_elements(cx, &cloned_node);
+        let (own_style, used_styles) = styles
+            .split_first()
+            .expect("The style of this element is always there");
+        own_style.apply(cx, &cloned_node);
+        for (element, style) in used_elements.iter().zip(used_styles) {
+            let used_node = Node::clone(
+                cx,
+                element.upcast(),
+                None,
+                CloneChildrenFlag::CloneChildren,
+                None,
+            );
+            style.apply(cx, &used_node);
+            let _ = cloned_node.AppendChild(cx, &used_node);
+        }
 
         let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -118,31 +191,42 @@ impl SVGSVGElement {
         };
     }
 
-    fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
+    /// The elements outside of this `<svg>` that a `<use>` in it refers to, and those that a `<use>`
+    /// in one of these refers to, each once.
+    fn used_elements_from_elsewhere(&self, cx: &JSContext) -> Vec<DomRoot<Element>> {
+        let mut used_elements = Vec::new();
+        self.add_elements_used_in(cx, self.upcast(), &mut used_elements);
+        let mut next = 0;
+        while let Some(element) = used_elements.get(next).cloned() {
+            self.add_elements_used_in(cx, element.upcast(), &mut used_elements);
+            next += 1;
+        }
+        used_elements
+    }
+
+    fn add_elements_used_in(
+        &self,
+        cx: &JSContext,
+        root_node: &Node,
+        used_elements: &mut Vec<DomRoot<Element>>,
+    ) {
         for node in root_node.traverse_preorder(ShadowIncluding::No) {
             if let Some(element) = node.downcast::<Element>() &&
-                element.local_name() == &local_name!("use")
+                element.local_name() == &local_name!("use") &&
+                let Some(used_element) = self.element_used_by(cx, element) &&
+                !used_elements.contains(&used_element)
             {
-                self.process_single_use_element(cx, element, root_node)
+                used_elements.push(used_element);
             }
         }
     }
 
-    fn process_single_use_element(
-        &self,
-        cx: &mut JSContext,
-        use_element: &Element,
-        root_node: &Node,
-    ) {
+    fn element_used_by(&self, cx: &JSContext, use_element: &Element) -> Option<DomRoot<Element>> {
         let href = use_element.get_string_attribute(&local_name!("href"));
-        let Some(id_string) = href.str().strip_prefix("#").map(DOMString::from) else {
-            return;
-        };
+        let id_string = href.str().strip_prefix("#").map(DOMString::from)?;
 
         let document = self.upcast::<Node>().owner_doc();
-        let Some(referenced_element) = document.GetElementById(cx, id_string) else {
-            return;
-        };
+        let referenced_element = document.GetElementById(cx, id_string)?;
         let referenced_node = referenced_element.upcast::<Node>();
 
         // Don't use this node if it doesn't have an `<svg>` ancestor.
@@ -150,7 +234,7 @@ impl SVGSVGElement {
             .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
             .any(|ancestor| ancestor.is::<SVGSVGElement>())
         {
-            return;
+            return None;
         };
 
         // Don't use this node if it already exists within the same `<svg>` element.
@@ -158,34 +242,36 @@ impl SVGSVGElement {
             .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
             .any(|ancestor| *ancestor == self.upcast())
         {
-            return;
+            return None;
         };
 
-        let cloned_node = Node::clone(
-            cx,
-            referenced_node,
-            None,
-            CloneChildrenFlag::CloneChildren,
-            None,
-        );
-        let _ = root_node.AppendChild(cx, &cloned_node);
+        Some(referenced_element)
+    }
+
+    /// Let go of a picture of this element. It stays in the caches while another `<svg>` with the
+    /// same source shows it.
+    fn evict_picture(&self, url: &ServoUrl) {
+        if let Some(Ok(current)) = &*self.cached_serialized_data_url.borrow() &&
+            current == url
+        {
+            return;
+        }
+        let owner_window = self.owner_window();
+        if owner_window.image_cache().evict_inline_svg_picture(
+            url,
+            owner_window.origin().immutable(),
+            &self.uuid,
+        ) {
+            owner_window.layout_mut().remove_cached_image(url);
+        }
     }
 
     fn invalidate_cached_serialized_subtree_and_rasterization_result(&self, no_gc: &NoGC) {
-        let owner_window = self.owner_window();
-        owner_window
-            .image_cache()
-            .evict_rasterized_image(&self.uuid);
-        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() {
-            owner_window.layout_mut().remove_cached_image(url);
-            owner_window.image_cache().evict_completed_image(
-                url,
-                owner_window.origin().immutable(),
-                &None,
-            );
+        let current = self.cached_serialized_data_url.borrow_mut().take();
+        let previous = self.previous_serialized_data_url.borrow_mut().take();
+        for url in current.and_then(Result::ok).into_iter().chain(previous) {
+            self.evict_picture(&url);
         }
-
-        *self.cached_serialized_data_url.borrow_mut() = None;
         self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
     }
 
@@ -235,6 +321,11 @@ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
             source: self
                 .unsafe_get()
                 .cached_serialized_data_url
+                .borrow()
+                .clone(),
+            previous_source: self
+                .unsafe_get()
+                .previous_serialized_data_url
                 .borrow()
                 .clone(),
             width,

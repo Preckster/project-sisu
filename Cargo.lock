@@ -5534,7 +5534,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=dd1cb11512b88b3834ffc2491c3ad34d975176ee#dd1cb11512b88b3834ffc2491c3ad34d975176ee"
+source = "git+https://github.com/Preckster/ipc-channel?rev=e1bdbca7e8d3b2ff608279b57295626c40ef7493#e1bdbca7e8d3b2ff608279b57295626c40ef7493"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -8125,6 +8125,7 @@ dependencies = [
  "stylo_atoms",
  "uuid",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -8202,6 +8203,24 @@ dependencies = [
  "nix",
  "preck-js",
  "servo-allocator",
+]
+
+[[package]]
+name = "preck-media"
+version = "0.1.0"
+dependencies = [
+ "data-url",
+ "ipc-channel",
+ "log",
+ "malloc_size_of_derive",
+ "serde",
+ "servo-base",
+ "servo-malloc-size-of",
+ "servo-media",
+ "servo-media-dummy",
+ "servo-media-player",
+ "servo-media-streams",
+ "servo-media-traits",
 ]
 
 [[package]]
@@ -10549,8 +10568,10 @@ dependencies = [
  "rusqlite",
  "rustc-hash 2.1.4",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "schannel",
  "sea-query",
  "sea-query-rusqlite",
  "serde",

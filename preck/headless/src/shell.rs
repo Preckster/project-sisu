@@ -156,6 +156,9 @@ pub struct ShellOptions {
     /// Variables added to servoshell's environment, after those that this program sets itself.
     /// Empty by default.
     pub environment: Vec<(String, String)>,
+    /// Preferences added to those that this program sets itself, each as `name=value`
+    /// (servoshell's `--pref`). Empty by default.
+    pub preferences: Vec<String>,
 }
 
 impl Default for ShellOptions {
@@ -171,6 +174,7 @@ impl Default for ShellOptions {
             sandbox: false,
             descriptor_limit: None,
             environment: Vec::new(),
+            preferences: Vec::new(),
         }
     }
 }
@@ -231,7 +235,13 @@ impl Shell {
                 options.window_size.0, options.window_size.1
             ))
             .arg("--config-dir")
-            .arg(dir_of("config"));
+            .arg(dir_of("config"))
+            // As in the browser window: sites stay empty without it (issue #656).
+            .arg("--pref")
+            .arg("dom_intersection_observer_enabled");
+        for preference in &options.preferences {
+            command.arg("--pref").arg(preference);
+        }
         if options.profile_dir.is_none() {
             command.arg("--temporary-storage");
         }
