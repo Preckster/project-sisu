@@ -93,6 +93,7 @@ pub mod check_downloads;
 pub mod check_place;
 pub mod check_tabs;
 pub mod cli;
+pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
 pub mod download;
