@@ -90,6 +90,7 @@ if TYPE_CHECKING:
         IDLInterfaceMember,
         IDLMaplikeOrSetlikeOrIterableBase,
         IDLMethod,
+        IDLType,
     )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -2530,7 +2531,9 @@ class CGBoaWrapGlobal(CGThing):
         )
         globals = f"Globals::{camel_to_upper_snake(descriptor.name)}"
         access_check = (
-            "    js::dom::set_window_access_check(crate::window_access::check::<D>);\n" if descriptor.name == "Window" else ""
+            "    js::dom::set_window_access_check(crate::window_access::check::<D>);\n"
+            if descriptor.name == "Window"
+            else ""
         )
         return (
             "#[allow(clippy::boxed_local)]\n"

@@ -61,12 +61,13 @@ pub(super) struct WindowProxyData {
     taken: Cell<bool>,
 }
 
-/// What a realm that `reflect_as_window_global` made has in its host data: its global object and the proxy that
-/// is its `this`.
+/// What a realm that `reflect_as_window_global` made has in its host data: its global object, the proxy that is
+/// its `this` and the functions that a proxy forwards to it with.
 #[derive(Trace, Finalize, boa_engine::JsData)]
 struct WindowRealm {
     global: JsObject,
     proxy: JsObject,
+    forward: Forward,
 }
 
 /// The `this` of a window's realm that is being made.
@@ -90,11 +91,7 @@ pub(super) fn new_window_this(ctx: &mut Context) -> WindowThis {
     let handler = JsObject::with_null_proto();
     let constructor = ctx.intrinsics().constructors().proxy().constructor();
     let proxy = constructor
-        .construct(
-            &[target.clone().into(), handler.clone().into()],
-            None,
-            ctx,
-        )
+        .construct(&[target.clone().into(), handler.clone().into()], None, ctx)
         .expect("a proxy of an ordinary object with an ordinary handler");
     set_proxy_data(&proxy, &target);
     WindowThis {
@@ -115,7 +112,7 @@ pub(super) fn existing_window_this(proxy: JsObject) -> Option<WindowThis> {
 }
 
 /// Records in the realm that is current (the new one, before any script has run in it) that `this.proxy` is its
-/// `this`. A new proxy gets its traps, from this realm's `Reflect`, and forwards to `global`; an existing one
+/// `this`. A new proxy gets its traps and forwards to `global`; an existing one
 /// forwards where it did until [`set_window_proxy_target`] says otherwise.
 pub(super) fn install_window_this(ctx: &mut Context, this: WindowThis, global: &JsObject) {
     if let Some(handler) = &this.handler {
@@ -123,7 +120,9 @@ pub(super) fn install_window_this(ctx: &mut Context, this: WindowThis, global: &
         let target = window_data(&this.proxy).expect("a proxy that was just made has its data");
         set_target(&target, global.clone());
     }
+    let forward = Forward::new(ctx);
     let replaced = ctx.realm().host_defined_mut().insert(WindowRealm {
+        forward,
         global: global.clone(),
         proxy: this.proxy,
     });
@@ -162,6 +161,14 @@ fn realm_of_window_global(object: &JsObject) -> Option<JsObject> {
     let host = realm.host_defined();
     let window = host.get::<WindowRealm>()?;
     JsObject::equals(&window.global, object).then(|| window.proxy.clone())
+}
+
+/// The functions that forward to the window whose global object is `global`.
+fn forward_of(global: &JsObject) -> Option<Forward> {
+    let realm = own_wrapper_realm(global)?;
+    let host = realm.host_defined();
+    host.get::<WindowRealm>()
+        .map(|window| window.forward.clone())
 }
 
 /// `object` as script is to see it: the window proxy for the global object of a window, any other object as it is.
@@ -223,8 +230,10 @@ fn access_to(ctx: &mut Context, object: &JsObject) -> JsResult<()> {
     Ok(())
 }
 
-/// The functions of `Reflect` that the traps forward with, of the first realm that has the proxy, taken before
-/// script runs in it.
+/// The functions of `Reflect` of a window's realm, taken before script runs in it. A trap forwards with those of
+/// the realm that it forwards to, which the caller may reach: `set` defines the property on the proxy from inside
+/// that realm, and what these functions create or throw is that realm's. Never those of the realm that made the
+/// proxy: after a navigation that is another window's, of any origin.
 #[derive(Clone, Trace, Finalize)]
 struct Forward {
     define_property: JsObject,
@@ -267,7 +276,6 @@ type Trap = fn(&mut Context, &Forward, JsValue, &[JsValue]) -> JsResult<JsValue>
 /// Puts the traps of a window proxy on `handler`. Every trap that `Proxy` has for an ordinary object is here,
 /// so that no operation reaches the empty target without the check.
 fn install_traps(ctx: &mut Context, handler: &JsObject) {
-    let forward = Forward::new(ctx);
     let traps: [(_, usize, Trap); 11] = [
         (js_string!("getPrototypeOf"), 1, get_prototype_of),
         (js_string!("setPrototypeOf"), 2, set_prototype_of),
@@ -287,7 +295,7 @@ fn install_traps(ctx: &mut Context, handler: &JsObject) {
     ];
     for (name, length, trap) in traps {
         let function = NativeFunction::from_copy_closure_with_captures(
-            |_, args, (forward, trap): &(Forward, TrapPointer), ctx| {
+            |_, args, trap: &TrapPointer, ctx| {
                 let data = args.first().and_then(JsValue::as_object);
                 let global = data
                     .as_ref()
@@ -297,9 +305,17 @@ fn install_traps(ctx: &mut Context, handler: &JsObject) {
                         JsNativeError::typ().with_message("not the trap of a window proxy")
                     })?;
                 may_access(ctx, &global)?;
-                (trap.0)(ctx, forward, global.into(), args.get(1..).unwrap_or_default())
+                let forward = forward_of(&global).ok_or_else(|| {
+                    JsNativeError::typ().with_message("this window is not one of this thread's")
+                })?;
+                (trap.0)(
+                    ctx,
+                    &forward,
+                    global.into(),
+                    args.get(1..).unwrap_or_default(),
+                )
             },
-            (forward.clone(), TrapPointer(trap)),
+            TrapPointer(trap),
         );
         let function = FunctionObjectBuilder::new(ctx.realm(), function)
             .name(name.clone())
@@ -370,12 +386,7 @@ fn set_prototype_of(
     Ok(current.strict_equals(&argument(args, 0)).into())
 }
 
-fn is_extensible(
-    _: &mut Context,
-    _: &Forward,
-    _: JsValue,
-    _: &[JsValue],
-) -> JsResult<JsValue> {
+fn is_extensible(_: &mut Context, _: &Forward, _: JsValue, _: &[JsValue]) -> JsResult<JsValue> {
     Ok(true.into())
 }
 
@@ -418,7 +429,9 @@ fn define_property(
     };
     let descriptor = descriptor_of(ctx, &given)?;
     if descriptor.has_own_property(js_string!("configurable"), ctx)? &&
-        !descriptor.get(js_string!("configurable"), ctx)?.to_boolean()
+        !descriptor
+            .get(js_string!("configurable"), ctx)?
+            .to_boolean()
     {
         return Ok(false.into());
     }
@@ -460,7 +473,12 @@ fn set(
     call(
         ctx,
         &forward.set,
-        &[global, argument(args, 0), argument(args, 1), argument(args, 2)],
+        &[
+            global,
+            argument(args, 0),
+            argument(args, 1),
+            argument(args, 2),
+        ],
     )
 }
 

@@ -31,8 +31,7 @@ use js::context::JSContext;
 use js::dom::interface::{Arguments, Context, JsResult, JsValue, native_call, value_of};
 use js::dom::{
     ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
-    check_window_access,
-    reflect_dom_object_with_proto, unwrap_dom_value, wrap,
+    check_window_access, reflect_dom_object_with_proto, unwrap_dom_value, wrap,
 };
 use js::interop::object_to_pointer;
 use js::jsapi::{ExceptionStackBehavior, JSObject};

@@ -85,9 +85,17 @@ fn a_windows_proxy_is_the_this_of_its_realm_and_points_at_the_window() {
     with_window_page_in(|page, window, _| {
         let global = global_of(window);
         let this = page.eval_object("this");
-        assert_ne!(this, global.as_ptr(), "script does not hold the global object");
+        assert_ne!(
+            this,
+            global.as_ptr(),
+            "script does not hold the global object"
+        );
         assert_eq!(page.eval_object("globalThis"), this);
-        assert_eq!(page.eval_object("window"), this, "a `Window` that glue returns is the proxy");
+        assert_eq!(
+            page.eval_object("window"),
+            this,
+            "a `Window` that glue returns is the proxy"
+        );
         assert_eq!(page.eval_object("(function () { return this; })()"), this);
         assert_eq!(page.eval_object("Function('return this')()"), this);
         page.check("return window === globalThis && this !== undefined;");
@@ -131,12 +139,13 @@ fn what_script_does_to_the_proxy_is_done_to_the_global_object() {
              if (!Reflect.defineProperty(window, 'z', { value: 3 }) || window.z !== 3) return false;
              return Object.getOwnPropertyDescriptor(window, 'nothing') === undefined;",
         );
-        // What script puts on `Object.prototype` is not read as a part of a descriptor.
+        // What script puts on `Object.prototype` is not read as a part of a descriptor by the traps.
+        // (`defineProperty` itself reads inherited fields of what it is given, so that one has no prototype.)
         page.check(
             "Object.prototype.get = () => 0; Object.prototype.configurable = false;
              try {
                  window.q = 4;
-                 Object.defineProperty(window, 'r', { value: 5 });
+                 Object.defineProperty(window, 'r', { __proto__: null, value: 5 });
                  return window.q === 4 && window.r === 5 &&
                      Object.getOwnPropertyDescriptor(window, 'q').value === 4;
              } finally { delete Object.prototype.get; delete Object.prototype.configurable; }",
@@ -242,8 +251,12 @@ fn a_window_of_the_same_origin_is_reached() {
             "return other.variable === 1 && other.answer() === 42 && other.name === 'theirs' &&
                  other.window === other && 'variable' in other;",
         );
-        page.check("other.variable = 2; return other.variable === 2 && typeof variable === 'undefined';");
-        page.check("return Object.getOwnPropertyDescriptor(window, 'window').get.call(other) === other;");
+        page.check(
+            "other.variable = 2; return other.variable === 2 && typeof variable === 'undefined';",
+        );
+        page.check(
+            "return Object.getOwnPropertyDescriptor(window, 'window').get.call(other) === other;",
+        );
         // A realm without principals is reached by no other.
         {
             let mut realm = AutoRealm::new(page.cx(), global_of(&other));
@@ -298,6 +311,39 @@ fn the_next_window_of_a_browsing_context_has_the_same_proxy_for_its_this() {
         // Only the next realm gets it: the one after has a proxy of its own.
         let third = new_window_in(page.cx(), origin);
         assert_ne!(this_in(page, global_of(&third)), object);
+    });
+}
+
+#[test]
+fn a_window_of_another_origin_after_a_navigation_has_its_proxy_to_itself() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let proxy = make_window_proxy(page.cx(), first);
+
+        reuse_window_proxy(page.cx(), proxy.reflector().get_jsobject());
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        let second = new_window_in(page.cx(), &stranger);
+        set_origin(page, &second, &stranger);
+        let second_global = global_of(&second);
+        rooted!(&in(page.cx()) let new_target = second_global.as_ptr());
+        set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
+        {
+            rooted!(&in(page.cx()) let rooted_global = second_global.as_ptr());
+            let mut theirs = Page::in_global(page.cx(), rooted_global.handle());
+            // Nothing of the first window's realm is in the way, or comes through.
+            theirs.check(
+                "window.x = 1; window.x = 2; this.y = 3;
+                 Object.defineProperty(window, 'z', { value: 4 });
+                 return x === 2 && y === 3 && z === 4 && delete window.x &&
+                     Object.getOwnPropertyDescriptor(window, 'y').value === 3 &&
+                     Object.getPrototypeOf(Object.getOwnPropertyDescriptor(window, 'y')) === Object.prototype &&
+                     Object.getPrototypeOf(Object.keys(window)) === Array.prototype;",
+            );
+        }
+        // And the first window's script is refused.
+        page.check(
+            "try { this.y; } catch (error) { return error === 'SecurityError'; } return false;",
+        );
     });
 }
 

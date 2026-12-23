@@ -31,7 +31,8 @@ pub fn check<D: DomTypes>(context: &mut Context, target: &JsObject) -> JsResult<
         if !same_origin_domain(cx, target) {
             let mut realm = CurrentRealm::assert(cx);
             let global = D::GlobalScope::from_current_realm(&mut realm);
-            <D as DomHelpers<D>>::throw_dom_exception(&mut realm, &global, Error::Security(None));
+            let error = Error::Security(Some("This window is of another origin".into()));
+            <D as DomHelpers<D>>::throw_dom_exception(&mut realm, &global, error);
         }
     })
 }
