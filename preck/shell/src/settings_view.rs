@@ -170,7 +170,7 @@ fn item<'a, M: Clone + 'a>(
             heading.into()
         },
         Kind::Heading(_) => text(item.name.clone())
-            .size(look::TEXT)
+            .size(look::SUBHEADING)
             .font(fonts::BOLD)
             .into(),
         // A line that is a stop of the keyboard (the version) has the ring when it has it.
@@ -453,6 +453,14 @@ fn row_of<'a, M: Clone + 'a>(
                     .font(fonts::BOLD),
             );
             right = right.extend(widgets[head].take());
+        },
+        // What is said of a group of choices, below them: quiet, as other sentences are.
+        Kind::Text | Kind::Status if items[head].depth > 1 => {
+            left = left.extend(
+                widgets[head]
+                    .take()
+                    .map(|widget| container(widget).style(paint.quiet(true)).into()),
+            )
         },
         // The widget of a mode holds its circle, its name and its sentences.
         _ => left = left.extend(widgets[head].take()),

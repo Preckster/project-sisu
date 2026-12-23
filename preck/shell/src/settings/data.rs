@@ -814,7 +814,7 @@ pub static THINGS: [Thing; 45] = [
     Thing {
         id: "appearance.theme",
         cat: Cat::Appearance,
-        group: "",
+        group: words::COLOURS_AND_TEXT,
         kind: Kind::Setting,
         control: Control::Choice,
         name: "Colours",
@@ -840,7 +840,7 @@ pub static THINGS: [Thing; 45] = [
     Thing {
         id: "appearance.text_size",
         cat: Cat::Appearance,
-        group: "",
+        group: words::COLOURS_AND_TEXT,
         kind: Kind::Setting,
         control: Control::Choice,
         name: "Text size of the browser's own windows",
