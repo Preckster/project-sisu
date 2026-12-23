@@ -13,7 +13,7 @@
 //! a finished load, the command and the address field's suggestions ask.
 
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::clear::{Data, Form, Range, Request};
@@ -233,12 +233,12 @@ impl Page {
         }
     }
 
-    fn local(&self, seconds: u64) -> Zoned {
+    fn local(&self, seconds: u64) -> ZonedDateTime {
         i64::try_from(seconds)
             .ok()
             .and_then(|seconds| Timestamp::from_second(seconds).ok())
             .unwrap_or(Timestamp::UNIX_EPOCH)
-            .to_zoned(self.zone.clone())
+            .to_zoned_datetime(self.zone.clone())
     }
 
     /// Every stop of the keyboard, in the order of Tab.
