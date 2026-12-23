@@ -52,12 +52,7 @@ fn serve(files: Files, asked_for_never: Sender<()>, gave_up: Sender<()>) -> Url 
     Url::parse(&format!("http://localhost:{port}/")).unwrap()
 }
 
-fn answer(
-    mut stream: TcpStream,
-    files: Files,
-    asked_for_never: Sender<()>,
-    gave_up: Sender<()>,
-) {
+fn answer(mut stream: TcpStream, files: Files, asked_for_never: Sender<()>, gave_up: Sender<()>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request = String::new();
     if reader.read_line(&mut request).is_err() {
@@ -87,7 +82,6 @@ fn answer(
         body.len()
     );
 }
-
 
 /// Workers that wait for [`NEVER`], in each of the ways a worker can.
 const WORKERS: Files = &[
@@ -286,7 +280,9 @@ fn terminate_a_worker_that_loads(worker: &str) {
 fn close_a_tab_while_its_worker_loads(worker: &str) {
     let browser = Browser::new(WORKERS, 20);
     browser.run(&browser.webview, "window.open('/tab'); 'opened'");
-    browser.spin_until("no tab opened", || browser.delegate.opened.borrow().is_some());
+    browser.spin_until("no tab opened", || {
+        browser.delegate.opened.borrow().is_some()
+    });
     let tab = browser.delegate.opened.borrow_mut().take().unwrap();
     browser.spin_until("the tab did not load", || {
         tab.url().is_some_and(|url| url.path() == "/tab") &&
@@ -298,10 +294,7 @@ fn close_a_tab_while_its_worker_loads(worker: &str) {
     let watchdog = Watchdog::new("the other page stands still");
     drop(tab);
     browser.wait_until_the_request_is_cancelled();
-    assert_eq!(
-        browser.run(&browser.webview, "1 + 1"),
-        JSValue::Number(2.)
-    );
+    assert_eq!(browser.run(&browser.webview, "1 + 1"), JSValue::Number(2.));
     drop(watchdog);
     browser.shut_down();
 }
@@ -392,10 +385,7 @@ fn test_leave_a_page_by_a_link_while_its_worker_loads() {
     );
     browser.wait_until_at("/next");
     browser.wait_until_the_request_is_cancelled();
-    assert_eq!(
-        browser.run(&browser.webview, "1 + 1"),
-        JSValue::Number(2.)
-    );
+    assert_eq!(browser.run(&browser.webview, "1 + 1"), JSValue::Number(2.));
     drop(watchdog);
     browser.shut_down();
 }
@@ -412,10 +402,7 @@ fn test_go_back_from_a_page_while_its_worker_loads() {
     browser.webview.go_back(1);
     browser.wait_until_at("/");
     browser.wait_until_the_request_is_cancelled();
-    assert_eq!(
-        browser.run(&browser.webview, "1 + 1"),
-        JSValue::Number(2.)
-    );
+    assert_eq!(browser.run(&browser.webview, "1 + 1"), JSValue::Number(2.));
     drop(watchdog);
     browser.shut_down();
 }
@@ -434,8 +421,7 @@ fn test_timeout_of_a_synchronous_request_in_a_worker() {
             begun.elapsed() < Duration::from_secs(5),
             "the request did not time out"
         );
-        if browser.run(&browser.webview, "document.title") ==
-            JSValue::String("TimeoutError".into())
+        if browser.run(&browser.webview, "document.title") == JSValue::String("TimeoutError".into())
         {
             break;
         }

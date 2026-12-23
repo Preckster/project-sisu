@@ -347,6 +347,10 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
         // Step 2
         self.terminated.set(true);
 
+        // An idle worker waits for a message and would not see the flag. It has to end for the
+        // workers that it started to be told to end.
+        let _ = self.sender.send(DedicatedWorkerScriptMsg::WakeUp);
+
         // Step 3
         if let Some(cx) = self.context_for_interrupt.borrow().as_ref() {
             cx.request_interrupt_callback()
