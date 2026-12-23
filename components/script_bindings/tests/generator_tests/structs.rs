@@ -30,6 +30,7 @@ pub(crate) mod types {
     pub(crate) use super::storage::Storage;
     pub(crate) use super::testarguments::TestArguments;
     pub(crate) use super::testattributeextras::TestAttributeExtras;
+    pub(crate) use super::testborrowedstrings::TestBorrowedStrings;
     pub(crate) use super::testbuffers::TestBuffers;
     pub(crate) use super::testcallbacks::TestCallbacks;
     pub(crate) use super::testdictionaries::TestDictionaries;
@@ -134,6 +135,7 @@ interfaces! {
     storage::Storage,
     testarguments::TestArguments,
     testattributeextras::TestAttributeExtras,
+    testborrowedstrings::TestBorrowedStrings,
     testbuffers::TestBuffers,
     testcallbacks::TestCallbacks,
     testdictionaries::TestDictionaries,

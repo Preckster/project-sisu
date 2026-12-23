@@ -99,9 +99,7 @@ use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNo
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
 use crate::dom::bindings::codegen::Bindings::HTMLTemplateElementBinding::HTMLTemplateElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, NodeMethods};
-use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
-    SetHTMLOptions, SetHTMLUnsafeOptions,
-};
+use crate::dom::bindings::codegen::Bindings::SanitizerBinding::SetHTMLOptions;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
     ShadowRootMethods, ShadowRootMode, SlotAssignmentMode,
 };
@@ -109,8 +107,8 @@ use crate::dom::bindings::codegen::Bindings::WindowBinding::{
     ScrollBehavior, ScrollToOptions, WindowMethods,
 };
 use crate::dom::bindings::codegen::UnionTypes::{
-    BooleanOrScrollIntoViewOptions, NodeOrString, TrustedHTMLOrNullIsEmptyString,
-    TrustedHTMLOrString,
+    BooleanOrScrollIntoViewOptions, NodeOrString, SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
+    TrustedHTMLOrNullIsEmptyString, TrustedHTMLOrString,
     TrustedHTMLOrTrustedScriptOrTrustedScriptURLOrString as TrustedTypeOrString,
     UnrestrictedDoubleOrKeyframeAnimationOptions, UnrestrictedDoubleOrKeyframeEffectOptions,
 };
@@ -126,7 +124,7 @@ use crate::dom::bindings::inheritance::{
 use crate::dom::bindings::num::Finite;
 use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom, MutNullableDom, ToLayout};
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{BorrowedDOMString, DOMString};
 use crate::dom::bindings::weakref::WeakRef;
 use crate::dom::csp::{CspReporting, InlineCheckType, SourcePosition};
 use crate::dom::customelementregistry::{
@@ -2371,19 +2369,16 @@ impl Element {
     }
 
     /// <https://dom.spec.whatwg.org/#concept-element-attributes-change>
-    pub(crate) fn change_attribute(&self, cx: &mut JSContext, attr: &Attr, mut value: AttrValue) {
+    pub(crate) fn change_attribute(&self, cx: &mut JSContext, attr: &Attr, value: AttrValue) {
         // Step 1. Let oldValue be attribute’s value.
-        //
-        // Clone to avoid double borrow
-        let old_value = &attr.value().clone();
         // Step 2. Set attribute’s value to value.
         self.will_mutate_attr(cx, AttrRef::Dom(attr));
-        attr.swap_value(&mut value);
+        let old_value = attr.replace_value(value);
         // Step 3. Handle attribute changes for attribute with attribute’s element, oldValue, and value.
         //
         // Clone: attribute change steps can mutates this attribute again in beforetoggle handler.
         let new_value = attr.value().clone();
-        self.handle_attribute_changes(cx, AttrRef::Dom(attr), Some(old_value), Some(&new_value));
+        self.handle_attribute_changes(cx, AttrRef::Dom(attr), Some(&old_value), Some(&new_value));
     }
 
     /// <https://dom.spec.whatwg.org/#concept-element-attributes-append>
@@ -2754,9 +2749,7 @@ impl Element {
         // This ensures that the attribute is of the expected kind for this
         // specific element. This is inefficient and should probably be done
         // differently.
-        attr.swap_value(
-            &mut vtable.parse_plain_attribute(attr.local_name(), verified_value.clone()),
-        );
+        attr.replace_value(vtable.parse_plain_attribute(attr.local_name(), verified_value.clone()));
 
         // Step 3. Let oldAttr be the result of getting an attribute given attr’s namespace, attr’s local name, and element.
         let position = self.attrs.borrow().iter().position(|old_attr| {
@@ -3112,11 +3105,7 @@ impl Element {
     }
 
     pub(crate) fn explicitly_set_tab_index(&self) -> Option<i32> {
-        if self.has_attribute(&local_name!("tabindex")) {
-            Some(self.get_int_attribute(&local_name!("tabindex"), 0))
-        } else {
-            None
-        }
+        self.get_optional_int_attribute(&local_name!("tabindex"))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-tabindex>
@@ -4106,7 +4095,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         &self,
         cx: &mut JSContext,
         html: TrustedHTMLOrString,
-        options: &SetHTMLUnsafeOptions,
+        options: SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
     ) -> ErrorResult {
         // Step 1. Let compliantHTML be the result of invoking the
         // Get Trusted Type compliant string algorithm with TrustedHTML,
@@ -4125,7 +4114,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         };
 
         // Step 3. Set and filter HTML given target, this, compliantHTML, options, and false.
-        Sanitizer::set_and_filter_html(cx, &target, self, compliant_html, options, false)?;
+        Sanitizer::set_and_filter_html(cx, &target, self, compliant_html, &options, false)?;
 
         Ok(())
     }
@@ -4362,7 +4351,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn QuerySelector(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<Option<DomRoot<Element>>> {
         let root = self.upcast::<Node>();
         root.query_selector(cx.no_gc(), selectors)
@@ -4372,7 +4361,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn QuerySelectorAll(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<DomRoot<NodeList>> {
         let root = self.upcast::<Node>();
         root.query_selector_all(cx, selectors)
@@ -4400,10 +4389,11 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
     /// <https://dom.spec.whatwg.org/#dom-element-matches>
     #[cfg_attr(crown, allow(crown::unrooted_must_root))]
-    fn Matches(&self, selectors: DOMString) -> Fallible<bool> {
+    fn Matches(&self, no_gc: &NoGC, selectors: BorrowedDOMString<'_>) -> Fallible<bool> {
         let document = self.owner_document();
         let url = document.url();
-        let Some(selectors) = parse_a_selector(&selectors.str(), &UrlExtraData(url.get_arc()))
+        let Some(selectors) =
+            parse_a_selector(selectors.as_str(no_gc), &UrlExtraData(url.get_arc()))
         else {
             return Err(Error::Syntax(
                 format!("'{selectors}' is not a valid selector").into(),
@@ -4425,16 +4415,25 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-webkitmatchesselector>
-    fn WebkitMatchesSelector(&self, selectors: DOMString) -> Fallible<bool> {
-        self.Matches(selectors)
+    fn WebkitMatchesSelector(
+        &self,
+        cx: &mut JSContext,
+        selectors: BorrowedDOMString<'_>,
+    ) -> Fallible<bool> {
+        self.Matches(cx, selectors)
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-closest>
     #[cfg_attr(crown, allow(crown::unrooted_must_root))]
-    fn Closest(&self, selectors: DOMString) -> Fallible<Option<DomRoot<Element>>> {
+    fn Closest(
+        &self,
+        cx: &mut JSContext,
+        selectors: BorrowedDOMString<'_>,
+    ) -> Fallible<Option<DomRoot<Element>>> {
         let document = self.owner_document();
         let url = document.url();
-        let Some(selectors) = parse_a_selector(&selectors.str(), &UrlExtraData(url.get_arc()))
+        let Some(selectors) =
+            parse_a_selector(selectors.as_str(cx.no_gc()), &UrlExtraData(url.get_arc()))
         else {
             return Err(Error::Syntax(Some("Invalid selector".into())));
         };

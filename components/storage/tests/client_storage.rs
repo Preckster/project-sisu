@@ -21,6 +21,7 @@ use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageKey,
     StorageProxyMap, StorageType,
 };
+use vedro::{DATABASE_FILE, RegistryEngine, Shed, SqliteEngine, database_in, keep_in_memory};
 
 fn install_test_namespace() {
     if PIPELINE_NAMESPACE.get().is_none() {
@@ -525,4 +526,85 @@ fn test_requests_fail_when_connection_is_refused() {
 #[test]
 fn test_no_storage_key_for_opaque_origins() {
     assert!(StorageKey::new(example_origin("data:text/plain,hello")).is_none());
+}
+
+#[test]
+fn test_database_of_private_pages_stays_in_memory_until_it_is_deleted() {
+    let mut engine = SqliteEngine::without_files().unwrap();
+    let bottle = engine
+        .obtain_a_storage_bottle_map(
+            Shed::Local,
+            StorageIdentifier::IndexedDB,
+            "https://example.com",
+        )
+        .unwrap();
+    let (directory, _) = engine.create_database(bottle, "db".to_owned()).unwrap();
+    let database = database_in(&directory, DATABASE_FILE);
+    let open = || {
+        let connection = Connection::open(&database).unwrap();
+        keep_in_memory(&connection, &database).unwrap();
+        connection
+    };
+    let tables = |connection: Connection| -> i64 {
+        connection
+            .query_row("SELECT count(*) FROM sqlite_schema;", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    // Neither a journal nor the temporary tables of a large statement go to a file.
+    let connection = open();
+    let journal: String = connection
+        .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+        .unwrap();
+    let temporary_store: i64 = connection
+        .query_row("PRAGMA temp_store;", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal, "memory");
+    assert_eq!(temporary_store, 2, "2 is MEMORY");
+    connection
+        .execute_batch("CREATE TABLE secret (value);")
+        .unwrap();
+    drop(connection);
+
+    // It is kept while no one else has it open, and is gone once it is deleted.
+    assert_eq!(tables(open()), 1);
+    engine.delete_database(bottle, "db".to_owned()).unwrap();
+    assert_eq!(tables(open()), 0);
+}
+
+#[test]
+fn test_closed_connection_still_answers_earlier_requests() {
+    install_test_namespace();
+    let storage_directory = DataDirectory::temporary_with_fallback(None);
+    let handle = start_thread(&storage_directory);
+
+    // Closed before the connection is established.
+    let (connection, client) = ClientStorageConnection::new().unwrap();
+    let before = storage_manager_request(&connection, StorageManagerRequest::Persisted);
+    connection.close();
+    let after = storage_manager_request(&connection, StorageManagerRequest::Persisted);
+    handle
+        .send(ClientStorageThreadMessage::NewConnection {
+            storage_key: StorageKey::new(example_origin("https://example.com")).unwrap(),
+            client,
+        })
+        .unwrap();
+    assert!(matches!(
+        before.recv().unwrap(),
+        Ok(StorageManagerResponse::Persisted(Ok(false)))
+    ));
+    assert!(after.recv().unwrap().is_err());
+
+    // Closed after the connection is established.
+    let connection = connect(&handle, example_origin("https://example.com"));
+    let first = storage_manager_request(&connection, StorageManagerRequest::Persisted);
+    assert!(first.recv().unwrap().is_ok());
+    let before = storage_manager_request(&connection, StorageManagerRequest::Estimate);
+    connection.close();
+    let after = storage_manager_request(&connection, StorageManagerRequest::Estimate);
+    assert!(matches!(
+        before.recv().unwrap(),
+        Ok(StorageManagerResponse::Estimate(Ok(_)))
+    ));
+    assert!(after.recv().unwrap().is_err());
 }

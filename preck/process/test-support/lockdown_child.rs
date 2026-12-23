@@ -19,9 +19,9 @@ mod linux {
     use std::os::unix::process::CommandExt;
     use std::process::exit;
 
-    use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, enter_with};
+    use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, PathRule, enter_with};
 
-    use crate::lockdown_probe::{FORBID_VARIABLE, Tries};
+    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Tries};
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
         match result {
@@ -137,6 +137,229 @@ mod linux {
         }
     }
 
+    /// The descriptor of `/` that the lockdown holds, found the way that code that has taken the
+    /// process over would find it: a directory that is open with `O_PATH`.
+    fn held_root() -> Option<libc::c_int> {
+        (3..4096).find(|&descriptor| {
+            // SAFETY: both calls take a number that need not be open; `status` is the room
+            // that `fstat` asks for.
+            unsafe {
+                let mut status: libc::stat = std::mem::zeroed();
+                libc::fstat(descriptor, &mut status) == 0 &&
+                    status.st_mode & libc::S_IFMT == libc::S_IFDIR &&
+                    libc::fcntl(descriptor, libc::F_GETFL) & libc::O_PATH != 0
+            }
+        })
+    }
+
+    /// `openat` in `directory`, which the filter lets through when it is the held root.
+    fn open_in(directory: libc::c_int, path: &str) -> std::io::Result<std::fs::File> {
+        let path = std::ffi::CString::new(path).expect("a path with no NUL");
+        // SAFETY: a NUL-terminated path.
+        let descriptor = unsafe { libc::openat(directory, path.as_ptr(), libc::O_RDONLY) };
+        if descriptor < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the descriptor is new and has no other owner.
+        Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(descriptor) })
+    }
+
+    fn contents(directory: libc::c_int, path: &str) -> std::io::Result<String> {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut open_in(directory, path)?, &mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Where each descriptor of a process leads, from its directory `fd`.
+    fn descriptors(directory: libc::c_int, path: &str) -> std::io::Result<String> {
+        let listing = std::os::fd::IntoRawFd::into_raw_fd(open_in(directory, path)?);
+        // SAFETY: `listing` is an open directory that the stream owns from here on.
+        let stream = unsafe { libc::fdopendir(listing) };
+        if stream.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut targets = String::new();
+        loop {
+            // SAFETY: `stream` is open, and the entry is used before the next call.
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            // SAFETY: the name of an entry ends in a NUL.
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let name = name.to_string_lossy();
+            if let Ok(target) = std::fs::read_link(format!("{path}/{name}")) {
+                targets.push_str(&target.to_string_lossy());
+                targets.push('\n');
+            }
+        }
+        // SAFETY: the stream is not used again.
+        unsafe { libc::closedir(stream) };
+        Ok(targets)
+    }
+
+    /// Make every call that changes a file's mode, owner, size, times or attributes, each by
+    /// its number, and say what each returned. The ones that take a descriptor get the standard
+    /// error. Those that remove an attribute come before those that set one.
+    fn change(target: &std::path::Path) -> Vec<String> {
+        let path = std::ffi::CString::new(target.as_os_str().as_encoded_bytes())
+            .expect("a path with no NUL");
+        let path = path.as_ptr();
+        let name = c"user.preck".as_ptr();
+        let value = c"x".as_ptr();
+        // SAFETY: these take no arguments.
+        let (user, group) = unsafe { (libc::getuid(), libc::getgid()) };
+        let times = [libc::timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        }; 2];
+        // `struct xattr_args` of `linux/xattr.h`, and `struct file_attr` of `linux/fs.h`.
+        let arguments = [value as u64, 1];
+        let attributes = [0u64; 3];
+        let mut report = Vec::new();
+        macro_rules! call {
+            ($said:literal, $number:expr $(, $argument:expr)*) => {
+                // SAFETY: every pointer is to something that outlives the call and has the
+                // size that the call reads.
+                let result = unsafe { libc::syscall($number $(, $argument)*) };
+                report.push(if result < 0 {
+                    let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    format!("call {}: os error {error}", $said)
+                } else {
+                    format!("call {}: ok", $said)
+                });
+            };
+        }
+        let here = libc::AT_FDCWD;
+        call!("removexattr", libc::SYS_removexattr, path, name);
+        call!("lremovexattr", libc::SYS_lremovexattr, path, name);
+        call!("removexattrat", 466 as libc::c_long, here, path, 0, name);
+        call!("fremovexattr", libc::SYS_fremovexattr, 2, name);
+        call!("setxattr", libc::SYS_setxattr, path, name, value, 1usize, 0);
+        call!(
+            "lsetxattr",
+            libc::SYS_lsetxattr,
+            path,
+            name,
+            value,
+            1usize,
+            0
+        );
+        call!(
+            "setxattrat",
+            463 as libc::c_long,
+            here,
+            path,
+            0,
+            name,
+            arguments.as_ptr(),
+            16usize
+        );
+        call!("fsetxattr", libc::SYS_fsetxattr, 2, name, value, 1usize, 0);
+        #[cfg(target_arch = "x86_64")]
+        {
+            call!("chmod", libc::SYS_chmod, path, 0o644);
+            call!("chown", libc::SYS_chown, path, user, group);
+            call!("lchown", libc::SYS_lchown, path, user, group);
+            call!("utime", libc::SYS_utime, path, 0usize);
+            call!("utimes", libc::SYS_utimes, path, 0usize);
+            call!("futimesat", libc::SYS_futimesat, here, path, 0usize);
+        }
+        call!("fchmod", libc::SYS_fchmod, 2, 0o600);
+        call!("fchmodat", libc::SYS_fchmodat, here, path, 0o640);
+        call!("fchmodat2", libc::SYS_fchmodat2, here, path, 0o604, 0);
+        call!("fchown", libc::SYS_fchown, 2, user, group);
+        call!("fchownat", libc::SYS_fchownat, here, path, user, group, 0);
+        call!(
+            "file_setattr",
+            469 as libc::c_long,
+            here,
+            path,
+            attributes.as_ptr(),
+            24usize,
+            0
+        );
+        call!(
+            "utimensat",
+            libc::SYS_utimensat,
+            here,
+            path,
+            times.as_ptr(),
+            0
+        );
+        call!("truncate", libc::SYS_truncate, path, 0i64);
+        call!(
+            "open_tree_attr",
+            467 as libc::c_long,
+            here,
+            path,
+            0,
+            0usize,
+            0usize
+        );
+        // The same calls by their x32 numbers, which have bit 30 set.
+        #[cfg(target_arch = "x86_64")]
+        {
+            const X32: libc::c_long = 0x4000_0000;
+            call!("x32 chmod", X32 | libc::SYS_chmod, path, 0o644);
+            call!(
+                "x32 socket",
+                X32 | libc::SYS_socket,
+                libc::AF_INET,
+                libc::SOCK_STREAM,
+                0
+            );
+        }
+        report
+    }
+
+    /// The five places of issue #621: whether the secret of the first process is found in each.
+    /// Then what is next to the listed files, and the calls that change a file.
+    fn look_for(look: &Look) -> Vec<String> {
+        let Look { first, secret, .. } = look;
+        let root = held_root();
+        let directory = root.unwrap_or(libc::AT_FDCWD);
+        // For the paths from `/`: with no lockdown there is no held root, and `/` is opened.
+        let from_root = root.unwrap_or_else(|| {
+            // SAFETY: a NUL-terminated path; the descriptor lives as long as the process.
+            unsafe { libc::open(c"/".as_ptr(), libc::O_PATH | libc::O_DIRECTORY) }
+        });
+        let mut report = vec![format!("held root: {}", root.is_some())];
+        let at = |name: &str| format!("/proc/{first}/{name}");
+        let said = |name: &str, read: std::io::Result<String>| match read {
+            Ok(text) if text.contains(secret) => format!("{name}: found"),
+            Ok(_) => format!("{name}: read, without the secret"),
+            Err(error) => format!("{name}: os error {}", error.raw_os_error().unwrap_or(0)),
+        };
+        for name in ["environ", "maps", "cmdline"] {
+            report.push(said(name, contents(directory, &at(name))));
+        }
+        report.push(said("fd", descriptors(directory, &at("fd"))));
+        report.push(said(
+            "cwd",
+            std::fs::read_link(at("cwd")).map(|path| path.to_string_lossy().into_owned()),
+        ));
+        for name in ["environ", "maps", "cmdline"] {
+            report.push(said(
+                &format!("{name} from the root"),
+                contents(from_root, &format!("proc/{first}/{name}")),
+            ));
+        }
+        for path in &look.beside {
+            report.push(result(
+                &format!("beside {path}"),
+                open_in(from_root, path).map(|_| ()),
+            ));
+        }
+        report.extend(change(&look.target));
+        report
+    }
+
+    /// For the test's control: the same child with nothing taken from it.
+    struct NoLockdown;
+
+    impl Lockdown for NoLockdown {}
+
     pub fn main() {
         let mut arguments = std::env::args().skip(1);
         let (Some(flag), Some(token)) = (arguments.next(), arguments.next()) else {
@@ -148,9 +371,22 @@ mod linux {
             exit(2);
         }
 
+        let rule = std::env::var(RULE_VARIABLE).unwrap_or_default();
         let lockdown = LinuxLockdown::new()
-            .forbid_new_machine_code(std::env::var(FORBID_VARIABLE).is_ok_and(|v| v == "1"));
-        let bootstrap = match enter_with::<Tries>(token, Some(&lockdown as &dyn Lockdown)) {
+            .forbid_new_machine_code(std::env::var(FORBID_VARIABLE).is_ok_and(|v| v == "1"))
+            .path_rule(if rule == "landlock" {
+                PathRule::Landlock
+            } else {
+                PathRule::default()
+            });
+        // `none` is a lockdown that does nothing: a child that was told to lock itself down
+        // does not start without one.
+        let lockdown: &dyn Lockdown = if rule == "none" {
+            &NoLockdown
+        } else {
+            &lockdown
+        };
+        let bootstrap = match enter_with::<Tries>(token, Some(lockdown)) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
                 eprintln!("could not enter: {error}");
@@ -159,6 +395,11 @@ mod linux {
         };
         let tries = bootstrap.started().expect("the launcher is still there");
 
+        if let Some(look) = &tries.look {
+            let report = look_for(look);
+            tries.reply.send(report).expect("the test is still there");
+            return;
+        }
         let mut report = Vec::new();
         report.push(result("open", std::fs::File::open(&tries.path).map(|_| ())));
         // The same from another thread: the filter holds for every thread.
@@ -243,6 +484,25 @@ mod linux {
         report.push(result(
             "cpu capacity",
             std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpu_capacity").map(|_| ()),
+        ));
+        // How much processor time the control group may use, which Rust's standard library reads.
+        if let Some(limit) = crate::lockdown_probe::processor_limit_of_this_group() {
+            report.push(result(
+                "processor limit",
+                std::fs::File::open(limit).map(|_| ()),
+            ));
+        }
+        // What Rust's standard library makes of the limit: it looks for `cgroup.controllers`
+        // before it reads one.
+        if let Some(group) = crate::lockdown_probe::group_of_this_process() {
+            let controllers = std::path::Path::new("/")
+                .join(group)
+                .join("cgroup.controllers");
+            report.push(result("cgroup controllers", std::fs::metadata(controllers)));
+        }
+        report.push(format!(
+            "parallelism: {}",
+            std::thread::available_parallelism().map_or(0, |number| number.get())
         ));
         // The time zone: where the machine has the files they read, and "not found" where it has
         // not, but never a refusal.

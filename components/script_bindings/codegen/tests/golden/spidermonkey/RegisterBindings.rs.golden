@@ -55,6 +55,7 @@ pub fn InitAllStatics<D: DomTypes>
         GenericBindings::StorageBinding::Storage_Binding::init_statics::<D>();
         GenericBindings::TestArgumentsBinding::TestArguments_Binding::init_statics::<D>();
         GenericBindings::TestAttributeExtrasBinding::TestAttributeExtras_Binding::init_statics::<D>();
+        GenericBindings::TestBorrowedStringsBinding::TestBorrowedStrings_Binding::init_statics::<D>();
         GenericBindings::TestBuffersBinding::TestBuffers_Binding::init_statics::<D>();
         GenericBindings::TestCallbacksBinding::TestCallbacks_Binding::init_statics::<D>();
         GenericBindings::TestDictionariesBinding::TestDictionaries_Binding::init_statics::<D>();

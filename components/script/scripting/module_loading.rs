@@ -58,8 +58,11 @@ use crate::dom::promise::promisenativehandler::{Callback, PromiseNativeHandler};
 #[cfg(feature = "spidermonkey")]
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 #[cfg(feature = "spidermonkey")]
+use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
 #[cfg(feature = "spidermonkey")]
+use crate::dom::workletglobalscope::WorkletGlobalScope;
 use crate::realms::enter_auto_realm;
 #[cfg(feature = "spidermonkey")]
 use crate::runtime::script_runtime::IntroductionType;
@@ -109,11 +112,21 @@ pub(crate) struct LoadState {
         DomRefCell<Option<Box<dyn FnOnce(&mut JSContext, Option<Rc<ModuleTree>>)>>>,
 }
 
+impl LoadState {
+    /// Release what this load holds, because it can no longer finish.
+    pub(crate) fn abandon(&self) {
+        let on_complete = self.on_complete.borrow_mut().take();
+        let module_script = self.module_script.borrow_mut().take();
+        // Drop them only once the cells are no longer borrowed.
+        drop((on_complete, module_script));
+    }
+}
+
 #[cfg(feature = "spidermonkey")]
 const LOAD_REACTION_HOST_DEFINED_SLOT: usize = 0;
 
 #[cfg(feature = "spidermonkey")]
-fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Box<LoadState> {
+fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Rc<LoadState> {
     rooted!(&in(cx) let host_defined = unsafe { *GetFunctionNativeReserved(args.callee(), LOAD_REACTION_HOST_DEFINED_SLOT) });
     unsafe {
         SetFunctionNativeReserved(
@@ -123,7 +136,7 @@ fn take_state_from_reserved_slot(cx: &mut JSContext, args: &CallArgs) -> Box<Loa
         )
     };
     assert!(!host_defined.get().is_undefined());
-    unsafe { Box::from_raw((*host_defined).to_private() as *mut LoadState) }
+    unsafe { Rc::from_raw((*host_defined).to_private() as *const LoadState) }
 }
 
 #[cfg(feature = "spidermonkey")]
@@ -141,7 +154,10 @@ unsafe extern "C" fn on_load_requested_modules_resolved(
 
     let state = take_state_from_reserved_slot(cx, &args);
 
-    let on_complete = state.on_complete.safe_borrow_mut(cx).take().unwrap();
+    // Both are gone if the load was abandoned.
+    let Some(on_complete) = state.on_complete.safe_borrow_mut(cx).take() else {
+        return true;
+    };
     let module_script = state.module_script.safe_borrow_mut(cx).take().unwrap();
 
     let record = module_script.record().unwrap();
@@ -181,7 +197,10 @@ unsafe extern "C" fn on_load_requested_modules_rejected(
 
     let error = unsafe { Handle::from_raw(args.get(0)) };
 
-    let on_complete = state.on_complete.safe_borrow_mut(cx).take().unwrap();
+    // Both are gone if the load was abandoned.
+    let Some(on_complete) = state.on_complete.safe_borrow_mut(cx).take() else {
+        return true;
+    };
     let module_script = state.module_script.safe_borrow_mut(cx).take().unwrap();
 
     // https://html.spec.whatwg.org/multipage/#fetch-the-descendants-of-and-link-a-module-script
@@ -215,13 +234,13 @@ fn load_state_from_handle_value<'a>(reference_private: Handle<'a, JSVal>) -> Opt
     unsafe { (reference_private.get().to_private() as *const LoadState).as_ref() }
 }
 
-/// On Boa, loading the modules that a module requests is a stub: module loading is milestone 6c's, and a page with
-/// no script has no module to load.
+/// On Boa, loading the modules that a module requests is a stub: module loading is milestone 6c's. No script reaches
+/// it, because no module script has a record before then (`ModuleTree::not_supported`).
 #[cfg(not(feature = "spidermonkey"))]
 pub(crate) fn load_requested_modules(
     _cx: &mut CurrentRealm,
     _module: Handle<*mut JSObject>,
-    _load_state: Box<LoadState>,
+    _load_state: Rc<LoadState>,
 ) {
     js::boa_stub!("loading the modules that a module requests", "6c")
 }
@@ -230,9 +249,9 @@ pub(crate) fn load_requested_modules(
 pub(crate) fn load_requested_modules(
     cx: &mut CurrentRealm,
     module: Handle<*mut JSObject>,
-    load_state: Box<LoadState>,
+    load_state: Rc<LoadState>,
 ) {
-    rooted!(&in(cx) let host_defined = PrivateValue(Box::into_raw(load_state) as *const _ as *const c_void));
+    rooted!(&in(cx) let host_defined = PrivateValue(Rc::into_raw(load_state) as *const c_void));
 
     unsafe {
         rooted!(&in(cx) let on_resolved = NewFunctionWithReserved(
@@ -438,7 +457,18 @@ pub(crate) fn host_load_imported_module(
 
     let load_state = load_state_from_handle_value(host_defined);
 
-    // TODO Step 2. If settingsObject's global object implements WorkletGlobalScope or ServiceWorkerGlobalScope and loadState is undefined, then:
+    // Step 2. If settingsObject's global object implements WorkletGlobalScope or
+    // ServiceWorkerGlobalScope and loadState is undefined, then:
+    if (global_scope.is::<WorkletGlobalScope>() || global_scope.is::<ServiceWorkerGlobalScope>()) &&
+        load_state.is_none()
+    {
+        // Step 2.1. Perform FinishLoadingImportedModule(referrer, moduleRequest, payload, ThrowCompletion(a new TypeError)).
+        throw_type_error(cx, c"Dynamic import is not supported in this scope");
+        unsafe { FinishLoadingImportedModuleFailedWithPendingException(cx, payload) };
+
+        // Step 2.2. Return.
+        return;
+    }
 
     // Step 3. Let referencingScript be null.
     rooted!(&in(cx) let mut script_private = UndefinedValue());

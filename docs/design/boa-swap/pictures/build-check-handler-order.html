@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The order of the scopes of an event handler attribute (issue #628), as the HTML Standard has it: the element
+     before its form (`id`, `title`), the form before the document (`URL`, which the form has as the name of its
+     control). The page must show what build-check-handler-order-expected.html shows. For the Boa build only:
+     Servo gives SpiderMonkey the three objects the other way round. -->
+<title>Build check</title><pre id="log"></pre>
+<form id="outer" title="form" hidden>
+<input name="URL">
+<button id="b" type="button" title="element"
+        onclick="document.getElementById('log').textContent += [id, title, typeof URL].join(' ') + '\n'">b</button>
+</form>
+<script>
+document.getElementById("b").click();
+</script>

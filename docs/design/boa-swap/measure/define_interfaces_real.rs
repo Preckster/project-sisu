@@ -79,6 +79,7 @@ mod measure {
     use embedder_traits::resources::ResourceBytes;
     use layout::LayoutFactoryImpl;
     use net::image_cache::ImageCacheFactoryImpl;
+    use pixels::DefaultImageCodec;
     use script::test::real_window::{
         DefinitionPhase, Thread, observe_definition, with_a_script_thread,
     };
@@ -232,7 +233,10 @@ mod measure {
 
     fn child() {
         let layout = Arc::new(LayoutFactoryImpl());
-        let image_cache = Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![])));
+        let image_cache = Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        ));
         with_a_script_thread(layout, image_cache, |thread| {
             observe_definition(Some(observe));
             let mut out = Vec::new();

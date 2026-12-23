@@ -22,8 +22,8 @@ pub(crate) use crate::dom::bindings::codegen::GenericBindings::TestJsonChildBind
 
         const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestJsonChild;
 
-        const PROTO_FIRST: u16 = 18;
-        const PROTO_LAST: u16 = 18;
+        const PROTO_FIRST: u16 = 19;
+        const PROTO_LAST: u16 = 19;
     }
 
 

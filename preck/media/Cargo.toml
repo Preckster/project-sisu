@@ -1,0 +1,44 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "preck-media"
+version = "0.1.0"
+authors = ["Preck.Dev"]
+repository = "https://github.com/Preckster/project-sisu"
+description = "The protocol between a content process and its media process, and both ends of it (section 8.4 of docs/design/process-broker.md)."
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "preck_media"
+path = "src/lib.rs"
+
+# Every dependency is one the engine already has. `servo-media`, `-player`, `-streams` and
+# `-traits` are the interfaces that the two ends implement and drive (no media library comes with
+# them), `servo-base` has the callback and the seek lock that those interfaces name, `ipc-channel`
+# is the channel and its shared memory, and `data-url` parses the type of `canPlayType` as the
+# GStreamer backend does.
+[dependencies]
+data-url = { workspace = true }
+ipc-channel = { workspace = true }
+log = { workspace = true }
+malloc_size_of = { workspace = true }
+malloc_size_of_derive = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+servo-base = { workspace = true }
+servo-media = { workspace = true }
+servo-media-player = { workspace = true }
+servo-media-streams = { workspace = true }
+servo-media-traits = { workspace = true }
+
+[dev-dependencies]
+servo-media-dummy = { workspace = true }
+
+[lints]
+workspace = true
