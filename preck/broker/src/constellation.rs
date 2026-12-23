@@ -383,6 +383,15 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
             origin_of_a_held_site(record, "ScheduleBroadcast", &broadcast.origin)
         },
 
+        // Upstream's new way to storage: the constellation hands the process's end to the
+        // client-storage thread, and what goes over the connection afterwards does not come past
+        // the gate of the client-storage channel (checks 2 and 3). Nothing sends it yet, so it is
+        // refused, whatever its origin. The end that is dropped with it closes the connection.
+        M::NewClientStorageConnection(..) => Err(Refused::new(
+            "NewClientStorageConnection",
+            "it asked for a connection to storage that does not go through its gate".to_owned(),
+        )),
+
         // F10: the address that a page says it was redirected to is not the process's to say.
         // It is the address that the constellation put the page at, or one that the network's
         // answer to the page's navigation named.
@@ -464,6 +473,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::NewBroadcastChannelNameInRouter(..) |
         M::RemoveBroadcastChannelNameInRouter(..) |
         M::ScheduleBroadcast(..) |
+        M::NewClientStorageConnection(..) |
         M::RegisterInterest(_) |
         M::UnregisterInterest(_) |
         M::BroadcastStorageEvent(..) |
@@ -671,6 +681,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ChangeWorkerAnimationFrameProviderState(..) |
         M::CreateCanvasPaintThread(..) |
         M::LogEntry(..) => true,
+        M::NewClientStorageConnection(..) |
         M::ConnectSharedWorker(_) |
         M::ServiceWorkerStateUpdateDone(..) |
         M::ServiceWorkerAlgorithm(_) |

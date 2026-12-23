@@ -1,0 +1,353 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The raw lines behind the tables of milestone-5-kernels.md, in the order in which they were measured.
+# The first part is the input of measure/kernel_table.py, the second is the standard error of measure/gc_pause.py.
+
+boa-servoshell 1 BENCH fib(27) 107 ms checksum 196418
+boa-servoshell 1 BENCH sieve(2e6) 973 ms checksum 148933
+boa-servoshell 1 BENCH objects(3e5) 1167 ms checksum 750052
+boa-servoshell 1 BENCH arrays(2e5) 532 ms checksum 288109
+boa-servoshell 1 BENCH strings(4e4) 1884 ms checksum 579317
+boa-servoshell 1 BENCH json(2e4 x5) 1455 ms checksum 100020
+boa-servoshell 1 BENCH total 6118 ms
+boa-fork 1 BENCH fib(27) 103 ms checksum 196418
+boa-fork 1 BENCH sieve(2e6) 934 ms checksum 148933
+boa-fork 1 BENCH objects(3e5) 1085 ms checksum 750052
+boa-fork 1 BENCH arrays(2e5) 510 ms checksum 288109
+boa-fork 1 BENCH strings(4e4) 1951 ms checksum 579317
+boa-fork 1 BENCH json(2e4 x5) 1516 ms checksum 100020
+boa-fork 1 BENCH total 6099 ms
+boa-fork 1 BENCH wall 6099 ms
+boa 1 BENCH fib(27) 105 ms checksum 196418
+boa 1 BENCH sieve(2e6) 913 ms checksum 148933
+boa 1 BENCH objects(3e5) 1061 ms checksum 750052
+boa 1 BENCH arrays(2e5) 454 ms checksum 288109
+boa 1 BENCH strings(4e4) 1793 ms checksum 579317
+boa 1 BENCH json(2e4 x5) 1964 ms checksum 100020
+boa 1 BENCH total 6290 ms
+boa 1 BENCH wall 6291 ms
+sm-nojit 1 BENCH fib(27) 58 ms checksum 196418
+sm-nojit 1 BENCH sieve(2e6) 357 ms checksum 148933
+sm-nojit 1 BENCH objects(3e5) 307 ms checksum 750052
+sm-nojit 1 BENCH arrays(2e5) 130 ms checksum 288109
+sm-nojit 1 BENCH strings(4e4) 57 ms checksum 579317
+sm-nojit 1 BENCH json(2e4 x5) 81 ms checksum 100020
+sm-nojit 1 BENCH total 990 ms
+sm 1 BENCH fib(27) 5 ms checksum 196418
+sm 1 BENCH sieve(2e6) 8 ms checksum 148933
+sm 1 BENCH objects(3e5) 6 ms checksum 750052
+sm 1 BENCH arrays(2e5) 11 ms checksum 288109
+sm 1 BENCH strings(4e4) 15 ms checksum 579317
+sm 1 BENCH json(2e4 x5) 69 ms checksum 100020
+sm 1 BENCH total 114 ms
+boa-servoshell 2 BENCH fib(27) 103 ms checksum 196418
+boa-servoshell 2 BENCH sieve(2e6) 905 ms checksum 148933
+boa-servoshell 2 BENCH objects(3e5) 964 ms checksum 750052
+boa-servoshell 2 BENCH arrays(2e5) 458 ms checksum 288109
+boa-servoshell 2 BENCH strings(4e4) 1714 ms checksum 579317
+boa-servoshell 2 BENCH json(2e4 x5) 1312 ms checksum 100020
+boa-servoshell 2 BENCH total 5456 ms
+boa-fork 2 BENCH fib(27) 99 ms checksum 196418
+boa-fork 2 BENCH sieve(2e6) 887 ms checksum 148933
+boa-fork 2 BENCH objects(3e5) 1021 ms checksum 750052
+boa-fork 2 BENCH arrays(2e5) 468 ms checksum 288109
+boa-fork 2 BENCH strings(4e4) 1718 ms checksum 579317
+boa-fork 2 BENCH json(2e4 x5) 1414 ms checksum 100020
+boa-fork 2 BENCH total 5607 ms
+boa-fork 2 BENCH wall 5609 ms
+boa 2 BENCH fib(27) 105 ms checksum 196418
+boa 2 BENCH sieve(2e6) 1338 ms checksum 148933
+boa 2 BENCH objects(3e5) 1844 ms checksum 750052
+boa 2 BENCH arrays(2e5) 741 ms checksum 288109
+boa 2 BENCH strings(4e4) 2443 ms checksum 579317
+boa 2 BENCH json(2e4 x5) 2790 ms checksum 100020
+boa 2 BENCH total 9261 ms
+boa 2 BENCH wall 9262 ms
+sm-nojit 2 BENCH fib(27) 63 ms checksum 196418
+sm-nojit 2 BENCH sieve(2e6) 573 ms checksum 148933
+sm-nojit 2 BENCH objects(3e5) 576 ms checksum 750052
+sm-nojit 2 BENCH arrays(2e5) 227 ms checksum 288109
+sm-nojit 2 BENCH strings(4e4) 103 ms checksum 579317
+sm-nojit 2 BENCH json(2e4 x5) 160 ms checksum 100020
+sm-nojit 2 BENCH total 1702 ms
+sm 2 BENCH fib(27) 5 ms checksum 196418
+sm 2 BENCH sieve(2e6) 12 ms checksum 148933
+sm 2 BENCH objects(3e5) 8 ms checksum 750052
+sm 2 BENCH arrays(2e5) 12 ms checksum 288109
+sm 2 BENCH strings(4e4) 14 ms checksum 579317
+sm 2 BENCH json(2e4 x5) 104 ms checksum 100020
+sm 2 BENCH total 155 ms
+boa-servoshell 3 BENCH fib(27) 125 ms checksum 196418
+boa-servoshell 3 BENCH sieve(2e6) 1468 ms checksum 148933
+boa-servoshell 3 BENCH objects(3e5) 1754 ms checksum 750052
+boa-servoshell 3 BENCH arrays(2e5) 703 ms checksum 288109
+boa-servoshell 3 BENCH strings(4e4) 2277 ms checksum 579317
+boa-servoshell 3 BENCH json(2e4 x5) 1437 ms checksum 100020
+boa-servoshell 3 BENCH total 7764 ms
+boa-fork 3 BENCH fib(27) 158 ms checksum 196418
+boa-fork 3 BENCH sieve(2e6) 1312 ms checksum 148933
+boa-fork 3 BENCH objects(3e5) 1077 ms checksum 750052
+boa-fork 3 BENCH arrays(2e5) 465 ms checksum 288109
+boa-fork 3 BENCH strings(4e4) 1730 ms checksum 579317
+boa-fork 3 BENCH json(2e4 x5) 1401 ms checksum 100020
+boa-fork 3 BENCH total 6143 ms
+boa-fork 3 BENCH wall 6145 ms
+boa 3 BENCH fib(27) 107 ms checksum 196418
+boa 3 BENCH sieve(2e6) 878 ms checksum 148933
+boa 3 BENCH objects(3e5) 974 ms checksum 750052
+boa 3 BENCH arrays(2e5) 457 ms checksum 288109
+boa 3 BENCH strings(4e4) 1691 ms checksum 579317
+boa 3 BENCH json(2e4 x5) 1851 ms checksum 100020
+boa 3 BENCH total 5958 ms
+boa 3 BENCH wall 5959 ms
+sm-nojit 3 BENCH fib(27) 55 ms checksum 196418
+sm-nojit 3 BENCH sieve(2e6) 343 ms checksum 148933
+sm-nojit 3 BENCH objects(3e5) 296 ms checksum 750052
+sm-nojit 3 BENCH arrays(2e5) 122 ms checksum 288109
+sm-nojit 3 BENCH strings(4e4) 55 ms checksum 579317
+sm-nojit 3 BENCH json(2e4 x5) 77 ms checksum 100020
+sm-nojit 3 BENCH total 948 ms
+sm 3 BENCH fib(27) 2 ms checksum 196418
+sm 3 BENCH sieve(2e6) 9 ms checksum 148933
+sm 3 BENCH objects(3e5) 5 ms checksum 750052
+sm 3 BENCH arrays(2e5) 9 ms checksum 288109
+sm 3 BENCH strings(4e4) 11 ms checksum 579317
+sm 3 BENCH json(2e4 x5) 67 ms checksum 100020
+sm 3 BENCH total 103 ms
+boa-servoshell 4 BENCH fib(27) 99 ms checksum 196418
+boa-servoshell 4 BENCH sieve(2e6) 883 ms checksum 148933
+boa-servoshell 4 BENCH objects(3e5) 939 ms checksum 750052
+boa-servoshell 4 BENCH arrays(2e5) 454 ms checksum 288109
+boa-servoshell 4 BENCH strings(4e4) 1661 ms checksum 579317
+boa-servoshell 4 BENCH json(2e4 x5) 1298 ms checksum 100020
+boa-servoshell 4 BENCH total 5334 ms
+boa-fork 4 BENCH fib(27) 101 ms checksum 196418
+boa-fork 4 BENCH sieve(2e6) 881 ms checksum 148933
+boa-fork 4 BENCH objects(3e5) 950 ms checksum 750052
+boa-fork 4 BENCH arrays(2e5) 454 ms checksum 288109
+boa-fork 4 BENCH strings(4e4) 1675 ms checksum 579317
+boa-fork 4 BENCH json(2e4 x5) 1359 ms checksum 100020
+boa-fork 4 BENCH total 5420 ms
+boa-fork 4 BENCH wall 5421 ms
+boa 4 BENCH fib(27) 97 ms checksum 196418
+boa 4 BENCH sieve(2e6) 887 ms checksum 148933
+boa 4 BENCH objects(3e5) 1033 ms checksum 750052
+boa 4 BENCH arrays(2e5) 449 ms checksum 288109
+boa 4 BENCH strings(4e4) 1689 ms checksum 579317
+boa 4 BENCH json(2e4 x5) 1842 ms checksum 100020
+boa 4 BENCH total 5997 ms
+boa 4 BENCH wall 5997 ms
+sm-nojit 4 BENCH fib(27) 54 ms checksum 196418
+sm-nojit 4 BENCH sieve(2e6) 352 ms checksum 148933
+sm-nojit 4 BENCH objects(3e5) 308 ms checksum 750052
+sm-nojit 4 BENCH arrays(2e5) 128 ms checksum 288109
+sm-nojit 4 BENCH strings(4e4) 55 ms checksum 579317
+sm-nojit 4 BENCH json(2e4 x5) 76 ms checksum 100020
+sm-nojit 4 BENCH total 973 ms
+sm 4 BENCH fib(27) 2 ms checksum 196418
+sm 4 BENCH sieve(2e6) 9 ms checksum 148933
+sm 4 BENCH objects(3e5) 5 ms checksum 750052
+sm 4 BENCH arrays(2e5) 10 ms checksum 288109
+sm 4 BENCH strings(4e4) 12 ms checksum 579317
+sm 4 BENCH json(2e4 x5) 66 ms checksum 100020
+sm 4 BENCH total 104 ms
+boa-servoshell 5 BENCH fib(27) 101 ms checksum 196418
+boa-servoshell 5 BENCH sieve(2e6) 869 ms checksum 148933
+boa-servoshell 5 BENCH objects(3e5) 972 ms checksum 750052
+boa-servoshell 5 BENCH arrays(2e5) 459 ms checksum 288109
+boa-servoshell 5 BENCH strings(4e4) 1661 ms checksum 579317
+boa-servoshell 5 BENCH json(2e4 x5) 1353 ms checksum 100020
+boa-servoshell 5 BENCH total 5415 ms
+boa-fork 5 BENCH fib(27) 100 ms checksum 196418
+boa-fork 5 BENCH sieve(2e6) 873 ms checksum 148933
+boa-fork 5 BENCH objects(3e5) 959 ms checksum 750052
+boa-fork 5 BENCH arrays(2e5) 465 ms checksum 288109
+boa-fork 5 BENCH strings(4e4) 1668 ms checksum 579317
+boa-fork 5 BENCH json(2e4 x5) 1363 ms checksum 100020
+boa-fork 5 BENCH total 5428 ms
+boa-fork 5 BENCH wall 5428 ms
+boa 5 BENCH fib(27) 96 ms checksum 196418
+boa 5 BENCH sieve(2e6) 870 ms checksum 148933
+boa 5 BENCH objects(3e5) 992 ms checksum 750052
+boa 5 BENCH arrays(2e5) 448 ms checksum 288109
+boa 5 BENCH strings(4e4) 1680 ms checksum 579317
+boa 5 BENCH json(2e4 x5) 1904 ms checksum 100020
+boa 5 BENCH total 5990 ms
+boa 5 BENCH wall 5991 ms
+sm-nojit 5 BENCH fib(27) 53 ms checksum 196418
+sm-nojit 5 BENCH sieve(2e6) 343 ms checksum 148933
+sm-nojit 5 BENCH objects(3e5) 297 ms checksum 750052
+sm-nojit 5 BENCH arrays(2e5) 123 ms checksum 288109
+sm-nojit 5 BENCH strings(4e4) 57 ms checksum 579317
+sm-nojit 5 BENCH json(2e4 x5) 79 ms checksum 100020
+sm-nojit 5 BENCH total 952 ms
+sm 5 BENCH fib(27) 2 ms checksum 196418
+sm 5 BENCH sieve(2e6) 8 ms checksum 148933
+sm 5 BENCH objects(3e5) 5 ms checksum 750052
+sm 5 BENCH arrays(2e5) 10 ms checksum 288109
+sm 5 BENCH strings(4e4) 15 ms checksum 579317
+sm 5 BENCH json(2e4 x5) 70 ms checksum 100020
+sm 5 BENCH total 110 ms
+boa-servoshell 6 BENCH fib(27) 105 ms checksum 196418
+boa-servoshell 6 BENCH sieve(2e6) 878 ms checksum 148933
+boa-servoshell 6 BENCH objects(3e5) 931 ms checksum 750052
+boa-servoshell 6 BENCH arrays(2e5) 463 ms checksum 288109
+boa-servoshell 6 BENCH strings(4e4) 1656 ms checksum 579317
+boa-servoshell 6 BENCH json(2e4 x5) 1285 ms checksum 100020
+boa-servoshell 6 BENCH total 5318 ms
+boa-fork 6 BENCH fib(27) 99 ms checksum 196418
+boa-fork 6 BENCH sieve(2e6) 893 ms checksum 148933
+boa-fork 6 BENCH objects(3e5) 952 ms checksum 750052
+boa-fork 6 BENCH arrays(2e5) 459 ms checksum 288109
+boa-fork 6 BENCH strings(4e4) 1679 ms checksum 579317
+boa-fork 6 BENCH json(2e4 x5) 1377 ms checksum 100020
+boa-fork 6 BENCH total 5459 ms
+boa-fork 6 BENCH wall 5459 ms
+boa 6 BENCH fib(27) 96 ms checksum 196418
+boa 6 BENCH sieve(2e6) 892 ms checksum 148933
+boa 6 BENCH objects(3e5) 986 ms checksum 750052
+boa 6 BENCH arrays(2e5) 460 ms checksum 288109
+boa 6 BENCH strings(4e4) 1719 ms checksum 579317
+boa 6 BENCH json(2e4 x5) 1966 ms checksum 100020
+boa 6 BENCH total 6119 ms
+boa 6 BENCH wall 6120 ms
+sm-nojit 6 BENCH fib(27) 56 ms checksum 196418
+sm-nojit 6 BENCH sieve(2e6) 351 ms checksum 148933
+sm-nojit 6 BENCH objects(3e5) 307 ms checksum 750052
+sm-nojit 6 BENCH arrays(2e5) 127 ms checksum 288109
+sm-nojit 6 BENCH strings(4e4) 55 ms checksum 579317
+sm-nojit 6 BENCH json(2e4 x5) 79 ms checksum 100020
+sm-nojit 6 BENCH total 975 ms
+sm 6 BENCH fib(27) 2 ms checksum 196418
+sm 6 BENCH sieve(2e6) 9 ms checksum 148933
+sm 6 BENCH objects(3e5) 5 ms checksum 750052
+sm 6 BENCH arrays(2e5) 11 ms checksum 288109
+sm 6 BENCH strings(4e4) 12 ms checksum 579317
+sm 6 BENCH json(2e4 x5) 66 ms checksum 100020
+sm 6 BENCH total 105 ms
+boa-servoshell 7 BENCH fib(27) 103 ms checksum 196418
+boa-servoshell 7 BENCH sieve(2e6) 883 ms checksum 148933
+boa-servoshell 7 BENCH objects(3e5) 943 ms checksum 750052
+boa-servoshell 7 BENCH arrays(2e5) 453 ms checksum 288109
+boa-servoshell 7 BENCH strings(4e4) 1716 ms checksum 579317
+boa-servoshell 7 BENCH json(2e4 x5) 1341 ms checksum 100020
+boa-servoshell 7 BENCH total 5439 ms
+boa-fork 7 BENCH fib(27) 99 ms checksum 196418
+boa-fork 7 BENCH sieve(2e6) 897 ms checksum 148933
+boa-fork 7 BENCH objects(3e5) 1054 ms checksum 750052
+boa-fork 7 BENCH arrays(2e5) 457 ms checksum 288109
+boa-fork 7 BENCH strings(4e4) 1672 ms checksum 579317
+boa-fork 7 BENCH json(2e4 x5) 1570 ms checksum 100020
+boa-fork 7 BENCH total 5749 ms
+boa-fork 7 BENCH wall 5749 ms
+boa 7 BENCH fib(27) 98 ms checksum 196418
+boa 7 BENCH sieve(2e6) 877 ms checksum 148933
+boa 7 BENCH objects(3e5) 1146 ms checksum 750052
+boa 7 BENCH arrays(2e5) 478 ms checksum 288109
+boa 7 BENCH strings(4e4) 1759 ms checksum 579317
+boa 7 BENCH json(2e4 x5) 1841 ms checksum 100020
+boa 7 BENCH total 6199 ms
+boa 7 BENCH wall 6200 ms
+sm-nojit 7 BENCH fib(27) 55 ms checksum 196418
+sm-nojit 7 BENCH sieve(2e6) 345 ms checksum 148933
+sm-nojit 7 BENCH objects(3e5) 298 ms checksum 750052
+sm-nojit 7 BENCH arrays(2e5) 121 ms checksum 288109
+sm-nojit 7 BENCH strings(4e4) 55 ms checksum 579317
+sm-nojit 7 BENCH json(2e4 x5) 77 ms checksum 100020
+sm-nojit 7 BENCH total 951 ms
+sm 7 BENCH fib(27) 2 ms checksum 196418
+sm 7 BENCH sieve(2e6) 10 ms checksum 148933
+sm 7 BENCH objects(3e5) 6 ms checksum 750052
+sm 7 BENCH arrays(2e5) 10 ms checksum 288109
+sm 7 BENCH strings(4e4) 12 ms checksum 579317
+sm 7 BENCH json(2e4 x5) 56 ms checksum 100020
+sm 7 BENCH total 96 ms
+
+boa, run 1
+  0 build 0 longest 0.00 pauses 0.58,0.59,0.52,0.39,0.37 freed 0.36
+  100000 build 550 longest 29.77 pauses 25.69,23.46,22.28,21.60,21.94 freed 15.73
+  1000000 build 5335 longest 261.00 pauses 314.29,294.84,295.13,291.67,296.13 freed 195.63
+sm-nojit, run 1
+  0 build 0 longest 0.00 pauses 0.25,0.22,0.24,0.16,0.35 freed 0.14
+  100000 build 172 longest 2.00 pauses 18.60,18.32,18.18,17.57,16.98 freed 4.62
+  1000000 build 1846 longest 108.50 pauses 182.83,184.99,181.95,182.70,181.79 freed 44.44
+sm, run 1
+  0 build 0 longest 0.00 pauses 0.18,0.20,0.25,0.15,0.15 freed 0.15
+  100000 build 110 longest 2.34 pauses 17.47,16.90,16.61,16.67,16.40 freed 4.58
+  1000000 build 1230 longest 111.15 pauses 182.74,181.93,182.55,182.26,183.52 freed 44.22
+boa, run 2
+  0 build 0 longest 0.00 pauses 0.39,0.55,0.41,0.36,0.36 freed 0.35
+  100000 build 519 longest 29.47 pauses 24.70,23.74,22.21,22.11,21.83 freed 16.61
+  1000000 build 5350 longest 265.90 pauses 322.79,306.46,300.45,305.92,309.21 freed 205.02
+sm-nojit, run 2
+  0 build 0 longest 0.00 pauses 0.19,0.22,0.30,0.16,0.15 freed 0.15
+  100000 build 174 longest 1.91 pauses 18.21,18.09,19.27,18.44,18.36 freed 4.72
+  1000000 build 1874 longest 107.38 pauses 183.43,182.25,182.07,181.52,181.60 freed 46.65
+sm, run 2
+  0 build 0 longest 0.00 pauses 0.18,0.20,0.25,0.16,0.16 freed 0.15
+  100000 build 108 longest 1.46 pauses 17.96,17.44,16.62,15.90,15.53 freed 4.59
+  1000000 build 1221 longest 108.92 pauses 182.38,182.22,182.01,183.18,181.47 freed 44.15
+boa, run 3
+  0 build 0 longest 0.00 pauses 0.39,0.55,0.42,0.36,0.36 freed 0.35
+  100000 build 526 longest 28.82 pauses 25.04,24.88,25.78,26.60,25.46 freed 17.53
+  1000000 build 5285 longest 262.99 pauses 320.80,296.14,300.16,298.30,297.88 freed 210.21
+sm-nojit, run 3
+  0 build 0 longest 0.00 pauses 0.18,0.28,0.30,0.15,0.14 freed 0.14
+  100000 build 169 longest 1.81 pauses 17.02,17.00,17.51,17.13,16.60 freed 4.59
+  1000000 build 1842 longest 108.22 pauses 183.87,182.13,181.99,182.75,181.74 freed 44.24
+sm, run 3
+  0 build 0 longest 0.00 pauses 0.17,0.18,0.22,0.16,0.14 freed 0.14
+  100000 build 108 longest 1.38 pauses 18.15,18.07,17.67,17.27,15.50 freed 4.58
+  1000000 build 1242 longest 108.08 pauses 182.95,181.53,181.99,181.91,181.93 freed 44.16
+boa, run 4
+  0 build 0 longest 0.00 pauses 0.66,0.61,0.42,0.37,0.36 freed 0.37
+  100000 build 539 longest 29.48 pauses 23.91,22.34,21.49,23.11,22.51 freed 16.89
+  1000000 build 5302 longest 262.46 pauses 320.30,296.83,298.86,301.38,302.21 freed 204.07
+sm-nojit, run 4
+  0 build 0 longest 0.00 pauses 0.22,0.26,0.37,0.22,0.20 freed 0.20
+  100000 build 179 longest 2.79 pauses 17.03,17.03,17.28,16.29,14.47 freed 4.55
+  1000000 build 1869 longest 106.80 pauses 183.05,180.08,181.25,181.10,183.52 freed 44.43
+sm, run 4
+  0 build 0 longest 0.00 pauses 0.20,0.19,0.24,0.16,0.15 freed 0.14
+  100000 build 110 longest 1.41 pauses 18.48,19.24,18.50,17.05,16.67 freed 4.53
+  1000000 build 1238 longest 108.91 pauses 182.57,183.58,182.16,183.93,189.07 freed 44.38
+boa, run 5
+  0 build 0 longest 0.00 pauses 0.40,0.47,0.40,0.37,0.36 freed 0.37
+  100000 build 539 longest 29.15 pauses 24.43,24.40,22.47,21.34,21.83 freed 16.32
+  1000000 build 5357 longest 259.93 pauses 319.26,297.72,296.16,294.82,296.86 freed 207.54
+sm-nojit, run 5
+  0 build 0 longest 0.00 pauses 0.24,0.24,0.31,0.17,0.16 freed 0.14
+  100000 build 174 longest 2.11 pauses 18.25,17.39,16.97,16.42,15.89 freed 4.61
+  1000000 build 1849 longest 107.44 pauses 183.27,181.14,181.59,182.95,182.08 freed 44.24
+sm, run 5
+  0 build 0 longest 0.00 pauses 0.18,0.20,0.25,0.16,0.16 freed 0.15
+  100000 build 109 longest 1.41 pauses 16.88,17.45,16.93,15.84,16.39 freed 4.57
+  1000000 build 1207 longest 106.76 pauses 182.17,184.59,184.57,183.60,182.69 freed 44.16
+boa, run 6
+  0 build 0 longest 0.00 pauses 0.41,0.45,0.39,0.36,0.35 freed 0.34
+  100000 build 517 longest 30.74 pauses 24.69,24.40,23.66,23.51,24.15 freed 17.80
+  1000000 build 5297 longest 260.34 pauses 318.46,293.59,295.68,298.30,297.63 freed 195.55
+sm-nojit, run 6
+  0 build 0 longest 0.00 pauses 0.17,0.20,0.24,0.15,0.14 freed 0.14
+  100000 build 172 longest 2.13 pauses 16.85,16.80,16.41,16.20,15.98 freed 4.62
+  1000000 build 1857 longest 109.15 pauses 183.36,183.33,181.98,181.51,182.69 freed 44.42
+sm, run 6
+  0 build 0 longest 0.00 pauses 0.23,0.24,0.27,0.15,0.16 freed 0.16
+  100000 build 115 longest 1.57 pauses 18.21,17.71,17.49,17.34,16.83 freed 4.56
+  1000000 build 1233 longest 108.03 pauses 182.81,183.54,184.44,189.70,184.82 freed 44.09
+boa, run 7
+  0 build 0 longest 0.00 pauses 0.38,0.46,0.39,0.36,0.34 freed 0.34
+  100000 build 521 longest 29.55 pauses 25.38,22.61,21.75,21.45,21.36 freed 15.86
+  1000000 build 5335 longest 271.90 pauses 322.47,301.39,293.39,296.96,303.82 freed 210.13
+sm-nojit, run 7
+  0 build 0 longest 0.00 pauses 0.17,0.19,0.32,0.16,0.14 freed 0.14
+  100000 build 180 longest 2.22 pauses 17.28,18.09,17.18,16.71,16.14 freed 4.63
+  1000000 build 1885 longest 110.47 pauses 183.73,185.17,183.59,181.15,181.88 freed 44.19
+sm, run 7
+  0 build 0 longest 0.00 pauses 0.17,0.20,0.25,0.14,0.14 freed 0.14
+  100000 build 108 longest 1.35 pauses 16.75,16.92,16.28,15.82,16.65 freed 4.65
+  1000000 build 1220 longest 107.80 pauses 184.65,183.63,183.38,184.17,182.75 freed 44.38

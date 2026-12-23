@@ -41,6 +41,8 @@
 
 <li><a href="#TestAttributeExtras">TestAttributeExtras</a></li>
 
+<li><a href="#TestBorrowedStrings">TestBorrowedStrings</a></li>
+
 <li><a href="#TestBuffers">TestBuffers</a></li>
 
 <li><a href="#TestCallbacks">TestCallbacks</a></li>
@@ -308,6 +310,24 @@
 
 <tr>
   <td>lax</td>
+</tr>
+
+</table>
+
+<table id="TestBorrowedStrings">
+<tr>
+<th>TestBorrowedStrings</th>
+</tr>
+<tr>
+  <td>matches()</td>
+</tr>
+
+<tr>
+  <td>closest()</td>
+</tr>
+
+<tr>
+  <td>owned()</td>
 </tr>
 
 </table>

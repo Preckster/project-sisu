@@ -27,7 +27,8 @@ fn a_run_for_a_picture_prints_its_steps_from_the_start_on() {
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
-        .current_dir(std::env::temp_dir())
+        // A folder that Cargo makes for tests: the system's temporary folder need not exist.
+        .current_dir(env!("CARGO_TARGET_TMPDIR"))
         .output()
         .expect("the program starts");
     let stdout = String::from_utf8_lossy(&output.stdout);
