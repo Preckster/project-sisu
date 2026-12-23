@@ -103,7 +103,9 @@ fn check_f31_a_process_that_never_reads_its_port_does_not_stop_the_constellation
 }
 
 /// A process that reads gets every message, in the order in which they were sent, with none
-/// dropped: 1,000 messages of 64 KiB, read as they come.
+/// dropped: 1,000 messages of 64 KiB, read as they come. They are 64 MiB and the queue takes 32,
+/// so the sender waits while 16 MiB are unsent: the test is not about how fast a machine writes a
+/// pipe (on a Windows runner the sender once got more than 32 MiB ahead).
 #[test]
 fn check_f31_a_process_that_reads_its_port_gets_every_message_in_order() {
     let _one = ipc();
@@ -121,6 +123,15 @@ fn check_f31_a_process_that_reads_its_port_gets_every_message_in_order() {
         numbers
     });
     for number in 0..1_000 {
+        let start = Instant::now();
+        while sender.unsent() >= 256 {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the process reads, and still {} messages wait before message {number}",
+                sender.unsent()
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
         sender
             .send(message(number))
             .expect("the process reads, so the queue has room");
