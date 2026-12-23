@@ -629,7 +629,7 @@ cargo metadata --locked --format-version 1 > /dev/null  # the lock file still fi
 
 The fork's pull request needs a reviewer before the merge can be finished, so begin with it as soon as the target is chosen.
 
-**4. A field that Servo adds can be a way round a gate, and still compile.** The rules for messages have no wildcard arm, so a new message does not compile. That did not hold for a new field in a request or an answer. Since #678 the gate of the network names every field of `RequestBuilder`, `RequestClient` and, for an opaque answer, `Metadata` ([`process-broker.md`](../design/process-broker.md), section 4.1r). For the other types that cross between processes, read every field and type name that Servo added:
+**4. A field that Servo adds can be a way round a gate, and still compile.** The rules for messages have no wildcard arm, so a new message does not compile. That did not hold for a new field in a request or an answer. Since #678 the gate of the network names every field of `RequestBuilder`, `RequestClient` and, for an opaque answer, `Metadata` ([`process-broker.md`](../design/process-broker.md), section 4.1s). For the other types that cross between processes, read every field and type name that Servo added:
 
 ```sh
 git diff <merge base> "$NEW" -- components/shared |
