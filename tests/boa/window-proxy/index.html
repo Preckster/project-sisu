@@ -102,6 +102,11 @@ async function frames_() {
   refused("another origin: delete", () => { delete o.theirs; });
   refused("another origin: a member called on it", () => Object.getOwnPropertyDescriptor(window, "document").get.call(o));
   refused("another origin: addEventListener called on it", () => window.addEventListener.call(o, "x", () => {}));
+  tried("another origin: no argument of an interface type", () => {
+    try { new UIEvent("x", { view: o }); } catch (e) { return e instanceof TypeError; }
+    return false;
+  });
+  tried("same origin: an argument of an interface type", () => new UIEvent("x", { view: w }).view === w);
 
   // The browser reads `handleEvent`, `acceptNode` and the callbacks of a custom element itself: as this page.
   refused("another origin: a node filter", () => document.createTreeWalker(document.body, NodeFilter.SHOW_ALL, o).nextNode());

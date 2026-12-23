@@ -57,7 +57,9 @@ use super::handle::{Dom, DomRoot};
 use super::live;
 use super::proxy::{make_proxy, proxy_target};
 use super::reflector::{DomObject, HasPrototype, PAGE_WORLD, PrototypeInitializer, ReflectorBase};
-use super::window_proxy::{existing_window_this, install_window_this, new_window_this};
+use super::window_proxy::{
+    existing_window_this, install_window_this, is_unreachable_window_proxy, new_window_this,
+};
 use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
@@ -316,6 +318,19 @@ fn with_wrapper_data<R>(object: &JsObject, read: impl FnOnce(&WrapperData) -> R)
 pub fn unwrap_dom_value<T: DomObject>(value: &JsValue) -> Option<DomRoot<T>> {
     let object = value.as_object()?;
     unwrap_dom(&object)
+}
+
+/// [`unwrap_dom`] of an object that script gave to the host, as an argument of an interface type: a window proxy is
+/// followed to its `Window` only if the realm that is current may reach that window, and otherwise it is no `T`,
+/// with no exception left pending (SpiderMonkey's `CheckedUnwrap`). `unwrap_dom` itself asks nothing.
+pub fn unwrap_dom_of_script<T: DomObject>(
+    cx: &mut impl ContextAccess,
+    object: &JsObject,
+) -> Option<DomRoot<T>> {
+    if is_unreachable_window_proxy(cx.boa_context(), object) {
+        return None;
+    }
+    unwrap_dom(object)
 }
 
 /// The number of the world that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).

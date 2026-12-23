@@ -19,7 +19,7 @@ import sys
 import threading
 from pathlib import Path
 
-PASSES = 46
+PASSES = 48
 TIMEOUT = 120
 
 

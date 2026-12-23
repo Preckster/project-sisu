@@ -183,8 +183,8 @@ pub use self::world::{
 };
 pub use self::wrap::{
     MaybeUnreflectedDom, existing_wrapper, reflect_dom_object, reflect_dom_object_with_proto,
-    unwrap_dom, unwrap_dom_value, wrap, wrap_object, wrap_object_with_proto, wrap_with_proto,
-    wrapper_realm, wrapper_world,
+    unwrap_dom, unwrap_dom_of_script, unwrap_dom_value, wrap, wrap_object, wrap_object_with_proto,
+    wrap_with_proto, wrapper_realm, wrapper_world,
 };
 #[cfg(target_pointer_width = "64")]
 pub(crate) use self::wrap::{PendingGlobal, global_object};

@@ -24,6 +24,10 @@
 //! interface object that is a window proxy is called in the realm of whoever gave it
 //! (`script_bindings::callback`), as SpiderMonkey's wrapper is in that page's compartment.
 //!
+//! **The host follows a window proxy only after the check**, also where script gives one as an argument of an
+//! interface type (`unwrap_dom_of_script`): the conversion fails for a window that may not be reached, and script
+//! gets a `TypeError`.
+//!
 //! Script that a `Window` may not be reached from gets a `SecurityError` for every operation. The members that
 //! another origin may reach (`postMessage`, `closed` and so on) stay 6e's. What 6e must keep, each with the test
 //! that it needs:
@@ -43,7 +47,10 @@
 //! **Known differences.** Every property that the proxy reports is `configurable: true`, also a `var` and a
 //! `[LegacyUnforgeable]` member of `Window` (ECMAScript's invariants allow no other answer about a property that
 //! the proxy's target does not have), and `Object.defineProperty` with `configurable: false` gives a `TypeError`.
-//! Numbers are not the names of child frames (`window[0]`).
+//! Numbers are not the names of child frames (`window[0]`). In a realm that was left (its browsing context has
+//! navigated), a DOM attribute that is read by a name alone (`window`, `document`, `name`) reaches the window that
+//! the proxy points at now, not the old one: a `SecurityError` for another origin, the new page for the same one
+//! (issue #912).
 //!
 //! A realm's `this` is made for the realms of `Window`s only (`Globals::WINDOW`): a worker's global is its own
 //! `this`. The `WindowProxy` of a browsing context whose page is in another script thread is an object of the same
