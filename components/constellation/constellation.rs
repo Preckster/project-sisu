@@ -3832,6 +3832,7 @@ where
             return warn!("failed browsing context is missing");
         };
         let viewport_details = browsing_context.viewport_details;
+        let is_private = browsing_context.is_private;
         let pipeline_id = browsing_context.pipeline_id;
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -3868,7 +3869,6 @@ where
             ..old_load_data.clone()
         };
 
-        let is_private = false;
         self.new_pipeline(
             new_pipeline_id,
             browsing_context_id,
