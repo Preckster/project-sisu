@@ -36,7 +36,7 @@ use hyper_util::rt::TokioIo;
 use ipnet::IpNet;
 use log::warn;
 use percent_encoding::percent_decode_str;
-use servo_config::pref;
+use servo_config::{pref, prefs};
 use tokio::net::TcpStream;
 use tower::Service;
 use url::{Host, Url};
@@ -274,12 +274,17 @@ impl ProxyConfig {
 
     /// The configuration that the preferences and, in the mode `system`, the environment name.
     pub fn from_preferences() -> Self {
-        let config = Self::new(
-            &pref!(network_proxy_mode),
-            &pref!(network_proxy_url),
-            &pref!(network_proxy_bypass),
-            |name| std::env::var_os(name),
-        );
+        // One reading of the three, so that a change never gives the address of one setting
+        // with the exceptions of another. The lock is let go before the environment is read.
+        let (mode, url, bypass) = {
+            let prefs = prefs::get();
+            (
+                prefs.network_proxy_mode.clone(),
+                prefs.network_proxy_url.clone(),
+                prefs.network_proxy_bypass.clone(),
+            )
+        };
+        let config = Self::new(&mode, &url, &bypass, |name| std::env::var_os(name));
         for (schemes, route) in [
             ("http: and ws:", &config.plain),
             ("https: and wss:", &config.secure),
