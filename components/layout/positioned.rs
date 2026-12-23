@@ -403,6 +403,17 @@ impl PositioningContext {
         self.absolutes.push(hoisted_box);
     }
 
+    /// New placeholders for the boxes that were added since the context had `length`, for
+    /// when the fragments that hold their placeholders are left out of the tree.
+    pub(crate) fn placeholders_since(&self, length: &PositioningContextLength) -> Vec<Fragment> {
+        self.absolutes[length.0..]
+            .iter()
+            .map(|hoisted_box| {
+                Fragment::AbsoluteOrFixedPositionedPlaceholder(hoisted_box.fragment.clone())
+            })
+            .collect()
+    }
+
     pub(crate) fn append(&mut self, mut other: Self) {
         if other.absolutes.is_empty() {
             return;

@@ -592,6 +592,9 @@ pub struct WorkerGlobalScopeInit {
     pub animation_frame_provider_supported: bool,
     /// The pipeline id
     pub pipeline_id: PipelineId,
+    /// The address of the tab's page that the worker was started for, for the requests of the
+    /// worker (`RequestClient::top_level_url`).
+    pub top_level_url: Option<ServoUrl>,
     /// The origin
     pub origin: ImmutableOrigin,
     /// True if secure context

@@ -4,9 +4,14 @@
 
 use std::str::FromStr;
 
-use net_traits::blob_url_store::parse_blob_url;
-use net_traits::{ResourceAttribute, ResourceFetchTiming, ResourceTimeValue, ResourceTimingType};
+use net_traits::blob_url_store::{UrlWithBlobClaim, parse_blob_url};
+use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::{
+    CoreResourceMsg, NetworkError, ResourceAttribute, ResourceFetchTiming, ResourceTimeValue,
+    ResourceTimingType, send_blocking_fetch,
+};
 use servo_base::cross_process_instant::CrossProcessInstant;
+use servo_base::generic_channel;
 use servo_url::ServoUrl;
 use uuid::Uuid;
 
@@ -245,4 +250,21 @@ fn parse_blob_url_with_opaque_origin() {
     let uuid = parse_blob_url(&input).unwrap();
 
     assert_eq!(uuid, expected_uuid);
+}
+
+#[test]
+fn test_a_request_to_a_resource_thread_that_has_ended_is_a_network_error() {
+    let (core_resource_thread, receiver) = generic_channel::channel::<CoreResourceMsg>().unwrap();
+    drop(receiver);
+    let url = ServoUrl::parse("http://localhost/late.js").unwrap();
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url),
+        Referrer::NoReferrer,
+    );
+
+    assert!(matches!(
+        send_blocking_fetch(&core_resource_thread, request),
+        Err(NetworkError::ConnectionFailure)
+    ));
 }
