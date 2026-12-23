@@ -54,9 +54,9 @@ fn set_soft_limit(soft: libc::rlim_t) {
     assert_eq!(result, 0);
 }
 
-/// Fill every free number below the highest that is open, then allow `room` more.
-fn leave_room_for(room: usize) -> Vec<std::fs::File> {
-    let highest: u64 = std::fs::read_dir("/proc/self/fd")
+/// The numbers of the descriptors that are open (the one that reads the list among them).
+fn open_descriptors() -> Vec<u64> {
+    let mut open: Vec<u64> = std::fs::read_dir("/proc/self/fd")
         .expect("the descriptors of this program")
         .map(|entry| {
             let name = entry.expect("an entry").file_name();
@@ -64,8 +64,31 @@ fn leave_room_for(room: usize) -> Vec<std::fs::File> {
                 .and_then(|name| name.parse().ok())
                 .expect("a number")
         })
-        .max()
-        .expect("some are open");
+        .collect();
+    open.sort_unstable();
+    open
+}
+
+/// The open descriptors, once they have stayed the same for a quarter of a second. The router
+/// and the threads that wait for an answer close theirs some time after what ended them; a
+/// number that is freed after the limit was set would be room that the test did not give.
+fn settled_descriptors() -> Vec<u64> {
+    let mut open = open_descriptors();
+    let mut since = Instant::now();
+    wait_until("the descriptors to stay the same", || {
+        let now = open_descriptors();
+        if now != open {
+            open = now;
+            since = Instant::now();
+        }
+        since.elapsed() >= Duration::from_millis(250)
+    });
+    open
+}
+
+/// Fill every free number below the highest that is open, then allow `room` more.
+fn leave_room_for(room: usize) -> Vec<std::fs::File> {
+    let highest = *settled_descriptors().last().expect("some are open");
     let mut held = Vec::new();
     loop {
         let file = std::fs::File::open("/dev/null").expect("/dev/null");
@@ -112,7 +135,6 @@ fn check_532_a_message_whose_descriptors_cannot_be_taken_is_refused_whole() {
     // Once, so that the gate has made what it makes only once (the router of its answers).
     gate.send(message()).expect("the gate takes it");
     drop(receive());
-    thread::sleep(Duration::from_millis(200));
     let before = limit().rlim_cur;
 
     // No descriptor of the message can be taken; then some; then all of them and not the
