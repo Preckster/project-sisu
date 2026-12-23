@@ -12,8 +12,13 @@
 //! and anything that is not SVG. So nothing in it can run or load something in the name of the page.
 //!
 //! For a picture (see [`SVGSVGElement`]), [`FileDefinitions`] writes a copy of each element that it
-//! needs, under a name that is made up for that picture. The ids of the page and of several files
-//! therefore cannot meet.
+//! needs, under a name that is made up for that picture. The ids of several files therefore cannot
+//! meet, and those of the page only if it has an id such as `svg-file-0` itself.
+//!
+//! An `<a>`, an `<image>`, an animation or a `style` with an address of another place stays in the
+//! text. It loads nothing, but that is not looked after here: the text is only ever drawn as a
+//! picture, and the image cache (`components/net/image_cache.rs`) gives a picture nothing from
+//! outside.
 //!
 //! [`SVGSVGElement`]: crate::dom::svg::svgsvgelement::SVGSVGElement
 
@@ -29,7 +34,7 @@ use js::context::JSContext;
 use net_traits::request::{CorsSettings, Destination, RequestId};
 use net_traits::{FetchMetadata, Metadata, NetworkError, ResourceFetchTiming};
 use percent_encoding::percent_decode_str;
-use pixels::CorsStatus;
+use pixels::{CorsStatus, svg_entities_are_within_limit};
 use resvg::usvg::roxmltree;
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_url::ServoUrl;
@@ -60,6 +65,10 @@ const MAX_NODES_IN_FILE: u32 = 1_000_000;
 /// The largest number of elements that one picture takes from other files. The elements that a file
 /// refers to can lie inside of one another, and each is written on its own.
 const MAX_ELEMENTS_IN_PICTURE: usize = 100_000;
+
+/// The number of bytes at which one picture takes nothing more from other files. A long attribute is
+/// written again for each element around it that something refers to.
+const MAX_SOURCE_IN_PICTURE: usize = 16 * 1024 * 1024;
 
 /// An element in another file.
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
@@ -111,8 +120,9 @@ pub(crate) struct SvgFile {
 }
 
 impl SvgFile {
-    /// Read the source of a file. There is nothing to show in one that is not well-formed.
-    fn parse(source: &str, url: ServoUrl, base_url: ServoUrl) -> Option<Self> {
+    /// Read the source of a file. There is nothing to show in one that is not well-formed, or whose
+    /// entities could fill the memory.
+    pub(crate) fn parse(source: &str, url: ServoUrl, base_url: ServoUrl) -> Option<Self> {
         /// What became of an element of the source.
         #[derive(Clone, Copy)]
         enum Fate {
@@ -123,6 +133,10 @@ impl SvgFile {
             Dropped,
         }
 
+        if !svg_entities_are_within_limit(source.as_bytes()) {
+            warn!("The entities of {url} are too large");
+            return None;
+        }
         let options = roxmltree::ParsingOptions {
             allow_dtd: true,
             nodes_limit: MAX_NODES_IN_FILE,
@@ -338,7 +352,7 @@ impl FileDefinitions {
         source
     }
 
-    /// Returns `false` if there are too many elements.
+    /// Returns `false` if there are too many elements, or if they are too long.
     fn write(
         &mut self,
         file: &SvgFile,
@@ -357,6 +371,9 @@ impl FileDefinitions {
         let mut steps = vec![Step::Node(&first)];
         let mut id = Some(id);
         while let Some(step) = steps.pop() {
+            if source.len() > MAX_SOURCE_IN_PICTURE {
+                return false;
+            }
             let element = match step {
                 Step::Node(FileNode::Element(index)) => &file.elements[*index],
                 Step::Node(FileNode::Text(text)) => {
