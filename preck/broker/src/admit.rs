@@ -107,7 +107,7 @@ pub fn admit_resource_threads(
         resource_threads.core_thread.clone(),
         resource::rule,
         resource::turned_away,
-        |record, message| resource::check(record, message).is_ok(),
+        resource::late,
     ))
 }
 

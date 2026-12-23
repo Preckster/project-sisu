@@ -22,7 +22,8 @@ use euclid::default::Size2D;
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
 use media::{GLPlayerMsg, WindowGLContext};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestId, RequestMode};
+use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
 use paint_api::PaintMessage;
 use pixels::SharedSnapshot;
@@ -30,8 +31,8 @@ use preck_broker::constellation::Message;
 use preck_broker::{
     AnswerBounds, MOST_REPORTERS, ProcessRecord, admit_font_service, admit_gl_players,
     admit_memory_profiler, admit_namespace_requests, admit_resource_threads,
-    admit_script_to_constellation, admit_storage_threads, admit_worker_script_to_constellation,
-    constellation, paint, profilers, webxr,
+    admit_script_to_constellation, admit_storage_threads, admit_webgl,
+    admit_worker_script_to_constellation, constellation, paint, profilers, webxr,
 };
 use profile_traits::mem::{self, Reporter};
 use servo_base::generic_channel::{
@@ -43,6 +44,9 @@ use servo_base::id::{
     TEST_WEBVIEW_ID, WebViewId,
 };
 use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
+use servo_canvas_traits::webgl::{
+    GLContextAttributes, WebGLChan, WebGLMsg, WebGLPipeline, WebGLVersion, WebXRCommand,
+};
 use servo_config::opts::{self, Opts};
 use servo_constellation_traits::ScriptToConstellationMessage as M;
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -53,7 +57,7 @@ use storage_traits::cache_storage::CacheStorageThreadMessage;
 use storage_traits::client_storage::{ClientStorageThreadMessage, StorageIdentifier, StorageType};
 use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
 use webrender_api::IdNamespace;
-use webxr_api::{Registry, SessionMode};
+use webxr_api::{Registry, RegistryMsg, SessionInit, SessionMode};
 
 fn own() -> ServoUrl {
     ServoUrl::parse("http://www.own.example/page.html").expect("an address")
@@ -210,6 +214,39 @@ fn a_late_message_of_a_worker_manager_is_judged_by_the_rule_of_a_worker() {
     gate.send((webview, page(1), M::GetDocumentOrigin(page(1), reply)))
         .expect("the gate takes it");
     only_the_last_was_counted(&record, &port);
+    // A message that a worker may send, for a page that is not the process's.
+    let (reply, _answer) = channel().expect("a channel");
+    gate.send((
+        webview,
+        page(2),
+        M::CreateCanvasPaintThread(Size2D::new(300, 150), reply),
+    ))
+    .expect("the gate takes it");
+    wait_for_refusals(&record, 2);
+    assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// A frame asks for its parent, which is in another process, and speaks for the parent: the late
+/// message is rewritten as the rule rewrites it (check 17).
+#[test]
+fn a_late_question_for_a_parent_in_another_process_is_not_counted() {
+    let (record, webview) = process();
+    let (constellation, port) = channel::<Message>().expect("a channel");
+    let gate = admit_script_to_constellation(&record, constellation);
+    record.close();
+
+    let ask = |webview: WebViewId| {
+        let (reply, answer) = channel().expect("a channel");
+        gate.send((webview, page(7), M::GetBrowsingContextInfo(page(7), reply)))
+            .expect("the gate takes it");
+        answer
+    };
+    let honest = ask(webview);
+    assert!(dropped(&honest));
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+    // A web view of which the process holds no page.
+    let _refused = ask(WebViewId::new(PainterId::from(IdNamespace(8))));
+    only_the_last_was_counted(&record, &port);
 }
 
 /// Painting's gate is not a channel of its own: the sender for the font keys is replaced by its
@@ -264,6 +301,7 @@ fn a_late_storage_message_is_dropped_and_not_counted() {
         })
         .expect("the gate takes it");
     assert!(dropped(&bottle));
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 
     let length = |address: ServoUrl| {
         let (reply, answer) = channel().expect("a channel");
@@ -304,6 +342,181 @@ fn a_late_storage_message_is_dropped_and_not_counted() {
             .try_recv_timeout(Duration::from_millis(300))
             .is_err()
     );
+}
+
+/// The client storage gate refuses what the process may not send, late too.
+#[test]
+fn a_late_client_storage_message_for_another_origin_is_counted() {
+    let (record, _) = process();
+    let (client, port) = channel::<ClientStorageThreadMessage>().expect("a channel");
+    let threads = admit_storage_threads(
+        &record,
+        &StorageThreads::new(
+            client,
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+        ),
+    );
+    let gate: GenericSender<ClientStorageThreadMessage> = GenericSend::sender(&threads);
+    record.close();
+
+    let (sender, _bottle) = channel().expect("a channel");
+    gate.send(ClientStorageThreadMessage::ObtainBottleMap {
+        storage_type: StorageType::Local,
+        webview: None,
+        storage_identifier: StorageIdentifier::LocalStorage,
+        origin: other().origin(),
+        sender,
+    })
+    .expect("the gate takes it");
+    only_the_last_was_counted(&record, &port);
+}
+
+#[test]
+fn a_late_webgl_question_is_dropped_and_not_counted() {
+    let (record, _) = process();
+    let (gl, port) = channel::<WebGLMsg>().expect("a channel");
+    let gate = admit_webgl(&record, &WebGLPipeline(WebGLChan(gl))).0.0;
+    record.close();
+
+    let ask = || {
+        let (reply, answer) = channel().expect("a channel");
+        gate.send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+            reply,
+        )))
+        .expect("the gate takes it");
+        answer
+    };
+    let honest = ask();
+    assert!(dropped(&honest));
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+    // A context for the window of a painter of which the process holds no page.
+    let (reply, _answer) = channel().expect("a channel");
+    gate.send(WebGLMsg::CreateContext(
+        PainterId::from(IdNamespace(8)),
+        WebGLVersion::WebGL1,
+        Size2D::new(1, 1),
+        GLContextAttributes {
+            alpha: true,
+            depth: true,
+            stencil: false,
+            antialias: false,
+            premultiplied_alpha: true,
+            preserve_drawing_buffer: false,
+        },
+        reply,
+    ))
+    .expect("the gate takes it");
+    only_the_last_was_counted(&record, &port);
+}
+
+fn fetch_builder(mode: RequestMode) -> RequestBuilder {
+    RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(own()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(own().origin())
+    .mode(mode)
+}
+
+fn send_fetch(gate: &GenericSender<CoreResourceMsg>, builder: RequestBuilder) -> RequestId {
+    let id = builder.id;
+    let (callback, _answers) =
+        GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+    gate.send(CoreResourceMsg::Fetch(
+        builder,
+        FetchChannels::ResponseMsg(callback),
+    ))
+    .expect("the gate takes it");
+    id
+}
+
+fn send_redirect(gate: &GenericSender<CoreResourceMsg>) -> RequestId {
+    let builder = fetch_builder(RequestMode::Navigate)
+        .pipeline_id(Some(page(1)))
+        .redirect_mode(RedirectMode::Manual);
+    let id = builder.id;
+    let (callback, _answers) =
+        GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+    gate.send(CoreResourceMsg::FetchRedirect(
+        builder,
+        ResponseInit {
+            url: own(),
+            headers: Default::default(),
+            status_code: 302,
+            referrer: None,
+            location_url: Some(Ok(other())),
+        },
+        callback,
+    ))
+    .expect("the gate takes it");
+    id
+}
+
+/// The cancellations that reached the network.
+fn cancelled(port: &GenericReceiver<CoreResourceMsg>) -> Vec<RequestId> {
+    let mut all = Vec::new();
+    while let Ok(message) = port.try_recv_timeout(Duration::from_millis(500)) {
+        match message {
+            CoreResourceMsg::Cancel(ids) => all.extend(ids),
+            _ => panic!("only cancellations are passed on"),
+        }
+    }
+    all
+}
+
+/// A document that ends cancels its loads: the fetch and its cancellation are both read late.
+#[test]
+fn the_cancel_of_a_late_fetch_is_not_counted() {
+    let (record, _) = process();
+    record.hold_answer(page(1), &own(), Some(&other()));
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    record.close();
+
+    let fetched = send_fetch(&gate, fetch_builder(RequestMode::NoCors));
+    let redirected = send_redirect(&gate);
+    for id in [fetched, redirected] {
+        gate.send(CoreResourceMsg::Cancel(vec![id]))
+            .expect("the gate takes it");
+    }
+    assert_eq!(cancelled(&port), [fetched, redirected]);
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
+/// A fetch that the process had no right to is not noted, late or not.
+#[test]
+fn the_cancel_of_a_late_fetch_that_was_refused_is_counted() {
+    let (record, _) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    record.close();
+
+    let mut builder = fetch_builder(RequestMode::NoCors);
+    builder.origin = net_traits::request::Origin::Origin(other().origin());
+    let id = send_fetch(&gate, builder);
+    gate.send(CoreResourceMsg::Cancel(vec![id]))
+        .expect("the gate takes it");
+    wait_for_refusals(&record, 2);
+    assert!(cancelled(&port).is_empty());
+}
+
+#[test]
+fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
+    let (record, _) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    let id = send_fetch(&gate, fetch_builder(RequestMode::NoCors));
+    let _held = port
+        .try_recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("passed on"));
+    record.close();
+    gate.send(CoreResourceMsg::Cancel(vec![id]))
+        .expect("the gate takes it");
+    assert_eq!(cancelled(&port), [id]);
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 }
 
 /// Every process may ask for a namespace, so a request that is read after the collection is
@@ -555,4 +768,52 @@ fn a_late_webxr_request_is_dropped_and_not_counted() {
     assert!(answer.try_recv().is_err(), "nobody answers");
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
     assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+/// A late request is only looked at: the gate remembers nothing of it, so that no count of the
+/// gate fills with what never reached the registry.
+#[test]
+fn late_webxr_requests_leave_the_gate_as_it_was() {
+    let (record, webview) = process();
+    let (main_thread, port) = channel().expect("a channel");
+    let registry = Registry::with_waker(main_thread, Box::new(Asleep)).expect("a registry");
+    let (mine, shared) = webxr::admit_observed(&record, &registry, || webxr::Prefs {
+        test_api: false,
+        assume_user_intent: false,
+    });
+    record.close();
+    let send = |message: RegistryMsg| mine.sender().send(message).expect("the gate takes it");
+    let ignored =
+        || profile_traits::generic_callback::GenericCallback::new(|_| {}).expect("a callback");
+
+    for _ in 0..61 {
+        send(RegistryMsg::SupportsSession(SessionMode::Inline, ignored()));
+    }
+    for _ in 0..5 {
+        send(RegistryMsg::RequestSession(
+            SessionMode::Inline,
+            SessionInit {
+                required_features: Vec::new(),
+                optional_features: Vec::new(),
+                first_person_observer_view: false,
+                painter_id: PainterId::from(webview),
+            },
+            profile_traits::generic_callback::GenericCallback::new(|_| {}).expect("a callback"),
+        ));
+    }
+    let changed = |named: PipelineId| {
+        RegistryMsg::SetDeviceChangeCallback(
+            named,
+            GenericCallback::new(|_| {}).expect("a callback"),
+        )
+    };
+    send(changed(page(1)));
+    send(changed(page(1)));
+    // A page that is not the process's.
+    send(changed(page(2)));
+    wait_for_refusals(&record, 1);
+    assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+    assert!(shared.callbacks().is_empty(), "{:?}", shared.callbacks());
+    assert_eq!(shared.sessions(), 0);
 }

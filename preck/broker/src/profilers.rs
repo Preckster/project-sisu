@@ -40,6 +40,7 @@ use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PipelineNamespaceRequest;
 
 use crate::Refused;
+use crate::answers::PROCESS_HAS_ENDED;
 use crate::record::{NAMESPACE_RATE, NamespaceRate, ProcessRecord};
 
 pub const MEMORY_PROFILER: &str = "memory-profiler";
@@ -85,9 +86,10 @@ pub fn release_reporter_name(name: &str) {
 
 /// The constellation has collected the process that `record` stands for: take every reporter that
 /// the process registered out of the profiler, and let their names go. The record is closed
-/// first, so that a registration still on its way through the gate is refused and none is left
-/// behind. The names are let go after the profiler was told, so that a registration of the same
-/// name that follows reaches the profiler after the removal. A reporter of a process that is
+/// first, so that a registration still on its way through the gate is not passed on and none is
+/// left behind (it is not counted either, if the process had the right to it). The names are let
+/// go after the profiler was told, so that a registration of the same name that follows reaches
+/// the profiler after the removal. A reporter of a process that is
 /// gone answers nobody, and the profiler keeps its sender (a descriptor) until it is removed.
 /// The record remembers the names, for the process's own `UnregisterReporter` of each, which may
 /// not have been read yet.
@@ -467,7 +469,7 @@ pub fn namespace_gate_at(
                     };
                     match (received, scope.turned_away()) {
                         // Late: every process may ask, and this one has ended.
-                        (Ok(_), Some(_)) if record.is_closed() => return,
+                        (Ok(_), Some(why)) if why == PROCESS_HAS_ENDED => return,
                         (Ok(request), Some(why)) => {
                             // Read whole; refused whole (the process has as many senders that
                             // the first process answers into as it may).

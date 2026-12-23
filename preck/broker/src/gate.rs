@@ -26,6 +26,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 
+use crate::answers::PROCESS_HAS_ENDED;
 use crate::record::ProcessRecord;
 
 /// Make a channel for the content process that `record` stands for. What a content process sends
@@ -263,7 +264,9 @@ where
                     };
                     match (received, scope.turned_away()) {
                         (Ok(mut message), Some(why)) => {
-                            if record.answers().is_closed() &&
+                            // Only what was turned away because the process has ended: a
+                            // message over a bound that the close overtakes is counted.
+                            if why == PROCESS_HAS_ENDED &&
                                 late.as_ref()
                                     .is_some_and(|late| late(&record, &mut message))
                             {
@@ -302,4 +305,63 @@ where
         })
         .expect("a thread for the content process's own gate");
     sender
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use ipc_channel::ipc::IpcReceiver;
+    use serde::{Deserialize, Serialize};
+    use servo_base::generic_channel::{GenericSender, channel};
+    use servo_config::opts::{self, Opts};
+
+    use super::gate_late;
+    use crate::record::ProcessRecord;
+
+    #[derive(Deserialize, Serialize)]
+    enum Ask {
+        Plain(GenericSender<u32>),
+        /// Never answered into, whether the process is there or not.
+        Receiver(GenericSender<IpcReceiver<u32>>),
+    }
+
+    /// After the record is closed, a message is excused only if it was turned away because the
+    /// process has ended, not for another reason (#780).
+    #[test]
+    fn a_message_turned_away_for_another_reason_is_counted_after_the_close() {
+        opts::initialize_options(Opts {
+            multiprocess: true,
+            ..Default::default()
+        });
+        let record = ProcessRecord::quiet("turned away");
+        let (target, port) = channel::<Ask>().expect("a channel");
+        let gate = gate_late(
+            &record,
+            "test",
+            target,
+            |_, message| Some(message),
+            |_, _| true,
+        );
+        record.close();
+        gate.send(Ask::Plain(channel().expect("a channel").0))
+            .expect("the gate takes it");
+        gate.send(Ask::Receiver(channel().expect("a channel").0))
+            .expect("the gate takes it");
+        let began = Instant::now();
+        while record.refused() == 0 {
+            assert!(began.elapsed() < Duration::from_secs(10), "counted");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+        assert!(
+            record.refusals()[0].reason.contains("IpcReceiver"),
+            "{:?}",
+            record.refusals()
+        );
+        assert!(
+            port.try_recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing is passed on"
+        );
+    }
 }

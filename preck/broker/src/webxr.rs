@@ -137,9 +137,9 @@ pub struct State {
 impl State {
     /// How many sessions the process has now or is waiting for: a session that has ended is not
     /// counted (the process ends one itself, on a channel that the gate does not read).
-    fn sessions_held(&mut self) -> usize {
-        self.sessions.retain(Quitter::is_running);
-        self.sessions.len() + self.sessions_pending
+    fn sessions_held(&self) -> usize {
+        let running = self.sessions.iter().filter(|session| session.is_running());
+        running.count() + self.sessions_pending
     }
 }
 
@@ -313,16 +313,14 @@ fn features_are_sane(message: &'static str, lists: &[&Vec<String>]) -> Result<()
 }
 
 /// Whether the process may make another request that costs the first process's main thread
-/// something, and if it may, count it.
-fn count_request(message: &'static str, state: &mut State, now: Instant) -> Result<(), Refused> {
-    while state
+/// something: only looked at, [`commit`] counts it.
+fn may_request(message: &'static str, state: &State, now: Instant) -> Result<(), Refused> {
+    let recent = state
         .asked
-        .front()
-        .is_some_and(|when| now.duration_since(*when) >= REQUEST_WINDOW)
-    {
-        state.asked.pop_front();
-    }
-    if state.asked.len() >= MOST_REQUESTS {
+        .iter()
+        .filter(|when| now.duration_since(**when) < REQUEST_WINDOW)
+        .count();
+    if recent >= MOST_REQUESTS {
         return refused(
             message,
             format!(
@@ -331,22 +329,33 @@ fn count_request(message: &'static str, state: &mut State, now: Instant) -> Resu
             ),
         );
     }
-    state.asked.push_back(now);
     Ok(())
 }
 
-/// **Check 38, the decision.** What the rule would do with `message` for the process that
-/// `record` stands for, and the change to `state` if it passes. `prefs` says what the first
-/// process's preferences are.
-pub fn check(
+/// Count a request that [`may_request`] allowed.
+fn count_request(state: &mut State, now: Instant) {
+    while state
+        .asked
+        .front()
+        .is_some_and(|when| now.duration_since(*when) >= REQUEST_WINDOW)
+    {
+        state.asked.pop_front();
+    }
+    state.asked.push_back(now);
+}
+
+/// **Check 38, the decision, as a look**: whether the rule would pass `message` on for the
+/// process that `record` stands for. It changes nothing: this is what a message that is read
+/// after the record is closed is asked ([`crate::gate::Late`]).
+fn look(
     record: &ProcessRecord,
-    state: &mut State,
+    state: &State,
     prefs: Prefs,
     now: Instant,
     message: &RegistryMsg,
 ) -> Result<(), Refused> {
     match message {
-        RegistryMsg::SupportsSession(_, _) => count_request("SupportsSession", state, now),
+        RegistryMsg::SupportsSession(_, _) => may_request("SupportsSession", state, now),
         RegistryMsg::RequestSession(mode, init, _) => {
             if !record.holds_painter(init.painter_id) {
                 return refused(
@@ -386,9 +395,7 @@ pub fn check(
                     format!("it has {held} sessions already, and may have {MOST_SESSIONS}"),
                 );
             }
-            count_request("RequestSession", state, now)?;
-            state.sessions_pending += 1;
-            Ok(())
+            may_request("RequestSession", state, now)
         },
         RegistryMsg::SimulateDeviceConnection(init, _) => {
             if !prefs.test_api {
@@ -404,7 +411,6 @@ pub fn check(
                     format!("it has made {MOST_MOCK_DEVICES} mock devices already"),
                 );
             }
-            state.mock_devices += 1;
             Ok(())
         },
         RegistryMsg::SetDeviceChangeCallback(pipeline, _) => {
@@ -428,7 +434,6 @@ pub fn check(
                     format!("it has {MOST_CALLBACKS} callbacks already"),
                 );
             }
-            state.callbacks.insert(*pipeline);
             Ok(())
         },
         RegistryMsg::RemoveDeviceChangeCallbacks(pipeline) => {
@@ -441,10 +446,44 @@ pub fn check(
                     ),
                 );
             }
-            state.callbacks.remove(pipeline);
             Ok(())
         },
     }
+}
+
+/// What the gate remembers of a message that [`look`] allowed.
+fn commit(state: &mut State, now: Instant, message: &RegistryMsg) {
+    match message {
+        RegistryMsg::SupportsSession(_, _) => count_request(state, now),
+        RegistryMsg::RequestSession(..) => {
+            // The sessions that have ended are let go of.
+            state.sessions.retain(Quitter::is_running);
+            count_request(state, now);
+            state.sessions_pending += 1;
+        },
+        RegistryMsg::SimulateDeviceConnection(..) => state.mock_devices += 1,
+        RegistryMsg::SetDeviceChangeCallback(pipeline, _) => {
+            state.callbacks.insert(*pipeline);
+        },
+        RegistryMsg::RemoveDeviceChangeCallbacks(pipeline) => {
+            state.callbacks.remove(pipeline);
+        },
+    }
+}
+
+/// **Check 38, the decision.** What the rule would do with `message` for the process that
+/// `record` stands for, and the change to `state` if it passes. `prefs` says what the first
+/// process's preferences are.
+pub fn check(
+    record: &ProcessRecord,
+    state: &mut State,
+    prefs: Prefs,
+    now: Instant,
+    message: &RegistryMsg,
+) -> Result<(), Refused> {
+    look(record, state, prefs, now, message)?;
+    commit(state, now, message);
+    Ok(())
 }
 
 /// What the process is told when a request for a session, or whether one is supported, or a mock
@@ -730,14 +769,7 @@ where
         None,
         Some(Box::new(move |record, message| {
             let prefs = (prefs_late.lock().unwrap_or_else(PoisonError::into_inner))();
-            check(
-                record,
-                &mut for_late.state(),
-                prefs,
-                Instant::now(),
-                message,
-            )
-            .is_ok()
+            look(record, &for_late.state(), prefs, Instant::now(), message).is_ok()
         })),
     );
     (Registry::for_process(gate), shared)
