@@ -189,6 +189,43 @@ fn check_32_a_stopped_font_gate_keeps_at_most_a_few_descriptors_of_the_first_pro
     stalled_service();
 }
 
+/// Refused requests, sent with `ask`, until the answers no longer fit into the way back that is
+/// never read, and the thread that writes them is stopped. The flood alone need not get there: on
+/// a machine where the gate is faster than that thread, most of the flood is turned away at the
+/// bound with no answer, and a pipe of Windows takes thousands of the answers that are left.
+fn fill_the_way_back(record: &ProcessRecord, ask: impl Fn()) {
+    // Fewer at once than the gate may hold, so that none of them is turned away.
+    const AT_ONCE: usize = MOST_ANSWER_CHANNELS / 4;
+    let start = Instant::now();
+    loop {
+        // Until the answers are all written, or none has been written for half a second.
+        let mut written = record.answers().written();
+        let mut since = Instant::now();
+        while record.answers().open_channels() > 0 {
+            if since.elapsed() > Duration::from_millis(500) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+            let now = record.answers().written();
+            if now != written {
+                written = now;
+                since = Instant::now();
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the way back that is never read is not full after {written} answers"
+        );
+        let refused = record.refused();
+        for _ in 0..AT_ONCE {
+            ask();
+        }
+        wait_until("the requests are refused", || {
+            record.refused() == refused + AT_ONCE
+        });
+    }
+}
+
 /// The gate stops in `answer_refusal`: the process asks for the keys of a window that it holds no
 /// page of, again and again, with a way back that it never reads. Each refusal is answered into
 /// it, and once the socket is full the answer waits.
@@ -223,6 +260,7 @@ fn unread_refusals() {
     // The way back that the process never reads: the one sender, sent again and again.
     let (never_read, unread) = channel::<FontKey>().expect("a channel");
     let (last_reply, last_answer) = channel::<FontKey>().expect("a channel");
+    let to_unread = never_read.clone();
     let (peak, flood) = flood_peak(before, {
         let gated = gated.clone();
         move || {
@@ -265,9 +303,24 @@ fn unread_refusals() {
         thread::sleep(Duration::from_millis(5));
     }
     flood.join().expect("the thread that sends");
+    println!(
+        "font gate, refusals never read: {} answers written, {} requests turned away at the bound, \
+         {} senders open after the flood",
+        record.answers().written(),
+        record.answers().turned_away(),
+        record.answers().open_channels()
+    );
     // While the process holds the way back and never reads it, the answers wait in the first
     // process's queue and each holds the count of its sender: the process stays at its bound
     // (review of #511, round 2), and a request that comes then is turned away.
+    fill_the_way_back(&record, || {
+        gated
+            .send(SystemFontServiceMessage::GetFontKey(
+                foreign_painter,
+                to_unread.clone(),
+            ))
+            .expect("the gate takes it");
+    });
     assert!(
         record.answers().open_channels() > 0,
         "the answers that wait hold the count of their senders"
