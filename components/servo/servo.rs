@@ -1439,6 +1439,7 @@ fn create_constellation(
         wgpu_image_map: paint.webgpu_image_map(),
         async_runtime,
         privileged_urls,
+        connection_is_direct: net::door::configured_as_direct(),
         wake_lock_provider: Box::new(DefaultWakeLockDelegate),
         image_codec,
     };

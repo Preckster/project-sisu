@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait old">
+<meta charset="utf-8">
+<title>What a use element of an inline SVG refers to changes</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .themed { fill: #00aa00; }
+  .old .themed { fill: red; }
+</style>
+<svg class="sprite">
+  <symbol id="triangle" viewBox="0 0 10 10"><polygon fill="#00aa00" points="0,0 1,0 1,1"/></symbol>
+  <symbol id="deep" viewBox="0 0 10 10"><g id="deep-group"></g></symbol>
+  <symbol id="gone" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol>
+</svg>
+<svg class="sprite"><symbol id="themed" viewBox="0 0 10 10"><rect class="themed" width="10" height="10"/></symbol></svg>
+<div id="sprites"><svg class="sprite"><symbol id="replaced" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol></svg></div>
+
+<!-- An attribute that is no style, a new shape inside, and a symbol that is taken away. -->
+<svg viewBox="0 0 10 10"><use href="#triangle"/></svg>
+<svg viewBox="0 0 10 10"><use href="#deep"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="#gone"/></svg>
+<!-- Only the style of the symbol changes, and nothing in the SVG that uses it. The rule with .old should
+     not reach what a use element shows, so this one may be green from the start. It has to be in the end. -->
+<svg viewBox="0 0 10 10"><use href="#themed"/></svg>
+<!-- The sprite is replaced two times. -->
+<svg viewBox="0 0 10 10"><use href="#replaced"/></svg>
+<!-- An attribute that is no style, in the SVG itself. -->
+<svg viewBox="0 0 10 10"><g><polygon id="own" fill="#00aa00" points="0,0 1,0 1,1"/></g></svg>
+<script>
+  // The pictures have to be on the screen before the change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  const byId = id => document.getElementById(id);
+  const square = "0,0 10,0 10,10 0,10";
+  const replaceSprite = color => {
+    byId("sprites").innerHTML = `<svg class="sprite"><symbol id="replaced" viewBox="0 0 10 10">
+      <rect width="10" height="10" fill="${color}"/></symbol></svg>`;
+  };
+  window.onload = async () => {
+    await drawn();
+    byId("triangle").firstChild.setAttribute("points", square);
+    byId("deep-group").innerHTML = '<rect width="10" height="10" fill="#00aa00"/>';
+    byId("gone").remove();
+    byId("own").setAttribute("points", square);
+    replaceSprite("blue");
+    await drawn();
+    replaceSprite("#00aa00");
+    await drawn();
+    // Not with a new style sheet: that styles every element anew, the SVG that uses the symbol too.
+    document.documentElement.classList.remove("old");
+    await drawn();
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>
