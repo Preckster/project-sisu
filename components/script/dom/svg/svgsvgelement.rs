@@ -101,6 +101,59 @@ impl UsedElement {
     }
 }
 
+/// What the ids that pictures refer to stand for at the moment. Many icons share a few symbols, so
+/// each id is looked up once for all of them. This is only right as long as the page stays as it is.
+pub(crate) struct UsedElementsNow<'a> {
+    document: &'a Document,
+    /// The inline SVGs that the last reflow has styled anew.
+    restyled: &'a FxHashSet<OpaqueNode>,
+    elements: FxHashMap<Atom, Option<UsedElementNow>>,
+}
+
+struct UsedElementNow {
+    element: UsedElement,
+    /// The `<svg>` elements that it is in.
+    svgs: Vec<OpaqueNode>,
+    is_restyled: bool,
+}
+
+impl<'a> UsedElementsNow<'a> {
+    pub(crate) fn new(document: &'a Document, restyled: &'a FxHashSet<OpaqueNode>) -> Self {
+        Self {
+            document,
+            restyled,
+            elements: Default::default(),
+        }
+    }
+
+    /// The element with this id, if it is in an `<svg>`.
+    fn get(&mut self, no_gc: &NoGC, id: &Atom) -> Option<&UsedElementNow> {
+        if !self.elements.contains_key(id) {
+            let element = self.document.get_element_by_id(no_gc, id);
+            let element = element.and_then(|element| {
+                let svgs = svgs_around(no_gc, &element);
+                (!svgs.is_empty()).then(|| UsedElementNow {
+                    element: UsedElement::new(&element),
+                    is_restyled: svgs.iter().any(|svg| self.restyled.contains(svg)),
+                    svgs,
+                })
+            });
+            self.elements.insert(id.clone(), element);
+        }
+        self.elements.get(id)?.as_ref()
+    }
+}
+
+/// The `<svg>` elements that this element is in, itself included.
+fn svgs_around(no_gc: &NoGC, element: &Element) -> Vec<OpaqueNode> {
+    element
+        .upcast::<Node>()
+        .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
+        .filter(|ancestor| ancestor.is::<SVGSVGElement>())
+        .map(|ancestor| ancestor.to_opaque())
+        .collect()
+}
+
 /// Give each `<use>` in the copy of a tree the id that what it refers to has in the picture. Returns
 /// what has to come from other files.
 fn name_used_elements(cx: &mut JSContext, root: &Node) -> FileDefinitions {
@@ -252,29 +305,29 @@ impl SVGSVGElement {
     }
 
     /// Whether the page has changed something that the current picture was made from. Of the styles
-    /// only those of elements in `restyled` are taken into account, which are the inline SVGs that
-    /// the last reflow has styled anew.
+    /// only those of used elements in an inline SVG that the last reflow has styled anew are taken
+    /// into account. This is called for each picture of the page after many reflows, so it has to
+    /// be quick.
     pub(crate) fn has_outdated_picture(
         &self,
         no_gc: &NoGC,
-        restyled: &FxHashSet<OpaqueNode>,
+        used_elements: &mut UsedElementsNow,
     ) -> bool {
         if self.cached_serialized_data_url.borrow().is_none() {
             return false;
         }
         let content = self.serialized_content.borrow();
-        content.own_version != self.content_version(no_gc) ||
-            content.used.iter().any(|(id, used)| {
-                let element = self.element_from_elsewhere(no_gc, id);
-                *used != element.as_deref().map(UsedElement::new) ||
-                    element.is_some_and(|element| {
-                        !restyled.is_empty() &&
-                            element
-                                .upcast::<Node>()
-                                .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
-                                .any(|ancestor| restyled.contains(&ancestor.to_opaque()))
-                    })
-            })
+        if content.own_version != self.content_version(no_gc) {
+            return true;
+        }
+        let this_svg = self.upcast::<Node>().to_opaque();
+        content.used.iter().any(|(id, used)| {
+            // The same elements as in `element_from_elsewhere`.
+            let now = used_elements
+                .get(no_gc, id)
+                .filter(|now| !now.svgs.contains(&this_svg));
+            used.as_ref() != now.map(|now| &now.element) || now.is_some_and(|now| now.is_restyled)
+        })
     }
 
     fn serialize_subtree(
@@ -407,25 +460,10 @@ impl SVGSVGElement {
     fn element_from_elsewhere(&self, no_gc: &NoGC, id: &Atom) -> Option<DomRoot<Element>> {
         let document = self.upcast::<Node>().owner_doc();
         let referenced_element = document.get_element_by_id(no_gc, id)?;
-        let referenced_node = referenced_element.upcast::<Node>();
-
-        // Don't use this node if it doesn't have an `<svg>` ancestor.
-        if !referenced_node
-            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
-            .any(|ancestor| ancestor.is::<SVGSVGElement>())
-        {
-            return None;
-        };
-
-        // Don't use this node if it already exists within the same `<svg>` element.
-        if referenced_node
-            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
-            .any(|ancestor| *ancestor == self.upcast())
-        {
-            return None;
-        };
-
-        Some(referenced_element)
+        // Don't use this element if it isn't in an `<svg>`, or if it is in this one already.
+        let svgs = svgs_around(no_gc, &referenced_element);
+        let is_elsewhere = !svgs.is_empty() && !svgs.contains(&self.upcast::<Node>().to_opaque());
+        is_elsewhere.then_some(referenced_element)
     }
 
     /// Let go of a picture of this element. It stays in the caches while another `<svg>` with the

@@ -218,7 +218,7 @@ use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
 use crate::dom::svg::svg_file::SvgFileEntry;
-use crate::dom::svg::svgsvgelement::SVGSVGElement;
+use crate::dom::svg::svgsvgelement::{SVGSVGElement, UsedElementsNow};
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
@@ -5294,10 +5294,11 @@ impl Document {
         if self.inline_svg_pictures_version.replace(version) == version && restyled.is_empty() {
             return Vec::new();
         }
+        let mut used_elements = UsedElementsNow::new(self, restyled);
         self.inline_svg_pictures
             .borrow()
             .iter()
-            .filter(|svg| svg.has_outdated_picture(no_gc, restyled))
+            .filter(|svg| svg.has_outdated_picture(no_gc, &mut used_elements))
             .map(|svg| DomRoot::from_ref(&**svg))
             .collect()
     }

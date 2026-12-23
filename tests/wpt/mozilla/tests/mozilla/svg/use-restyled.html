@@ -25,6 +25,7 @@
 <svg class="sprite"><symbol id="fill" viewBox="0 0 10 10"><rect class="fill" width="10" height="10"/></symbol></svg>
 <svg class="sprite"><symbol id="stroke" viewBox="0 0 10 10"><path class="stroke" d="M0 5h10"/></symbol></svg>
 <svg class="sprite"><symbol id="hidden" viewBox="0 0 10 10"><rect class="hidden" width="10" height="10"/></symbol></svg>
+<svg class="sprite"><symbol id="same" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol></svg>
 <svg class="sprite"><symbol id="through-one" viewBox="0 0 10 10"><use href="#fill"/></symbol></svg>
 <svg class="sprite"><symbol id="through-two" viewBox="0 0 10 10"><use href="#through-one"/></symbol></svg>
 
@@ -35,8 +36,8 @@
 <!-- Through other symbols. -->
 <svg viewBox="0 0 10 10"><use href="#through-one"/></svg>
 <svg viewBox="0 0 10 10"><use href="#through-two"/></svg>
-<!-- Beside another symbol that stays as it is. -->
-<svg viewBox="0 0 10 10"><use href="#through-one" width="5"/><rect width="10" height="10" fill="#00aa00"/></svg>
+<!-- After another symbol that stays as it is. -->
+<svg viewBox="0 0 10 10"><use href="#same"/><use href="#fill"/></svg>
 <script>
   // The pictures have to be on the screen before the change.
   const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
