@@ -343,15 +343,16 @@ mod font_context {
                             })
                         };
                         #[cfg(target_os = "windows")]
-                        let data = (identifier.font_descriptor.family_name == MOVED_FAMILY).then(
-                            || FontDataAndIndex {
-                                data: FontData::from_vec(
-                                    std::fs::read(support_path("csstest-basic-regular.ttf"))
-                                        .unwrap(),
-                                ),
-                                index: identifier.index(),
-                            },
-                        );
+                        let data =
+                            (identifier.font_descriptor.family_name == MOVED_FAMILY).then(|| {
+                                FontDataAndIndex {
+                                    data: FontData::from_vec(
+                                        std::fs::read(support_path("csstest-basic-regular.ttf"))
+                                            .unwrap(),
+                                    ),
+                                    index: identifier.index(),
+                                }
+                            });
                         #[cfg(target_os = "macos")]
                         let data = {
                             let _ = identifier;
