@@ -198,6 +198,8 @@ jobs:
         id: store
         if: ${{ matrix.group == 'boa' }}
         continue-on-error: true
+        # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py fetch linux-boa

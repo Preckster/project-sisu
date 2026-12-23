@@ -335,7 +335,7 @@ def self_test(files: dict[str, str]) -> list[str]:
             "True",
         ),
         ("a store of any workflow", 'run.get("path") == f".github/workflows/{workflow}"', "True"),
-        ("a store of a run that is not asked about", "if not trusted(run, repository, workflow):", "if False:"),
+        ("a store of a run that is not asked about", "or not trusted(run, repository, workflow):", "or False:"),
     ):
         mutations[what] = {STORE_SCRIPT: store.replace(old, new)}
     missed = []

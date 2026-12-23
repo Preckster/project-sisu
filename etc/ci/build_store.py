@@ -28,6 +28,8 @@ import sys
 
 DEV = "dev"
 STORES = {"linux-boa": "build-linux.yml"}
+# Seconds that one call of `gh` may take. It does not give up a stalled download by itself.
+GH_TIMEOUT = 300
 
 
 def artifact_name(store: str) -> str:
@@ -35,7 +37,10 @@ def artifact_name(store: str) -> str:
 
 
 def gh(arguments: list[str]) -> tuple[int, str, str]:
-    done = subprocess.run(["gh", *arguments], capture_output=True, text=True)
+    try:
+        done = subprocess.run(["gh", *arguments], capture_output=True, text=True, timeout=GH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"gh did not finish within {GH_TIMEOUT} s"
     return done.returncode, done.stdout, done.stderr
 
 
@@ -62,9 +67,10 @@ def newest(store: str, repository: str, api) -> tuple[int, dict] | None:
     failed, counts too: an artifact is there only when its upload is complete."""
     workflow = STORES[store]
     name = artifact_name(store)
-    url = f"repos/{repository}/actions/workflows/{workflow}/runs?branch={DEV}&event=push&per_page=30"
+    url = f"repos/{repository}/actions/workflows/{workflow}/runs?branch={DEV}&event=push&per_page=100"
     for run in ask(api, url)["workflow_runs"]:
-        if not trusted(run, repository, workflow):
+        # A push that waits is cancelled by the next one. Such a run has no store and is not worth a call.
+        if run.get("conclusion") == "cancelled" or not trusted(run, repository, workflow):
             continue
         for artifact in ask(api, f"repos/{repository}/actions/runs/{run['id']}/artifacts?name={name}")["artifacts"]:
             if artifact["name"] == name and not artifact["expired"]:
@@ -137,6 +143,7 @@ def prune(system: str, environment: dict[str, str], api=gh) -> int:
 def self_test() -> int:
     """Run `fetch` and `prune` against made-up runs. Nothing is asked of GitHub."""
     import tempfile
+    import time
 
     repository = "o/r"
 
@@ -153,7 +160,7 @@ def self_test() -> int:
     def artifact(number: int, expired: bool = False) -> dict:
         return {"id": number, "name": "sccache-store-linux-boa", "size_in_bytes": 1, "expired": expired}
 
-    def api_of(runs, artifacts, calls, download_code=0, list_code=0):
+    def api_of(runs, artifacts, calls, download_code=0, list_code=0, cut_off=False):
         def api(arguments):
             calls.append(arguments)
             if arguments[0] == "run":
@@ -167,6 +174,15 @@ def self_test() -> int:
                     check=True,
                 )
                 os.remove(source)
+                if cut_off:
+                    # A second, larger file of which only the start arrives: tar unpacks the first, then fails.
+                    with open(source, "wb") as file:
+                        file.write(b"y" * 100_000)
+                    with open(os.path.join(os.path.dirname(folder), "first"), "w") as file:
+                        file.write("x")
+                    tar = os.path.join(folder, "store.tar")
+                    subprocess.run(["tar", "-cf", tar, "-C", os.path.dirname(folder), "first", "entry"], check=True)
+                    os.truncate(tar, 4096)
                 return download_code, "", "HTTP 500"
             url = arguments[-1]
             if list_code:
@@ -174,7 +190,8 @@ def self_test() -> int:
             if "--method" in arguments:
                 return 0, "", ""
             if "/workflows/" in url:
-                return 0, json.dumps({"workflow_runs": runs}), ""
+                per_page = int(url.rsplit("per_page=", 1)[1])
+                return 0, json.dumps({"workflow_runs": runs[:per_page]}), ""
             if "/runs/" in url:
                 number = int(url.split("/runs/")[1].split("/")[0])
                 return 0, json.dumps({"artifacts": artifacts.get(number, [])}), ""
@@ -220,8 +237,38 @@ def self_test() -> int:
     expect("the list fails", fetched([run(1)], one, list_code=1), (False, [], []))
     expect("the download fails", fetched([run(1)], one, download_code=1), (False, [], ["1"]))
 
-    def pruned(runs, artifacts, event="push"):
-        environment = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/dev", "GITHUB_REPOSITORY": repository}
+    expect("a cut-off store", fetched([run(1)], one, cut_off=True), (False, [], ["1"]))
+
+    calls = []
+    found = newest("linux-boa", repository, api_of([run(2, conclusion="cancelled"), run(1)], both, calls))
+    asked = [c[-1].split("/runs/")[1].split("/")[0] for c in calls if "/runs/" in c[-1]]
+    expect("a newer cancelled run is not asked", (found and found[0], asked), (1, ["1"]))
+    many = [run(number) for number in range(100, 1, -1)] + [run(1)]
+    expect("a store 100 runs back", fetched(many, one), (True, ["entry"], ["1"]))
+
+    # The real `gh()`, with a `gh` that answers both lists and then stalls in the download.
+    global GH_TIMEOUT
+    with tempfile.TemporaryDirectory() as temporary:
+        answers = json.dumps({"workflow_runs": [run(1)], "artifacts": one[1]})
+        with open(os.path.join(temporary, "gh"), "w") as file:
+            file.write(f"#!/bin/sh\n[ \"$1\" = api ] || exec sleep 5\necho '{answers}'\n")
+        os.chmod(os.path.join(temporary, "gh"), 0o755)
+        environment = {
+            "GITHUB_REPOSITORY": repository,
+            "SCCACHE_DIR": os.path.join(temporary, "sccache"),
+            "RUNNER_TEMP": temporary,
+        }
+        path, limit = os.environ["PATH"], GH_TIMEOUT
+        os.environ["PATH"], GH_TIMEOUT = f"{temporary}{os.pathsep}{path}", 1
+        try:
+            started = time.monotonic()
+            found = fetch("linux-boa", environment)
+            expect("a download that stalls", (found, time.monotonic() - started < 4), (False, True))
+        finally:
+            os.environ["PATH"], GH_TIMEOUT = path, limit
+
+    def pruned(runs, artifacts, event="push", ref="refs/heads/dev"):
+        environment = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_REPOSITORY": repository}
         calls = []
         code = prune("linux", environment, api_of(runs, artifacts, calls))
         return code, [int(c[-1].rsplit("/", 1)[1]) for c in calls if "--method" in c]
@@ -230,6 +277,7 @@ def self_test() -> int:
     expect("the older stores go", pruned([run(2), run(1)], three), (0, [10]))
     expect("no trusted store", pruned([run(2, event="pull_request")], three), (0, []))
     expect("prune for a pull request", pruned([run(2)], three, "pull_request"), (1, []))
+    expect("prune for a push to main", pruned([run(2)], three, ref="refs/heads/main"), (1, []))
     return failed
 
 
