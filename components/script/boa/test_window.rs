@@ -76,16 +76,23 @@ use style::thread_state::{self, ThreadState};
 
 use crate::ScriptThread;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
+use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
+use crate::dom::bindings::codegen::Bindings::ServiceWorkerContainerBinding::{
+    RegistrationOptions, ServiceWorkerContainerMethods,
+};
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::codegen::UnionTypes::TrustedScriptURLOrUSVString;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{DOMString, USVString};
 use crate::dom::bindings::utils::set_dictionary_property;
 use crate::dom::dissimilaroriginwindow::DissimilarOriginWindow;
 use crate::dom::document::Document;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::promise::Promise;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 use crate::realms::enter_auto_realm;
@@ -211,6 +218,7 @@ fn initial_script_state() -> (InitialScriptState, Others) {
         cross_process_paint_api: CrossProcessPaintApi::dummy(),
         player_context: WindowGLContext::inactive(),
         privileged_urls: vec![],
+        connection_is_direct: true,
         user_contents_for_manager_id: Default::default(),
         online: true,
     };
@@ -295,6 +303,39 @@ impl RealWindow<'_> {
     /// Whether the global of `remote` is a `DissimilarOriginWindow`, as Rust code that asks for it gets it.
     pub fn is_remote(&self, remote: &RemoteWindow) -> bool {
         remote.0.global().is::<DissimilarOriginWindow>()
+    }
+
+    /// Performs a microtask checkpoint, which lets go what the script before it used, runs a collection, and
+    /// performs a second checkpoint, which queues the tasks of the `FinalizationRegistry`s.
+    pub fn collect(&mut self) {
+        let global = self.window.upcast::<GlobalScope>();
+        global.perform_a_microtask_checkpoint(self.cx);
+        js::dom::testing::collect();
+        global.perform_a_microtask_checkpoint(self.cx);
+    }
+
+    /// Whether a call of `serviceWorker.register()` that fails for want of a storage key leaves the call before it
+    /// waiting for its result. The page of a test has no storage key; the call before is one that is given a key.
+    pub fn register_leaves_the_call_before_it(&mut self) -> bool {
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm.current_realm();
+        let container = window.Navigator(cx).ServiceWorker(cx);
+        let url = ServoUrl::parse("https://example.org/worker.js").expect("a URL");
+        let promise = Promise::new_in_realm(cx);
+        container.create_and_schedule_unregister_job(cx, url.origin(), url.clone(), url, &promise);
+        assert_eq!(container.waiting_for_a_test(), 1);
+        let registered = container
+            .Register(
+                cx,
+                TrustedScriptURLOrUSVString::USVString(USVString(
+                    "https://example.org/worker.js".to_owned(),
+                )),
+                &RegistrationOptions::empty(),
+            )
+            .expect("the call returns a promise");
+        assert!(registered.is_rejected());
+        container.waiting_for_a_test() == 1
     }
 
     /// The URL of the window's document.
@@ -505,6 +546,34 @@ impl Thread<'_> {
         } else {
             js::dom::without_collecting_at_every_allocation(|| load(cx))
         }
+    }
+
+    /// Runs the tasks that the pages have queued, and what those queue, as the event loop does.
+    pub fn run_tasks(&mut self) {
+        self.script_thread.run_tasks_for_a_test(self.cx);
+    }
+
+    /// The page goes, as when its tab is closed.
+    pub fn exit(&mut self, page: Page) {
+        self.script_thread.exit_page_for_a_test(self.cx, page.0);
+    }
+
+    /// Makes the global property `name` of `from`, an object, a global property of `to` as well.
+    pub fn share(&mut self, name: &str, from: Page, to: Page) {
+        rooted!(&in(self.cx) let mut value = UndefinedValue());
+        self.with_window(from, |window| {
+            let object = window.evaluate(name, |value| value);
+            value.set(object);
+        });
+        let name = CString::new(name).expect("no nul");
+        self.with_window(to, |window| {
+            let to = window.window.clone();
+            let mut realm = enter_auto_realm(&mut *window.cx, &*to);
+            let cx = &mut realm;
+            rooted!(&in(cx) let global = to.reflector().get_jsobject().get());
+            set_dictionary_property(cx, global.handle(), &name, value.handle())
+                .expect("the property is set");
+        });
     }
 
     /// Runs `f` with the window and the document that `page` made.

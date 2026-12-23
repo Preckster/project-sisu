@@ -11,13 +11,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ipc_channel::IpcError;
 use ipc_channel::ipc::{IpcReceiver, IpcSender, IpcSharedMemory};
-use ipc_channel::{IpcError, TryRecvError};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
 use servo_base::generic_channel::{self, GenericCallback};
@@ -34,14 +34,13 @@ use servo_media_traits::{ClientContextId, MediaInstance, MediaInstanceError};
 
 use crate::protocol::{Event, FromMedia, TimeRanges, ToMedia, TypeTable};
 use crate::rules::{self, Reason, Refusals};
-use crate::{MAX_PLAYERS, MAX_PUSH, MAX_PUSHES_IN_FLIGHT};
+use crate::{MAX_BACKLOG, MAX_PLAYERS, MAX_PUSH, MAX_PUSHES_IN_FLIGHT};
 
 /// What the elements are told of a media process that has ended or does not answer.
 const GONE: &str = "the media process is gone";
-/// How often the reader looks at the time.
-const TICK: Duration = Duration::from_millis(20);
 
-/// How often the media process is asked whether it is there, and how long it has to answer.
+/// How often the media process is asked whether it is there, while there are players, and how
+/// long it has to answer.
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
     pub ping_every: Duration,
@@ -63,8 +62,17 @@ struct Players {
     gone: bool,
 }
 
+/// What wakes the watchdog, which otherwise sleeps until it has something to do.
+enum Wake {
+    /// A player was made: from now on the media process is asked whether it is there.
+    Player,
+    /// The media process answered.
+    Pong,
+}
+
 struct Connection {
     to_media: Sender<ToMedia>,
+    watchdog: Sender<Wake>,
     players: Mutex<Players>,
     refusals: Arc<Refusals>,
     next: AtomicU32,
@@ -76,24 +84,25 @@ impl Connection {
         let _ = self.to_media.send(message);
     }
 
+    /// The players. A thread that panicked while it held them does not take them from the
+    /// others: they are still to be told.
+    fn players(&self) -> MutexGuard<'_, Players> {
+        self.players.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn proxy(&self, number: u32) -> Option<Arc<Proxy>> {
-        self.players
-            .lock()
-            .unwrap()
-            .live
-            .get(&number)
-            .and_then(Weak::upgrade)
+        self.players().live.get(&number).and_then(Weak::upgrade)
     }
 
     fn proxies(&self) -> Vec<Arc<Proxy>> {
-        let players = self.players.lock().unwrap();
+        let players = self.players();
         players.live.values().filter_map(Weak::upgrade).collect()
     }
 
     /// Gives every player an error, at once, and every later one too.
     fn lose(&self) {
         {
-            let mut players = self.players.lock().unwrap();
+            let mut players = self.players();
             if std::mem::replace(&mut players.gone, true) {
                 return;
             }
@@ -285,8 +294,9 @@ struct Proxy {
 }
 
 impl Proxy {
+    /// As [`Connection::players`], a lock that a panic has poisoned is still taken.
     fn local(&self) -> MutexGuard<'_, Local> {
-        self.local.lock().unwrap()
+        self.local.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn tell(&self, event: PlayerEvent) {
@@ -409,7 +419,7 @@ impl Drop for RemotePlayer {
     fn drop(&mut self) {
         // Held until `Destroy` is queued, so that no `Create` that counts on the free place gets
         // in front of it.
-        let mut players = self.connection.players.lock().unwrap();
+        let mut players = self.connection.players();
         let was_live = players.live.remove(&self.proxy.number).is_some();
         let mut local = self.proxy.local();
         local.destroyed = true;
@@ -424,7 +434,7 @@ impl Drop for RemotePlayer {
 impl RemotePlayer {
     /// Whether the media process can still be told something of this player.
     fn usable(&self) -> Result<(), PlayerError> {
-        let gone = self.connection.players.lock().unwrap().gone;
+        let gone = self.connection.players().gone;
         if gone || self.proxy.local().failed {
             return Err(PlayerError::Backend(GONE.to_owned()));
         }
@@ -562,14 +572,23 @@ impl Player for RemotePlayer {
         self.proxy.local().rate
     }
 
-    /// Never says that there is enough: the element drops what a player refuses. The bytes wait
-    /// here instead, and `EnoughData` tells the element to stop.
+    /// The bytes wait here while the media process has not taken what it was sent, and
+    /// `EnoughData` of its player tells the element to stop. The element drops what is refused,
+    /// so bytes are refused only when [`MAX_BACKLOG`] of them would wait: a media process that
+    /// holds its answers back, or a paused live stream, does not make this process hold the whole
+    /// stream.
     fn push_data(&self, data: Vec<u8>) -> Result<(), PlayerError> {
         self.usable()?;
         let mut local = self.proxy.local();
         // What comes between the order to seek and the new fetch is from the old place.
         if local.seeking {
             return Ok(());
+        }
+        // One piece that is larger than the bound is taken when nothing waits: refused, it would
+        // be refused every time.
+        let waiting: usize = local.backlog.iter().map(Vec::len).sum();
+        if waiting > 0 && waiting + data.len() > MAX_BACKLOG {
+            return Err(PlayerError::EnoughData);
         }
         let mut rest = &data[..];
         // Small pieces are put together, so that few are in flight.
@@ -679,8 +698,10 @@ impl RemoteBackend {
                     }
                 }
             })?;
+        let (watchdog, woken) = mpsc::channel::<Wake>();
         let connection = Arc::new(Connection {
             to_media: queue,
+            watchdog,
             players: Mutex::new(Players {
                 live: HashMap::new(),
                 gone: false,
@@ -691,7 +712,11 @@ impl RemoteBackend {
         let weak = Arc::downgrade(&connection);
         thread::Builder::new()
             .name("preck-media reader".to_owned())
-            .spawn(move || read(weak, from_media, timeouts))?;
+            .spawn(move || read(weak, from_media))?;
+        let weak = Arc::downgrade(&connection);
+        thread::Builder::new()
+            .name("preck-media watchdog".to_owned())
+            .spawn(move || watch(weak, woken, timeouts))?;
         Ok(RemoteBackend {
             connection,
             types,
@@ -705,42 +730,84 @@ impl RemoteBackend {
     }
 }
 
-/// The reader's thread: takes what the media process says, and notices when it says nothing.
-fn read(connection: Weak<Connection>, from_media: IpcReceiver<FromMedia>, timeouts: Timeouts) {
-    let mut asked: Option<Instant> = None;
-    let mut last_ping = Instant::now();
+/// Gives every player its error when it is dropped, which a panic of the thread that holds it
+/// does too.
+struct LoseOnExit(Weak<Connection>);
+
+impl Drop for LoseOnExit {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.upgrade() {
+            connection.lose();
+        }
+    }
+}
+
+/// The reader's thread: takes what the media process says. It sleeps until there is something
+/// to take.
+fn read(connection: Weak<Connection>, from_media: IpcReceiver<FromMedia>) {
+    // However this thread ends, nothing more will be heard of the media process.
+    let _lose = LoseOnExit(connection.clone());
     loop {
-        let message = from_media.try_recv_timeout(TICK);
+        let message = from_media.recv();
         // Nobody uses the connection any more.
         let Some(connection) = connection.upgrade() else {
             return;
         };
         match message {
-            Ok(FromMedia::Pong) => asked = None,
+            Ok(FromMedia::Pong) => {
+                let _ = connection.watchdog.send(Wake::Pong);
+            },
             Ok(message) => connection.receive(message),
-            Err(TryRecvError::Empty) => {},
-            Err(TryRecvError::IpcError(IpcError::SerializationError(error))) => {
+            // Among them a message whose block of memory the channel would not take, because
+            // its sender could still shrink it.
+            Err(IpcError::SerializationError(error)) => {
                 connection.refusals.refuse(None, error);
-                connection.lose();
                 return;
             },
-            Err(TryRecvError::IpcError(_)) => {
-                connection.lose();
-                return;
-            },
+            Err(_) => return,
         }
-        match asked {
-            Some(since) if since.elapsed() >= timeouts.answer_within => {
-                log::warn!("preck-media: the media process does not answer");
-                connection.lose();
+    }
+}
+
+/// The watchdog's thread: asks the media process whether it is there, and notices when it does
+/// not answer. With no player it asks nothing and sleeps.
+fn watch(connection: Weak<Connection>, woken: Receiver<Wake>, timeouts: Timeouts) {
+    let _lose = LoseOnExit(connection.clone());
+    let mut asked: Option<Instant> = None;
+    let mut last_ping = Instant::now();
+    loop {
+        // The connection is not held while this sleeps: dropping it ends the sleep.
+        let wait = {
+            let Some(connection) = connection.upgrade() else {
                 return;
-            },
-            None if last_ping.elapsed() >= timeouts.ping_every => {
+            };
+            let players = connection.players();
+            match asked {
+                Some(since) => Some(timeouts.answer_within.saturating_sub(since.elapsed())),
+                None if players.gone || players.live.is_empty() => None,
+                None => Some(timeouts.ping_every.saturating_sub(last_ping.elapsed())),
+            }
+        };
+        let wake = match wait {
+            Some(wait) => woken.recv_timeout(wait),
+            None => woken.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match wake {
+            Ok(Wake::Player) => {},
+            Ok(Wake::Pong) => asked = None,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                let Some(connection) = connection.upgrade() else {
+                    return;
+                };
+                if asked.is_some() {
+                    log::warn!("preck-media: the media process does not answer");
+                    return;
+                }
                 connection.send(ToMedia::Ping);
                 last_ping = Instant::now();
                 asked = Some(last_ping);
             },
-            Some(_) | None => {},
         }
     }
 }
@@ -767,7 +834,7 @@ impl Backend for RemoteBackend {
             local: Default::default(),
         });
         let refused = {
-            let mut players = self.connection.players.lock().unwrap();
+            let mut players = self.connection.players();
             if players.gone {
                 Some(GONE)
             } else if players.live.len() >= MAX_PLAYERS {
@@ -779,6 +846,7 @@ impl Backend for RemoteBackend {
                     stream_type,
                     video,
                 });
+                let _ = self.connection.watchdog.send(Wake::Player);
                 None
             }
         };

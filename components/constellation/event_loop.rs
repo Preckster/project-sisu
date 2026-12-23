@@ -259,6 +259,7 @@ impl EventLoop {
             webxr_registry,
             player_context,
             privileged_urls: constellation.privileged_urls.clone(),
+            connection_is_direct: constellation.connection_is_direct,
             user_contents_for_manager_id: constellation.user_contents_for_manager_id.clone(),
             online: constellation.online(),
         };

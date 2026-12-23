@@ -85,10 +85,32 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
          <script src=\"/redir-nr.js\"></script>\
          </head><body><p>the same page, with no referrer</p></body></html>"
     );
+    // Two pages with a frame whose address the lists stop (issue #853): from the start, and
+    // when the page sends its frame on to such an address before it has finished loading. Each
+    // says in its `load` event which document its frame shows then.
+    let says_what_the_frame_shows = "<script>addEventListener(\"load\", () => {\
+         new Image().src = \"/loaded.png?\" + document.title + \"=\" +\
+         document.querySelector(\"iframe\").contentDocument.URL;\
+         });</script>";
+    let stopped_frame_page = format!(
+        "<!doctype html><html><head><title>stopped</title>{says_what_the_frame_shows}\
+         </head><body><iframe src=\"http://localhost:{port}/framed.html\"></iframe></body></html>"
+    );
+    let frame_goes_on_page = format!(
+        "<!doctype html><html><head><title>goes-on</title>{says_what_the_frame_shows}\
+         <script>function goOn() {{\
+         document.querySelector(\"iframe\").src = \"http://localhost:{port}/framed-later.html\";\
+         }}</script>\
+         </head><body><iframe src=\"/going-on.html\"></iframe></body></html>"
+    );
+    let going_on = "<!doctype html><title>a frame</title><script>parent.goOn();</script>";
     let (status, extra, kind, body) = match path.as_str() {
         "/first" => ("200 OK", String::new(), "text/html", page),
         "/frame.html" => ("200 OK", String::new(), "text/html", frame),
         "/no-referrer" => ("200 OK", String::new(), "text/html", no_referrer_page),
+        "/stopped-frame" => ("200 OK", String::new(), "text/html", stopped_frame_page),
+        "/frame-goes-on" => ("200 OK", String::new(), "text/html", frame_goes_on_page),
+        "/going-on.html" => ("200 OK", String::new(), "text/html", going_on.to_owned()),
         "/ok.js" |
         "/tracker.js" |
         "/after-redirect.js" |
@@ -300,10 +322,10 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     );
 
     let asked = hook.asked();
-    let seen = seen.lock().unwrap().clone();
-    let reached = |path: &str| seen.iter().any(|(_, seen_path)| seen_path == path);
+    let seen_second = seen.lock().unwrap().clone();
+    let reached = |path: &str| seen_second.iter().any(|(_, seen_path)| seen_path == path);
     eprintln!("asked (no referrer): {asked:#?}");
-    eprintln!("reached the server (no referrer): {seen:?}");
+    eprintln!("reached the server (no referrer): {seen_second:?}");
     assert!(reached("/no-referrer"), "the second page's document loads");
 
     let tracker = asked_about(&asked, "/tracker-nr.js");
@@ -371,4 +393,64 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         switch_asked.iter().all(|page| page == second.as_str()),
         "the switch was asked about another page than the second ({first} is the first): {switch_asked:#?}"
     );
+
+    // Two pages whose frame has an address that the lists stop (issue #853). The frame gets no
+    // document from there, and its page must finish loading all the same and get its `load`
+    // event. The frame keeps the document that it had. Both pages are loaded before anything is
+    // checked, so that a failure says which of them did not finish.
+    let mut outcomes = Vec::new();
+    for (path, framed, shown) in [
+        (
+            "/stopped-frame",
+            "/framed.html",
+            "/loaded.png?stopped=about:blank".to_owned(),
+        ),
+        (
+            "/frame-goes-on",
+            "/framed-later.html",
+            format!("/loaded.png?goes-on=http://127.0.0.1:{port}/going-on.html"),
+        ),
+    ] {
+        let url = Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+        engine.load(url.clone());
+        let started = Instant::now();
+        let mut loaded_at = None;
+        while started.elapsed() < Duration::from_secs(30) {
+            engine.spin();
+            let page = engine.page();
+            assert!(page.crashed.is_none(), "{:?}", page.crashed);
+            if page.loaded && page.url.as_deref() == Some(url.as_str()) && loaded_at.is_none() {
+                loaded_at = Some(Instant::now());
+            }
+            if loaded_at.is_some_and(|at| at.elapsed() > Duration::from_secs(2)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let asked = hook.asked();
+        let asked = asked_about(&asked, framed);
+        outcomes.push((
+            path,
+            framed,
+            shown,
+            loaded_at.is_some(),
+            !asked.is_empty() &&
+                asked.iter().all(|entry| {
+                    entry.answer == Answer::Stop && entry.question.kind == RequestKind::Frame
+                }),
+        ));
+    }
+    eprintln!("pages with a stopped frame: {outcomes:#?}");
+    let seen = seen.lock().unwrap().clone();
+    eprintln!("reached the server (stopped frames): {seen:?}");
+    let reached = |path: &str| seen.iter().any(|(_, seen_path)| seen_path == path);
+    for (path, framed, shown, loaded, stopped) in &outcomes {
+        assert!(stopped, "{path}: {framed} was not asked about and stopped");
+        assert!(!reached(framed), "{path}: {framed} reached the server");
+        assert!(loaded, "{path}: the page did not finish loading");
+        assert!(
+            reached(shown),
+            "{path}: no `load` event, or the frame shows something else than {shown}"
+        );
+    }
 }

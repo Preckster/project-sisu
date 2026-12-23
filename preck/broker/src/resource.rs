@@ -671,10 +671,9 @@ fn request_rules(
 ///   for a navigation that says it is no frame's (`net::download::is_navigation_of_a_tab`).
 /// - Any **other request** may name a tab that the process holds a page of, and one that it held
 ///   a page of before: the second is not passed on as it is ([`for_a_tab_of_the_process`]).
-/// - A request that is no navigation may name **no tab**, as Servo's own do for
-///   `navigator.sendBeacon`, the reports of a page's policy, the pictures of a notification and
-///   the script of a service worker. The network asks no password for it, gives it to no tab as a
-///   download, and asks the window about it for no tab.
+/// - A request that is no navigation may name **no tab**, as Servo's own does for the script of a
+///   service worker. The network asks no password for it, gives it to no tab as a download, and
+///   asks the window about it for no tab.
 fn tab_of_the_process(
     record: &ProcessRecord,
     message: &'static str,
@@ -924,6 +923,7 @@ fn check_using(
         // script's own set of the same name takes its place (session fixation). Only WebDriver
         // sends it (follow-up F16).
         CoreResourceMsg::DeleteCookie(..) => first_process_only("DeleteCookie"),
+        CoreResourceMsg::ForgetPreloadsOfPage(_) => first_process_only("ForgetPreloadsOfPage"),
         CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
             first_process_only("EmbedderGetCookiesForUrl")
         },
@@ -971,6 +971,20 @@ fn check_using(
             files::check_token_message(record, message)
         },
     }
+}
+
+/// Whether the process had the right to send `message`, which was read after its record was
+/// closed ([`crate::gate::Late`]): [`check`]. The number of a request that it had the right to
+/// make is noted, so that the `Cancel` that follows it is not counted either.
+pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
+    let honest = check(record, message).is_ok();
+    if honest &&
+        let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
+            message
+    {
+        record.note_request(builder.id);
+    }
+    honest
 }
 
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for

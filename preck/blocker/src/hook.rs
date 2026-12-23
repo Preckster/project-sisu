@@ -37,8 +37,12 @@
 //! judged against the old one. The tab's address is used only for a request that no document
 //! made, which has no `page_url`.
 //!
-//! Still not told by the engine: a service worker's request (the feature is off, BQ10; its
-//! `ServoDelegate::load_web_resource` is not wired).
+//! A request whose tab has been closed, or that names none, reaches the window through
+//! `ServoDelegate::load_web_resource` and is asked about in the same way (issue #787). The
+//! window's own download is not (`is_own_download`): no page causes it.
+//!
+//! Still not told by the engine: that a request is a service worker's (the feature is off,
+//! BQ10).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -111,9 +115,9 @@ impl Hook {
     }
 
     /// Answers one load. `tab` is the address of the tab's document: it is the page of a request
-    /// whose referrer the engine left empty. Call it from `WebViewDelegate::load_web_resource`;
-    /// `ServoDelegate::load_web_resource` (a service worker's requests) is not wired, as the
-    /// feature is off (BQ10).
+    /// whose referrer the engine left empty. Call it from `WebViewDelegate::load_web_resource`,
+    /// and from `ServoDelegate::load_web_resource` with no tab: that one is asked about the
+    /// requests of a page whose tab has been closed, and about those that name no tab.
     pub fn intercept(&self, load: WebResourceLoad, tab: Option<&str>) -> Answer {
         self.intercept_asked(load, tab)
             .map_or(Answer::LetGo, |asked| asked.answer)
@@ -121,8 +125,8 @@ impl Hook {
 
     /// Like [`Hook::intercept`], and says what was asked and answered, so that the window can
     /// count the stops (the site button's rule SE3). `None` if the blocker was not asked: the
-    /// tab's own document (BQ5), a request that is already refused (BQ12), or a page for which
-    /// blocking is off ([`Hook::with_exception`]).
+    /// tab's own document (BQ5), a request that is already refused (BQ12), the window's own
+    /// download, or a page for which blocking is off ([`Hook::with_exception`]).
     pub fn intercept_asked(&self, load: WebResourceLoad, tab: Option<&str>) -> Option<Asked> {
         // BQ5: the tab's own document; BQ12: a request that is already refused.
         let question = question_for(&load.request, tab)?;
@@ -181,13 +185,13 @@ pub fn cause_of(request: &WebResourceRequest) -> Cause {
 }
 
 /// The question for a request, or `None` if the blocker is not asked: the tab's own document
-/// (BQ5), or a request that the engine has already refused (BQ12).
+/// (BQ5), a request that the engine has already refused (BQ12), or the window's own download.
 ///
 /// Whether it is the tab's own document is the engine's word (`is_for_main_frame`: a navigation
 /// of the tab's page). `destination` is not enough: a frame that follows a link is for a document
 /// too, and so is any request of a process that says so.
 pub fn question_for(request: &WebResourceRequest, tab: Option<&str>) -> Option<Question> {
-    if request.is_for_main_frame || request.is_already_refused {
+    if request.is_for_main_frame || request.is_already_refused || request.is_own_download {
         return None;
     }
     // A request that follows a redirect is asked about by the address the redirect points to

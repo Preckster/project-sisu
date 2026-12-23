@@ -196,8 +196,8 @@ fn check_42_a_request_for_a_tab_that_the_process_never_held_is_refused() {
     );
 }
 
-/// What a request without a tab may do: it goes on as it is, for no tab. The engine sends
-/// `navigator.sendBeacon`, the reports of a page's policy and the pictures of a notification so.
+/// What a request without a tab may do: it goes on as it is, for no tab. The engine asks for the
+/// script of a service worker so.
 #[test]
 fn check_42_a_request_without_a_tab_goes_on_without_one() {
     let [own] = tabs();

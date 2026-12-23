@@ -205,13 +205,13 @@ fn an_exception_that_cannot_be_reported_does_not_stay_pending() {
     });
 }
 
-/// A known difference from SpiderMonkey: Boa records no place for the read of a name alone, so the
-/// `ReferenceError` of an undeclared one has the last place before it, or none. A fix in Boa changes this test.
+/// The read of a name alone has a place, so the `ReferenceError` of an undeclared one is reported
+/// at the line that names it.
 #[test]
-fn an_undeclared_name_alone_has_no_place_of_its_own() {
+fn an_undeclared_name_alone_has_its_place() {
     in_a_realm(|cx| {
         let script = compile_script(cx, "1;\nmissing();", "a.js", 1);
         let info = report(cx, &script);
-        assert_eq!((info.filename.as_str(), info.line), ("", 0), "{info:?}");
+        assert_eq!((info.filename.as_str(), info.line), ("a.js", 2), "{info:?}");
     });
 }
