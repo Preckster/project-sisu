@@ -26,6 +26,7 @@ use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
     ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
     SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    check_image_descriptor,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -51,10 +52,10 @@ use webrender_api::units::{
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
-    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData, ImageKey,
-    NativeFontHandle, PipelineId as WebRenderPipelineId, PropertyBinding, PropertyBindingKey,
-    PropertyValue, ReferenceFrameKind, RenderReasons, SampledScrollOffset, SpaceAndClipInfo,
-    SpatialId, TransformStyle,
+    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData,
+    ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
+    PropertyBinding, PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons,
+    SampledScrollOffset, SpaceAndClipInfo, SpatialId, TransformStyle,
 };
 use wr_malloc_size_of::MallocSizeOfOps;
 
@@ -1233,16 +1234,12 @@ impl Painter {
                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
-                    let Some(image) = self.animation_image_cache.get(&image_key) else {
-                        error!("Could not find image key in image cache.");
+                    let Some(image) =
+                        animation_frame(&self.animation_image_cache, image_key, &desc)
+                    else {
                         continue;
                     };
-                    txn.update_image(
-                        image_key,
-                        desc,
-                        ImageData::new_shared(image.clone()),
-                        &DirtyRect::All,
-                    );
+                    txn.update_image(image_key, desc, image, &DirtyRect::All);
                 },
             }
         }
@@ -1771,4 +1768,48 @@ impl SceneBuilderHooks for BoostWebRenderThread {
     fn poke(&self) {}
 
     fn deregister(&self) {}
+}
+
+/// The pixels of an animated image for the frame that `descriptor` describes. `None` if there is
+/// no such image, or if the frame does not lie within it: a content process says where the frame
+/// is, and only the painter knows how long the image is.
+fn animation_frame(
+    images: &FxHashMap<ImageKey, Arc<Vec<u8>>>,
+    key: ImageKey,
+    descriptor: &ImageDescriptor,
+) -> Option<ImageData> {
+    let Some(image) = images.get(&key) else {
+        error!("Could not find image key in image cache.");
+        return None;
+    };
+    if let Err(reason) = check_image_descriptor(descriptor, image.len()) {
+        error!("Leaving out a frame of an animated image: {reason}");
+        return None;
+    }
+    Some(ImageData::new_shared(image.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
+
+    use super::*;
+
+    #[test]
+    fn a_frame_of_an_animation_lies_within_its_image() {
+        // Two frames of 2 by 2 pixels.
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let images = FxHashMap::from_iter([(key, Arc::new(vec![0; 32]))]);
+        let has_frame_at = |key, offset| {
+            let mut descriptor =
+                ImageDescriptor::new(2, 2, ImageFormat::BGRA8, ImageDescriptorFlags::empty());
+            descriptor.offset = offset;
+            animation_frame(&images, key, &descriptor).is_some()
+        };
+        assert!(has_frame_at(key, 0));
+        assert!(has_frame_at(key, 16));
+        assert!(!has_frame_at(key, 17));
+        assert!(!has_frame_at(key, -1));
+        assert!(!has_frame_at(ImageKey::new(IdNamespace(1), 2), 0));
+    }
 }
