@@ -22,6 +22,12 @@ use crate::strings::settings as words;
 #[cfg(test)]
 mod tests;
 
+/// Whether the values of a setting are all on the page, with a circle each, and not in a list
+/// that opens.
+fn is_radio(id: &str) -> bool {
+    matches!(id, "protection.mode" | "appearance.palette")
+}
+
 /// A place where Tab stops (rule EO2).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Stop {
@@ -113,6 +119,8 @@ pub struct Facts {
     pub file_lines: Vec<String>,
     /// Lines at the top of the page that this build adds (follow-up 18 of the specification).
     pub notices: Vec<String>,
+    /// The window is drawn in the colours of a contrast theme of the system.
+    pub contrast_theme: bool,
 }
 
 /// A question that holds the keyboard until it is answered (rule EO6).
@@ -372,6 +380,9 @@ impl Page {
         if self.is_fixed(thing.id) {
             lines.push(words::FIXED_LINE.to_owned());
         }
+        if self.is_greyed(thing.id) {
+            lines.push(words::THEME_KAAMOS.to_owned());
+        }
         if thing.is_check() && self.value(thing.id) == "off" {
             let managed = thing.id == "updates.automatic" &&
                 self.profile.fixed.get(thing.id).map(String::as_str) == Some("off");
@@ -405,6 +416,12 @@ impl Page {
             }
         }
         lines
+    }
+
+    /// Whether a setting is greyed because another one leaves it nothing to do: light or dark,
+    /// while the palette is the one that is dark only.
+    pub fn is_greyed(&self, id: &str) -> bool {
+        id == "appearance.theme" && self.value("appearance.palette") == "kaamos"
     }
 
     /// The rows of a list of sites or of answers, as they are written (rule EP5). While a search
@@ -659,7 +676,8 @@ impl Page {
             Key::AltDown => {
                 if let Stop::Thing(id) = self.focus &&
                     self.question.is_none() &&
-                    id != "protection.mode" &&
+                    !is_radio(id) &&
+                    !self.is_greyed(id) &&
                     self.is_choice(id)
                 {
                     self.open = true;
@@ -706,22 +724,12 @@ impl Page {
                     .unwrap_or(self.profile.mode);
                 self.on = Some(now.other().id().to_owned());
             },
+            Stop::Thing("appearance.palette") => self.move_on("appearance.palette", down),
             Stop::Thing(id) if self.is_choice(id) => {
                 if !self.open {
                     return;
                 }
-                let values = self.context.values_of(thing(id));
-                let at = values
-                    .iter()
-                    .position(|(stored, _)| Some(stored) == self.on.as_ref())
-                    .unwrap_or(0);
-                let count = values.len();
-                let next = if down {
-                    (at + 1) % count
-                } else {
-                    (at + count - 1) % count
-                };
-                self.on = values.get(next).map(|(stored, _)| stored.clone());
+                self.move_on(id, down);
             },
             Stop::Thing(id) if self.is_list(id) => {
                 let count = self.buttons_of(id).len();
@@ -749,6 +757,22 @@ impl Page {
             },
             _ => {},
         }
+    }
+
+    /// Moves to the value after or before the one the keyboard is on, round the end.
+    fn move_on(&mut self, id: &str, down: bool) {
+        let values = self.context.values_of(thing(id));
+        let at = values
+            .iter()
+            .position(|(stored, _)| Some(stored) == self.on.as_ref())
+            .unwrap_or(0);
+        let count = values.len();
+        let next = if down {
+            (at + 1) % count
+        } else {
+            (at + count - 1) % count
+        };
+        self.on = values.get(next).map(|(stored, _)| stored.clone());
     }
 
     fn escape(&mut self) -> bool {
@@ -822,11 +846,11 @@ impl Page {
 
     fn activate_thing(&mut self, id: &'static str) {
         let target = thing(id);
-        if id == "protection.mode" {
-            let to = self
-                .on
-                .clone()
-                .unwrap_or_else(|| self.profile.mode.id().to_owned());
+        if self.is_greyed(id) {
+            return;
+        }
+        if is_radio(id) {
+            let to = self.on.clone().unwrap_or_else(|| self.value(id));
             self.change_setting(id, &to, Stop::Thing(id));
             return;
         }
@@ -1371,7 +1395,9 @@ impl Page {
         }
         self.said.clear();
         self.set_focus(Stop::Thing(id));
-        self.change_setting(id, value, Stop::Thing(id));
+        if !self.is_greyed(id) {
+            self.change_setting(id, value, Stop::Thing(id));
+        }
     }
 
     /// A click on a button inside a list.

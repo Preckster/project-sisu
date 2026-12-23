@@ -160,7 +160,11 @@ impl App {
             script.see_place(facts);
         }
         script.see_report(report);
-        script.see_tabs(tab_facts, self.tabs.active_index(), self.remembered.clone());
+        script.see_tabs(
+            tab_facts,
+            self.tabs.active_index(),
+            self.remembered.addresses(),
+        );
         script.see_notification(self.notifications.shown().is_some());
         script.see_rings(self.paint.rings());
         script.see_field(&self.tabs.active().address, self.access.caret);

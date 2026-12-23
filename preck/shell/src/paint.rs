@@ -58,6 +58,19 @@ impl Paint {
         Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0)
     }
 
+    /// A square of one colour with the palette's line round it: a sample of a palette.
+    pub fn swatch(self, role: Role) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(self.colour(role).into()),
+            border: Border {
+                color: self.colour(Role::Edge),
+                width: look::EDGE_WIDTH,
+                radius: look::SMALL_RADIUS.into(),
+            },
+            ..container::Style::default()
+        }
+    }
+
     /// Iced's theme, made of the same colours.
     pub fn theme(&self) -> Theme {
         Theme::custom(

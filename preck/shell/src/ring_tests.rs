@@ -69,6 +69,7 @@ fn one_ring(page: &Page, seen: &mut Vec<Stop>) {
                     narrow,
                     scale: 1.0,
                     active: true,
+                    sample: Variant::Light,
                     press: |_| (),
                 };
                 drop(settings_view::page(paint, page, &items, |_| (), around));
@@ -348,6 +349,7 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
             narrow: false,
             scale: 1.0,
             active: true,
+            sample: Variant::Light,
             press: |_| (),
         };
         let lines = caret_lines(settings_view::page(paint, &page, &items, |_| (), around));

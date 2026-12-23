@@ -88,6 +88,9 @@ pub(crate) struct Gpu {
     /// sent to its pages. A canvas or a WebGL context may be given only one of these (checks 33
     /// and 34): a key of the same window that is another process's is that process's image.
     image_keys: HashSet<ImageKey>,
+    /// What `image_keys` held when the process ended, for a message that names one and is read
+    /// afterwards: it is late, not a fault. At most [`MOST_IMAGE_KEYS`].
+    image_keys_at_end: HashSet<ImageKey>,
     /// How many threads of the first process wait for an answer for this process.
     pending_replies: usize,
     /// The 2D canvases that the canvas thread made for this process, with the pixels of each
@@ -120,7 +123,8 @@ impl ProcessRecord {
     pub(crate) fn close_gpu(&self) {
         let mut gpu = self.gpu();
         gpu.closed = true;
-        gpu.image_keys = HashSet::new();
+        let keys = std::mem::take(&mut gpu.image_keys);
+        gpu.image_keys_at_end.extend(keys);
         gpu.canvas_gate = None;
         gpu.webgl_gate = None;
     }
@@ -169,6 +173,11 @@ impl ProcessRecord {
     /// Whether the first process gave the process `key`.
     pub fn holds_image_key(&self, key: ImageKey) -> bool {
         self.gpu().image_keys.contains(&key)
+    }
+
+    /// Whether the process held `key` when it ended.
+    pub(crate) fn held_image_key_at_end(&self, key: ImageKey) -> bool {
+        self.gpu().image_keys_at_end.contains(&key)
     }
 
     // -----------------------------------------------------------------------------------------
