@@ -121,12 +121,10 @@ impl DescriptorBudget {
                     break Err(used);
                 }
             }
-            match self.used.compare_exchange_weak(
-                used,
-                after,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
+            match self
+                .used
+                .compare_exchange_weak(used, after, Ordering::Relaxed, Ordering::Relaxed)
+            {
                 Ok(_) => break Ok(()),
                 Err(now) => used = now,
             }

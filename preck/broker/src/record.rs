@@ -592,13 +592,11 @@ impl ProcessRecord {
         })
     }
 
-    /// A record whose refusals are kept and counted but not written to standard error.
+    /// A record whose refusals are kept and counted but not written to standard error. It is for
+    /// tests, which make many records at once, so it shares no budget of descriptors with the
+    /// others.
     pub fn quiet(label: impl Into<String>) -> Arc<ProcessRecord> {
-        ProcessRecord::quiet_with_budget(
-            label,
-            AnswerBounds::default(),
-            DescriptorBudget::of_this_process(),
-        )
+        ProcessRecord::quiet_with_answer_bounds(label, AnswerBounds::default())
     }
 
     /// [`quiet`](ProcessRecord::quiet), with other bounds on the answers that the first process
