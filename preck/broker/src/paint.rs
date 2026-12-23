@@ -17,13 +17,14 @@
 //! until someone has said which of these it is.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
-use servo_base::generic_channel::{GenericReceiver, SendError, TryReceiveError};
+use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::ImageKey;
 
@@ -149,7 +150,8 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         },
 
         // A web view. `SendDisplayList` names the pipeline that it draws in the information that
-        // it sends after the message, on a channel that the message carries (section 6, F19).
+        // it sends after the message, on a channel that the message carries: `with_its_data`
+        // checks it once it is read.
         PaintMessage::ScrollViewportByDelta(view, _) => {
             webview(record, "ScrollViewportByDelta", *view)
         },
@@ -201,48 +203,88 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
 /// display list, and what it sends afterwards waits, and nothing else does.
 const DISPLAY_LIST_WAIT: Duration = Duration::from_secs(5);
 
-/// The way to `Paint` of the process that `record` stands for, and the thread that serves it
-/// (`Gate:paint`): each message passes [`rule`] and then goes to `painting`, in the order that
-/// the process sent them.
+/// How many of one process's messages that carry a channel may wait for its `Gate:paint` at a
+/// time: display lists ([`PaintMessage::SendDisplayList`], two channels each) and requests for
+/// keys (one each). Each channel is a descriptor of the first process, and the message at the
+/// head may wait for [`DISPLAY_LIST_WAIT`] twice, or, unfinished, as long as the process lives.
+pub const MOST_WAITING_WITH_CHANNELS: usize = 64;
+
+fn carries_channels(message: &PaintMessage) -> bool {
+    matches!(
+        message,
+        PaintMessage::SendDisplayList { .. } |
+            PaintMessage::GenerateImageKey(..) |
+            PaintMessage::GenerateFontKeys(..)
+    )
+}
+
+/// The way to `Paint` of the process that `record` stands for. Each message passes [`rule`] on
+/// the router thread, then waits in a queue of the process's own for its thread (`Gate:paint`),
+/// which reads the data of its display lists and passes everything to `painting`, in the order
+/// that the process sent it.
 ///
 /// The thread is the process's own, because what it waits for, the data of a display list, is the
 /// process's to hold back. It takes the messages from the router and does not read the channel
 /// itself: a thread that did made screenshots time out on a loaded machine
-/// (`docs/design/process-broker.md`, 5.7a). So the router's queue in front of it has no end.
+/// (`docs/design/process-broker.md`, 5.7a). The rule runs before the queue, so that a refused
+/// message is dropped, with what it holds, as soon as it arrives.
 pub(crate) fn gate(
     record: &Arc<ProcessRecord>,
     painting: Sender<Result<PaintMessage, SendError>>,
     waker: Box<dyn EventLoopWaker>,
 ) -> CrossProcessPaintApi {
-    let (api, receiver) = CrossProcessPaintApi::new_read_by_the_caller()
-        .expect("a channel for the content process's own gate");
+    let (queue, queued) = unbounded();
+    // Counted up by the router thread, down by the process's own.
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let api = {
+        let record = Arc::clone(record);
+        let waiting = Arc::clone(&waiting);
+        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), move |message| {
+            if carries_channels(&message) &&
+                waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
+            {
+                // Dropping the message closes its channels.
+                record.refuse(
+                    CHANNEL,
+                    variant_name(&message),
+                    format!(
+                        "{MOST_WAITING_WITH_CHANNELS} of its messages that carry a channel wait already"
+                    ),
+                );
+                return None;
+            }
+            let message = rule(&record, message)?;
+            if carries_channels(&message) {
+                waiting.fetch_add(1, Ordering::Relaxed);
+            }
+            Some(message)
+        })
+    };
     let record = Arc::clone(record);
     thread::Builder::new()
         .name(format!("Gate:{CHANNEL}"))
-        .spawn(move || serve(&record, receiver, &painting, &*waker))
+        .spawn(move || serve(&record, queued, &waiting, &painting, &*waker))
         .expect("a thread for the content process's own gate");
     api
 }
 
 /// The loop of the thread of [`gate`], until the process or painting has gone.
 fn serve(
-    record: &Arc<ProcessRecord>,
-    receiver: GenericReceiver<PaintMessage>,
+    record: &ProcessRecord,
+    queued: Receiver<Result<PaintMessage, SendError>>,
+    waiting: &AtomicUsize,
     painting: &Sender<Result<PaintMessage, SendError>>,
     waker: &dyn EventLoopWaker,
 ) {
-    // The loop ends when every copy of the sender is gone: the process has ended.
-    for received in receiver.route_preserving_errors() {
-        let message = match received {
-            Ok(message) => message,
-            Err(error) => {
-                record.refuse(CHANNEL, "(unreadable)", error.to_string());
-                continue;
-            },
-        };
-        let Some(message) =
-            rule(record, message).and_then(|message| with_its_data(record, message))
-        else {
+    // The loop ends when the router has dropped the rule, which it does when every copy of the
+    // process's sender is gone, and the queue is empty. The rule queues no errors.
+    for message in queued.into_iter().flatten() {
+        let counted = carries_channels(&message);
+        let message = with_its_data(record, message);
+        if counted {
+            waiting.fetch_sub(1, Ordering::Relaxed);
+        }
+        let Some(message) = message else {
             continue;
         };
         if painting.send(Ok(message)).is_err() {
@@ -254,7 +296,7 @@ fn serve(
 }
 
 /// The same message with what it announces read, if it announces anything. `None`, with a
-/// refusal, if that does not arrive.
+/// refusal, if that does not arrive, or if it is for a page that is not the process's.
 fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintMessage> {
     let PaintMessage::SendDisplayList {
         webview_id,
@@ -280,6 +322,13 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("information", error))
         .ok()?;
+    // Painting draws the list at the pipeline that the information names (F19 (a)).
+    let named = display_list_info.pipeline_id;
+    if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
+    {
+        record.refuse(CHANNEL, refused.message, refused.reason);
+        return None;
+    }
     let display_list_data = display_list_data_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))

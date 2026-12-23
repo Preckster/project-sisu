@@ -20,8 +20,10 @@ use crossbeam_channel::{Receiver, unbounded};
 use embedder_traits::{EventLoopWaker, ViewportDetails};
 use ipc_channel::ipc;
 use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
+use paint_api::viewport_description::ViewportDescription;
 use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload};
 use preck_broker::ProcessRecord;
+use preck_broker::paint::MOST_WAITING_WITH_CHANNELS;
 use servo_base::Epoch;
 use servo_base::generic_channel::{self, GenericCallback, GenericSender, SendError};
 use servo_base::id::{
@@ -30,10 +32,14 @@ use servo_base::id::{
 use servo_config::opts::{self, Opts};
 use servo_url::ServoUrl;
 use webrender_api::units::LayoutRect;
-use webrender_api::{BuiltDisplayListDescriptor, DisplayListBuilder, IdNamespace};
+use webrender_api::{
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayListBuilder, IdNamespace,
+};
 
 /// Longer than the first process waits for a display list's data, and some room.
 const LONG: Duration = Duration::from_secs(30);
+/// How long the first process waits for one part of a display list's data.
+const DATA_WAIT: Duration = Duration::from_secs(5);
 /// What another process's message may take while one process is silent.
 const AT_ONCE: Duration = Duration::from_secs(2);
 
@@ -170,10 +176,14 @@ fn info(process: &Process, epoch: u32) -> PaintDisplayListInfo {
     )
 }
 
-fn descriptor(process: &Process) -> BuiltDisplayListDescriptor {
+fn empty_list(process: &Process) -> BuiltDisplayList {
     let mut builder = DisplayListBuilder::new(process.page.into());
     builder.begin();
-    builder.end().1.into_data().1
+    builder.end().1
+}
+
+fn descriptor(process: &Process) -> BuiltDisplayListDescriptor {
+    empty_list(process).into_data().1
 }
 
 /// The sending ends of the channels that a message announces data on. While they are held, the
@@ -316,6 +326,160 @@ fn a_display_list_that_is_a_second_late_is_painted() {
         Painted::DisplayList(2, b"items".to_vec())
     );
     assert_eq!(slow.record.refused(), 0);
+}
+
+/// Send a display list as `CrossProcessPaintApi::send_display_list` does, with bytes of the
+/// test's own as its items.
+fn send_list(process: &Process, list: PaintDisplayListInfo, items: &[u8]) {
+    let announced = announce(process);
+    // The information and the data may find the other end gone: the list was refused.
+    let _ = announced.info.send(list);
+    let _ = announced.data.send(payload(items));
+}
+
+/// Poll until the record has at least `count` refusals.
+fn refused_within(record: &ProcessRecord, count: u64, within: Duration) {
+    let start = Instant::now();
+    while record.refused() < count {
+        assert!(
+            start.elapsed() < within,
+            "{} of {count} refusals after {within:?}",
+            record.refused()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The rule runs before the queue of the process's thread: a message that it refuses does not
+/// wait, with what it holds, behind a list whose data is missing.
+#[test]
+fn a_refused_message_does_not_wait_behind_a_silent_display_list() {
+    let (painting, _painted) = window();
+    let silent = process(1, &painting);
+    let announced = announce(&silent);
+    silent.api.viewport(
+        WebViewId::new(PainterId::from(IdNamespace(2))),
+        ViewportDescription::default(),
+    );
+    refused_within(&silent.record, 1, Duration::from_secs(1));
+    drop(announced);
+}
+
+#[cfg(target_os = "linux")]
+fn open_descriptors() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .expect("the descriptors")
+        .count()
+}
+
+/// Behind a silent list only so many messages with channels wait: the rest are refused at once,
+/// and their descriptors closed. Another process's list is painted meanwhile.
+fn flood_behind_a_silent_list(send: impl Fn(&Process, &GenericCallback<PaintMessage>)) {
+    let (painting, painted) = window();
+    let flooding = process(1, &painting);
+    let other = process(2, &painting);
+    let way = raw(&flooding.api);
+    let announced = announce(&flooding);
+    #[cfg(target_os = "linux")]
+    let before = open_descriptors();
+    let start = Instant::now();
+    let sent = 2_000;
+    for _ in 0..sent {
+        send(&flooding, &way);
+    }
+    // The silent list is one of those that wait.
+    let refused = (sent - (MOST_WAITING_WITH_CHANNELS - 1)) as u64;
+    refused_within(&flooding.record, refused, AT_ONCE);
+    // Without a bound there are thousands more. The margin is for the tests that run beside.
+    #[cfg(target_os = "linux")]
+    {
+        let after = open_descriptors();
+        assert!(
+            after < before + 2 * MOST_WAITING_WITH_CHANNELS + 200,
+            "{before} descriptors before, {after} after"
+        );
+    }
+    send_list(&other, info(&other, 4), b"other");
+    assert_eq!(
+        next(&painted, AT_ONCE),
+        Painted::DisplayList(4, b"other".to_vec())
+    );
+    assert!(
+        start.elapsed() < DATA_WAIT,
+        "the silent list was given up before the checks were made"
+    );
+    assert_eq!(flooding.record.refused(), refused);
+    assert_eq!(other.record.refused(), 0);
+    drop(announced);
+}
+
+#[test]
+fn only_so_many_display_lists_of_a_process_wait() {
+    flood_behind_a_silent_list(|process, way| {
+        // The sending ends are dropped at once: only what the first process holds stays.
+        let (_, info_receiver) = generic_channel::channel().expect("a channel");
+        let (_, data_receiver) = generic_channel::channel().expect("a channel");
+        way.send(PaintMessage::SendDisplayList {
+            webview_id: process.webview,
+            display_list_descriptor: descriptor(process),
+            display_list_info_receiver: info_receiver,
+            display_list_data_receiver: data_receiver,
+        })
+        .expect("sending");
+    });
+}
+
+#[test]
+fn only_so_many_requests_for_keys_of_a_process_wait() {
+    flood_behind_a_silent_list(|process, way| {
+        let (reply, _) = generic_channel::channel().expect("a channel");
+        way.send(PaintMessage::GenerateImageKey(process.webview, reply))
+            .expect("sending");
+    });
+}
+
+/// The count goes down as the lists are read: a process that keeps to the rules and sends many
+/// lists one after the other loses none.
+#[test]
+fn a_thousand_display_lists_in_a_row_are_all_painted() {
+    let (painting, painted) = window();
+    let honest = process(1, &painting);
+    for epoch in 0..1_000 {
+        honest.api.send_display_list(
+            honest.webview,
+            &info(&honest, epoch),
+            empty_list(&honest),
+        );
+    }
+    for epoch in 0..1_000 {
+        assert_eq!(
+            next(&painted, LONG),
+            Painted::DisplayList(epoch, Vec::new())
+        );
+    }
+    assert_eq!(honest.record.refused(), 0);
+}
+
+/// F19 (a): the pipeline that a display list is drawn at is in its information, and must be a
+/// page of the process, not one that another process holds in the same web view.
+#[test]
+fn a_display_list_for_another_processes_page_is_refused() {
+    let (painting, painted) = window();
+    let sender = process(1, &painting);
+    let other = process(2, &painting);
+    let url = ServoUrl::parse("http://www.other.example/").expect("an address");
+    other.record.hold_pipeline(other.page, sender.webview, &url);
+
+    let mut foreign = info(&sender, 1);
+    foreign.pipeline_id = other.page.into();
+    send_list(&sender, foreign, b"foreign");
+    send_list(&sender, info(&sender, 2), b"own");
+
+    assert_eq!(
+        next(&painted, LONG),
+        Painted::DisplayList(2, b"own".to_vec())
+    );
+    assert_eq!(sender.record.refused(), 1);
 }
 
 /// How long the window's thread is busy with taking a display list's data, and how long a list
