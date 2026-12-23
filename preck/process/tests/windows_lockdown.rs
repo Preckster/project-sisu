@@ -27,12 +27,14 @@
 
 #![cfg(windows)]
 
+#[path = "../test-support/windows_handles.rs"]
+mod windows_handles;
 #[path = "../test-support/windows_lockdown_probe.rs"]
 mod windows_lockdown_probe;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::windows::io::{AsRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
@@ -44,13 +46,19 @@ use preck_process::{
     ChildKind, ChildProcess, Confinement, Inherited, Launcher, Lockdown, WindowsLockdown,
     lockdown_for_this_system, set_child_environment,
 };
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ChangeWindowMessageFilterEx, CreateWindowExW, MSGFLT_ALLOW, WS_OVERLAPPED,
+};
 
 use crate::windows_lockdown_probe::{
-    A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_TOKEN, Answer, CHANNELS_ASKED_FOR,
-    CHANNELS_AT_STEP_TWO, CHANNELS_MADE_ITSELF, CHANNELS_TIMED, DONE, FROM_THE_CHILD,
-    FROM_THE_FIRST_PROCESS, FromChild, HEARD, NO_CHANNELS, NO_TOKEN, Probe, Report,
-    STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING,
+    A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_MESSAGE, A_MESSAGE_TO_THE_FIRST_PROCESS,
+    A_TOKEN, Answer, CHANNELS_ASKED_FOR, CHANNELS_AT_STEP_TWO, CHANNELS_MADE_ITSELF,
+    CHANNELS_TIMED, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HEARD, HOLD,
+    NO_CHANNELS, NO_TOKEN, Probe, Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP,
+    THE_PRIVILEGES_OF_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING,
     THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING, many_bytes,
 };
 
@@ -62,13 +70,13 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The shape that the design proposes for a content process that still holds SpiderMonkey,
 /// which writes machine code as it runs.
 const WITH_AN_ENGINE_THAT_WRITES_CODE: &str =
-    "lockdown,untrusted,job,job-ui,policies,no-child,strict-handles";
+    "lockdown,untrusted,job,job-ui,policies,no-child,strict-handles,desktop";
 
 /// The shape for a content process that holds no SpiderMonkey: the same with the ban on new
 /// machine code, without the window system's kernel half, and with the system's fonts only.
 const WITHOUT_ONE: &str = concat!(
     "lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,",
-    "strict-handles"
+    "strict-handles,desktop"
 );
 
 /// What a child under `job` says of the innermost job that it is in: the two limits of
@@ -111,7 +119,7 @@ const USES_OF_NO_HANDLE: [(&str, &str, bool); 4] = [
 /// What is tried: each token by itself, then each other piece on the plainest token, so that a
 /// difference in the answers is that piece's doing, then the two shapes of the design, and
 /// last what `--sandbox` is.
-const DESCRIPTIONS: [&str; 22] = [
+const DESCRIPTIONS: [&str; 23] = [
     "low",
     "restricted",
     "restricted,untrusted",
@@ -131,6 +139,7 @@ const DESCRIPTIONS: [&str; 22] = [
     "low,system-fonts",
     "low,no-child",
     "low,strict-handles",
+    "low,desktop",
     WITH_AN_ENGINE_THAT_WRITES_CODE,
     WITHOUT_ONE,
     AS_SANDBOX,
@@ -222,6 +231,8 @@ struct Stage {
     allowed: String,
     /// Whether text was put in the clipboard, for a child to ask for.
     clipboard: String,
+    /// A window of this process, for a child to post a message to (issue #944).
+    window: usize,
     /// What `icacls` said when it was asked to give the copy of a library of Windows in that
     /// folder a low label; `yes` if it did.
     labelled: String,
@@ -241,6 +252,7 @@ impl Stage {
         file.write_all(b"a file of the user")
             .expect("the file can be written");
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port to listen on");
+        let window = a_window_of_this_process();
         // The two identifiers are "all application packages" and "all restricted application
         // packages"; the second is the one that a less privileged AppContainer has. The copy
         // is made after the folder is opened to them, so that it inherits the two entries.
@@ -269,6 +281,7 @@ impl Stage {
             bystander,
             file,
             listener,
+            window,
             folder,
             allowed,
             clipboard,
@@ -329,7 +342,42 @@ impl Stage {
             port: self.listener.local_addr().expect("the port").port(),
             library_with_a_low_label: self.library(),
             home: std::env::var("USERPROFILE").expect("the user's own folder"),
+            window: self.window,
         }
+    }
+}
+
+/// A window of this process, on the desktop that this process is on, which takes the message
+/// of [`A_MESSAGE`] from a process at a lower integrity level as well: so that what keeps a
+/// child from posting it is the desktop or the job, and not the level. It is never taken away,
+/// and no message is read; a posted message waits in the queue.
+fn a_window_of_this_process() -> usize {
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: the class's name ends in a zero; every other pointer may be null.
+    #[allow(unsafe_code)]
+    unsafe {
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!window.is_null(), "{}", io::Error::last_os_error());
+        assert_ne!(
+            ChangeWindowMessageFilterEx(window, A_MESSAGE, MSGFLT_ALLOW, std::ptr::null_mut()),
+            0,
+            "{}",
+            io::Error::last_os_error()
+        );
+        window as usize
     }
 }
 
@@ -378,7 +426,7 @@ fn start_alone(
     lockdown: &dyn Lockdown,
     program: &str,
     arguments: &[String],
-    inherit: Option<RawHandle>,
+    inherit: &[RawHandle],
 ) -> io::Result<ChildProcess> {
     let mut command = Command::new(program);
     command.args(arguments);
@@ -387,7 +435,7 @@ fn start_alone(
     let mut child = lockdown.start(
         ChildKind::Content,
         &mut command,
-        &Inherited::new(inherit.into_iter().collect()),
+        &Inherited::new(inherit.to_vec()),
     )?;
     if let Err(error) = lockdown.adopt(ChildKind::Content, &child) {
         child.kill();
@@ -405,7 +453,7 @@ fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
         &*lockdown,
         program,
         &["--sleep-under-the-lockdown".to_owned()],
-        None,
+        &[],
     )
     .ok();
     let targets = stage.targets(sibling.as_ref().map_or(0, ChildProcess::pid));
@@ -421,7 +469,9 @@ fn alone(description: &str, stage: &Stage, program: &str) -> Findings {
             targets.file_of_the_user.clone(),
             targets.library_with_a_low_label.clone(),
             targets.home.clone(),
+            format!("{:x}", targets.window),
         ],
+        &[],
     );
     if let Some(sibling) = &mut sibling {
         sibling.kill();
@@ -438,6 +488,7 @@ fn with_a_handle_that_is_not_one(description: &str, which: &str) -> Findings {
         CHILD,
         "--a-handle-that-is-not-one",
         &[which.to_owned()],
+        &[],
     )
 }
 
@@ -450,6 +501,7 @@ fn said_by_a_child_alone(
     program: &str,
     mode: &str,
     more: &[String],
+    also: &[RawHandle],
 ) -> Findings {
     let (reader, writer) = io::pipe().expect("a pipe");
     let writer = OwnedHandle::from(writer);
@@ -469,7 +521,9 @@ fn said_by_a_child_alone(
         format!("{:x}", writer.as_raw_handle() as usize),
     ];
     arguments.extend_from_slice(more);
-    let started = start_alone(lockdown, program, &arguments, Some(writer.as_raw_handle()));
+    let mut inherit = vec![writer.as_raw_handle()];
+    inherit.extend_from_slice(also);
+    let started = start_alone(lockdown, program, &arguments, &inherit);
     // The child has its own handle to the writing end, or there is no child.
     drop(writer);
 
@@ -538,7 +592,7 @@ fn a_program_of_windows(description: &str) -> Findings {
         &*lockdown,
         &program,
         &["/c".to_owned(), "exit".to_owned()],
-        None,
+        &[],
     ) {
         Err(error) => add(&mut findings, "start", format!("failed: {error}")),
         Ok(mut child) => {
@@ -881,6 +935,10 @@ fn what_a_child_can_still_do_under_each_piece() {
     wrong.extend(not_as_required_of_the_start(&all, &without_the_token));
     wrong.extend(not_as_required_of_the_channels(&all, &without_the_token));
     wrong.extend(not_as_required_of_the_pieces_and_the_shapes(&all));
+    wrong.extend(not_as_required_of_the_desktop_and_the_privileges(
+        &all,
+        &without_the_token,
+    ));
     for line in &wrong {
         println!("probe-requirement|{line}");
     }
@@ -1090,6 +1148,217 @@ fn not_as_required_of_the_channels(
     channels.lines
 }
 
+/// What is not as required of the desktop and of the privileges (issue #944), in words;
+/// nothing, if everything is.
+fn not_as_required_of_the_desktop_and_the_privileges(
+    all: &[(&str, Findings, Findings)],
+    without_the_token: &Findings,
+) -> Vec<String> {
+    let mut wrong = NotAsRequired::about("desktop and privileges");
+
+    // The desktop: the same child under the plainest piece, without the desktop and with it.
+    // The window of this process takes the message from a lower level, so what refuses it with
+    // the piece is the desktop.
+    let desktop = the_desktop_of_the_content_processes();
+    for (description, by_itself, launched) in all {
+        for (how, findings) in [("alone", by_itself), ("launcher", launched)] {
+            match *description {
+                "low" => {
+                    wrong.require(
+                        findings,
+                        how,
+                        description,
+                        A_MESSAGE_TO_THE_FIRST_PROCESS,
+                        "works",
+                    );
+                    wrong.require_another_than(findings, how, description, THE_DESKTOP, &desktop);
+                },
+                "low,desktop" => {
+                    wrong.require(findings, how, description, THE_DESKTOP, &desktop);
+                    wrong.require_another_than(
+                        findings,
+                        how,
+                        description,
+                        A_MESSAGE_TO_THE_FIRST_PROCESS,
+                        "works",
+                    );
+                },
+                _ => {},
+            }
+        }
+    }
+
+    // No privileges: Windows is asked from outside about every child that the launcher started
+    // under a token that the lockdown makes. This process holds some, or nothing is shown.
+    let here = WindowsLockdown::about_this_process();
+    if matches!(finding(&here, "privileges"), None | Some("0")) {
+        wrong.lines.push(format!(
+            "desktop and privileges|the first process holds no privilege: {here:?}"
+        ));
+    }
+    for (description, _, launched) in all {
+        if description.contains("appcontainer") ||
+            description.contains("lpac") ||
+            finding(launched, "the launcher starts the child") != Some("yes")
+        {
+            continue;
+        }
+        wrong.require(
+            launched,
+            "launcher",
+            description,
+            "from outside: privileges",
+            "0",
+        );
+    }
+    // The starting token is read by the child, on the thread that has it.
+    wrong.require(
+        without_the_token,
+        "launcher",
+        WITHOUT_THE_STARTING_TOKEN,
+        THE_PRIVILEGES_OF_THE_STARTING_TOKEN,
+        "0",
+    );
+    wrong.lines
+}
+
+/// The name of the desktop that this process makes its content processes on.
+fn the_desktop_of_the_content_processes() -> String {
+    format!("preck-content-{}", std::process::id())
+}
+
+/// The handles of the first process that a child is given are those on the list, and no others
+/// (issue #944): an event that may be inherited is not, when it is not on the list. The same
+/// event on the list is, which shows that the test would see it.
+#[test]
+fn a_handle_that_is_not_on_the_list_is_not_inherited() {
+    for listed in [false, true] {
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: 1,
+        };
+        // SAFETY: `attributes` lives until the call has returned, and the handle that it
+        // makes is owned by the value below.
+        #[allow(unsafe_code)]
+        let event = unsafe {
+            let event = CreateEventW(&attributes, 1, 0, std::ptr::null());
+            assert!(!event.is_null(), "{}", io::Error::last_os_error());
+            OwnedHandle::from_raw_handle(event)
+        };
+        let also: &[RawHandle] = if listed {
+            &[event.as_raw_handle()]
+        } else {
+            &[]
+        };
+        let findings = said_by_a_child_alone(
+            &*lockdown_of("low"),
+            CHILD,
+            "--set-an-event",
+            &[format!("{:x}", event.as_raw_handle() as usize)],
+            also,
+        );
+        print("alone, to signal an event", "low", &findings);
+        assert_eq!(finding(&findings, "enter"), Some("works"), "{findings:?}");
+        // SAFETY: a plain call on a handle that this function owns.
+        #[allow(unsafe_code)]
+        let signalled = unsafe { WaitForSingleObject(event.as_raw_handle(), 0) } == WAIT_OBJECT_0;
+        assert_eq!(signalled, listed, "listed: {listed}; {findings:?}");
+    }
+}
+
+/// The `lockdown` of a description, with one thing more: the child is told to do nothing after
+/// it has entered and started.
+struct Held(Arc<dyn Lockdown>);
+
+impl Lockdown for Held {
+    fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
+        self.0.prepare(kind, command)?;
+        command.env(HOLD, "1");
+        Ok(())
+    }
+
+    fn start(
+        &self,
+        kind: ChildKind,
+        command: &mut Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        self.0.start(kind, command, inherited)
+    }
+
+    fn adopt(&self, kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
+        self.0.adopt(kind, child)
+    }
+
+    // The child does not use this: it takes its lockdown from the environment.
+}
+
+/// The written list (issue #944, item 10 of the work list): what a content process may hold a
+/// handle of when it has entered and started. An entry is a type of object and what its name
+/// begins with; a type with no name has an empty one. A handle that no entry covers fails the
+/// test, and so a new one is looked at before it is written here.
+const THE_HANDLES_OF_A_CONTENT_PROCESS: [(&str, &str); 0] = [];
+
+/// Every handle that a content process holds after `enter` is on the written list.
+#[test]
+fn every_handle_of_a_content_process_is_on_the_written_list() {
+    let mut not_listed = Vec::new();
+    for description in [AS_SANDBOX, WITH_AN_ENGINE_THAT_WRITES_CODE, WITHOUT_ONE] {
+        let lockdown = Arc::new(Held(lockdown_of(description)));
+        let (report, reports) = ipc::channel::<Report>().expect("a channel");
+        let (_answer, answers) = ipc::channel::<Answer>().expect("a channel");
+        let stage = Stage::new();
+        let mut child = Launcher::new()
+            .lockdown(Some(lockdown))
+            .program(Some(PathBuf::from(CHILD)))
+            .start_timeout(Duration::from_secs(20))
+            .spawn(
+                ChildKind::Content,
+                Confinement::LockedDown,
+                Probe {
+                    targets: stage.targets(0),
+                    report,
+                    answers,
+                },
+            )
+            .expect("the launcher starts the child");
+        assert!(
+            matches!(next(&reports), Ok(Report::Findings(_))),
+            "the child did not say that it has started"
+        );
+        let held = windows_handles::held_by(child.as_raw_handle(), child.pid())
+            .expect("the handles of the child can be asked about");
+        child.kill();
+
+        for handle in &held {
+            println!(
+                "handle|{description}|{}|{}|{:#x}",
+                handle.kind, handle.name, handle.access
+            );
+        }
+        // The question works: the child has its pipes and at least one thread of its own.
+        for kind in ["File", "Thread"] {
+            assert!(
+                held.iter().any(|handle| handle.kind == kind),
+                "no handle of type {kind} under {description}"
+            );
+        }
+        for handle in held {
+            if !THE_HANDLES_OF_A_CONTENT_PROCESS
+                .iter()
+                .any(|(kind, name)| handle.kind == *kind && handle.name.starts_with(name))
+            {
+                not_listed.push(format!("{description}: {} {:?}", handle.kind, handle.name));
+            }
+        }
+    }
+    assert!(
+        not_listed.is_empty(),
+        "handles that are not on the written list: {not_listed:#?}"
+    );
+}
+
 /// What is not as required of the start (issue #271), in words; nothing, if everything is.
 ///
 /// Since that issue the launcher makes the channel on which a child is told things, and the
@@ -1175,8 +1444,11 @@ fn not_as_required_as_sandbox(
         .iter()
         .find(|(description, _, _)| *description == AS_SANDBOX)
         .expect("a child was started as --sandbox starts it");
+    let desktop = the_desktop_of_the_content_processes();
     let mut wrong = Vec::new();
     for (piece, name, required) in [
+        // A desktop that is not the first process's (issue #944).
+        ("desktop", THE_DESKTOP, desktop.as_str()),
         // The job of the child's own: one process at most. The job of issue #87, which is
         // around it, has no such limit.
         ("job", LIMITS, THE_LIMITS_OF_ITS_OWN_JOB),
