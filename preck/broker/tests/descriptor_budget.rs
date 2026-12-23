@@ -21,13 +21,13 @@ use net_traits::{
     WebSocketNetworkEvent,
 };
 use paint_api::PaintMessage;
-use profile_traits::generic_callback::GenericCallback as ProfileCallback;
-use profile_traits::time::ProfilerChan;
 use preck_broker::{
     AnswerBounds, DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget,
-    GUARANTEED_DESCRIPTORS, MOST_PREFETCHES, MOST_WEBSOCKETS,
-    MOST_PENDING_REPLIES, ProcessRecord, admit_with, gate, gate_answering, paint, resource,
+    GUARANTEED_DESCRIPTORS, MOST_PENDING_REPLIES, MOST_PREFETCHES, MOST_WEBSOCKETS, ProcessRecord,
+    admit_with, gate, gate_answering, paint, resource,
 };
+use profile_traits::generic_callback::GenericCallback as ProfileCallback;
+use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, channel, lazy_callback, use_ipc,
 };
@@ -525,7 +525,10 @@ fn check_532_a_process_takes_no_more_at_its_start_than_it_is_charged() {
     );
     let grown = descriptors().saturating_sub(before);
     assert_eq!(budget.used(), DESCRIPTORS_OF_A_PROCESS);
-    assert!(grown <= DESCRIPTORS_OF_A_PROCESS, "{grown} descriptors more");
+    assert!(
+        grown <= DESCRIPTORS_OF_A_PROCESS,
+        "{grown} descriptors more"
+    );
     drop(admitted);
 }
 

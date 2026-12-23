@@ -1401,7 +1401,10 @@ fn check_heavy_frames_of_other_sites(
             return result;
         },
     };
-    let frames: Vec<String> = sites.iter().map(|site| site.url(&format!("/gallery.html?{query}"))).collect();
+    let frames: Vec<String> = sites
+        .iter()
+        .map(|site| site.url(&format!("/gallery.html?{query}")))
+        .collect();
     let url = server.url(&format!("/gallery-frames.html#{}", frames.join(",")));
     let mut run = match Run::start(options) {
         Ok(run) => run,
@@ -1492,7 +1495,9 @@ fn check_all_arrive(
     let all = format!("{total} of {total} fetched, 0 failed");
     let all_say = |text: &str| text.matches(&all).count() == frames;
     // Up to 100 rounds, and the work of a debug build.
-    let page = collect_page_when(&mut run, url, 20 * PAGE_PATIENCE, |page| all_say(&page.text));
+    let page = collect_page_when(&mut run, url, 20 * PAGE_PATIENCE, |page| {
+        all_say(&page.text)
+    });
     run.finish();
     match page {
         Ok(page) if all_say(&page.text) => {},

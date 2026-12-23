@@ -18,11 +18,11 @@ use net_traits::request::{
     BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestId, RequestMode, RequestPurpose,
 };
 use net_traits::response::ResponseInit;
-use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType, WebSocketNetworkEvent,
 };
+use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use servo_base::generic_channel::{
     AnswerJob, GenericCallback, LaterScope, SendError, StreamOf, forward_ipc_stream,
     proxy_ipc_stream,

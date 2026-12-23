@@ -21,7 +21,7 @@ use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply}
 use paint_api::PaintMessage;
 use preck_broker::{ProcessRecord, embedder, gate, paint, resource, storage};
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
-use servo_base::id::{Index, PainterId, PipelineId, PipelineNamespaceId, WebViewId};
+use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId};
 use servo_config::opts::{self, Opts};
 use servo_default_resources as _;
 use servo_url::ServoUrl;
@@ -29,7 +29,7 @@ use storage_traits::client_storage::{
     ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap, StorageType,
 };
 use uuid::Uuid;
-use webrender_api::{IdNamespace, ImageKey};
+use webrender_api::ImageKey;
 
 fn limit() -> libc::rlimit {
     let mut limit = libc::rlimit {
@@ -135,7 +135,7 @@ fn check_532_a_message_whose_descriptors_cannot_be_taken_is_refused_whole() {
 fn page() -> (Arc<ProcessRecord>, ServoUrl, PipelineId, WebViewId) {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet("no-descriptors-page");
-    let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let webview = TEST_WEBVIEW_ID;
     let pipeline = PipelineId {
         namespace_id: PipelineNamespaceId(1),
         index: Index::new(1).expect("an index"),

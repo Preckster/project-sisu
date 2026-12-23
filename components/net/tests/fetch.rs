@@ -1991,7 +1991,11 @@ fn test_a_body_chunk_that_cannot_be_read_ends_the_request_and_not_the_router() {
     });
     let request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
         .method(Method::POST)
-        .body(Some(RequestBody::new(body_sender, BodySource::Object, None)))
+        .body(Some(RequestBody::new(
+            body_sender,
+            BodySource::Object,
+            None,
+        )))
         .destination(Destination::Document)
         .origin(mock_origin())
         .pipeline_id(Some(TEST_PIPELINE_ID))

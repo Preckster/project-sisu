@@ -77,9 +77,7 @@ fn only_navigations_and_blocked_threads_go_ahead() {
     assert!(goes_ahead(&request().mode(RequestMode::Navigate)));
     // A page's icon (`synchronous`, and no thread waits), a `keepalive` request, any other.
     assert!(!goes_ahead(
-        &request()
-            .synchronous(true)
-            .destination(Destination::Image)
+        &request().synchronous(true).destination(Destination::Image)
     ));
     assert!(!goes_ahead(&request().keep_alive(true)));
     assert!(!goes_ahead(&request()));

@@ -2375,7 +2375,10 @@ async fn http_network_fetch(
             // This will only get the headers, the body is read later. A fetch that is cancelled
             // meanwhile lets go of its connection now: a server need never send them, and the
             // processes that were given up would keep their sockets (#532).
-            let cancelled = context.cancellation_listener.clone().cancellation_notified();
+            let cancelled = context
+                .cancellation_listener
+                .clone()
+                .cancellation_notified();
             let response = tokio::select! {
                 response = response_future => response,
                 _ = cancelled => Err(NetworkError::LoadCancelled),
