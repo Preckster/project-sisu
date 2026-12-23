@@ -29,6 +29,7 @@ use servo_base::generic_channel::{
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
 use crate::orb::OpaqueResponseBlocking;
 use crate::record::{ProcessRecord, navigation_key};
 use crate::{Refused, files};
@@ -824,9 +825,6 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
     }
 }
 
-/// What watching an answer costs besides the sender that it is written into.
-const WATCHING_DESCRIPTORS: usize = 2;
-
 /// Put a callback of the first process between the network and `target`.
 fn watching(
     record: &Arc<ProcessRecord>,
@@ -838,7 +836,7 @@ fn watching(
     // long as the network holds it.
     let descriptors = record
         .answers()
-        .hold_descriptors(WATCHING_DESCRIPTORS)
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)
         .map_err(SendError::SerializationError)?;
     GenericCallback::new(move |received: Result<FetchResponseMsg, SendError>| {
         let _held = &descriptors;
@@ -941,17 +939,26 @@ fn note_passed(record: &ProcessRecord, message: &CoreResourceMsg) {
 
 /// Put the first process between the process and the answer that the file manager gives to a
 /// request for a token (check 24).
-fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> CoreResourceMsg {
+fn interpose_replies(
+    record: &Arc<ProcessRecord>,
+    message: CoreResourceMsg,
+) -> Option<CoreResourceMsg> {
     match message {
         CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply)) => {
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
-                blob,
-                files::interpose(record, blob, reply),
-            ))
+            match files::interpose(record, blob, reply) {
+                Ok(reply) => Some(CoreResourceMsg::ToFileManager(
+                    FileManagerThreadMsg::GetTokenForFile(blob, reply),
+                )),
+                // The reply is dropped: what waits for the token sees the channel close.
+                Err(refused) => {
+                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    None
+                },
+            }
         },
         message @ (CoreResourceMsg::RevokeTokenForFile(..) |
         CoreResourceMsg::RefreshTokenForFile(..)) => files::pass_token_message(record, message),
-        message => message,
+        message => Some(message),
     }
 }
 
@@ -1035,7 +1042,8 @@ pub fn rule(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<Cor
                 answer_refusal(message, &reason);
                 return None;
             }
-            watch(record, interpose_replies(record, message))
+            // `None`: a gate or channel that could not be made, refused and recorded.
+            watch(record, interpose_replies(record, message)?)
         },
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason.clone());

@@ -32,6 +32,7 @@ use servo_base::generic_channel::GenericCallback;
 use servo_base::id::WebViewId;
 
 use crate::Refused;
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
 use crate::record::{
     Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, UserInput, WRITE_WINDOW,
 };
@@ -591,12 +592,16 @@ pub fn answer_refusal(message: EmbedderMsg, reason: &str) {
 /// through the first process on its way back, so that a later request for a position or a
 /// notification can be told from one that the person never allowed (check 29), and so that the
 /// question counts as answered (check 11).
+/// An error if the first process cannot make the channel; the process is then told "not now".
 fn watch_the_answer(
     record: &Arc<ProcessRecord>,
     webview: WebViewId,
     feature: PermissionFeature,
     callback: GenericCallback<PermissionAnswer>,
-) -> GenericCallback<PermissionAnswer> {
+) -> Result<GenericCallback<PermissionAnswer>, String> {
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
     let record = Arc::clone(record);
     let what = match feature {
         PermissionFeature::Geolocation => Some(Allowed::Geolocation),
@@ -604,6 +609,7 @@ fn watch_the_answer(
         _ => None,
     };
     GenericCallback::new(move |answer: Result<PermissionAnswer, _>| {
+        let _held = &descriptors;
         record.close_question();
         match answer {
             Ok(answer) => {
@@ -620,7 +626,7 @@ fn watch_the_answer(
             },
         }
     })
-    .expect("Failed to create the channel for the window's answer")
+    .map_err(|error| format!("the first process could not make a channel for the answer: {error:?}"))
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
@@ -628,12 +634,17 @@ pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<Embedde
     match check(record, &message) {
         Ok(()) => Some(match message {
             EmbedderMsg::RequestPermission(webview, feature, source, callback) => {
-                EmbedderMsg::RequestPermission(
-                    webview,
-                    feature,
-                    source,
-                    watch_the_answer(record, webview, feature, callback),
-                )
+                match watch_the_answer(record, webview, feature, callback.clone()) {
+                    Ok(watched) => {
+                        EmbedderMsg::RequestPermission(webview, feature, source, watched)
+                    },
+                    Err(reason) => {
+                        record.close_question();
+                        record.refuse(CHANNEL, "RequestPermission", reason);
+                        let _ = callback.send(PermissionAnswer::NotNow);
+                        return None;
+                    },
+                }
             },
             other => other,
         }),

@@ -8,11 +8,12 @@ use std::collections::hash_map::Entry;
 use std::fmt::{self, Debug, Display};
 use std::sync::{LazyLock, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use bytes::Bytes;
 use content_security_policy::{self as csp};
 use cookie::Cookie;
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use headers::{ContentType, HeaderMapExt, ReferrerPolicy as ReferrerPolicyHeader};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use hyper_serde::Serde;
@@ -1026,7 +1027,21 @@ impl FetchThread {
 
     fn run(&mut self) {
         loop {
-            match self.receiver.recv() {
+            // Wake up for a request that has had no answer for too long, while others wait.
+            let received = match self.turns.next_expiry() {
+                Some(deadline) => self.receiver.recv_deadline(deadline),
+                None => self
+                    .receiver
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            // Looked at on every round: a stream of other answers must not put it off.
+            let expired = self.turns.expire(Instant::now());
+            if !self.start_all(expired) {
+                break;
+            }
+            match received {
+                Err(RecvTimeoutError::Timeout) => {},
                 Ok(ToFetchThreadMessage::StartFetch(
                     request_builder,
                     response_init,
@@ -1050,7 +1065,7 @@ impl FetchThread {
                     {
                         Some(fetch)
                     } else {
-                        self.turns.arrive(builder.id, fetch)
+                        self.turns.arrive(builder.id, fetch, Instant::now())
                     };
                     if let Some(fetch) = now &&
                         !self.start(fetch)
@@ -1065,6 +1080,7 @@ impl FetchThread {
                     if fetch_finished && !self.end_turns(&[request_id]) {
                         break;
                     }
+                    self.turns.answered(request_id);
                     let mut active_fetch = match self.active_fetches.entry(request_id) {
                         Entry::Occupied(occupied_entry) => occupied_entry,
                         Entry::Vacant(..) => {
@@ -1115,7 +1131,7 @@ impl FetchThread {
                         break;
                     }
                 },
-                Ok(ToFetchThreadMessage::Exit) | Err(_) => break,
+                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => break,
             }
         }
     }
@@ -1160,7 +1176,13 @@ impl FetchThread {
 
     /// The requests `ended` are over: start those that now have a turn.
     fn end_turns(&mut self, ended: &[RequestId]) -> bool {
-        for fetch in self.turns.end(ended) {
+        let next = self.turns.end(ended, Instant::now());
+        self.start_all(next)
+    }
+
+    /// Start those whose turn it now is. `false` if the network is gone.
+    fn start_all(&mut self, fetches: Vec<WaitingFetch>) -> bool {
+        for fetch in fetches {
             if !self.start(fetch) {
                 return false;
             }

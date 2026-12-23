@@ -25,6 +25,10 @@ use std::sync::{Arc, OnceLock};
 /// connection of the network, a file).
 pub const DESCRIPTORS_OF_A_SENDER: usize = 4;
 
+/// What a channel that the first process makes to have an answer pass through it costs: the one
+/// that watches a fetch's answer, and each one that an answer to another message comes back on.
+pub const DESCRIPTORS_OF_A_CHANNEL: usize = 2;
+
 /// What a content process costs before it has asked for anything: the receiving ends of its
 /// gates and the threads that answer it.
 pub const DESCRIPTORS_OF_A_PROCESS: usize = 32;

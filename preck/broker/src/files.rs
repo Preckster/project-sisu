@@ -20,12 +20,14 @@ use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply,
 };
 use net_traits::{BlobTokenRefreshRequest, BlobTokenRevocationRequest, CoreResourceMsg};
+use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericSender};
 use servo_url::ImmutableOrigin;
 use uuid::Uuid;
 
 use crate::Refused;
-use crate::gate::gate;
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
+use crate::gate::try_gate_direct_then;
 use crate::record::{ProcessRecord, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
@@ -221,15 +223,19 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
 
 /// The gates for revoking and refreshing the tokens of this process's files. They are made when the
 /// first token is given, for the two channels that the file manager's reply names, and live as
-/// long as the process's record keeps them.
+/// long as the process's record keeps them. An error if the first process cannot make them.
 fn token_gates(
     record: &Arc<ProcessRecord>,
     revoke: GenericSender<CoreResourceMsg>,
     refresh: GenericSender<CoreResourceMsg>,
-) -> TokenGates {
-    record.token_gates_or_make(|| TokenGates {
-        revoke: gate(record, TOKEN_CHANNEL, revoke, token_rule),
-        refresh: gate(record, TOKEN_CHANNEL, refresh, token_rule),
+) -> Result<TokenGates, String> {
+    let make =
+        |target| try_gate_direct_then(record, TOKEN_CHANNEL, target, token_rule, |_, _| {});
+    record.token_gates_or_make(|| {
+        Ok(TokenGates {
+            revoke: make(revoke)?,
+            refresh: make(refresh)?,
+        })
     })
 }
 
@@ -241,26 +247,64 @@ pub(crate) fn interpose(
     record: &Arc<ProcessRecord>,
     blob: Uuid,
     reply: GenericSender<GetTokenForFileReply>,
-) -> GenericSender<GetTokenForFileReply> {
-    let (sender, receiver) = generic_channel::channel::<GetTokenForFileReply>()
-        .expect("a channel for the answer about a file token");
-    let record = Arc::clone(record);
+) -> Result<GenericSender<GetTokenForFileReply>, Refused> {
+    let thread_record = Arc::clone(record);
+    interpose_answer(record, "GetTokenForFile", move |mut answer: GetTokenForFileReply| {
+        let record = thread_record;
+        // Without its gates the process gets nothing: never the file manager's own senders.
+        let gates = match token_gates(&record, answer.revoke_sender, answer.refresh_sender) {
+            Ok(gates) => gates,
+            Err(reason) => {
+                record.refuse(TOKEN_CHANNEL, "GetTokenForFile", reason);
+                return;
+            },
+        };
+        if let Some(token) = answer.token {
+            record.grant_token(blob, token);
+        }
+        answer.revoke_sender = gates.revoke;
+        answer.refresh_sender = gates.refresh;
+        let _ = reply.send(answer);
+    })
+}
+
+/// A channel of the first process whose one answer is given to `answered`, on a thread of its
+/// own. Its descriptors are in the budget until the thread ends (#532). A first process that has
+/// no descriptor or thread left refuses: the process chooses when this is called.
+fn interpose_answer<T, F>(
+    record: &Arc<ProcessRecord>,
+    message: &'static str,
+    answered: F,
+) -> Result<GenericSender<T>, Refused>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    F: FnOnce(T) + Send + 'static,
+{
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)
+        .map_err(|reason| Refused::new(message, reason))?;
+    let Some((sender, receiver)) = generic_channel::channel::<T>() else {
+        return Err(Refused::new(
+            message,
+            "the first process could not make a channel for the answer".to_owned(),
+        ));
+    };
     thread::Builder::new()
         .name("Gate:file-token".to_owned())
         .spawn(move || {
-            let Ok(mut answer) = receiver.recv() else {
-                return;
-            };
-            if let Some(token) = answer.token {
-                record.grant_token(blob, token);
+            let _descriptors = descriptors;
+            if let Ok(answer) = receiver.recv() {
+                answered(answer);
             }
-            let gates = token_gates(&record, answer.revoke_sender, answer.refresh_sender);
-            answer.revoke_sender = gates.revoke;
-            answer.refresh_sender = gates.refresh;
-            let _ = reply.send(answer);
         })
-        .expect("a thread for the answer about a file token");
-    sender
+        .map_err(|error| {
+            Refused::new(
+                message,
+                format!("the first process could not start a thread for it: {error}"),
+            )
+        })?;
+    Ok(sender)
 }
 
 /// Make the answer to a request to refresh a token go through the first process once more, so
@@ -269,20 +313,12 @@ fn interpose_refresh(
     record: &Arc<ProcessRecord>,
     blob: Uuid,
     reply: GenericSender<Uuid>,
-) -> GenericSender<Uuid> {
-    let (sender, receiver) =
-        generic_channel::channel::<Uuid>().expect("a channel for the answer about a new token");
-    let record = Arc::clone(record);
-    thread::Builder::new()
-        .name("Gate:file-token".to_owned())
-        .spawn(move || {
-            if let Ok(token) = receiver.recv() {
-                record.grant_token(blob, token);
-                let _ = reply.send(token);
-            }
-        })
-        .expect("a thread for the answer about a new token");
-    sender
+) -> Result<GenericSender<Uuid>, Refused> {
+    let thread_record = Arc::clone(record);
+    interpose_answer(record, "RefreshTokenForFile", move |token: Uuid| {
+        thread_record.grant_token(blob, token);
+        let _ = reply.send(token);
+    })
 }
 
 /// The rule of the gates of file tokens, and what the process's main channel does with the same
@@ -293,7 +329,7 @@ pub(crate) fn token_rule(
     message: CoreResourceMsg,
 ) -> Option<CoreResourceMsg> {
     match check_token_message(record, &message) {
-        Ok(()) => Some(pass_token_message(record, message)),
+        Ok(()) => pass_token_message(record, message),
         Err(refused) => {
             record.refuse(TOKEN_CHANNEL, refused.message, refused.reason);
             None
@@ -302,12 +338,13 @@ pub(crate) fn token_rule(
 }
 
 /// What is done when a message about a token is passed on: a revoked token is forgotten, and the
-/// token that a refresh makes is the process's.
+/// token that a refresh makes is the process's. `None` if the answer about a new token cannot be
+/// made to pass through the first process (refused and recorded).
 pub(crate) fn pass_token_message(
     record: &Arc<ProcessRecord>,
     message: CoreResourceMsg,
-) -> CoreResourceMsg {
-    match message {
+) -> Option<CoreResourceMsg> {
+    Some(match message {
         CoreResourceMsg::RevokeTokenForFile(request) => {
             record.drop_token(request.blob_id, request.token);
             CoreResourceMsg::RevokeTokenForFile(request)
@@ -317,8 +354,14 @@ pub(crate) fn pass_token_message(
             new_token_sender,
         }) => CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
             blob_id,
-            new_token_sender: interpose_refresh(record, blob_id, new_token_sender),
+            new_token_sender: match interpose_refresh(record, blob_id, new_token_sender) {
+                Ok(sender) => sender,
+                Err(refused) => {
+                    record.refuse(TOKEN_CHANNEL, refused.message, refused.reason);
+                    return None;
+                },
+            },
         }),
         other => other,
-    }
+    })
 }

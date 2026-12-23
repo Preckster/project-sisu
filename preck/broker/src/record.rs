@@ -1840,8 +1840,17 @@ impl ProcessRecord {
 
     /// The gates for this process's tokens: the ones that were made, or the ones that `make`
     /// makes now (the lock is held, so that two answers at once make one pair).
-    pub(crate) fn token_gates_or_make(&self, make: impl FnOnce() -> TokenGates) -> TokenGates {
-        self.held().token_gates.get_or_insert_with(make).clone()
+    pub(crate) fn token_gates_or_make(
+        &self,
+        make: impl FnOnce() -> Result<TokenGates, String>,
+    ) -> Result<TokenGates, String> {
+        let mut held = self.held();
+        if let Some(gates) = &held.token_gates {
+            return Ok(gates.clone());
+        }
+        let gates = make()?;
+        held.token_gates = Some(gates.clone());
+        Ok(gates)
     }
 
     /// Whether this is a test or WebDriver session, in which the file manager selects the files

@@ -32,6 +32,7 @@ use media::{GLPlayerMsg, GLPlayerMsgForward, WindowGLContext};
 use servo_base::generic_channel::{GenericCallback, GenericSender};
 
 use crate::Refused;
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
 use crate::gate::gate_direct_then;
 use crate::record::ProcessRecord;
 
@@ -83,6 +84,10 @@ fn interpose_player(
     target: &GenericSender<GLPlayerMsg>,
     callback: GenericCallback<GLPlayerMsgForward>,
 ) -> Result<GenericCallback<GLPlayerMsgForward>, Refused> {
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)
+        .map_err(|reason| Refused::new("RegisterPlayer", reason))?;
     record.begin_player().map_err(|reason| {
         Refused::new(
             "RegisterPlayer",
@@ -102,6 +107,7 @@ fn interpose_player(
         .name("Gate:player".to_owned())
         .spawn(move || {
             let record = thread_record;
+            let _descriptors = descriptors;
             let mut numbered = false;
             while let Ok(message) = receiver.recv() {
                 if let GLPlayerMsgForward::PlayerId(id) = &message &&

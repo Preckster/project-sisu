@@ -18,16 +18,19 @@ use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_broker::{
     AnswerBounds, DESCRIPTORS_OF_A_PROCESS, DescriptorBudget, GUARANTEED_DESCRIPTORS,
+    MOST_PENDING_REPLIES, gate, paint,
     ProcessRecord, gate_answering, resource,
 };
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, channel, use_ipc,
 };
-use servo_base::id::TEST_WEBVIEW_ID;
+use paint_api::PaintMessage;
+use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
+use webrender_api::ImageKey;
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
@@ -248,4 +251,88 @@ fn check_532_what_watches_an_answer_is_in_the_budget() {
             record.answers().descriptors() == 0
         });
     }
+}
+
+/// Many processes (cross-site frames), each waiting for as many answers as one may: what the
+/// first process makes for them is in the budget, so the budget's count stands for what the
+/// program really holds, with the gates of each process in its
+/// [`DESCRIPTORS_OF_A_PROCESS`].
+#[test]
+fn check_532_what_fifty_processes_wait_for_is_in_the_budget() {
+    let _one = ipc();
+    const PROCESSES: usize = 50;
+    /// The channels that a content process has gates for from the start (`admit`).
+    const GATES: [&str; 11] = [
+        "resource",
+        "client-storage",
+        "indexed-db",
+        "web-storage",
+        "cache-storage",
+        "constellation",
+        "memory-profiler",
+        "time-profiler",
+        "hang-monitor",
+        "fonts",
+        "namespace",
+    ];
+    // This program is each process too: the sending ends of its gates and the reply that its
+    // requests carry. And a little for the program itself.
+    const SLACK: usize = PROCESSES * (GATES.len() + 2) + 64;
+
+    let budget = DescriptorBudget::for_limit(8192);
+    let (target, _port) = channel::<u32>().expect("a channel");
+    let before = descriptors();
+    let processes: Vec<_> = (0..PROCESSES)
+        .map(|index| {
+            let record = ProcessRecord::quiet_with_budget(
+                format!("frame-{index}"),
+                AnswerBounds::with_channels(1024),
+                Arc::clone(&budget),
+            );
+            let webview = TEST_WEBVIEW_ID;
+            let pipeline = PipelineId {
+                namespace_id: PipelineNamespaceId(1),
+                index: Index::new(1).expect("an index"),
+            };
+            record.hold_pipeline(pipeline, webview, &own_url());
+            let gates: Vec<_> = GATES
+                .iter()
+                .map(|name| gate(&record, name, target.clone(), |_, message| Some(message)))
+                .collect();
+            (record, gates)
+        })
+        .collect();
+    let grown = descriptors().saturating_sub(before);
+    assert!(
+        grown <= budget.used() + SLACK,
+        "{grown} descriptors more for the gates, and the budget counts {}",
+        budget.used()
+    );
+
+    let mut waiting = Vec::new();
+    for (record, _) in &processes {
+        let (reply, answer) = channel::<ImageKey>().expect("a channel");
+        for _ in 0..MOST_PENDING_REPLIES {
+            let message = PaintMessage::GenerateImageKey(TEST_WEBVIEW_ID, reply.clone());
+            waiting.push((paint::rule(record, message).expect("it is passed on"), None));
+        }
+        waiting.push((
+            PaintMessage::GenerateImageKey(TEST_WEBVIEW_ID, reply),
+            Some(answer),
+        ));
+    }
+    assert!(budget.used() <= budget.most(), "{}", budget.used());
+    let grown = descriptors().saturating_sub(before);
+    assert!(
+        grown <= budget.used() + SLACK,
+        "{grown} descriptors more, and the budget counts {}",
+        budget.used()
+    );
+
+    drop(waiting);
+    wait_until("the replies to be given back", || {
+        budget.used() == PROCESSES * DESCRIPTORS_OF_A_PROCESS
+    });
+    drop(processes);
+    wait_until("the processes to be given back", || budget.used() == 0);
 }
