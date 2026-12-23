@@ -105,7 +105,14 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     record.hold_url(&ServoUrl::parse("http://www.own.example/page.html").expect("an address"));
     let rate = NamespaceRate {
         most: 2,
-        window: Duration::from_millis(1500),
+        // Longer than the burst takes: a window that opens while the burst runs lets held
+        // requests go and takes others in their place, and then fewer are refused. The burst is
+        // ten times as long on Windows, and takes about a second and a half there.
+        window: if cfg!(windows) {
+            Duration::from_secs(8)
+        } else {
+            Duration::from_millis(1500)
+        },
     };
     let gated = namespace_gate_at(
         rate,
@@ -155,9 +162,18 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
             .send(PipelineNamespaceRequest(reply.clone()))
             .expect("the gate takes it");
     }
-    wait_until("the requests over the held few are refused", || {
-        record.refused() == burst - MOST_HELD_NAMESPACE_REQUESTS
-    });
+    // Every request is either held or refused: a count that stays lower is a request that was
+    // lost, and the message says how many.
+    let over = burst - MOST_HELD_NAMESPACE_REQUESTS;
+    let sent = Instant::now();
+    while record.refused() < over && sent.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        record.refused(),
+        over,
+        "the requests over the held few are refused, of {burst}"
+    );
     // The gate has read them all; a moment more for the last of them to be let go.
     thread::sleep(Duration::from_millis(50));
     counting.store(false, Ordering::Relaxed);
@@ -203,4 +219,61 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     wait_until("the descriptors are let go", || {
         open_handles::count() <= before
     });
+
+    a_constellation_that_does_not_read();
+}
+
+/// The same flood while the constellation, which the gate passes the requests on to, does not
+/// read. In the burst above the gate is never stopped, so on Windows, where a send takes longer
+/// than the gate takes to refuse, a queue in front of the gate stays empty and would not show.
+fn a_constellation_that_does_not_read() {
+    let record = ProcessRecord::quiet_with_answer_bounds(
+        "constellation-does-not-read",
+        AnswerBounds::with_channels(MOST_ANSWER_CHANNELS),
+    );
+    // A rate that the flood does not reach.
+    let rate = NamespaceRate {
+        most: 1_000_000,
+        window: Duration::from_secs(60),
+    };
+    let (constellation, _unread) = channel::<PipelineNamespaceRequest>().expect("a channel");
+    let gated = namespace_gate_at(rate, MOST_HELD_NAMESPACE_REQUESTS, &record, constellation);
+    let (reply, _answers) = channel::<PipelineNamespaceId>().expect("a channel");
+    let before = settled_descriptors();
+
+    let sent = Arc::new(AtomicUsize::new(0));
+    // The thread is not waited for: a send waits when the gate's channel is full, as it should.
+    let _flood = {
+        let sent = Arc::clone(&sent);
+        thread::spawn(move || {
+            for _ in 0..open_handles::FLOOD {
+                if gated.send(PipelineNamespaceRequest(reply.clone())).is_err() {
+                    return;
+                }
+                sent.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+    };
+    let start = Instant::now();
+    let mut peak = before;
+    while start.elapsed() < Duration::from_millis(3000) {
+        peak = peak.max(open_handles::count());
+        thread::sleep(Duration::from_micros(100));
+    }
+    // What was admitted and waits in the constellation's channel (at most `MOST_ANSWER_CHANNELS`,
+    // three descriptors each, and on Windows one more for the message in the pipe), and what
+    // waits in front of the gate.
+    let most_above = 4 * MOST_ANSWER_CHANNELS + 32 + open_handles::UNREAD;
+    open_handles::report(
+        "namespace gate, a constellation that does not read",
+        before,
+        peak,
+        most_above,
+    );
+    assert!(
+        peak <= before + most_above,
+        "{} requests to a constellation that does not read: the first process had {before} \
+         descriptors, and at most {peak}",
+        sent.load(Ordering::Relaxed)
+    );
 }

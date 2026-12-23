@@ -188,9 +188,10 @@ fn check_f31_a_full_port_does_not_stand_in_front_of_the_answer_a_script_waits_fo
     let record = ProcessRecord::quiet("busy-page");
     let (port, _unread) = channel::<String>().expect("a channel");
     let to_port = ProcessSender::new(&record, "test-port", port);
-    // 2,000 small messages: about 280 fit in the socket, the rest wait in the queue of the port,
-    // and its writer is stopped by the first that does not fit.
-    for number in 0..2_000 {
+    // 4,000 small messages: about 280 fit in the socket (Linux) and about 1,240 in the pipe
+    // (Windows), the rest wait in the queue of the port, and its writer is stopped by the first
+    // that does not fit.
+    for number in 0..4_000 {
         let _ = to_port.send(format!("tick {number:042}"));
     }
     // The writer of the port has written what fits and is stopped by the first that does not.
