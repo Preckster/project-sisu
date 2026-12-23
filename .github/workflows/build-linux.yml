@@ -1154,7 +1154,10 @@ jobs:
   linux:
     name: Linux build and test
     needs: [changes, parts]
-    if: ${{ always() }}
+    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
+    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
+    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
