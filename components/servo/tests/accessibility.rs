@@ -2571,3 +2571,83 @@ fn press_tab_key(webview: &servo::WebView) {
         Key::Named(NamedKey::Tab),
     )));
 }
+
+/// Two actions can reach the page in one batch, and what the first does can remove the node
+/// that the second names, and collect garbage.
+#[test]
+fn test_accessibility_actions_after_an_earlier_one_removed_their_target() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        builder.preferences(Preferences {
+            accessibility_enabled: true,
+            dom_testbinding_enabled: true,
+            ..Preferences::default()
+        })
+    });
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    // Many targets: any one of them may survive a collection by chance.
+    let url = "data:text/html,<!DOCTYPE html>\
+        <button id=b0>0</button>\
+        <script>\
+          window.clicked = 0;\
+          for (let i = 1; i <= 20; i++) {\
+            const button = document.createElement('button');\
+            button.id = 'b' + i;\
+            button.textContent = i;\
+            button.style.overflow = 'auto';\
+            button.onclick = () => clicked++;\
+            document.body.append(button);\
+          }\
+          document.getElementById('b0').onclick = () => {\
+            clicked++;\
+            for (let i = 1; i <= 20; i++) document.getElementById('b' + i).remove();\
+            document.body.offsetHeight;\
+            new TestBinding().getDictionaryWithTypedArray({data: new Uint8Array(1)});\
+          };\
+        </script>";
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(url).unwrap())
+        .build();
+    webview.set_accessibility_active(true);
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
+    let updates = wait_for_min_updates(&servo_test, delegate.clone(), 3);
+
+    let requests: Vec<_> = (0..=20)
+        .map(|index| {
+            let html_id = format!("b{index}");
+            updates
+                .iter()
+                .find_map(|update| {
+                    let (node_id, _) = update
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| node.html_id() == Some(&html_id))?;
+                    Some(ActionRequest {
+                        action: Action::Click,
+                        target_tree: update.tree_id,
+                        target_node: *node_id,
+                        data: None,
+                    })
+                })
+                .expect("Every button should be in the accessibility tree")
+        })
+        .collect();
+
+    // Keep the script thread busy while the requests arrive, so that they make one batch.
+    // The new colour makes the reflow that brings the actions build a display list too.
+    webview.evaluate_javascript(
+        "document.body.style.background = 'silver'; \
+         const end = performance.now() + 1000; while (performance.now() < end) {}",
+        |_| {},
+    );
+    for request in requests {
+        servo_test.servo.forward_accessibility_action(request);
+    }
+
+    let clicked = || {
+        evaluate_javascript(&servo_test, webview.clone(), "clicked")
+            .expect("The script should run")
+    };
+    servo_test.spin(|| clicked() == servo::JSValue::Number(0.));
+    assert_eq!(clicked(), servo::JSValue::Number(21.));
+}

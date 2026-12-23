@@ -1,0 +1,101 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! A document that is not fully active keeps its old layout. Queries must not answer with
+//! the nodes that this layout names.
+
+mod common;
+
+use std::rc::Rc;
+
+use servo::{JSValue, Preferences, WebViewBuilder};
+use url::Url;
+
+use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
+
+/// Ask `query` about the document of an `<iframe>`, after the frame has navigated away.
+/// `parent_style` is the style of the element around the paragraph. With `collect_parent`,
+/// the paragraph leaves that element, which is then removed and collected. An element with
+/// a scroll box cannot be collected here, because the old document keeps it.
+fn answer_of_old_document(parent_style: &str, collect_parent: bool, query: &str) -> JSValue {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_testutils_enabled = true;
+        builder.preferences(preferences)
+    });
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate)
+        .url(Url::parse("data:text/html,<iframe></iframe>").unwrap())
+        .build();
+    let run =
+        |script: &str| evaluate_javascript(&servo_test, webview.clone(), script).expect(script);
+    let wait = |condition: &str| {
+        while run(condition) != JSValue::Boolean(true) {
+            servo_test.servo().spin_event_loop();
+        }
+    };
+
+    wait("document.querySelector('iframe').contentDocument.body !== null");
+    run(&format!(
+        "const frame = document.querySelector('iframe'); \
+         window.old = frame.contentDocument; \
+         old.body.style.margin = '0'; \
+         old.body.innerHTML = '<div style=\"{parent_style}; width: 50px; height: 50px\">\
+             <p style=\"margin: 0\">text</p></div>'; \
+         window.child = old.querySelector('p'); \
+         child.offsetParent; \
+         old.elementFromPoint(10, 10); \
+         window.loaded = false; \
+         frame.onload = () => window.loaded = true; \
+         frame.src = 'data:text/html,second';"
+    ));
+    wait("window.loaded");
+    if collect_parent {
+        run("(() => { \
+               const parent = old.body.firstChild; \
+               window.ref = new WeakRef(parent); \
+               old.body.append(child); \
+               parent.remove(); \
+             })()");
+        wait("TestUtils.gc(), window.ref.deref() === undefined");
+    }
+    run(query)
+}
+
+#[test]
+fn element_from_point_of_an_old_document() {
+    let answer = answer_of_old_document(
+        "position: relative",
+        true,
+        "String(old.elementFromPoint(10, 10))",
+    );
+    assert_ne!(
+        answer,
+        JSValue::String("[object HTMLParagraphElement]".into())
+    );
+}
+
+#[test]
+fn elements_from_point_of_an_old_document() {
+    let answer = answer_of_old_document(
+        "position: relative",
+        true,
+        "old.elementsFromPoint(10, 10).length",
+    );
+    assert_eq!(answer, JSValue::Number(0.));
+}
+
+#[test]
+fn offset_parent_in_an_old_document() {
+    let answer = answer_of_old_document("position: relative", true, "child.offsetParent === null");
+    assert_eq!(answer, JSValue::Boolean(true));
+}
+
+#[test]
+fn scroll_parent_in_an_old_document() {
+    let answer = answer_of_old_document("overflow: auto", false, "child.scrollParent() === null");
+    assert_eq!(answer, JSValue::Boolean(true));
+}

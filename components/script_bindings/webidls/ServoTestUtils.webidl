@@ -25,6 +25,14 @@ namespace ServoTestUtils {
 
   [Exposed=Window]
   AccessibilityUpdateResult forceAccessibilityUpdate();
+
+  // The number under which painting knows the scroll box of `node`.
+  [Exposed=Window]
+  unsigned long long scrollIdOf(Node node);
+
+  // Take a scroll report from painting that names `scrollId`.
+  [Exposed=Window]
+  undefined reportScroll(unsigned long long scrollId);
 };
 
 [Exposed=Window, Pref="dom_servo_helpers_enabled"]

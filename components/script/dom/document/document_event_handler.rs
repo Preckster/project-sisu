@@ -14,7 +14,7 @@ use embedder_traits::{
     InputEventOutcome, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
     TouchEvent as EmbedderTouchEvent, TouchEventType, TouchId, TouchPointerType,
-    UntrustedNodeAddress, WheelEvent as EmbedderWheelEvent,
+    WheelEvent as EmbedderWheelEvent,
 };
 #[cfg(feature = "gamepad")]
 use embedder_traits::{
@@ -85,7 +85,7 @@ use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::layout_image::fetch_image_for_layout;
 use crate::dom::links::htmlhyperlinkelementutils::HyperlinkElement;
 use crate::dom::node::focus::FocusTrigger;
-use crate::dom::node::{self, Node, NodeTraits};
+use crate::dom::node::{Node, NodeTraits};
 use crate::dom::pointerevent::{PointerEvent, PointerId};
 use crate::dom::types::{
     Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLImageElement,
@@ -254,6 +254,8 @@ pub(crate) struct DocumentEventHandler {
     mouse_button_state: Cell<MouseButtons>,
     /// The element that is currently hovered by the cursor.
     current_hover_target: MutNullableDom<Element>,
+    /// The nodes that have a scroll box in the last display list.
+    scroll_box_nodes: DomRefCell<Vec<Dom<Node>>>,
     /// The element that was most recently activated during a mouse button press or touch
     /// event.
     current_active_element: MutNullableDom<Element>,
@@ -309,6 +311,7 @@ impl DocumentEventHandler {
             button_click_state: Default::default(),
             mouse_button_state: Cell::new(MouseButtons::empty()),
             current_hover_target: Default::default(),
+            scroll_box_nodes: Default::default(),
             current_active_element: Default::default(),
             most_recently_clicked_element: Default::default(),
             most_recent_mousemove_point: Default::default(),
@@ -2614,7 +2617,6 @@ impl DocumentEventHandler {
     }
 
     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
-    #[expect(unsafe_code)]
     pub(crate) fn handle_embedder_scroll_event(&self, scrolled_node: ExternalScrollId) {
         // If it is a viewport scroll.
         let document = self.window.Document();
@@ -2625,8 +2627,8 @@ impl DocumentEventHandler {
             // pseudo element we follow Gecko or Chromium's behavior to ensure that the event reaches the originating
             // node.
             let node_id = node_id_from_scroll_id(scrolled_node.0 as usize);
-            let node = unsafe {
-                node::from_untrusted_node_address(UntrustedNodeAddress::from_id(node_id))
+            let Some(node) = self.node_for_scroll_report(node_id) else {
+                return;
             };
             let Some(element) = node
                 .inclusive_ancestors(ShadowIncluding::Yes)
@@ -2637,6 +2639,31 @@ impl DocumentEventHandler {
 
             element.handle_scroll_event();
         }
+    }
+
+    /// Remember which nodes have a scroll box in the display list that painting has now,
+    /// for `Self::handle_embedder_scroll_event`.
+    pub(crate) fn set_scroll_box_nodes(&self, nodes: &[DomRoot<Node>]) {
+        *self.scroll_box_nodes.borrow_mut() =
+            nodes.iter().map(|node| Dom::from_ref(&**node)).collect();
+    }
+
+    /// The node with a scroll box whose address is `node_id`, if it is still in this document.
+    ///
+    /// The number comes from painting and arrives later than what it was made from, so the
+    /// node may be gone. It is therefore only compared with nodes that are kept alive here,
+    /// never followed.
+    fn node_for_scroll_report(&self, node_id: usize) -> Option<DomRoot<Node>> {
+        let document = self.window.Document();
+        self.scroll_box_nodes
+            .borrow()
+            .iter()
+            .find(|node| {
+                node.to_opaque().0 == node_id &&
+                    node.is_connected() &&
+                    *node.owner_document() == *document
+            })
+            .map(|node| DomRoot::from_ref(&**node))
     }
 
     /// <https://w3c.github.io/uievents/#keydown>
