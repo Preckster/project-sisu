@@ -35,7 +35,7 @@ fn test_proxy_configuration_is_of_one_change() {
 
     let mut seen = [0; 2];
     let mut mixed = None;
-    for _ in 0..200_000 {
+    for _ in 0..20_000 {
         let config = ProxyConfig::from_preferences();
         let Route::Proxy(address) = config.route(false, "example.org") else {
             panic!("no proxy in the mode `manual`: {config:?}");

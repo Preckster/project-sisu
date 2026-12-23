@@ -48,7 +48,7 @@ fn test_two_reads_in_one_statement_with_a_writer_between_them() {
     });
 
     for _ in 0..2 {
-        wait.recv_timeout(Duration::from_secs(60))
+        wait.recv_timeout(Duration::from_secs(10))
             .expect("a reader and a writer of the preferences wait for each other");
     }
 }
