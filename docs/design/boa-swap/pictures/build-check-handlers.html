@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     Event handler attributes (issue #628): a body names what its element, the form and the document have, a body
+     that is not one is a SyntaxError that runs nothing, `onerror` of the body gets five arguments and the body's
+     `onload` runs. The page must show what build-check-handlers-expected.html shows. `reftest-wait` holds the
+     picture back until the load event. The order of the scopes is build-check-handler-order.html's. -->
+<html class="reftest-wait">
+<title>Build check</title><pre id="log"></pre>
+<script>
+function log(text) { document.getElementById("log").textContent += text + "\n"; }
+</script>
+<body onload="log('load ' + event.type); document.documentElement.classList.remove('reftest-wait')"
+      onerror="log(['onerror', typeof event, source.split('/').pop(), lineno > 0, typeof colno, typeof error, arguments.length].join(' '))">
+<form id="outer" hidden>
+<button id="b" type="button" onclick="log([type, this.id, elements.length, URL.split('/').pop(), event.type].join(' '))">b</button>
+</form>
+<div id="bad" onclick="} log('this must not run'); {"></div>
+<div id="thrower" onclick="null.x"></div>
+<script>
+var button = document.getElementById("b");
+log(typeof button.onclick + " " + button.onclick.name + " " + button.onclick.length);
+button.click();
+var other = function () { log("set by script"); };
+button.onclick = other;
+log("read back " + (button.onclick === other));
+button.click();
+button.setAttribute("onclick", "log('set as an attribute by ' + this.localName)");
+button.click();
+button.removeAttribute("onclick");
+log("removed " + button.onclick);
+var bad = document.getElementById("bad");
+bad.click();
+log("bad " + bad.onclick);
+document.getElementById("thrower").click();
+</script>
+</body>
+</html>

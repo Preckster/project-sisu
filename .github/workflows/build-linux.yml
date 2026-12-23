@@ -264,10 +264,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/build-check"
           check=docs/design/boa-swap/pictures/check-page.sh
           time bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/build-check/spidermonkey.png"
-          for page in scripts scripts-expected; do
+          for page in scripts scripts-expected handlers handlers-expected; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page.png" "build-check-$page.html"
           done
           bash "$check" same "$RUNNER_TEMP/scripts.png" "$RUNNER_TEMP/scripts-expected.png"
+          bash "$check" same "$RUNNER_TEMP/handlers.png" "$RUNNER_TEMP/handlers-expected.png"
           # The page with a <details> and a slot (issue 540): the same, for the Boa build to compare with.
           bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
@@ -954,11 +955,13 @@ jobs:
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
-          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/scripts-expected.png" \
-            build-check-scripts-expected.html
-          for mode in plain ban; do
-            bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/scripts-$mode.png" build-check-scripts.html
-            bash "$check" same "$RUNNER_TEMP/scripts-expected.png" "$RUNNER_TEMP/scripts-$mode.png"
+          for page in scripts handlers handler-order; do
+            bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
+              "build-check-$page-expected.html"
+            for mode in plain ban; do
+              bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/$page-$mode.png" "build-check-$page.html"
+              bash "$check" same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-$mode.png"
+            done
           done
           # The stubs that script can reach throw, and the page goes on (issue 631).
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
