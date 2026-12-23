@@ -122,10 +122,16 @@ fn place_of_made(cx: &mut JSContext, code: &str) -> (String, u32, u32) {
 #[test]
 fn an_error_object_tells_where_it_was_made() {
     in_a_realm(|cx| {
-        let (file, line, column) = place_of_made(cx, "1;\n\nfunction f() {\n  return new TypeError('x');\n}\nf();");
+        let (file, line, column) = place_of_made(
+            cx,
+            "1;\n\nfunction f() {\n  return new TypeError('x');\n}\nf();",
+        );
         assert_eq!((file.as_str(), line, column), ("made.js", 4, 10));
         // One that the engine made and script caught.
-        let (file, line, _) = place_of_made(cx, "let caught;\ntry {\n  null.f;\n} catch (e) {\n  caught = e;\n}\ncaught;");
+        let (file, line, _) = place_of_made(
+            cx,
+            "let caught;\ntry {\n  null.f;\n} catch (e) {\n  caught = e;\n}\ncaught;",
+        );
         assert_eq!((file.as_str(), line), ("made.js", 3));
     });
 }
@@ -141,7 +147,13 @@ fn the_stack_of_calls_has_the_names_and_the_places() {
         let (calls, _, _) = SEEN.take().expect("probe was called");
         let calls: Vec<_> = calls
             .iter()
-            .map(|call| (call.function_name.as_str(), call.filename.as_str(), call.line))
+            .map(|call| {
+                (
+                    call.function_name.as_str(),
+                    call.filename.as_str(),
+                    call.line,
+                )
+            })
             .collect();
         // At most three were asked for.
         assert_eq!(
@@ -171,7 +183,10 @@ fn the_code_of_eval_is_no_file() {
         run(cx, "\neval('\\n\\n\\nprobe()');", "page.js");
         let (calls, file, line) = SEEN.take().expect("probe was called");
         assert_eq!((file.as_str(), line), ("page.js", 2));
-        assert!(calls.iter().all(|call| call.filename == "page.js"), "{calls:?}");
+        assert!(
+            calls.iter().all(|call| call.filename == "page.js"),
+            "{calls:?}"
+        );
     });
 }
 
@@ -183,7 +198,11 @@ fn a_script_with_muted_errors_tells_no_rejection() {
         run(cx, "Promise.reject(1);", "https://other.example/muted.js");
         assert_eq!(rejections::take(cx).len(), 0);
         // Also through `eval`, which has no file of its own.
-        run(cx, "eval('Promise.reject(2)');", "https://other.example/muted.js");
+        run(
+            cx,
+            "eval('Promise.reject(2)');",
+            "https://other.example/muted.js",
+        );
         assert_eq!(rejections::take(cx).len(), 0);
         run(cx, "Promise.reject(3);", "https://example.org/own.js");
         assert_eq!(rejections::take(cx).len(), 1);
