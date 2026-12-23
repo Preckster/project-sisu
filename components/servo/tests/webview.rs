@@ -2199,8 +2199,9 @@ fn test_forward_after_a_typed_load_replaced_a_traversal() {
     let slow = HeldServer::new();
     let (server, url, _) = page_server();
     let second = url.join("/c").unwrap();
+    let delegate = Rc::new(Traversals::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .delegate(delegate.clone())
         .url(slow.url("/a"))
         .build();
     slow.wait_for_requests(&servo_test, "/a", 1);
@@ -2213,7 +2214,11 @@ fn test_forward_after_a_typed_load_replaced_a_traversal() {
     slow.wait_for_requests(&servo_test, "/a", 2);
     webview.load(slow.url("/d"));
     slow.wait_for_requests(&servo_test, "/d", 1);
-    webview.go_forward(1);
+    let forward = webview.go_forward(1);
+    // The address shown is still that of `second`: only the report says that Forward was done.
+    spin_for(&servo_test, "going forward", || {
+        delegate.0.borrow().contains(&forward)
+    });
     wait_for_page(&servo_test, &webview, &second);
     slow.answer("/d", "<!DOCTYPE html><img src='/from-d'>");
     spin_a_while(&servo_test);
