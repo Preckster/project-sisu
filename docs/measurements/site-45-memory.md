@@ -1,0 +1,126 @@
+# Site 45: a page that takes memory without end
+
+Issue #661, cause E of [`site-looks.md`](site-looks.md). Site 45 is position 45 of
+[`compatibility-target-sites.csv`](compatibility-target-sites.csv). Measured on 22 and 23
+December 2026 with a release build of `dev` on Linux, software rendering, every run under a limit
+on memory.
+
+## The cause
+
+Two things come together.
+
+**The page starts again and again.** Its scripts call `element.animate()`, which is switched off
+(`dom_web_animations_enabled`). The call throws `a.animate is not a function`. The page catches the
+error, throws the whole application away and builds it again, about every 140 ms, each time with
+two new `<video>` elements. It ends when the page's library gives up ("maximum update depth"),
+after about 50 rounds.
+
+**Each of those videos took a media player at once.** A player holds decoders, their threads and
+decoded frames. The garbage collector does not see this memory, so the elements that the page had
+thrown away kept their players. At 2.4 GB the process had 567 threads, among them those of 108
+players.
+
+Peak memory with videos of 2560x1726 (HEVC) that are kept and do not play:
+
+| Videos | 0 | 1 | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Peak | 159 MB | 510 MB | 1.5 GB | 2.9 GB | 3.6 GB or more (ended by the limit) |
+
+## The smallest page
+
+It needs a video file beside it. It does what the site does:
+
+```html
+<!doctype html>
+<div id="root"></div>
+<script>
+  let rounds = 0;
+  function render() {
+    const root = document.getElementById("root");
+    for (let i = 0; i < 2; i++) {
+      const video = document.createElement("video");
+      video.preload = "metadata";
+      video.src = "a.mp4";
+      root.appendChild(video);
+    }
+    try {
+      root.animate([{ opacity: 0 }, { opacity: 1 }], 200);
+    } catch (error) {
+      root.textContent = "";
+      if (++rounds < 50) setTimeout(render, 100);
+    }
+  }
+  render();
+</script>
+```
+
+## The missing ability
+
+`Element.animate` belongs to **#663**. Switching it on is not enough for this site: with the setting
+on, the same loop goes on with `s.pause is not a function`, because the engine's `Animation` has no
+`pause`, `play`, `cancel` or `finished`. `IntersectionObserver`, switched on, changes nothing here.
+
+So the front page does **not** open with this change. What is mended here is that it could take all
+the memory.
+
+## What is mended
+
+- A content process holds at most **16 media players**. When all are taken, the garbage is
+  collected once, which frees the players of elements that the page has dropped. When there is
+  still no place, the element reports that its source cannot be used (an `error` event).
+- An element whose source cannot be played gives its player up, so that broken sources do not use
+  up the places.
+
+The test page is `preck/headless/tests/pages/media-limit.html`.
+
+What this does not do:
+
+- It bounds the number of players, not their size. 16 players of large videos are more than 3.6 GB.
+- The limit is per process, so the frames that share a process share the 16 places.
+- An element with `preload="none"` still takes a player, as before.
+- A page with more than 16 media elements that have a source, all kept, plays only 16 of them.
+  The others report an error and do not try again by themselves.
+- A page that goes on asking while all places are taken causes a collection for each request.
+
+## Proposal: a memory limit for a content process
+
+No content process has a limit today. The player limit closes this one way of growing; a page has
+others.
+
+### What ordinary heavy pages need
+
+Peak memory of the front pages of target sites 1 to 45: release build, the whole browser in one
+process, 1280x800, at most 30 seconds, under a limit of 4 GB. So each figure is more than the page's
+own content process would hold.
+
+| | Peak |
+| --- | ---: |
+| Median of 41 pages | 414 MB |
+| 9 in 10 are at or under | 697 MB |
+| The three largest | 868 MB, 996 MB, 1.5 GB |
+| Site 45 | 4 GB, ended by the limit |
+
+Sites 16, 20 and 31 ended before a figure was taken, and site 45 is left out of the first three
+rows. Site 37 ran into the time limit at 868 MB. Not measured: scrolling, signing in, playing
+films, maps, large web applications, long sessions. The limit must leave room for those.
+
+### The limit
+
+**4 GiB of resident memory for one content process, and not more than half of the machine's
+memory.** That is more than twice the largest front page measured.
+
+It needs each page in a process of its own (the process split). In one process there is no page to
+end without ending the browser.
+
+- **Windows:** the job object of the content process can carry a memory limit that the system
+  enforces.
+- **Linux:** a cgroup limit where the system hands the browser a cgroup of its own. Elsewhere the
+  first process has to watch the resident memory of each content process. It must look often: site
+  45 grew by 3 GB in half a second. A limit on the address space (`RLIMIT_AS`) is no substitute,
+  because it counts memory that is only reserved.
+
+### What a person sees
+
+The page is replaced by a page of the browser: "This page used too much memory and was closed",
+with a button to load it again. Other tabs and the browser go on. The browser never loads such a
+page again by itself.

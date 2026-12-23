@@ -79,6 +79,7 @@ use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::embedded_content::media_elements::media_frame_renderer::MediaFrameRenderer;
+use crate::dom::html::embedded_content::media_player_slot::MediaPlayerSlot;
 use crate::dom::html::htmlaudioelement::HTMLAudioElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlsourceelement::HTMLSourceElement;
@@ -1264,7 +1265,7 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-algorithm>
-    fn load_from_src_object(&self, cx: &JSContext) {
+    fn load_from_src_object(&self, cx: &mut JSContext) {
         self.load_state.set(LoadState::LoadingFromSrcObject);
 
         // Step 9.object.1. Set the currentSrc attribute to the empty string.
@@ -1279,7 +1280,7 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-algorithm>
-    fn load_from_src_attribute(&self, cx: &JSContext, base_url: ServoUrl, src: &str) {
+    fn load_from_src_attribute(&self, cx: &mut JSContext, base_url: ServoUrl, src: &str) {
         self.load_state.set(LoadState::LoadingFromSrcAttribute);
 
         // Step 9.attribute.1. If the src attribute's value is the empty string, then end
@@ -1313,7 +1314,7 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-algorithm>
-    fn load_from_source_child(&self, cx: &JSContext, source: &HTMLSourceElement) {
+    fn load_from_source_child(&self, cx: &mut JSContext, source: &HTMLSourceElement) {
         self.load_state.set(LoadState::LoadingFromSourceChild);
 
         // Step 9.children.1. Let pointer be a position defined by two adjacent nodes in the media
@@ -1617,8 +1618,13 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
-    fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
-        if let Err(e) = self.create_media_player(&resource) {
+    fn resource_fetch_algorithm(&self, cx: &mut JSContext, resource: Resource) {
+        let Some(slot) = self.take_media_player_slot(cx) else {
+            warn!("Not loading media: this process holds as many media players as it may");
+            self.resource_selection_algorithm_failure_steps(cx);
+            return;
+        };
+        if let Err(e) = self.create_media_player(&resource, slot) {
             error!("Create media player error {:?}", e);
             self.resource_selection_algorithm_failure_steps(cx);
             return;
@@ -1749,13 +1755,13 @@ impl HTMLMediaElement {
                     // Step 4. Set the element's show poster flag to true.
                     this.show_poster.set(true);
 
+                    // A source that failed needs no player, and a player holds one of the places
+                    // that this process has (issue #661). It goes before the event: a listener
+                    // may start the next load, and with it the next player.
+                    this.reset_media_player(cx.no_gc());
+
                     // Step 5. Fire an event named error at the media element.
                     this.upcast::<EventTarget>().fire_event(cx, atom!("error"));
-
-                    if let Some(ref player) = *this.player.borrow()
-                        && let Err(error) = player.lock().unwrap().stop() {
-                            error!("Could not stop player: {error:?}");
-                        }
 
                     // Step 6. Reject pending play promises with promises and a "NotSupportedError"
                     // DOMException.
@@ -2233,7 +2239,16 @@ impl HTMLMediaElement {
             .map(|player| player.lock().unwrap().get_id())
     }
 
-    fn create_media_player(&self, resource: &Resource) -> Result<(), ()> {
+    /// A place for one more media player in this process. When there is none, the garbage is
+    /// collected first: elements that the page has dropped still hold their players until then.
+    fn take_media_player_slot(&self, cx: &mut JSContext) -> Option<MediaPlayerSlot> {
+        MediaPlayerSlot::take().or_else(|| {
+            self.owner_window().gc(cx);
+            MediaPlayerSlot::take()
+        })
+    }
+
+    fn create_media_player(&self, resource: &Resource, slot: MediaPlayerSlot) -> Result<(), ()> {
         let stream_type = match *resource {
             Resource::Object => {
                 if let Some(ref src_object) = *self.src_object.borrow() {
@@ -2266,7 +2281,7 @@ impl HTMLMediaElement {
         // The callback will be the only valid user after this function.
         let shared_player_id = Arc::new(OnceLock::new());
 
-        let event_handler = Arc::new(Mutex::new(HTMLMediaElementEventHandler::new(self)));
+        let event_handler = Arc::new(Mutex::new(HTMLMediaElementEventHandler::new(self, slot)));
         let weak_event_handler = Arc::downgrade(&event_handler);
         *self.event_handler.borrow_mut() = Some(event_handler);
 
@@ -4368,15 +4383,19 @@ impl MediaElementWeakRef {
 #[derive(JSTraceable, MallocSizeOf)]
 struct HTMLMediaElementEventHandler {
     element: MediaElementWeakRef,
+    /// Lives as long as the player of the element: both go on a reset and with the element.
+    #[no_trace]
+    _player_slot: MediaPlayerSlot,
 }
 
 #[expect(unsafe_code)]
 unsafe impl Send for HTMLMediaElementEventHandler {}
 
 impl HTMLMediaElementEventHandler {
-    fn new(element: &HTMLMediaElement) -> Self {
+    fn new(element: &HTMLMediaElement, player_slot: MediaPlayerSlot) -> Self {
         Self {
             element: MediaElementWeakRef::new(element),
+            _player_slot: player_slot,
         }
     }
 

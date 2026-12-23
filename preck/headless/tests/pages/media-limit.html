@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>The limit on media players</title>
+<h1>A page that keeps making media elements</h1>
+<p id="out">waiting</p>
+<script>
+  // Issue #661: each media element with something to load holds a player, with its decoders, and
+  // a content process may hold 16 of them. The page takes all of them, asks for one more, and
+  // then checks that a player is given back when an element is reset or thrown away.
+  var LIMIT = 16;
+  var out = document.getElementById("out");
+
+  // A tenth of a second of silence as a WAV file.
+  function silence() {
+    var samples = 800;
+    var view = new DataView(new ArrayBuffer(44 + samples));
+    function text(at, s) {
+      for (var i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i));
+    }
+    text(0, "RIFF");
+    view.setUint32(4, 36 + samples, true);
+    text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // one channel
+    view.setUint32(24, 8000, true);
+    view.setUint32(28, 8000, true);
+    view.setUint16(32, 1, true);
+    view.setUint16(34, 8, true);
+    text(36, "data");
+    view.setUint32(40, samples, true);
+    for (var i = 0; i < samples; i++) view.setUint8(44 + i, 128);
+    return URL.createObjectURL(new Blob([view], { type: "audio/wav" }));
+  }
+  var url = silence();
+
+  // A source that no decoder plays.
+  var broken = URL.createObjectURL(new Blob(["{}"], { type: "application/json" }));
+
+  // Resolves with what the element says first about its source.
+  function make(source) {
+    var element = document.createElement("audio");
+    var answer = new Promise(function (resolve) {
+      element.onloadedmetadata = function () { resolve("loaded"); };
+      element.onerror = function () { resolve("error " + element.error.code); };
+    });
+    element.src = source || url;
+    return { element: element, answer: answer };
+  }
+
+  function several(count, source) {
+    var made = [];
+    for (var i = 0; i < count; i++) made.push(make(source));
+    return made;
+  }
+
+  function answers(made) {
+    return Promise.all(made.map(function (m) { return m.answer; }));
+  }
+
+  function expect(what, got, wanted) {
+    if (got !== wanted) throw new Error(what + ": " + got + ", not " + wanted);
+  }
+
+  function all(word) {
+    return Array(LIMIT).fill(word).join();
+  }
+
+  var kept;
+
+  var failed;
+
+  async function run() {
+    // Elements whose source failed stay in the page and hold no player.
+    failed = several(LIMIT, broken);
+    expect("broken sources", (await answers(failed)).join(), all("error 4"));
+
+    kept = several(LIMIT);
+    var first = (await answers(kept)).join();
+    expect("the players up to the limit", first, all("loaded"));
+    expect("one more than the limit", await make().answer, "error 4");
+
+    var reset = kept[0].element;
+    reset.removeAttribute("src");
+    reset.load();
+    kept.push(make());
+    expect("after a reset", await kept[kept.length - 1].answer, "loaded");
+
+    // Thrown away: the elements still hold their players until the garbage is collected.
+    kept = null;
+    reset = null;
+    await new Promise(function (resolve) { setTimeout(resolve, 500); });
+    expect("after the elements are thrown away", await make().answer, "loaded");
+  }
+
+  // With `--sandbox` a content process decodes nothing (see media.html), so no element gets a
+  // player that it could keep, and there is no limit to see.
+  if (document.createElement("audio").canPlayType("audio/wav") === "") {
+    out.textContent = "media limit: all right, nothing is decoded here";
+  } else {
+    run().then(
+      function () { out.textContent = "media limit: all right"; },
+      function (error) { out.textContent = "media limit: FAIL " + error.message; }
+    );
+  }
+  // A page that is still not done says so instead of running into the test's time limit.
+  setTimeout(function () {
+    if (out.textContent == "waiting") out.textContent = "media limit: FAIL timed out";
+  }, 30000);
+</script>
