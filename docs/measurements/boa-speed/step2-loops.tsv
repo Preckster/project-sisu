@@ -1,0 +1,253 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+time	1	before	first	053	5555.747	3866.767	5555.139		1
+time	1	four	first	053	2675.947	1937.789	2675.902		1
+time	1	json	first	053	2712.096	1960.286	2712.067		1
+time	1	regexp	first	053	2819.083	2032.382	2818.730		1
+time	1	index	first	053	2758.134	2001.217	2757.236		1
+time	1	next	first	053	2722.326	1972.801	2721.450		1
+time	1	before	kernels	fib(27)	138	0			1
+time	1	before	kernels	sieve(2e6)	1133	0			1
+time	1	before	kernels	objects(3e5)	1223	0			1
+time	1	before	kernels	arrays(2e5)	554	0			1
+time	1	before	kernels	strings(4e4)	4998	0			1
+time	1	before	kernels	json(2e4 x5)	2281	0			1
+time	1	before	kernels	total	10327	0	10307.623		1
+time	1	four	kernels	fib(27)	116	0			1
+time	1	four	kernels	sieve(2e6)	1145	0			1
+time	1	four	kernels	objects(3e5)	1218	0			1
+time	1	four	kernels	arrays(2e5)	597	0			1
+time	1	four	kernels	strings(4e4)	6563	0			1
+time	1	four	kernels	json(2e4 x5)	1605	0			1
+time	1	four	kernels	total	11244	0	10207.965		1
+time	1	json	kernels	fib(27)	116	0			1
+time	1	json	kernels	sieve(2e6)	1117	0			1
+time	1	json	kernels	objects(3e5)	1183	0			1
+time	1	json	kernels	arrays(2e5)	567	0			1
+time	1	json	kernels	strings(4e4)	7346	0			1
+time	1	json	kernels	json(2e4 x5)	1225	0			1
+time	1	json	kernels	total	11554	0	10590.059		1
+time	1	regexp	kernels	fib(27)	207	0			1
+time	1	regexp	kernels	sieve(2e6)	1663	0			1
+time	1	regexp	kernels	objects(3e5)	1732	0			1
+time	1	regexp	kernels	arrays(2e5)	791	0			1
+time	1	regexp	kernels	strings(4e4)	2622	0			1
+time	1	regexp	kernels	json(2e4 x5)	1661	0			1
+time	1	regexp	kernels	total	8676	0	8644.500		1
+time	1	index	kernels	fib(27)	115	0			1
+time	1	index	kernels	sieve(2e6)	1164	0			1
+time	1	index	kernels	objects(3e5)	1184	0			1
+time	1	index	kernels	arrays(2e5)	582	0			1
+time	1	index	kernels	strings(4e4)	275	0			1
+time	1	index	kernels	json(2e4 x5)	1632	0			1
+time	1	index	kernels	total	4952	0	4953.232		1
+time	1	next	kernels	fib(27)	116	0			1
+time	1	next	kernels	sieve(2e6)	1111	0			1
+time	1	next	kernels	objects(3e5)	1319	0			1
+time	1	next	kernels	arrays(2e5)	570	0			1
+time	1	next	kernels	strings(4e4)	194	0			1
+time	1	next	kernels	json(2e4 x5)	647	0			1
+time	1	next	kernels	total	3957	0	3956.566		1
+time	2	before	first	053	5485.456	3802.387	5485.294		1
+time	2	four	first	053	2588.219	1872.285	2588.188		1
+time	2	json	first	053	2617.036	1891.027	2616.906		1
+time	2	regexp	first	053	2726.890	1986.603	2726.843		1
+time	2	index	first	053	2670.422	1956.886	2670.397		1
+time	2	next	first	053	2615.902	1925.327	2615.810		1
+time	2	before	kernels	fib(27)	118	0			1
+time	2	before	kernels	sieve(2e6)	1181	0			1
+time	2	before	kernels	objects(3e5)	1244	0			1
+time	2	before	kernels	arrays(2e5)	560	0			1
+time	2	before	kernels	strings(4e4)	6017	0			1
+time	2	before	kernels	json(2e4 x5)	2534	0			1
+time	2	before	kernels	total	11654	0	11063.308		1
+time	2	four	kernels	fib(27)	115	0			1
+time	2	four	kernels	sieve(2e6)	1160	0			1
+time	2	four	kernels	objects(3e5)	1400	0			1
+time	2	four	kernels	arrays(2e5)	714	0			1
+time	2	four	kernels	strings(4e4)	5279	0			1
+time	2	four	kernels	json(2e4 x5)	1620	0			1
+time	2	four	kernels	total	10288	0	10274.754		1
+time	2	json	kernels	fib(27)	116	0			1
+time	2	json	kernels	sieve(2e6)	1122	0			1
+time	2	json	kernels	objects(3e5)	1168	0			1
+time	2	json	kernels	arrays(2e5)	555	0			1
+time	2	json	kernels	strings(4e4)	5958	0			1
+time	2	json	kernels	json(2e4 x5)	931	0			1
+time	2	json	kernels	total	9850	0	9685.764		1
+time	2	regexp	kernels	fib(27)	127	0			1
+time	2	regexp	kernels	sieve(2e6)	1420	0			1
+time	2	regexp	kernels	objects(3e5)	1517	0			1
+time	2	regexp	kernels	arrays(2e5)	791	0			1
+time	2	regexp	kernels	strings(4e4)	3373	0			1
+time	2	regexp	kernels	json(2e4 x5)	2101	0			1
+time	2	regexp	kernels	total	9329	0	9313.315		1
+time	2	index	kernels	fib(27)	140	0			1
+time	2	index	kernels	sieve(2e6)	1432	0			1
+time	2	index	kernels	objects(3e5)	1512	0			1
+time	2	index	kernels	arrays(2e5)	769	0			1
+time	2	index	kernels	strings(4e4)	376	0			1
+time	2	index	kernels	json(2e4 x5)	2262	0			1
+time	2	index	kernels	total	6491	0	6448.748		1
+time	2	next	kernels	fib(27)	162	0			1
+time	2	next	kernels	sieve(2e6)	2362	0			1
+time	2	next	kernels	objects(3e5)	3230	0			1
+time	2	next	kernels	arrays(2e5)	1770	0			1
+time	2	next	kernels	strings(4e4)	296	0			1
+time	2	next	kernels	json(2e4 x5)	1039	0			1
+time	2	next	kernels	total	8859	0	5956.239		1
+time	3	before	first	053	7618.588	5568.110	6782.620		1
+time	3	four	first	053	4630.103	3044.794	3644.446		1
+time	3	json	first	053	4351.880	2627.205	3497.792		1
+time	3	regexp	first	053	4590.790	2636.878	3529.985		1
+time	3	index	first	053	3354.750	2433.392	3332.748		1
+time	3	next	first	053	3716.505	2635.609	3551.514		1
+time	3	before	kernels	fib(27)	251	0			1
+time	3	before	kernels	sieve(2e6)	1550	0			1
+time	3	before	kernels	objects(3e5)	1566	0			1
+time	3	before	kernels	arrays(2e5)	827	0			1
+time	3	before	kernels	strings(4e4)	5961	0			1
+time	3	before	kernels	json(2e4 x5)	2771	0			1
+time	3	before	kernels	total	12926	0	12710.345		1
+time	3	four	kernels	fib(27)	157	0			1
+time	3	four	kernels	sieve(2e6)	1381	0			1
+time	3	four	kernels	objects(3e5)	1594	0			1
+time	3	four	kernels	arrays(2e5)	682	0			1
+time	3	four	kernels	strings(4e4)	6134	0			1
+time	3	four	kernels	json(2e4 x5)	1988	0			1
+time	3	four	kernels	total	11936	0	11839.258		1
+time	3	json	kernels	fib(27)	148	0			1
+time	3	json	kernels	sieve(2e6)	1289	0			1
+time	3	json	kernels	objects(3e5)	1418	0			1
+time	3	json	kernels	arrays(2e5)	878	0			1
+time	3	json	kernels	strings(4e4)	7761	0			1
+time	3	json	kernels	json(2e4 x5)	650	0			1
+time	3	json	kernels	total	12144	0	9891.370		1
+time	3	regexp	kernels	fib(27)	114	0			1
+time	3	regexp	kernels	sieve(2e6)	1232	0			1
+time	3	regexp	kernels	objects(3e5)	1169	0			1
+time	3	regexp	kernels	arrays(2e5)	564	0			1
+time	3	regexp	kernels	strings(4e4)	3541	0			1
+time	3	regexp	kernels	json(2e4 x5)	1734	0			1
+time	3	regexp	kernels	total	8354	0	8010.246		1
+time	3	index	kernels	fib(27)	193	0			1
+time	3	index	kernels	sieve(2e6)	1268	0			1
+time	3	index	kernels	objects(3e5)	1263	0			1
+time	3	index	kernels	arrays(2e5)	579	0			1
+time	3	index	kernels	strings(4e4)	272	0			1
+time	3	index	kernels	json(2e4 x5)	1722	0			1
+time	3	index	kernels	total	5297	0	5287.817		1
+time	3	next	kernels	fib(27)	117	0			1
+time	3	next	kernels	sieve(2e6)	1119	0			1
+time	3	next	kernels	objects(3e5)	1198	0			1
+time	3	next	kernels	arrays(2e5)	562	0			1
+time	3	next	kernels	strings(4e4)	198	0			1
+time	3	next	kernels	json(2e4 x5)	665	0			1
+time	3	next	kernels	total	3859	0	3860.052		1
+time	4	before	first	053	5243.682	3579.325	5243.429		1
+time	4	four	first	053	2674.622	1951.485	2674.583		1
+time	4	json	first	053	2612.701	1897.423	2612.660		1
+time	4	regexp	first	053	2681.955	1975.454	2680.990		1
+time	4	index	first	053	2576.597	1823.514	2576.504		1
+time	4	next	first	053	2684.762	1949.218	2681.506		1
+time	4	before	kernels	fib(27)	118	0			1
+time	4	before	kernels	sieve(2e6)	1178	0			1
+time	4	before	kernels	objects(3e5)	1224	0			1
+time	4	before	kernels	arrays(2e5)	565	0			1
+time	4	before	kernels	strings(4e4)	5068	0			1
+time	4	before	kernels	json(2e4 x5)	2190	0			1
+time	4	before	kernels	total	10343	0	10342.727		1
+time	4	four	kernels	fib(27)	112	0			1
+time	4	four	kernels	sieve(2e6)	1127	0			1
+time	4	four	kernels	objects(3e5)	1206	0			1
+time	4	four	kernels	arrays(2e5)	577	0			1
+time	4	four	kernels	strings(4e4)	5985	0			1
+time	4	four	kernels	json(2e4 x5)	1673	0			1
+time	4	four	kernels	total	10680	0	10394.242		1
+time	4	json	kernels	fib(27)	121	0			1
+time	4	json	kernels	sieve(2e6)	1280	0			1
+time	4	json	kernels	objects(3e5)	1179	0			1
+time	4	json	kernels	arrays(2e5)	628	0			1
+time	4	json	kernels	strings(4e4)	5245	0			1
+time	4	json	kernels	json(2e4 x5)	647	0			1
+time	4	json	kernels	total	9100	0	9012.837		1
+time	4	regexp	kernels	fib(27)	117	0			1
+time	4	regexp	kernels	sieve(2e6)	1244	0			1
+time	4	regexp	kernels	objects(3e5)	1180	0			1
+time	4	regexp	kernels	arrays(2e5)	569	0			1
+time	4	regexp	kernels	strings(4e4)	2604	0			1
+time	4	regexp	kernels	json(2e4 x5)	1650	0			1
+time	4	regexp	kernels	total	7364	0	7364.456		1
+time	4	index	kernels	fib(27)	114	0			1
+time	4	index	kernels	sieve(2e6)	1174	0			1
+time	4	index	kernels	objects(3e5)	1185	0			1
+time	4	index	kernels	arrays(2e5)	569	0			1
+time	4	index	kernels	strings(4e4)	264	0			1
+time	4	index	kernels	json(2e4 x5)	1631	0			1
+time	4	index	kernels	total	4937	0	4938.842		1
+time	4	next	kernels	fib(27)	113	0			1
+time	4	next	kernels	sieve(2e6)	1104	0			1
+time	4	next	kernels	objects(3e5)	1167	0			1
+time	4	next	kernels	arrays(2e5)	562	0			1
+time	4	next	kernels	strings(4e4)	201	0			1
+time	4	next	kernels	json(2e4 x5)	642	0			1
+time	4	next	kernels	total	3789	0	3789.363		1
+time	5	before	first	053	5257.491	3607.030	5257.226		1
+time	5	four	first	053	2575.206	1859.748	2575.160		1
+time	5	json	first	053	2513.581	1799.780	2513.314		1
+time	5	regexp	first	053	2449.373	1778.254	2449.375		1
+time	5	index	first	053	2511.651	1829.408	2511.621		1
+time	5	next	first	053	2469.529	1811.907	2469.357		1
+time	5	before	kernels	fib(27)	117	0			1
+time	5	before	kernels	sieve(2e6)	1140	0			1
+time	5	before	kernels	objects(3e5)	1691	0			1
+time	5	before	kernels	arrays(2e5)	913	0			1
+time	5	before	kernels	strings(4e4)	6671	0			1
+time	5	before	kernels	json(2e4 x5)	2441	0			1
+time	5	before	kernels	total	12973	0	11794.921		1
+time	5	four	kernels	fib(27)	112	0			1
+time	5	four	kernels	sieve(2e6)	1120	0			1
+time	5	four	kernels	objects(3e5)	1298	0			1
+time	5	four	kernels	arrays(2e5)	983	0			1
+time	5	four	kernels	strings(4e4)	5222	0			1
+time	5	four	kernels	json(2e4 x5)	1738	0			1
+time	5	four	kernels	total	10473	0	10238.310		1
+time	5	json	kernels	fib(27)	117	0			1
+time	5	json	kernels	sieve(2e6)	1131	0			1
+time	5	json	kernels	objects(3e5)	1195	0			1
+time	5	json	kernels	arrays(2e5)	566	0			1
+time	5	json	kernels	strings(4e4)	5009	0			1
+time	5	json	kernels	json(2e4 x5)	653	0			1
+time	5	json	kernels	total	8671	0	8672.057		1
+time	5	regexp	kernels	fib(27)	113	0			1
+time	5	regexp	kernels	sieve(2e6)	1232	0			1
+time	5	regexp	kernels	objects(3e5)	1161	0			1
+time	5	regexp	kernels	arrays(2e5)	558	0			1
+time	5	regexp	kernels	strings(4e4)	2616	0			1
+time	5	regexp	kernels	json(2e4 x5)	1624	0			1
+time	5	regexp	kernels	total	7304	0	7303.604		1
+time	5	index	kernels	fib(27)	121	0			1
+time	5	index	kernels	sieve(2e6)	1165	0			1
+time	5	index	kernels	objects(3e5)	1207	0			1
+time	5	index	kernels	arrays(2e5)	562	0			1
+time	5	index	kernels	strings(4e4)	266	0			1
+time	5	index	kernels	json(2e4 x5)	1682	0			1
+time	5	index	kernels	total	5003	0	5003.237		1
+time	5	next	kernels	fib(27)	127	0			1
+time	5	next	kernels	sieve(2e6)	1128	0			1
+time	5	next	kernels	objects(3e5)	1241	0			1
+time	5	next	kernels	arrays(2e5)	663	0			1
+time	5	next	kernels	strings(4e4)	212	0			1
+time	5	next	kernels	json(2e4 x5)	696	0			1
+time	5	next	kernels	total	4067	0	4024.958		1
+count	1	before	first	053				30766232992	1
+count	1	four	first	053				11811377070	1
+count	1	json	first	053				11840195673	1
+count	1	regexp	first	053				11841163622	1
+count	1	index	first	053				11813166412	1
+count	1	next	first	053				11769740543	1
+count	1	before	kernels	total				86147667467	1
+count	1	four	kernels	total				83629709787	1
+count	1	json	kernels	total				75791907312	1
+count	1	regexp	kernels	total				82805804761	1
+count	1	index	kernels	total				49535780206	1
+count	1	next	kernels	total				41142756055	1

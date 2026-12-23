@@ -8,6 +8,7 @@
 //! keyboard.
 
 use super::*;
+use crate::sidebar::Stands;
 
 impl App {
     /// Whether a tab shows the bookmarks page and the keyboard is on the page.
@@ -234,6 +235,9 @@ impl App {
             return Task::batch([opened, self.set_focus(Focus::Page)]);
         }
         self.refresh_bookmarks();
+        if self.is_narrow() {
+            return self.reveal_bookmarks_keyboard();
+        }
         let items = &self.bookmarks_items;
         let Some(start) = items
             .iter()
@@ -257,6 +261,21 @@ impl App {
                 },
             ),
             _ => Task::none(),
+        }
+    }
+
+    /// The stop of the bookmarks page that has the keyboard is brought into view.
+    pub(super) fn reveal_bookmarks_keyboard(&self) -> Task<Message> {
+        match self
+            .bookmarks_items
+            .iter()
+            .position(|item| bookmarks_describe::has_keyboard(&self.bookmarks, item))
+        {
+            Some(at) => {
+                let id = bookmarks_view::item_id(at);
+                self.reveal(Stands::Main, id.clone(), id)
+            },
+            None => Task::none(),
         }
     }
 

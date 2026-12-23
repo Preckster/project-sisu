@@ -57,6 +57,8 @@ CANDIDATES = {
     "firefox": f"Mozilla/5.0 ({SYSTEM}; rv:153.0) Servo/{VERSION} Firefox/153.0",
     # Today's string with the product's name added, and the claim of Firefox kept for the sites that sniff for it.
     "compat": f"Mozilla/5.0 ({SYSTEM}; rv:153.0) Servo/{VERSION} {PRODUCT}/{VERSION} Firefox/153.0",
+    # "compat" with the token "Gecko/20100101" (issue #658), the string shipped since then.
+    "compatgecko": f"Mozilla/5.0 ({SYSTEM}; rv:153.0) Gecko/20100101 Servo/{VERSION} {PRODUCT}/{VERSION} Firefox/153.0",
     # Honest names, and the two tokens that engines that are not Gecko keep for the sake of old scripts.
     "gecko": f"Mozilla/5.0 ({SYSTEM}; rv:153.0) Gecko/20100101 Servo/{VERSION} {PRODUCT}/{VERSION}",
     # Honest names, and the "Mozilla/5.0 (system)" start that every browser sends.

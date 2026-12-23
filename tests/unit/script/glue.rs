@@ -28,13 +28,17 @@ use embedder_traits::JavaScriptEvaluationError;
 use embedder_traits::resources::ResourceBytes;
 use layout::LayoutFactoryImpl;
 use net::image_cache::ImageCacheFactoryImpl;
+use pixels::DefaultImageCodec;
 use script::test::real_window::{RealWindow, Target, with_a_script_thread, with_a_window};
 
 /// Runs `test` in a real `Window` for `about:blank` (see the module's documentation).
 fn in_a_window(test: impl FnOnce(&mut RealWindow) + Send + 'static) {
     with_a_window(
         Arc::new(LayoutFactoryImpl()),
-        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        )),
         test,
     );
 }
@@ -556,6 +560,35 @@ fn a_page_that_holds_a_lot_ends_with_no_live_object() {
     });
 }
 
+/// The `WindowProxy` of a frame whose page is in another script thread (decision D5 of
+/// `docs/design/boa-swap/milestone-5.md`): script reads nothing from it, not what the frame's page has and not what
+/// every object inherits, and it stays one object while its browsing context navigates to this thread and back.
+/// (A script of a page that reaches it through `iframe.contentWindow` waits for the getter.)
+#[test]
+fn the_window_proxy_of_another_thread_is_empty() {
+    in_a_window(|page| {
+        let remote = page.add_remote_window("remote");
+        let empty = "
+            return typeof remote === 'object' && Object.getPrototypeOf(remote) === null &&
+                Reflect.ownKeys(remote).length === 0 && remote.document === undefined &&
+                remote.location === undefined && remote.window === undefined &&
+                remote.toString === undefined && remote !== globalThis;
+            ";
+        page.check(empty);
+        assert!(page.is_remote(&remote));
+        page.check("globalThis.kept = remote; return true;");
+
+        page.navigate_here(&remote);
+        assert!(!page.is_remote(&remote));
+        page.check(empty);
+
+        page.navigate_away(&remote);
+        assert!(page.is_remote(&remote));
+        page.check(empty);
+        page.check("return kept === remote;");
+    });
+}
+
 /// Elements that share an `id` are found in tree order. Layout and the selector engine read them from the row
 /// that the id map keeps for that (`TreeOrderedIndexMap::get_all_for_layout`, on Boa a row of its own, which a
 /// debug assertion compares with the map's handles at every read).
@@ -610,7 +643,10 @@ fn elements_that_share_an_id_are_found_in_tree_order() {
 fn two_pages_in_one_thread_end_with_no_live_object() {
     with_a_script_thread(
         Arc::new(LayoutFactoryImpl()),
-        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        )),
         |thread| {
             let first = thread.load_about_blank();
             let second = thread.load_about_blank();

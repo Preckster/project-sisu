@@ -12,6 +12,7 @@
 - **Used by:** #3 (baseline build), #4 (automated checks), #8 (Gitea mirror)
 - **Changed:** 9 December 2026, [#25](https://github.com/Preckster/project-sisu/issues/25), by [0002](0002-dev-and-main.md). Pull requests and the monthly Servo merge now land on `dev`, and `main` moves at releases. The places that named `main` as that target say `dev`. The passages that tell what was done earlier, such as the first steps for #3, are as they were.
 - **Changed:** 17 December 2026, [#406](https://github.com/Preckster/project-sisu/issues/406), decided by the orchestrator (the owner can reverse it). The merge is no longer tied to Servo's monthly version bump: see [How often](#how-often). The sections that describe the monthly rhythm as it was written are as they were.
+- **Corrected:** 22 December 2026, [#559](https://github.com/Preckster/project-sisu/issues/559). Steps 1 and 6 of [A later upstream merge](#a-later-upstream-merge): step 1 still chose the version bump, where "How often" had said since #406 that the target is the newest commit that is a day old and whose checks passed; step 6 removes Servo's files from the paths that are ours by name.
 - **Corrected:** 9 December 2026, [#19](https://github.com/Preckster/project-sisu/issues/19). The record had said that workflows cannot run on this fork until the owner enables them. They ran. Cost 5 of section 0, section 6 and the places that depended on them are corrected; the rest is unchanged.
 
 This record describes how Servo's source sits in this repository and how changes from Servo keep arriving. The fork changes Servo's own files from the first day, so the layout is hard to change later.
@@ -497,10 +498,14 @@ cd project-sisu
 git fetch origin
 git fetch upstream
 
-# 1. Choose the target: the version bump for the next Servo release we have not merged.
-git log upstream/main --grep='^release: Bump version to' --format='%H %cs %s' -3
+# 1. Choose the target ("How often"): the newest commit of Servo's main that is at least a day
+#    old and whose own checks passed. The checks are the job `Result` of Servo's main workflow;
+#    look at the failed jobs beside it too, and at the ones that have not finished.
+git log upstream/main --first-parent --before='1 day ago' --format='%H %cI %s' -5
 NEW=<full id of that commit>
-NAME=<its version, for example 0.10.0>
+gh api "repos/servo/servo/commits/$NEW/check-runs?check_name=Result" \
+    --jq '.check_runs[] | "\(.status) \(.conclusion)"'    # must print nothing but: completed success
+NAME=<its date, for example 2026-12-21; at a version bump the version, for example 0.10.0>
 
 # 2. The pristine branch may only move forward, and dev must already hold all of it.
 git merge-base --is-ancestor origin/servo-upstream "$NEW" && echo "moves forward"
@@ -527,9 +532,13 @@ OURS=".github README.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md PULL_REQU
 git switch --no-track -c "upstream-merge/$NAME" origin/dev
 git merge --no-ff --no-commit "$NEW"
 
-# 6. Paths that are always ours: put back exactly what dev had, and drop the rest.
-git rm -r -q -f --ignore-unmatch -- $OURS
+# 6. Paths that are always ours: put back exactly what dev had, and drop the rest. The first
+#    command lists the files that Servo brought to these paths; remove each by its name (a run
+#    without a person refuses `git rm -r`). If it lists none, go on.
+git diff --name-only --diff-filter=A HEAD -- $OURS
+git rm -q -f <file> ...
 git ls-tree -r -z --name-only HEAD -- $OURS | xargs -0 -r git checkout HEAD --
+git diff --stat HEAD -- $OURS                # must print nothing
 
 # 7. Resolve what is left by hand, `git add` each file, then build and test (docs/building.md).
 #    The page census (docs/checks.md, "The page census") fails if Servo's tree of a page has

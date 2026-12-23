@@ -196,6 +196,13 @@ fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str,
             M::RegisterInterest(ConstellationInterest::StorageEvent),
         ),
         (
+            "NewClientStorageConnection",
+            M::NewClientStorageConnection(
+                url("http://www.own.example/").origin(),
+                GenericCallback::new(|_| {}).expect("a callback"),
+            ),
+        ),
+        (
             "DiscardTopLevelBrowsingContext",
             M::DiscardTopLevelBrowsingContext,
         ),
@@ -229,6 +236,7 @@ fn check_37_a_worker_manager_sends_what_a_worker_sends_and_no_page_message() {
     assert_eq!(record.refused(), 0);
 
     for (name, message) in page_messages(connected, webview) {
+        assert!(!constellation::worker_may_send(&message), "{name}");
         let passed = constellation::worker_rule(&record, (webview, connected, message));
         assert!(passed.is_none(), "{name} is a page's message");
     }
