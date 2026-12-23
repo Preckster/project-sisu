@@ -14,7 +14,7 @@ use layout_api::{
 };
 use net_traits::image_cache::{
     Image as CachedImage, ImageCache, ImageCacheResult, ImageOrMetadataAvailable, PendingImageId,
-    RasterizationResult,
+    RasterizationResult, VectorImage,
 };
 use net_traits::request::InternalRequest;
 use parking_lot::{Mutex, RwLock};
@@ -276,6 +276,27 @@ impl ImageResolver {
                 None
             },
             RasterizationResult::InvalidSvgParameters => None,
+        }
+    }
+
+    /// The image at `url` if it is loaded. This never requests it.
+    pub(crate) fn get_loaded_image_for_url(&self, url: ServoUrl) -> Option<CachedImage> {
+        self.image_cache.get_image(url, self.origin.clone(), None)
+    }
+
+    /// What `vector_image` was rasterized to at `size`, if that has been done. The node that shows
+    /// it is not told when it has not.
+    pub(crate) fn rasterized_vector_image(
+        &self,
+        vector_image: &VectorImage,
+        size: DeviceIntSize,
+    ) -> Option<RasterImage> {
+        match self
+            .image_cache
+            .rasterize_vector_image(vector_image.id, size, vector_image.svg_id)
+        {
+            RasterizationResult::Image(image) => Some(image),
+            _ => None,
         }
     }
 

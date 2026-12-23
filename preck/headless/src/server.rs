@@ -56,6 +56,9 @@ const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-fr
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
 const LEFT_AWAY_PAGE: &str = include_str!("../tests/broker/left-away.html");
+/// The pages of the check of going back over a frame (issue #740).
+const BACK_FRAMES_PAGE: &str = include_str!("../tests/broker/back-frames.html");
+const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
@@ -408,6 +411,20 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             LEFT_FRAMES_PAGE.as_bytes(),
+        ),
+        "/back-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            BACK_FRAMES_PAGE.as_bytes(),
+        ),
+        "/back-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            BACK_FRAME.as_bytes(),
         ),
         "/left-away.html" => respond(
             &mut stream,

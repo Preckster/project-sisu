@@ -12,7 +12,7 @@
 //! with each message what `Painter::handle_new_display_list` does: where a message names channels
 //! instead of carrying the data, it waits for the data on them.
 
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,18 @@ use webrender_api::{
     BuiltDisplayList, BuiltDisplayListDescriptor, DisplayListBuilder, IdNamespace,
 };
 
+#[path = "support/descriptor_limit.rs"]
+mod descriptor_limit;
+
+/// Held by each test that makes the first process hold thousands of descriptors: together they
+/// would pass the limit, and one of them counts them.
+fn many_descriptors() -> MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Longer than the first process waits for a display list's data, and some room.
 const LONG: Duration = Duration::from_secs(30);
 /// How long the first process waits for one part of a display list's data.
@@ -46,6 +58,8 @@ const AT_ONCE: Duration = Duration::from_secs(2);
 fn in_several_processes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // As the first process does when it starts in several processes.
+        descriptor_limit::raise();
         opts::initialize_options(Opts {
             multiprocess: true,
             ..Opts::default()
@@ -388,7 +402,9 @@ fn announce_and_leave(process: &Process, way: &GenericCallback<PaintMessage>) {
 
 /// Behind a silent list only so many messages with channels wait: the rest are refused at once,
 /// and their descriptors closed. Another process's list is painted meanwhile.
-fn flood_behind_a_silent_list(send: impl Fn(&Process, &GenericCallback<PaintMessage>)) {
+#[test]
+fn only_so_many_display_lists_of_a_process_wait() {
+    let _alone = many_descriptors();
     let (painting, painted) = window();
     let flooding = process(1, &painting);
     let other = process(2, &painting);
@@ -399,7 +415,7 @@ fn flood_behind_a_silent_list(send: impl Fn(&Process, &GenericCallback<PaintMess
     let start = Instant::now();
     let sent = 2_000;
     for _ in 0..sent {
-        send(&flooding, &way);
+        announce_and_leave(&flooding, &way);
     }
     // The silent list is one of those that wait.
     let refused = sent - (MOST_WAITING_WITH_CHANNELS - 1);
@@ -427,45 +443,29 @@ fn flood_behind_a_silent_list(send: impl Fn(&Process, &GenericCallback<PaintMess
     drop(announced);
 }
 
-#[test]
-fn only_so_many_display_lists_of_a_process_wait() {
-    flood_behind_a_silent_list(announce_and_leave);
-}
-
-#[test]
-fn only_so_many_requests_for_font_keys_of_a_process_wait() {
-    flood_behind_a_silent_list(|process, way| {
-        let (reply, _) = generic_channel::channel().expect("a channel");
-        way.send(PaintMessage::GenerateFontKeys(
-            1,
-            1,
-            reply,
-            PainterId::from(process.webview),
-        ))
-        .expect("sending");
-    });
-}
-
-/// Requests for image keys have a lower bound of their own, the replies that may be pending
-/// (check 33). Those that wait take their places among the messages with channels.
-#[test]
-fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
+/// Requests for keys carry a channel as well. Behind a silent list, `asked` of them are sent, of
+/// which the rules let `waiting` wait, and then more lists than may wait: those that wait take
+/// their places among the messages with channels.
+fn keys_that_wait_take_places(
+    asked: usize,
+    waiting: usize,
+    ask: impl Fn(&Process) -> PaintMessage,
+) {
+    let _alone = many_descriptors();
     let (painting, _painted) = window();
     let flooding = process(1, &painting);
     let way = raw(&flooding.api);
     let announced = announce(&flooding);
-    for _ in 0..40 {
-        let (reply, _) = generic_channel::channel().expect("a channel");
-        way.send(PaintMessage::GenerateImageKey(flooding.webview, reply))
-            .expect("sending");
+    for _ in 0..asked {
+        way.send(ask(&flooding)).expect("sending");
     }
-    for _ in 0..100 {
+    let sent = MOST_WAITING_WITH_CHANNELS;
+    for _ in 0..sent {
         announce_and_leave(&flooding, &way);
     }
-    // Of the requests for keys `MOST_PENDING_REPLIES` wait. The silent list and they leave the
-    // other lists the rest of the places.
-    let lists = MOST_WAITING_WITH_CHANNELS - 1 - MOST_PENDING_REPLIES;
-    let refused = (40 - MOST_PENDING_REPLIES) + (100 - lists);
+    // The silent list and the requests leave the other lists the rest of the places.
+    let lists = MOST_WAITING_WITH_CHANNELS - 1 - waiting;
+    let refused = (asked - waiting) + (sent - lists);
     refused_within(&flooding.record, refused, AT_ONCE);
     // Time for any refusal past those.
     thread::sleep(Duration::from_millis(200));
@@ -473,24 +473,48 @@ fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
     drop(announced);
 }
 
+#[test]
+fn requests_for_font_keys_that_wait_count_with_the_display_lists() {
+    keys_that_wait_take_places(100, 100, |process| {
+        let (reply, _) = generic_channel::channel().expect("a channel");
+        PaintMessage::GenerateFontKeys(1, 1, reply, PainterId::from(process.webview))
+    });
+}
+
+/// Of the requests for image keys only the replies that may be pending wait (check 33).
+#[test]
+fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
+    keys_that_wait_take_places(40, MOST_PENDING_REPLIES, |process| {
+        let (reply, _) = generic_channel::channel().expect("a channel");
+        PaintMessage::GenerateImageKey(process.webview, reply)
+    });
+}
+
 /// The count goes down as the lists are read: a process that keeps to the rules and sends many
 /// lists one after the other loses none.
 #[test]
 fn a_thousand_display_lists_in_a_row_are_all_painted() {
+    let _alone = many_descriptors();
     let (painting, painted) = window();
     let honest = process(1, &painting);
     // WebRender's builder puts bytes into a list with nothing in it.
     let items = empty_list(&honest).into_data().0.items_data;
-    for epoch in 0..1_000 {
-        honest
-            .api
-            .send_display_list(honest.webview, &info(&honest, epoch), empty_list(&honest));
-    }
-    for epoch in 0..1_000 {
-        assert_eq!(
-            next(&painted, LONG),
-            Painted::DisplayList(epoch, items.clone())
-        );
+    // Twice: together they are more than may wait, so each list that is read must give up its
+    // place.
+    for _ in 0..2 {
+        for epoch in 0..1_000 {
+            honest.api.send_display_list(
+                honest.webview,
+                &info(&honest, epoch),
+                empty_list(&honest),
+            );
+        }
+        for epoch in 0..1_000 {
+            assert_eq!(
+                next(&painted, LONG),
+                Painted::DisplayList(epoch, items.clone())
+            );
+        }
     }
     assert_eq!(honest.record.refused(), 0);
 }

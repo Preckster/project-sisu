@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use js::context::{JSContext, NoGC};
+use layout_api::svg_element_hides_its_content;
 use script_bindings::codegen::GenericBindings::ElementBinding::{
     ElementMethods, ScrollLogicalPosition,
 };
@@ -12,17 +13,31 @@ use script_bindings::codegen::InheritTypes::{ElementTypeId, HTMLElementTypeId, N
 use script_bindings::inheritance::Castable;
 use style::computed_values::visibility::T as Visibility;
 use style::values::computed::Overflow;
-use xml5ever::local_name;
+use xml5ever::{local_name, ns};
 
 use crate::dom::Node;
 use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::FocusOptions;
 use crate::dom::bindings::root::UnrootedDom;
 use crate::dom::document::focus::FocusableAreaKind;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::types::{Element, HTMLElement};
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement};
 
 impl Element {
+    /// Whether this element is, or is inside of, an SVG element whose content is not shown, such as
+    /// `<defs>`. The computed `display` of these is not `none`.
+    fn is_in_hidden_svg_content(&self, no_gc: &NoGC) -> bool {
+        self.upcast::<Node>()
+            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
+            .any(|ancestor| {
+                ancestor.downcast::<Element>().is_some_and(|element| {
+                    *element.namespace() == ns!(svg) &&
+                        svg_element_hides_its_content(element.local_name())
+                })
+            })
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#focusable-area>
     ///
     /// The list of focusable areas at this point in the specification is both incomplete and leaves
@@ -39,7 +54,8 @@ impl Element {
         if !node.is_connected() ||
             !self.has_css_layout_box_deprecated(cx) ||
             self.is_actually_disabled() ||
-            node.is_inert(cx)
+            node.is_inert(cx) ||
+            self.is_in_hidden_svg_content(cx.no_gc())
         {
             return Default::default();
         }
