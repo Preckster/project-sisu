@@ -747,6 +747,12 @@ fn script_is_evaluated_on_the_global() {
             },
             other => panic!("{other:?}"),
         }
+        // A script that is not parsed is reported to the window with the line of the error (issue #629).
+        page.check(
+            "globalThis.lines = []; addEventListener('error', event => lines.push(event.lineno)); return true;",
+        );
+        assert!(page.evaluate_on_global("\n\nvar = 1").is_err());
+        page.check("return lines.join() === '3';");
     });
 }
 
