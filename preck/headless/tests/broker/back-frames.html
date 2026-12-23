@@ -16,10 +16,10 @@
      `<iframe>` one `load` event (issue #792). Going back to a page that was kept gives none, nor
      does a load during which the frame is removed.
 
-     A new address for the frame while history loads a page again (issue #793) takes the place of
-     that load: Back then leads to the page that was shown when the address was given, going back
-     or forward in history, and the `<iframe>` gets one event, for the new page only. The test
-     reads the text. -->
+     A new address for the frame while history loads a page again (issues #793 and #892) ends
+     that traversal: the new page follows the one that was shown when the address was given, so
+     Back leads to that one and then to the one before it, going back or forward in history, and
+     the `<iframe>` gets one event, for the new page only. The test reads the text. -->
 <pre id="state">back frame: waiting</pre>
 <script>
   const state = document.getElementById("state");
@@ -130,7 +130,9 @@
     const backNew = await shown();
     goBack(1);
     const backOld = await showing("6");
-    history.go(1);
+    goBack(1);
+    const backOlder = await showing("5");
+    history.go(2);
     await showing("7");
 
     // The same, going forward. Page 7 is still shown then.
@@ -146,6 +148,8 @@
     const forwardNew = await shown();
     goBack(1);
     const forwardOld = await showing("7");
+    goBack(1);
+    const forwardOlder = await showing("6");
 
     // The new address comes when page 11 is shown again and still loads: its load is no longer
     // waited for, so the only event is that of page 14.
@@ -167,9 +171,10 @@
     state.textContent = "back frame: before " + before + "; during " + during + "; after " +
       after + "; load events " + counts.join(" ") + "; kept " + kept + ", load events " +
       keptEvents + ", loaded again " + keptLoads + " times; new address going back " + backGiven +
-      ", " + backNew + ", load events " + backEvents + ", Back " + backOld +
-      "; going forward " + forwardGiven + ", " + forwardNew + ", load events " + forwardEvents +
-      ", Back " + forwardOld + "; over a shown page " + shownGiven + ", load events " +
+      ", " + backNew + ", load events " + backEvents + ", Back " + backOld + ", then " +
+      backOlder + "; going forward " + forwardGiven + ", " + forwardNew + ", load events " +
+      forwardEvents + ", Back " + forwardOld + ", then " + forwardOlder +
+      "; over a shown page " + shownGiven + ", load events " +
       shownEvents + "; removed " +
       (tooLate ? "too late" : "during the load") + ", load events " + loads + ".";
   })();

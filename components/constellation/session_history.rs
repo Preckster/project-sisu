@@ -50,6 +50,26 @@ impl JointSessionHistory {
         }
     }
 
+    /// Whether an entry holds the document of this pipeline, alive.
+    pub fn holds(&self, pipeline_id: PipelineId) -> bool {
+        self.past.iter().chain(&self.future).any(|diff| match diff {
+            SessionHistoryDiff::BrowsingContext {
+                old_reloader,
+                new_reloader,
+                ..
+            } => {
+                old_reloader.alive_pipeline_id() == Some(pipeline_id) ||
+                    new_reloader.alive_pipeline_id() == Some(pipeline_id)
+            },
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader, ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader, ..
+            } => pipeline_reloader.alive_pipeline_id() == Some(pipeline_id),
+        })
+    }
+
     pub fn replace_history_state(
         &mut self,
         pipeline_id: PipelineId,
@@ -129,14 +149,9 @@ pub struct SessionHistoryChange {
     /// The size and hidpi scale factor of the viewport for the browsing context.
     pub viewport_details: ViewportDetails,
 
-    /// Set if the tab's history is on another entry than the document that it shows. A traversal
-    /// that has to load a document again moves the history before that document is there, and a
-    /// change that replaces such a traversal starts from the entry that the history is on.
-    pub entry_behind: Option<NeedsToReload>,
-
-    /// How many entries the history is from the one of the document that the tab shows: below
-    /// zero after going back, above after going forward. Zero unless a traversal of the top-level
-    /// browsing context still waits for its document, or was replaced before it came.
+    /// How many entries the history is from the one of the documents that are shown: below
+    /// zero after going back, above after going forward. Zero unless this change loads a document
+    /// again for a traversal.
     pub history_distance: isize,
 
     /// Who asked for this change, which says what may replace it while it is pending.
@@ -164,17 +179,6 @@ impl LoadAskedBy {
             LoadAskedBy::Page(asker) => asker.is_some() && pending == LoadAskedBy::Page(asker),
             LoadAskedBy::History => false,
         }
-    }
-}
-
-impl SessionHistoryChange {
-    /// The [`Self::entry_behind`] of a change that replaces this one before it is applied.
-    pub fn entry_behind_replacement(&self) -> Option<NeedsToReload> {
-        self.entry_behind.clone().or_else(|| {
-            self.replace
-                .clone()
-                .filter(|reloader| matches!(reloader, NeedsToReload::Yes(..)))
-        })
     }
 }
 
