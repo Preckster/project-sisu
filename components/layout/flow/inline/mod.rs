@@ -90,7 +90,10 @@ use app_units::{Au, MAX_AU};
 use atomic_refcell::AtomicRef;
 use bitflags::bitflags;
 use construct::InlineFormattingContextBuilder;
-use fonts::{BaselineSet, FontMetrics, FontRef, ShapedTextSlice, TypographicMode};
+use fonts::{
+    BaselineSet, FontMetrics, FontRef, ShapedTextSlice, ShapedTextSlicer, ShapingOptions,
+    TrailingWhiteSpace, TypographicMode,
+};
 use icu_locale_core::LanguageIdentifier;
 use icu_properties::props::{EnumeratedProperty, LineBreak as ICULineBreak};
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
@@ -130,10 +133,11 @@ use crate::context::LayoutContext;
 use crate::dom::WeakLayoutBox;
 use crate::dom_traversal::NodeAndStyleInfo;
 use crate::flow::float::{FloatBox, SequentialLayoutState};
+use crate::flow::line_clamp::LineFate;
 use crate::flow::inline::line::{LineItemLayout, LineMetrics, LineRelativeBlockOffset};
 use crate::flow::inline::shaping_queue::ShapingQueue;
 use crate::flow::inline::text_run::{
-    CaretPlaceholder, FontAndScriptInfo, TextRunItem, TextRunSegment,
+    CaretPlaceholder, FontAndScriptInfo, SharedTextRunData, TextRunItem, TextRunSegment,
 };
 use crate::flow::{
     BlockLevelBox, CollapsibleWithParentStartMargin, FloatSide, PlacementState,
@@ -142,7 +146,7 @@ use crate::flow::{
 };
 use crate::formatting_contexts::{Baselines, IndependentFormattingContext};
 use crate::fragment_tree::{
-    CollapsedMargin, Fragment, FragmentChildren, FragmentFlags, PositioningFragment,
+    BaseFragmentInfo, CollapsedMargin, Fragment, FragmentChildren, FragmentFlags, PositioningFragment,
     WithLogicalRect,
 };
 use crate::geom::{LogicalRect, LogicalSides, LogicalSides1D, LogicalVec2};
@@ -225,6 +229,9 @@ impl SharedInlineStyles {
     }
 }
 
+/// The text that ends the last line of a box that `-webkit-line-clamp` cuts off.
+const ELLIPSIS: &str = "\u{2026}";
+
 impl BlockLevelBox {
     fn layout_into_line_items(&self, layout: &mut InlineFormattingContextLayout) {
         layout.process_soft_wrap_opportunity();
@@ -244,7 +251,10 @@ impl BlockLevelBox {
             true, /* has_inline_parent */
         );
 
-        if let Some(box_fragment) = fragment.fragment.retrieve_box_fragment() {
+        if let Some(box_fragment) = fragment
+            .as_ref()
+            .and_then(|fragment| fragment.fragment.retrieve_box_fragment())
+        {
             // If this Fragment's layout depends on the block size of the containing block,
             // then the entire layout of the inline formatting context does as well.
             layout.depends_on_block_constraints |= box_fragment.base.flags.contains(
@@ -252,10 +262,12 @@ impl BlockLevelBox {
             );
         };
 
-        layout.push_line_item_to_unbreakable_segment(LineItem::BlockLevel(
-            layout.current_inline_box_identifier(),
-            fragment,
-        ));
+        if let Some(fragment) = fragment {
+            layout.push_line_item_to_unbreakable_segment(LineItem::BlockLevel(
+                layout.current_inline_box_identifier(),
+                fragment,
+            ));
+        }
 
         layout.commit_current_segment_to_line();
         layout.process_line_break(
@@ -1252,6 +1264,16 @@ impl InlineFormattingContextLayout<'_> {
         last_line_or_forced_line_break: bool,
         for_block_level: bool,
     ) {
+        let line_fate = self.count_line_for_line_clamp();
+        if line_fate == LineFate::Hidden {
+            self.current_line = LineUnderConstruction::new(LogicalVec2 {
+                inline: Au::zero(),
+                block: self.current_line.start_position.block,
+            });
+            self.current_line.for_block_level = for_block_level;
+            return;
+        }
+
         let hanging_white_space = self
             .current_line
             .trim_trailing_white_space_and_calculate_hanging(
@@ -1266,6 +1288,10 @@ impl InlineFormattingContextLayout<'_> {
         if !self.current_line.for_block_level {
             self.current_line.inline_position +=
                 self.current_line.cloneable_inline_box_pbm_size.end;
+        }
+
+        if line_fate == LineFate::Ellipsized {
+            self.add_line_clamp_ellipsis(hanging_white_space);
         }
 
         let (inline_start_position, justification_adjustment) = self
@@ -1420,6 +1446,114 @@ impl InlineFormattingContextLayout<'_> {
         ));
         self.fragments
             .push(WithLogicalRect::new(fragment, logical_line_rect));
+    }
+
+    /// Count the line under construction for `-webkit-line-clamp`. The line that only holds
+    /// a block box does not count: the lines inside of that box do.
+    fn count_line_for_line_clamp(&mut self) -> LineFate {
+        let counts = !self.current_line.for_block_level && !self.current_line.is_phantom();
+        let Some(line_clamp) = self
+            .sequential_layout_state
+            .as_mut()
+            .and_then(|state| state.line_clamp.as_mut())
+        else {
+            return LineFate::Kept;
+        };
+        if counts {
+            line_clamp.count_line()
+        } else if line_clamp.is_past_clamp_point() {
+            LineFate::Hidden
+        } else {
+            LineFate::Kept
+        }
+    }
+
+    /// End the line under construction with the ellipsis of `-webkit-line-clamp`, taking
+    /// characters and atomic boxes off its end until the ellipsis fits.
+    fn add_line_clamp_ellipsis(&mut self, hanging_white_space: Au) {
+        let Some(font) = self.ifc.default_font.clone() else {
+            return;
+        };
+        let mut info = FontAndScriptInfo::simple_for_font(font);
+        if !self.containing_block().style.writing_mode.is_bidi_ltr() {
+            Arc::make_mut(&mut info.font_info).bidi_level = Level::rtl();
+        }
+        let shaped_text = info
+            .font_info
+            .font
+            .shape_text(ELLIPSIS, &ShapingOptions::from(&info));
+        let Some(ellipsis) = ShapedTextSlicer::new(shaped_text).slice_until_character_offset(
+            Utf32CodeUnits(1),
+            TrailingWhiteSpace::default(),
+            false, /* all_white_space */
+        ) else {
+            return;
+        };
+
+        let line_end = self.current_line.inline_position - hanging_white_space;
+        let mut excess = line_end + ellipsis.total_advance() - self.available_line_space();
+        let mut removed = Au::zero();
+        for index in (0..self.current_line.line_items.len()).rev() {
+            if excess <= Au::zero() {
+                break;
+            }
+            let freed = match &mut self.current_line.line_items[index] {
+                LineItem::TextRun(_, text_run) => {
+                    let Some(slice) = text_run.shaped_text_slice.take() else {
+                        continue;
+                    };
+                    let advance = slice.total_advance();
+                    text_run.shaped_text_slice = slice.truncated_to_advance(advance - excess);
+                    let (kept_advance, kept_characters) = text_run
+                        .shaped_text_slice
+                        .as_ref()
+                        .map_or((Au::zero(), Utf32CodeUnits(0)), |slice| {
+                            (slice.total_advance(), slice.character_count())
+                        });
+                    let range = &mut text_run.character_range_in_dom_node;
+                    range.end = range.end.min(range.start + kept_characters);
+                    advance - kept_advance
+                },
+                LineItem::Atomic(_, atomic) => {
+                    let advance = atomic.size.inline;
+                    self.current_line.line_items.remove(index);
+                    advance
+                },
+                LineItem::Tab { advance, .. } => {
+                    let advance = *advance;
+                    self.current_line.line_items.remove(index);
+                    advance
+                },
+                _ => continue,
+            };
+            excess -= freed;
+            removed += freed;
+        }
+
+        let text_content = OnceLock::new();
+        let _ = text_content.set(ELLIPSIS.to_owned());
+        let run_data = Arc::new(SharedTextRunData {
+            text_content: Arc::new(text_content),
+            inline_styles: self.ifc.shared_inline_styles.clone(),
+            character_range_in_ifc_text: Utf32CodeUnits(0)..Utf32CodeUnits(1),
+            original_offset: Utf32CodeUnits(0),
+            selection: Default::default(),
+            paints_caret: Default::default(),
+            needs_caret_placeholder: false,
+            offset_map: Default::default(),
+        });
+        self.current_line.inline_position += ellipsis.total_advance() - removed;
+        self.current_line.line_items.push(LineItem::TextRun(
+            None,
+            TextRunLineItem {
+                text_fragment_run_data: run_data,
+                info,
+                base_fragment_info: BaseFragmentInfo::anonymous(),
+                shaped_text_slice: Some(ellipsis),
+                character_range_in_dom_node: Utf32CodeUnits(0)..Utf32CodeUnits(0),
+                is_empty_for_text_cursor: false,
+            },
+        ));
     }
 
     fn available_line_space(&self) -> Au {

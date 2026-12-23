@@ -32,6 +32,7 @@ use crate::containing_block::{
 use crate::context::LayoutContext;
 use crate::dom::WeakLayoutBox;
 use crate::dom_traversal::NodeAndStyleInfo;
+use crate::flow::line_clamp::LineClamp;
 use crate::flow::float::{Clear, FloatBox, FloatSide, PlacementAmongFloats, SequentialLayoutState};
 use crate::flow::inline::text_run::get_font_for_first_font_for_style;
 use crate::flow::inline::{InlineContainerStateFlags, line_height};
@@ -56,6 +57,7 @@ use crate::style_ext::{
 };
 mod construct;
 pub mod float;
+pub(crate) mod line_clamp;
 pub mod inline;
 mod root;
 mod same_formatting_context_block;
@@ -536,12 +538,19 @@ impl BlockFormattingContext {
         lazy_block_size: &LazySize,
         base: Option<&LayoutBoxBase>,
     ) -> IndependentFormattingContextLayoutResult {
-        let mut sequential_layout_state =
-            if self.contains_floats || !layout_context.allow_parallel_layout {
-                Some(SequentialLayoutState::new(containing_block.inline_size()))
-            } else {
-                None
-            };
+        // Lines can only be counted when the blocks are laid out in tree order.
+        let max_lines = base.and_then(|base| base.style.webkit_line_clamp());
+        let mut sequential_layout_state = if self.contains_floats ||
+            !layout_context.allow_parallel_layout ||
+            max_lines.is_some()
+        {
+            Some(SequentialLayoutState::new(containing_block.inline_size()))
+        } else {
+            None
+        };
+        if let Some(state) = sequential_layout_state.as_mut() {
+            state.line_clamp = max_lines.map(LineClamp::counting);
+        }
 
         // Since this is an independent formatting context, we don't ignore block margins when
         // resolving a stretch block size of the children.
@@ -552,14 +561,34 @@ impl BlockFormattingContext {
         // adjust the static positions of the abspos within this BFC.
         let previous_positioning_context_len = positioning_context.len();
 
-        let mut flow_layout = self.contents.layout(
-            layout_context,
-            positioning_context,
-            containing_block,
-            sequential_layout_state.as_mut(),
-            CollapsibleWithParentStartMargin(false),
-            ignore_block_margins_for_stretch,
-        );
+        let mut layout_contents =
+            |positioning_context: &mut PositioningContext,
+             sequential_layout_state: Option<&mut SequentialLayoutState>| {
+                self.contents.layout(
+                    layout_context,
+                    positioning_context,
+                    containing_block,
+                    sequential_layout_state,
+                    CollapsibleWithParentStartMargin(false),
+                    ignore_block_margins_for_stretch,
+                )
+            };
+        let mut flow_layout =
+            layout_contents(positioning_context, sequential_layout_state.as_mut());
+        if let Some(max_lines) = max_lines &&
+            sequential_layout_state.as_ref().is_some_and(|state| {
+                state
+                    .line_clamp
+                    .as_ref()
+                    .is_some_and(LineClamp::has_too_many_lines)
+            })
+        {
+            positioning_context.truncate(&previous_positioning_context_len);
+            let mut state = SequentialLayoutState::new(containing_block.inline_size());
+            state.line_clamp = Some(LineClamp::clamping(max_lines));
+            flow_layout = layout_contents(positioning_context, Some(&mut state));
+            sequential_layout_state = Some(state);
+        }
         debug_assert!(
             !flow_layout
                 .collapsible_margins_in_children
@@ -1190,7 +1219,7 @@ fn layout_block_level_children_sequentially(
     // tracks every float encountered so far (again in tree order).
     let fragments = child_boxes
         .iter()
-        .map(|child_box| {
+        .filter_map(|child_box| {
             layout_block_level_child(
                 layout_context,
                 positioning_context,
@@ -1213,7 +1242,18 @@ fn layout_block_level_child(
     placement_state: &mut PlacementState,
     ignore_block_margins_for_stretch: LogicalSides1D<bool>,
     has_inline_parent: bool,
-) -> FragmentAndLogicalRect {
+) -> Option<FragmentAndLogicalRect> {
+    // A box that starts after the clamp point of `-webkit-line-clamp` is laid out, so that it
+    // is up to date when it shows again, but it takes no space and is left out of the tree.
+    let position_before_clamped_box = sequential_layout_state
+        .as_deref()
+        .filter(|state| {
+            state
+                .line_clamp
+                .as_ref()
+                .is_some_and(LineClamp::is_past_clamp_point)
+        })
+        .map(|state| (state.bfc_relative_block_position, state.current_margin));
     let positioning_context_length_before_layout = positioning_context.len();
     let mut fragment = child_box.layout(
         layout_context,
@@ -1227,6 +1267,15 @@ fn layout_block_level_child(
         has_inline_parent,
     );
 
+    if let Some((block_position, margin)) = position_before_clamped_box {
+        if let Some(state) = sequential_layout_state {
+            state.bfc_relative_block_position = block_position;
+            state.current_margin = margin;
+        }
+        positioning_context.truncate(&positioning_context_length_before_layout);
+        return None;
+    }
+
     placement_state.place_fragment_and_update_baseline(&mut fragment, sequential_layout_state);
     positioning_context.adjust_static_position_of_hoisted_fragments(
         &fragment.logical_rect,
@@ -1234,7 +1283,7 @@ fn layout_block_level_child(
         positioning_context_length_before_layout,
     );
 
-    fragment
+    Some(fragment)
 }
 
 impl BlockLevelBox {

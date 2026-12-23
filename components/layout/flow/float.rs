@@ -26,6 +26,7 @@ use crate::containing_block::ContainingBlock;
 use crate::context::LayoutContext;
 use crate::dom_traversal::{Contents, NodeAndStyleInfo};
 use crate::formatting_contexts::IndependentFormattingContext;
+use crate::flow::line_clamp::LineClamp;
 use crate::fragment_tree::{BoxFragment, CollapsedMargin, WithLogicalRect};
 use crate::geom::{LogicalRect, LogicalSides, LogicalVec2};
 use crate::positioned::{PositioningContext, relative_adjustement};
@@ -943,6 +944,8 @@ pub(crate) struct SequentialLayoutState {
     pub(crate) bfc_relative_block_position: Au,
     /// Any collapsible margins that we've encountered after `bfc_relative_block_position`.
     pub(crate) current_margin: CollapsedMargin,
+    /// Set when this block formatting context is clamped by `-webkit-line-clamp`.
+    pub(crate) line_clamp: Option<LineClamp>,
 }
 
 impl SequentialLayoutState {
@@ -952,6 +955,7 @@ impl SequentialLayoutState {
             floats: FloatContext::new(max_inline_size),
             current_margin: CollapsedMargin::zero(),
             bfc_relative_block_position: Au::zero(),
+            line_clamp: None,
         }
     }
 

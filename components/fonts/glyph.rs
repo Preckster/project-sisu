@@ -774,6 +774,56 @@ impl ShapedTextSlice {
         })
     }
 
+    /// The longest beginning of this slice, in the order of the text, that advances no
+    /// further than `max_advance` and does not cut a cluster of glyphs apart. `None` if not
+    /// even the first cluster fits.
+    pub fn truncated_to_advance(&self, max_advance: Au) -> Option<Arc<Self>> {
+        // Glyphs are stored from left to right.
+        let glyphs = if self.is_rtl() {
+            Either::Left(self.glyphs().rev())
+        } else {
+            Either::Right(self.glyphs())
+        };
+
+        let mut kept = (0, Au::zero(), Utf32CodeUnits(0), 0);
+        let mut seen = kept;
+        for glyph in glyphs {
+            // A glyph without characters of its own belongs to the cluster before it.
+            if glyph.character_count().0 > 0 {
+                if seen.1 > max_advance {
+                    break;
+                }
+                kept = seen;
+            }
+            seen.0 += 1;
+            seen.1 += glyph.advance();
+            seen.2 += glyph.character_count();
+            seen.3 += usize::from(glyph.char_is_word_separator());
+        }
+        if seen.1 <= max_advance {
+            kept = seen;
+        }
+
+        let (glyph_count, total_advance, character_count, total_word_separators) = kept;
+        if glyph_count == 0 {
+            return None;
+        }
+        let glyph_range = if self.is_rtl() {
+            self.glyph_range.end - glyph_count..self.glyph_range.end
+        } else {
+            self.glyph_range.start..self.glyph_range.start + glyph_count
+        };
+        Some(Arc::new(Self {
+            shaped_text: self.shaped_text.clone(),
+            glyph_range,
+            total_advance,
+            character_count,
+            total_word_separators,
+            trailing_white_space: Default::default(),
+            all_white_space: false,
+        }))
+    }
+
     /// Produce a new [`ShapedTextSlice`] that includes all of the glyphs that `self`
     /// does except for the removable portion of the slice.
     pub fn without_removable_white_space(&self) -> Arc<Self> {
