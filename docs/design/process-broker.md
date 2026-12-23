@@ -824,7 +824,7 @@ The tests of `preck/broker/tests/display_list.rs`. The content process in them i
 | Piece changed | Caught by |
 | --- | --- |
 | `serve`: the data is not read, the message goes on as it came | `a_display_list_that_is_announced_and_never_sent_does_not_stop_the_window`, `a_display_list_without_its_data_does_not_stop_the_window` |
-| `DISPLAY_LIST_WAIT` is nothing | `a_display_list_that_is_a_second_late_is_painted` and eight more |
+| `DISPLAY_LIST_WAIT` is nothing | `a_display_list_that_is_a_second_late_is_painted` and seven more |
 | the information is waited for with no limit | `a_display_list_that_is_announced_and_never_sent_does_not_stop_the_window` |
 | the data is waited for with no limit | `a_display_list_without_its_data_does_not_stop_the_window` |
 | a content process may send `DisplayListReceived` | `a_content_process_may_not_send_what_the_first_process_makes` |
