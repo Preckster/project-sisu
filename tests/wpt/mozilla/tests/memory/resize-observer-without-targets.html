@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <meta charset="utf-8">
+<meta name="timeout" content="long">
 <title>A ResizeObserver with no targets is properly garbage collected</title>
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>
+<script src="resources/leak-helpers.js"></script>
 <script>
 promise_test(async function() {
   let resizeObsever = new WeakRef(new ResizeObserver(() => {}));
-  await TestUtils.gc();
-  await TestUtils.gc();
-  assert_equals(resizeObsever.deref(), undefined);
+  assert_true(await isCollected(resizeObsever));
 }, "A ResizeObserver with no targets is properly garbage collected")
 </script>

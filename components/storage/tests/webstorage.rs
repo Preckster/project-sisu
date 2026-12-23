@@ -14,43 +14,31 @@ use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
 
 pub(crate) struct WebStorageTest {
     data_directory: Option<DataDirectory>,
-    private_data_directory: Option<DataDirectory>,
     threads: StorageThreads,
     private: bool,
 }
 
 impl WebStorageTest {
-    pub(crate) fn create_threads() -> (
-        DataDirectory,
-        DataDirectory,
-        (StorageThreads, StorageThreads),
-    ) {
+    pub(crate) fn create_threads() -> (DataDirectory, (StorageThreads, StorageThreads)) {
         let mem_profiler_chan = profile_mem::Profiler::create();
         let data_directory = DataDirectory::temporary_with_fallback(None);
-        let private_data_directory = DataDirectory::temporary_with_fallback(None);
-        let threads = storage::new_storage_threads(
-            mem_profiler_chan,
-            &data_directory,
-            &private_data_directory,
-        );
-        (data_directory, private_data_directory, threads)
+        let threads = storage::new_storage_threads(mem_profiler_chan, &data_directory);
+        (data_directory, threads)
     }
 
     pub(crate) fn new() -> Self {
-        let (data_directory, private_data_directory, threads) = Self::create_threads();
+        let (data_directory, threads) = Self::create_threads();
         Self {
             data_directory: Some(data_directory),
-            private_data_directory: Some(private_data_directory),
             threads: threads.1,
             private: false,
         }
     }
 
     fn new_private() -> Self {
-        let (data_directory, private_data_directory, threads) = Self::create_threads();
+        let (data_directory, threads) = Self::create_threads();
         Self {
             data_directory: Some(data_directory),
-            private_data_directory: Some(private_data_directory),
             threads: threads.0,
             private: true,
         }
@@ -58,17 +46,11 @@ impl WebStorageTest {
 
     pub(crate) fn restart(mut self) -> Self {
         let data_directory = self.data_directory.take().unwrap();
-        let private_data_directory = self.private_data_directory.take().unwrap();
         let mem_profiler_chan = profile_mem::Profiler::create();
-        let threads = storage::new_storage_threads(
-            mem_profiler_chan,
-            &data_directory,
-            &private_data_directory,
-        );
+        let threads = storage::new_storage_threads(mem_profiler_chan, &data_directory);
 
         Self {
             data_directory: Some(data_directory),
-            private_data_directory: Some(private_data_directory),
             threads: if self.private { threads.0 } else { threads.1 },
             private: self.private,
         }
@@ -560,11 +542,14 @@ fn an_answer_for_a_page_whose_storage_cannot_be_opened_does_not_end_the_thread()
         origin.ascii_serialization().as_bytes(),
     )
     .to_string();
-    for directory in [&test.data_directory, &test.private_data_directory] {
-        let directory = directory.as_ref().unwrap().path().join("webstorage");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(&name), b"not a directory").unwrap();
-    }
+    let directory = test
+        .data_directory
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("webstorage");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join(&name), b"not a directory").unwrap();
 
     // Control: the storage of this origin cannot be made, so the answer is a refusal.
     assert_eq!(
