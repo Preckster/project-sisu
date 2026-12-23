@@ -714,11 +714,11 @@ fn the_start_page_check_passes_when_the_engine_is_asked_for_nothing() {
     observe(&mut script, &asked, StartPage::Welcome);
     assert_eq!(
         script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page),
-        tab.clone()
+        tab
     );
     // The key has not moved the keyboard yet: the script waits.
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Page), None);
-    assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab.clone());
+    assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab);
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), None);
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(1)), tab);
     observe(&mut script, &asked, StartPage::Welcome);

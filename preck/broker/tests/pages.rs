@@ -1482,10 +1482,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         says(&world, M::PushHistoryState(state, later.clone())),
         Ok(())
     );
-    assert_eq!(
-        says(&world, M::ReplaceHistoryState(state, later)),
-        Ok(())
-    );
+    assert_eq!(says(&world, M::ReplaceHistoryState(state, later)), Ok(()));
     assert_eq!(
         says(
             &world,
@@ -1539,11 +1536,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     assert!(
         constellation::rule(
             &world_rule,
-            (
-                world.webview,
-                second,
-                M::PushHistoryState(state, at_second)
-            )
+            (world.webview, second, M::PushHistoryState(state, at_second))
         )
         .is_some()
     );

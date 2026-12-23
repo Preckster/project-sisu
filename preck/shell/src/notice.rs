@@ -191,7 +191,7 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
                 heading: page.heading.clone(),
                 sentences: vec![page.happened.clone(), page.to_try.clone()],
                 under: if open {
-                    page.details.clone()
+                    page.details
                 } else {
                     Vec::new()
                 },
@@ -619,7 +619,7 @@ mod tests {
             &Memory::default(),
             false,
         );
-        let mut empty = screen.clone();
+        let mut empty = screen;
         empty.buttons.clear();
         assert_eq!(empty.first_stop(), None);
     }

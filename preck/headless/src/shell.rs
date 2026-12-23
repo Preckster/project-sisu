@@ -377,8 +377,8 @@ impl Shell {
     fn wait_until_ready(&mut self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(child) = self.child.as_mut()
-                && let Ok(Some(status)) = child.try_wait()
+            if let Some(child) = self.child.as_mut() &&
+                let Ok(Some(status)) = child.try_wait()
             {
                 return Err(Error::new(format!(
                     "servoshell ended before its WebDriver server was ready ({status}). Its output:\n{}",
