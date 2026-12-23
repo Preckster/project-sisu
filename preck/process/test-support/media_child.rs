@@ -280,6 +280,20 @@ mod linux {
         // SAFETY: `socket` takes only numbers.
         let made = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
         report.add("socket AF_INET stream", descriptor(made));
+        // The x32 interface (bit 30 of the number) reaches no socket either.
+        #[cfg(target_arch = "x86_64")]
+        {
+            // SAFETY: `socket` takes only numbers.
+            let made = unsafe {
+                libc::syscall(
+                    0x4000_0000 | libc::SYS_socket,
+                    libc::AF_INET,
+                    libc::SOCK_STREAM,
+                    0,
+                )
+            };
+            report.add("socket x32", call(made));
+        }
         for (name, kind) in [
             ("stream", libc::SOCK_STREAM),
             ("datagram", libc::SOCK_DGRAM),

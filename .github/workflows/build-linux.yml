@@ -264,10 +264,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/build-check"
           check=docs/design/boa-swap/pictures/check-page.sh
           time bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/build-check/spidermonkey.png"
-          for page in scripts scripts-expected; do
+          for page in scripts scripts-expected handlers handlers-expected; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page.png" "build-check-$page.html"
           done
           bash "$check" same "$RUNNER_TEMP/scripts.png" "$RUNNER_TEMP/scripts-expected.png"
+          bash "$check" same "$RUNNER_TEMP/handlers.png" "$RUNNER_TEMP/handlers-expected.png"
           # The page with a <details> and a slot (issue 540): the same, for the Boa build to compare with.
           bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
@@ -675,8 +676,9 @@ jobs:
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       # The runner's AppArmor refuses a user namespace to an ordinary program, so the first run
-      # tests the media process's lockdown (issue #460) as on such a system, under Landlock. The
-      # second lifts that restriction for its own length and requires the mount namespace too.
+      # tests the lockdowns of the media process (issue #460) and of a content process (issue
+      # #621) as on such a system, under Landlock. The second lifts that restriction for its own
+      # length and requires the mount namespace too.
       - name: Unit tests of preck-process (cargo test)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
@@ -685,7 +687,7 @@ jobs:
           cargo test --locked -p preck-process
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown
+          PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown --test linux_lockdown
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
@@ -713,6 +715,16 @@ jobs:
         # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
         timeout-minutes: 60
         run: cargo test --locked -p preck-shell --test blocker_page
+
+      # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
+      # run for a picture prints its steps from the start on. It needs no display, and the
+      # program is built by the step that built the window above.
+      - name: The time limit of a run for a picture (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test check_limit
 
       # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
       # site that set a cookie and kept a value in `localStorage` and `sessionStorage` sees none
@@ -954,11 +966,13 @@ jobs:
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
-          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/scripts-expected.png" \
-            build-check-scripts-expected.html
-          for mode in plain ban; do
-            bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/scripts-$mode.png" build-check-scripts.html
-            bash "$check" same "$RUNNER_TEMP/scripts-expected.png" "$RUNNER_TEMP/scripts-$mode.png"
+          for page in scripts handlers handler-order; do
+            bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
+              "build-check-$page-expected.html"
+            for mode in plain ban; do
+              bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/$page-$mode.png" "build-check-$page.html"
+              bash "$check" same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-$mode.png"
+            done
           done
           # The stubs that script can reach throw, and the page goes on (issue 631).
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \

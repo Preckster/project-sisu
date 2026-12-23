@@ -53,6 +53,10 @@ impl App {
 
     /// Does what a key press asks, if it is one the window knows.
     pub(super) fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
+        // The keys of the open menu.
+        if let Some(task) = self.menu_key(shortcut) {
+            return task;
+        }
         // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
         if let Some(task) = self.find_key(shortcut) {
             return task;
@@ -172,6 +176,7 @@ impl App {
                 Focus::Blocked => self.blocked_press(),
                 Focus::Notification => self.close_notification(),
                 Focus::Downloads => self.toggle_downloads(),
+                Focus::MenuButton => self.toggle_menu(true),
                 Focus::Download(index) => self.downloads_panel_press(index),
                 Focus::Side(entry) => self.press_side(entry),
                 Focus::Question(QuestionStop::Answer(answer)) => self.answer_question(answer),
@@ -301,6 +306,8 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Notification |
         Focus::Downloads |
         Focus::Download(_) |
+        Focus::MenuButton |
+        Focus::Menu(_) |
         Focus::Side(_) |
         Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
