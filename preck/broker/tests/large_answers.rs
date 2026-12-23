@@ -82,9 +82,9 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// The other direction, for a thread that every page shares (canvas, WebGL): a message that cannot be
-/// taken is an error of that message, and the thread goes on reading. Here it is one that its sender
-/// has given up.
+/// The other direction, for a thread that every page shares (canvas, WebGL): a message that
+/// cannot be taken is an error of that message, and the thread goes on reading. Here it is one
+/// that its sender has given up.
 #[test]
 fn check_f44_a_message_that_cannot_be_taken_does_not_end_route_bounded() {
     ipc();
