@@ -21,6 +21,7 @@ use crate::bookmarks::describe::{Item, Kind, has_keyboard};
 use crate::bookmarks::page::{Page, Stop};
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::strings::bookmarks as words;
 use crate::{fonts, look, sidebar_view};
 
@@ -315,7 +316,7 @@ pub fn page<'a, M: Clone + 'a>(
             .width(Fill);
         return sidebar_view::narrow_page(MAIN_ID, rows, page);
     }
-    let body = scrollable(list).id(MAIN_ID).width(Fill).height(Fill);
+    let body = repainted(scrollable(list).id(MAIN_ID).width(Fill).height(Fill));
     container(column![top, body].spacing(look::GAP * 2.0))
         .padding(look::PAGE_PADDING)
         .width(Fill)

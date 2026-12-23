@@ -19,6 +19,7 @@ use crate::check_box::check_box;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
@@ -198,7 +199,7 @@ pub fn page<'a, M: Clone + 'a>(
         let page = container(page).padding(look::PAGE_PADDING).width(Fill);
         return sidebar_view::narrow_page(MAIN_ID, rows, page);
     }
-    let body = scrollable(page).id(MAIN_ID).width(Fill).height(Fill);
+    let body = repainted(scrollable(page).id(MAIN_ID).width(Fill).height(Fill));
     container(body)
         .padding(look::PAGE_PADDING)
         .width(Fill)

@@ -173,6 +173,8 @@ pub mod press_watch;
 #[cfg(feature = "window")]
 pub mod question_view;
 #[cfg(feature = "window")]
+pub mod repaint;
+#[cfg(feature = "window")]
 pub mod report_view;
 #[cfg(feature = "window")]
 pub mod resting_view;

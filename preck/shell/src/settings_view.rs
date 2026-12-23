@@ -21,6 +21,7 @@ use iced::{Element, Fill, Padding};
 use crate::check_box::check_box;
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::{Page, Stop};
@@ -536,7 +537,7 @@ pub fn page<'a, M: Clone + 'a>(
             container(main).padding([0.0, look::SIDE_NARROW_EDGE]),
         );
     }
-    let main = scrollable(main).id(MAIN_ID).width(Fill).height(Fill);
+    let main = repainted(scrollable(main).id(MAIN_ID).width(Fill).height(Fill));
     // The room of the page is half round the column and half round what is
     // in it. A stop of the keyboard has the room of its ring besides.
     let half = look::PAGE_PADDING / 2.0;

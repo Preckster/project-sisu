@@ -4,20 +4,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The check box of the window's own pages (issue #500), drawn by the software renderer into a
-//! picture in memory: its tick stays inside the area that scrolls, and it is there when the box
-//! is in view. No window is opened.
+//! What the software renderer left on the screen (issue #500), drawn by it into a picture in
+//! memory: the tick of a check box stays inside the area that scrolls, and it is there when the
+//! box is in view; and a scroll bar that goes leaves nothing behind. No window is opened.
 
-use iced::advanced::graphics::Viewport;
+use iced::advanced::graphics::{Viewport, damage};
 use iced::advanced::layout::{Layout, Limits};
 use iced::advanced::renderer::Style;
 use iced::advanced::widget::Tree;
 use iced::advanced::{Renderer as _, mouse};
-use iced::widget::{Space, column, scrollable};
+use iced::widget::{Space, column, container, scrollable};
 use iced::{Color, Element, Font, Pixels, Rectangle, Renderer, Size, Theme};
 use preck_shell::check_box::check_box;
 use preck_shell::look::{self, Colours, Role, Scheme, System, Variant};
 use preck_shell::paint::Paint;
+use preck_shell::repaint::repainted;
 
 const SIDE: u32 = 200;
 /// The height of the area that scrolls.
@@ -109,5 +110,90 @@ fn a_tick_is_cut_at_the_lower_edge_of_the_area_that_scrolls() {
             .filter(|&row| row as f32 >= AREA)
             .collect();
         assert_eq!(below, Vec::<u32>::new(), "the box starts at {above}");
+    }
+}
+
+/// A frame of a page whose area that scrolls begins `above` pixels down, and has `content`
+/// pixels in it: more than `AREA` of them, and there is a scroll bar.
+fn frame(renderer: &mut Renderer, above: f32, content: f32) -> Vec<iced_tiny_skia::Layer> {
+    let area = scrollable(Space::new().width(SIDE as f32 / 2.0).height(content))
+        .width(SIDE as f32 - 20.0)
+        .height(AREA);
+    let page = column![Space::new().height(above), repainted(area)];
+    let mut element: Element<'_, ()> = container(page).into();
+
+    let mut tree = Tree::new(&element);
+    let whole = Size::new(SIDE as f32, SIDE as f32);
+    let node = element
+        .as_widget_mut()
+        .layout(&mut tree, renderer, &Limits::new(Size::ZERO, whole));
+    let bounds = Rectangle::with_size(whole);
+    renderer.reset(bounds);
+    element.as_widget().draw(
+        &tree,
+        renderer,
+        &Theme::Light,
+        &Style {
+            text_color: Color::BLACK,
+        },
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &bounds,
+    );
+    renderer.layers().to_vec()
+}
+
+/// The picture after a frame with `before` pixels of content and then one with `after`, painted
+/// as the window paints it (only what changed), and the second frame painted whole.
+fn painted_over(above: f32, before: f32, after: f32) -> (Vec<u8>, Vec<u8>) {
+    let mut renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let viewport = Viewport::with_physical_size(Size::new(SIDE, SIDE), 1.0);
+    let bounds = Rectangle::with_size(Size::new(SIDE as f32, SIDE as f32));
+    let mut mask = tiny_skia::Mask::new(SIDE, SIDE).unwrap();
+    let mut screen = tiny_skia::Pixmap::new(SIDE, SIDE).unwrap();
+    let mut fresh = tiny_skia::Pixmap::new(SIDE, SIDE).unwrap();
+
+    let first = frame(&mut renderer, above, before);
+    renderer.draw(
+        &mut screen.as_mut(),
+        &mut mask,
+        &viewport,
+        &[bounds],
+        Color::WHITE,
+    );
+    let second = frame(&mut renderer, above, after);
+    // As `iced_tiny_skia::window::compositor::present` does.
+    let changed = damage::group(
+        damage::diff(
+            &first,
+            &second,
+            |layer| vec![layer.bounds],
+            iced_tiny_skia::Layer::damage,
+        ),
+        bounds,
+    );
+    renderer.draw(
+        &mut screen.as_mut(),
+        &mut mask,
+        &viewport,
+        &changed,
+        Color::WHITE,
+    );
+    renderer.draw(
+        &mut fresh.as_mut(),
+        &mut mask,
+        &viewport,
+        &[bounds],
+        Color::WHITE,
+    );
+    (screen.take(), fresh.take())
+}
+
+#[test]
+fn a_scroll_bar_that_goes_leaves_nothing_behind() {
+    for above in [10.0, 10.25, 10.6, 10.75] {
+        let (screen, fresh) = painted_over(above, AREA * 3.0, AREA / 2.0);
+        let left = screen.iter().zip(&fresh).filter(|(a, b)| a != b).count();
+        assert_eq!(left, 0, "the area begins at {above}");
     }
 }

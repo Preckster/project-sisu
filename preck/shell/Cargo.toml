@@ -145,6 +145,9 @@ tempfile = { workspace = true }
 # The test of the check box (`tests/check_box.rs`) draws it into a picture in memory with Iced's
 # software renderer, which takes this version's types; the lock file gains no new package.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+# The same test draws a second frame as the window does, over the first, and asks the renderer
+# what changed between them. Already Iced's renderer here; the lock file gains no new package.
+iced_tiny_skia = { version = "0.14", default-features = false }
 
 [lints]
 workspace = true

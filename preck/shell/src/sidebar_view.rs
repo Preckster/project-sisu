@@ -12,6 +12,7 @@ use iced::{Element, Fill, Padding};
 
 use crate::icons::Picture;
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::sidebar::{Entry, LIBRARY, Sidebar};
 use crate::strings::sidebar as words;
 use crate::{fonts, look};
@@ -275,9 +276,10 @@ pub fn narrow_page<'a, M: 'a>(
     rows: Element<'a, M>,
     page: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    scrollable(column![rows, page.into()].width(Fill))
-        .id(id)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    repainted(
+        scrollable(column![rows, page.into()].width(Fill))
+            .id(id)
+            .width(Fill)
+            .height(Fill),
+    )
 }

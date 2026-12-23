@@ -23,6 +23,7 @@ use iced::{Element, Fill};
 use crate::access::{Part, State};
 use crate::check_box::check_box;
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::report_page::{Screen, Stop};
 use crate::strings::broken as words;
 use crate::{fonts, look};
@@ -234,17 +235,18 @@ pub fn page<'a, M: Clone + 'a>(
         }
     }
 
-    scrollable(
-        container(
-            container(body)
-                .max_width(look::PAGE_COLUMN)
-                .id(widget::Id::new(REPORT_ID)),
+    repainted(
+        scrollable(
+            container(
+                container(body)
+                    .max_width(look::PAGE_COLUMN)
+                    .id(widget::Id::new(REPORT_ID)),
+            )
+            .padding(look::PAGE_PADDING)
+            .width(Fill),
         )
-        .padding(look::PAGE_PADDING)
-        .width(Fill),
+        .id(scroll_id())
+        .width(Fill)
+        .height(Fill),
     )
-    .id(scroll_id())
-    .width(Fill)
-    .height(Fill)
-    .into()
 }
