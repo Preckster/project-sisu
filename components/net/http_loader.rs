@@ -114,7 +114,7 @@ use crate::http_cache::{
     CacheKey, CachedResourcesOrGuard, HttpCache, ValidationStatus, construct_response,
     invalidate_cached_resources, refresh,
 };
-use crate::resource_thread::{AuthCache, AuthCacheEntry};
+use crate::resource_thread::AuthCache;
 use crate::websocket_loader::start_websocket;
 
 #[cfg(feature = "devtools")]
@@ -790,7 +790,7 @@ async fn obtain_response(
     let result = client_future.await;
 
     // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
-    // is not built, and the one for a site must not take it: what is typed there goes to the site.
+    // is not built.
     if forwarded &&
         matches!(&result, Ok((response, _)) if response.status() ==
             StatusCode::PROXY_AUTHENTICATION_REQUIRED)
@@ -1865,59 +1865,18 @@ async fn http_network_or_cache_fetch(
     }
 
     // Step 15. If response’s status is 407, then:
-    if response.status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
-        let request = &mut fetch_params.request;
-        // Step 15.1 If request’s traversable for user prompts is "no-traversable", then return a network error.
-
-        if request.traversable_for_user_prompts == TraversableForUserPrompts::NoTraversable {
-            return Response::network_error(NetworkError::ResourceLoadError(
-                "Can't find Window object".into(),
-            ));
-        }
-
-        // (Step 15.2 does not exist, requires testing on Proxy-Authenticate headers)
-
-        // TODO(#33616): Step 15.3 If fetchParams is canceled, then return
-        // the appropriate network error for fetchParams.
-
-        // Step 15.4 Prompt the end user as appropriate in request’s window
-        // window and store the result as a proxy-authentication entry.
-        let Some(credentials) = context
-            .state
-            .request_authentication(request, &response)
-            .await
-        else {
-            return response;
-        };
-
-        // Store the credentials as a proxy-authentication entry.
-        let entry = AuthCacheEntry {
-            user_name: credentials.username,
-            password: credentials.password,
-        };
-        {
-            let mut auth_cache = context.state.auth_cache.write();
-            let key = request
-                .current_url()
-                .origin()
-                .ascii_serialization()
-                .into_owned();
-            auth_cache.entries.insert(key, entry);
-        }
-
-        // Make sure this is set to None,
-        // since we're about to start a new `http_network_or_cache_fetch`.
-        *done_chan = None;
-
-        // Step 15.5 Set response to the result of running HTTP-network-or-cache fetch given fetchParams.
-        response = http_network_or_cache_fetch(
-            fetch_params,
-            false, /* authentication flag */
-            cors_flag,
-            done_chan,
-            context,
-        )
-        .await;
+    // The proxy's own 407 never gets here: `obtain_response` fails a forwarded request, and a
+    // proxy that refuses a tunnel fails the connection. So a site sent this one. There is nothing
+    // to prompt for, to store or to send again (`docs/design/proxy.md`, XP9).
+    // Step 15.1 If request’s traversable for user prompts is "no-traversable", then return a
+    // network error.
+    if response.status == StatusCode::PROXY_AUTHENTICATION_REQUIRED &&
+        fetch_params.request.traversable_for_user_prompts ==
+            TraversableForUserPrompts::NoTraversable
+    {
+        return Response::network_error(NetworkError::ResourceLoadError(
+            "Can't find Window object".into(),
+        ));
     }
 
     // TODO(#33616): Step 16. If all of the following are true:

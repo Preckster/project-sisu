@@ -14,18 +14,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use embedder_traits::AuthenticationResponse;
+use http_body_util::combinators::BoxBody;
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::connector::{CACertificates, create_http_client, create_tls_config};
 use net::door::{Protocol, ProxyAddress, ProxyConfig, Refusal, Route};
+use net::embedder::NetToEmbedderMsg;
 use net::fetch::methods::{FetchContext, WebSocketChannel};
+use net::test_util::{Server, make_server, make_ssl_server};
 use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::request::{
+    CredentialsMode, Destination, Referrer, RequestBuilder, RequestMode, TraversableForUserPrompts,
+};
 use net_traits::response::Response;
 use parking_lot::Mutex;
 use servo_base::generic_channel::lazy_callback;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_url::ServoUrl;
 
-use crate::{fetch_with_context, mock_origin, new_fetch_context};
+use crate::{
+    create_generic_embedder_proxy_and_receiver, fetch_with_context, mock_origin, new_fetch_context,
+};
 
 /// A configuration in the mode `system`, with these environment variables and no others.
 fn system(variables: &[(&str, &str)]) -> ProxyConfig {
@@ -539,6 +550,148 @@ fn test_a_407_of_the_proxy_fails_a_forwarded_request() {
                 .into()
         ))
     );
+}
+
+/// A proxy that opens a tunnel to `port` on this computer, whatever it is asked for.
+fn tunnel_to(port: u16) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut from_browser = stream.unwrap();
+            let head = read_head(&mut from_browser).unwrap();
+            assert!(head.starts_with("CONNECT "), "{head}");
+            let mut to_site = TcpStream::connect(("localhost", port)).unwrap();
+            from_browser.write_all(TUNNEL.as_bytes()).unwrap();
+            let mut from_site = to_site.try_clone().unwrap();
+            let mut to_browser = from_browser.try_clone().unwrap();
+            std::thread::spawn(move || std::io::copy(&mut from_browser, &mut to_site));
+            std::thread::spawn(move || std::io::copy(&mut from_site, &mut to_browser));
+        }
+    });
+    address
+}
+
+/// A site that answers 407 to everything, and how often it was asked.
+fn site_of_407(tls: bool) -> (Server, UrlWithBlobClaim, Arc<AtomicUsize>) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            *response.status_mut() = http::StatusCode::PROXY_AUTHENTICATION_REQUIRED;
+            response.headers_mut().insert(
+                http::header::PROXY_AUTHENTICATE,
+                http::HeaderValue::from_static("Basic"),
+            );
+        };
+    let (server, url) = if tls {
+        let (server, url) = make_ssl_server(handler);
+        let mut url = url.url();
+        url.as_mut_url().set_scheme("https").unwrap();
+        (
+            server,
+            UrlWithBlobClaim::from_url_without_having_claimed_blob(url),
+        )
+    } else {
+        make_server(handler)
+    };
+    (server, url, count)
+}
+
+/// A navigation to a site that answers 407, by somebody who would type a password at the first
+/// prompt. Returns the response, how many prompts were opened, and the context.
+fn navigate_to_407(
+    config: ProxyConfig,
+    server: &Server,
+    url: UrlWithBlobClaim,
+    traversable: TraversableForUserPrompts,
+) -> (Response, usize, FetchContext) {
+    let mut request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url, Referrer::NoReferrer)
+        .destination(Destination::Document)
+        .mode(RequestMode::Navigate)
+        .origin(mock_origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .credentials_mode(CredentialsMode::Include)
+        .policy_container(Default::default())
+        .build();
+    request.traversable_for_user_prompts = traversable;
+
+    let mut context = context(config);
+    let (embedder_proxy, messages) = create_generic_embedder_proxy_and_receiver();
+    let state = Arc::get_mut(&mut context.state).unwrap();
+    state.embedder_proxy = embedder_proxy;
+    // The certificate of the test server is self-signed.
+    for certificate in server.certificates.iter().flatten() {
+        state.override_manager.add_override(certificate);
+    }
+    let prompts = Arc::new(AtomicUsize::new(0));
+    let counted = prompts.clone();
+    std::thread::spawn(move || {
+        while let Ok(message) = messages.recv() {
+            if let NetToEmbedderMsg::RequestAuthentication(_, _, _, sender) = message {
+                // Only once, so that a browser that prompts does not do it for ever.
+                let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                let _ = sender.send(first.then(|| AuthenticationResponse {
+                    username: "name".into(),
+                    password: "secret".into(),
+                }));
+            }
+        }
+    });
+
+    let response = fetch_with_context(request, &mut context);
+    (response, prompts.load(Ordering::SeqCst), context)
+}
+
+fn assert_a_407_of_a_site_is_an_ordinary_answer(
+    tls: bool,
+    config: impl FnOnce(u16) -> ProxyConfig,
+) {
+    let (server, url, asked) = site_of_407(tls);
+    let config = config(url.url().port().unwrap());
+    let traversable = TraversableForUserPrompts::TraversableNavigable(Default::default());
+    let (response, prompts, context) = navigate_to_407(config, &server, url, traversable);
+    server.close();
+
+    assert_eq!(prompts, 0);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(context.state.auth_cache.read().entries.is_empty());
+    assert!(response.get_network_error().is_none(), "{response:?}");
+    assert_eq!(
+        response.actual_response().status,
+        http::StatusCode::PROXY_AUTHENTICATION_REQUIRED
+    );
+}
+
+#[test]
+fn test_a_407_of_a_site_opens_no_prompt_without_a_proxy() {
+    assert_a_407_of_a_site_is_an_ordinary_answer(false, |_| ProxyConfig::direct());
+}
+
+#[test]
+fn test_a_407_of_a_site_opens_no_prompt_with_an_exception() {
+    assert_a_407_of_a_site_is_an_ordinary_answer(false, |_| {
+        manual(&nothing_listens(), "localhost")
+    });
+}
+
+#[test]
+fn test_a_407_of_a_site_opens_no_prompt_inside_a_tunnel() {
+    assert_a_407_of_a_site_is_an_ordinary_answer(true, |port| manual(&tunnel_to(port), ""));
+}
+
+/// Step 15.1 of HTTP-network-or-cache fetch: without a window to prompt in, it is an error.
+#[test]
+fn test_a_407_of_a_site_is_a_network_error_without_a_window() {
+    let (server, url, _) = site_of_407(false);
+    let traversable = TraversableForUserPrompts::NoTraversable;
+    let (response, prompts, _) = navigate_to_407(ProxyConfig::direct(), &server, url, traversable);
+    server.close();
+
+    assert_eq!(prompts, 0);
+    assert!(response.get_network_error().is_some(), "{response:?}");
 }
 
 /// What the proxy answers for an `http:` address, an error too, is the answer to the request.
