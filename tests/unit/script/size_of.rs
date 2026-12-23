@@ -57,7 +57,12 @@ sizeof_checker!(size_htmlimage, HTMLImageElement, 552, 616);
 // On Windows it is 8 bytes larger: the element's fetch controller holds the sending end of a channel, and our
 // fork of `ipc-channel` keeps with each end which child reads there (issue #772). Measured on SpiderMonkey only.
 const CHANNEL_END: usize = if cfg!(windows) { 8 } else { 0 };
-sizeof_checker!(size_htmlvideo, HTMLVideoElement, 1176 + CHANNEL_END, 1224 + CHANNEL_END);
+sizeof_checker!(
+    size_htmlvideo,
+    HTMLVideoElement,
+    1176 + CHANNEL_END,
+    1224 + CHANNEL_END
+);
 sizeof_checker!(size_text, Text, 168, 232);
 sizeof_checker!(size_characterdata, CharacterData, 168, 232);
 sizeof_checker!(size_contentattributedata, ContentAttributeData, 72, 72);
