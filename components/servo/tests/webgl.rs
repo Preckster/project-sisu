@@ -111,8 +111,7 @@ fn test_vertex_array_objects_and_buffers_collected_together() {
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
-        preferences.network_http_proxy_uri = String::new();
-        preferences.network_https_proxy_uri = String::new();
+        preferences.network_proxy_mode = "none".into();
         preferences.dom_webgl2_enabled = true;
         preferences.dom_testutils_enabled = true;
         builder.preferences(preferences)
