@@ -880,6 +880,21 @@ impl Window {
         }
     }
 
+    /// Whether layout has asked for an image for this node, or for the rasterization of one, that is
+    /// not there yet.
+    pub(crate) fn is_waiting_for_image(&self, node: &Node) -> bool {
+        self.pending_layout_images
+            .borrow()
+            .values()
+            .flatten()
+            .any(|data| *data.node == *node) ||
+            self.pending_images_for_rasterization
+                .borrow()
+                .values()
+                .flatten()
+                .any(|pending_node| **pending_node == *node)
+    }
+
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
         no_gc: &NoGC,
@@ -4173,8 +4188,9 @@ impl Window {
         for node in pending_svg_element_for_serialization.into_iter() {
             let node = unsafe { from_untrusted_node_address(node) };
             let svg = node.downcast::<SVGSVGElement>().unwrap();
-            svg.serialize_and_cache_subtree(cx);
-            node.dirty(cx.no_gc(), NodeDamage::Other);
+            if svg.update_serialized_subtree(cx) {
+                node.dirty(cx.no_gc(), NodeDamage::Other);
+            }
         }
     }
 

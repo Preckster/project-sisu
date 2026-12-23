@@ -16,7 +16,7 @@ use euclid::{Point2D, Rect, Size2D};
 use layout_api::{
     AxesOverflow, BoxAreaType, CSSPixelRectVec, DangerousStyleElementOf, LayoutElement,
     LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
-    ScrollContainerResponse,
+    ScrollContainerResponse, svg_element_hides_its_content,
 };
 use paint_api::display_list::ScrollTree;
 use script::layout_dom::ServoLayoutNode;
@@ -1020,6 +1020,18 @@ struct RenderedTextCollectionState {
     /// Is set to true when we're rendering the children of TableCell/TableCaption elements, that way we render
     /// everything inside those as normal, while omitting everything that's in a Table but NOT in a Cell/Caption
     within_table_content: bool,
+    /// Whether we are inside of an inline SVG, where only the text of a `<text>` is rendered.
+    svg_content: SvgContent,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SvgContent {
+    /// Not inside of an inline SVG.
+    No,
+    /// Inside of an inline SVG, but not in a `<text>`.
+    Shapes,
+    /// Inside of a `<text>`.
+    Text,
 }
 
 impl Default for RenderedTextCollectionState {
@@ -1031,8 +1043,38 @@ impl Default for RenderedTextCollectionState {
             did_truncate_trailing_white_space: false,
             within_table: false,
             within_table_content: false,
+            svg_content: SvgContent::No,
         }
     }
+}
+
+/// Run the rendered text collection steps for each child of `node`.
+fn rendered_text_of_children(
+    node: ServoLayoutNode<'_>,
+    state: &mut RenderedTextCollectionState,
+) -> Vec<InnerOrOuterTextItem> {
+    let outer_svg_content = state.svg_content;
+    if outer_svg_content != SvgContent::No {
+        let Some(element) = node.as_element() else {
+            return vec![];
+        };
+        let local_name = element.local_name();
+        if svg_element_hides_its_content(local_name) {
+            return vec![];
+        }
+        if &**local_name == "text" {
+            state.svg_content = SvgContent::Text;
+        }
+    } else if node.type_id() == Some(LayoutNodeType::Element(LayoutElementType::SVGSVGElement)) {
+        state.svg_content = SvgContent::Shapes;
+    }
+
+    let mut items = vec![];
+    for child in node.dom_children() {
+        items.append(&mut rendered_text_collection_steps(child, state));
+    }
+    state.svg_content = outer_svg_content;
+    items
 }
 
 /// <https://html.spec.whatwg.org/multipage/#rendered-text-collection-steps>
@@ -1099,6 +1141,10 @@ fn rendered_text_collection_steps(
                 // content within TableCell or TableCaption elements once
                 // we're inside a Table.
                 if state.within_table && !state.within_table_content {
+                    return items;
+                }
+
+                if state.svg_content == SvgContent::Shapes {
                     return items;
                 }
 
@@ -1247,9 +1293,7 @@ fn rendered_text_collection_steps(
                 // If the element is not visible, then we'll immediately render all children,
                 // skipping all other processing.
                 // We can't just stop here since a child can override a parents visibility.
-                for child in node.dom_children() {
-                    items.append(&mut rendered_text_collection_steps(child, state));
-                }
+                items.append(&mut rendered_text_of_children(node, state));
                 return items;
             }
 
@@ -1369,9 +1413,7 @@ fn rendered_text_collection_steps(
                 _ => {
                     // Now we can finally iterate over all children, appending whatever
                     // they produce to items.
-                    for child in node.dom_children() {
-                        items.append(&mut rendered_text_collection_steps(child, state));
-                    }
+                    items.append(&mut rendered_text_of_children(node, state));
                 },
             }
 

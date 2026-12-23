@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The page's CSS in an inline SVG: what is still missing</title>
+<!-- Each box shows one thing. The words below it say what a browser with full support shows. -->
+<style>
+  body { margin: 8px; font: 13px sans-serif; }
+  #boxes { display: flex; flex-wrap: wrap; }
+  figure { margin: 4px; width: 145px; height: 130px; }
+  figure svg { width: 60px; height: 60px; background: #eee; }
+  .sprite { position: absolute; width: 0; height: 0; }
+
+  .fill-opacity { fill-opacity: 0.2; }
+  .stroke-opacity { stroke-opacity: 0.2; }
+  .linecap { stroke-linecap: round; }
+  .linejoin { stroke-linejoin: round; }
+  .dasharray { stroke-dasharray: 1 1; }
+  .fill-rule { fill-rule: evenodd; }
+  .stop { stop-color: #0a0; }
+  .font { font-size: 8px; }
+  .transform { transform: translate(5px, 5px); }
+  .geometry { r: 5px; }
+  .late { fill: red; }
+  .late.now { fill: #0a0; }
+  .green { fill: #0a0; }
+  .brand { --brand: #0a0; }
+  .by-variable { fill: var(--brand, red); }
+</style>
+
+<svg class="sprite">
+  <symbol id="late" viewBox="0 0 10 10"><rect id="late-rect" class="late" width="10" height="10"/></symbol>
+  <symbol id="variable" viewBox="0 0 10 10"><rect class="by-variable" width="10" height="10"/></symbol>
+</svg>
+<svg style="display: none">
+  <symbol id="in-hidden" viewBox="0 0 10 10"><rect class="green" width="10" height="10"/></symbol>
+</svg>
+
+<div id="boxes">
+  <figure><svg viewBox="0 0 10 10"><rect class="fill-opacity" width="10" height="10"/></svg><figcaption>fill-opacity: pale grey</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><path class="stroke-opacity" stroke="black" stroke-width="6" d="M0 5h10"/></svg><figcaption>stroke-opacity: pale grey bar</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><path class="linecap" stroke="black" stroke-width="4" d="M3 5h4"/></svg><figcaption>stroke-linecap: round ends</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><path class="linejoin" fill="none" stroke="black" stroke-width="3" d="M2 8V2h6"/></svg><figcaption>stroke-linejoin: round corner</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><path class="dasharray" stroke="black" stroke-width="4" d="M0 5h10"/></svg><figcaption>stroke-dasharray: five dashes</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><path class="fill-rule" d="M0 0h10v10H0zM3 3h4v4H3z"/></svg><figcaption>fill-rule: a hole in the middle</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><linearGradient id="stop"><stop class="stop"/></linearGradient><rect fill="url(#stop)" width="10" height="10"/></svg><figcaption>stop-color: green</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><text class="font" x="1" y="8">A</text></svg><figcaption>font-size: the letter fits</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><rect class="transform" width="5" height="5"/></svg><figcaption>transform: at the bottom right</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><circle class="geometry" cx="5" cy="5" r="1"/></svg><figcaption>r: a large disc</figcaption></figure>
+
+  <figure><svg viewBox="0 0 10 10"><style>.in-a { fill: #0a0 }</style><rect class="in-a" width="10" height="10"/></svg><figcaption>style element: green</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10" class="brand"><style>.in-b { fill: var(--brand) }</style><rect class="in-b" width="10" height="10"/></svg><figcaption>style element, custom property: green</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><style>.in-c:not(.x) { fill: #0a0 }</style><rect class="in-c" width="10" height="10"/></svg><figcaption>style element, :not(): green</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><rect class="in-d" width="10" height="10"/></svg><svg viewBox="0 0 10 10" style="display: none"><style>.in-d { fill: #0a0 }</style></svg><figcaption>style element of another SVG: green</figcaption></figure>
+
+  <figure><svg viewBox="0 0 10 10"><use href="#late"/></svg><figcaption>use, symbol restyled later: green</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10" class="brand"><use href="#variable"/></svg><figcaption>use, custom property from outside: green</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><use href="#in-hidden"/></svg><figcaption>use, sprite with display: none: green</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><g><polygon id="points" fill="#0a0" points="0,0 1,0 1,1"/></g></svg><figcaption>points changed later: a large triangle</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><g><rect id="fill" fill="red" width="10" height="10"/></g></svg><figcaption>fill attribute changed later: green</figcaption></figure>
+
+  <figure><svg id="hit" viewBox="0 0 10 10"><rect fill="#0a0" width="10" height="10"/></svg><figcaption>hit test: <b id="hit-result">not run</b> (rect)</figcaption></figure>
+  <figure><svg viewBox="0 0 10 10"><rect id="box" fill="#0a0" width="10" height="10"/></svg><figcaption>getBBox: <b id="box-result">not run</b> (10)</figcaption></figure>
+</div>
+<script>
+  window.onload = () => setTimeout(() => {
+    document.getElementById("late-rect").classList.add("now");
+    document.getElementById("points").setAttribute("points", "0,0 10,0 10,10");
+    document.getElementById("fill").setAttribute("fill", "#0a0");
+    const { left, top } = document.getElementById("hit").getBoundingClientRect();
+    document.getElementById("hit-result").textContent = document.elementFromPoint(left + 30, top + 30).localName;
+    let width;
+    try {
+      width = document.getElementById("box").getBBox().width;
+    } catch (error) {
+      width = error.name;
+    }
+    document.getElementById("box-result").textContent = width;
+  }, 500);
+</script>
