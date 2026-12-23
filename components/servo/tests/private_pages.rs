@@ -38,8 +38,7 @@ fn servo_test() -> ServoTest {
 fn servo_test_with(change: fn(&mut servo::Preferences)) -> ServoTest {
     ServoTest::new_with_builder(move |builder| {
         let mut preferences = servo::Preferences::default();
-        preferences.network_http_proxy_uri = String::new();
-        preferences.network_https_proxy_uri = String::new();
+        preferences.network_proxy_mode = "none".into();
         // Off by default. What is on by default in a later build must be apart already.
         preferences.dom_indexeddb_enabled = true;
         preferences.dom_serviceworker_enabled = true;
@@ -366,8 +365,7 @@ fn test_private_page_creates_no_file() {
     };
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = servo::Preferences::default();
-        preferences.network_http_proxy_uri = String::new();
-        preferences.network_https_proxy_uri = String::new();
+        preferences.network_proxy_mode = "none".into();
         preferences.dom_indexeddb_enabled = true;
         preferences.dom_serviceworker_enabled = true;
         preferences.dom_storage_manager_api_enabled = true;
