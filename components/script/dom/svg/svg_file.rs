@@ -1,0 +1,610 @@
+/* Copyright (c) Preck.Dev
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Other files that the `<use>` elements of a page refer to, such as a sheet of icons.
+//!
+//! A file is fetched for the page like an image, under the page's Content Security Policy, and only
+//! from the page's own origin or where the server allows it with CORS. It never becomes a document:
+//! [`SvgFile`] keeps the SVG elements and their attributes as text, without scripts, event handlers
+//! and anything that is not SVG. So nothing in it can run or load something in the name of the page.
+//!
+//! For a picture (see [`SVGSVGElement`]), [`FileDefinitions`] writes a copy of each element that it
+//! needs, under a name that is made up for that picture. The ids of the page and of several files
+//! therefore cannot meet.
+//!
+//! [`SVGSVGElement`]: crate::dom::svg::svgsvgelement::SVGSVGElement
+
+use std::borrow::Cow;
+use std::mem;
+use std::rc::Rc;
+
+use bytes::Bytes;
+use encoding_rs::{Encoding, UTF_8};
+use html5ever::LocalName;
+use js::context::JSContext;
+use data_url::mime::Mime;
+use net_traits::image_cache::CorsStatus;
+use net_traits::request::{CorsSettings, Destination, RequestId};
+use net_traits::{FetchMetadata, Metadata, NetworkError, ResourceFetchTiming};
+use percent_encoding::percent_decode_str;
+use resvg::usvg::roxmltree;
+use rustc_hash::{FxHashMap, FxHashSet};
+use servo_url::ServoUrl;
+
+use crate::dom::bindings::refcounted::Trusted;
+use crate::dom::csp::{GlobalCspReporting, Violation};
+use crate::dom::document::Document;
+use crate::dom::globalscope::GlobalScope;
+use crate::dom::node::NodeTraits;
+use crate::dom::performance::performanceresourcetiming::InitiatorType;
+use crate::event_loop::document_loader::LoadType;
+use crate::fetch::fetch::{RequestWithGlobalScope, create_a_potential_cors_request};
+use crate::fetch::network_listener::{
+    self, FetchResponseListener, ResourceTimingListener, check_response_status,
+};
+use crate::mime::{APPLICATION, MimeExt, TEXT, XML};
+
+const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
+
+/// How many files can follow from one another, each used in the one before. A server can make up a
+/// new one for each request, so there has to be an end.
+const MAX_FILES_IN_A_ROW: usize = 8;
+
+/// The largest number of nodes that a file can have.
+const MAX_NODES_IN_FILE: u32 = 1_000_000;
+
+/// The largest number of elements that one picture takes from other files. The elements that a file
+/// refers to can lie inside of one another, and each is written on its own.
+const MAX_ELEMENTS_IN_PICTURE: usize = 100_000;
+
+/// An element in another file.
+#[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
+pub(crate) struct FileReference {
+    /// The address of the file, without a fragment.
+    pub(crate) file: ServoUrl,
+    /// The id of the element, or `None` for the first one.
+    id: Option<String>,
+}
+
+impl FileReference {
+    pub(crate) fn new(mut url: ServoUrl) -> Self {
+        let id = url.fragment().and_then(decode_id);
+        url.set_fragment(None);
+        Self { file: url, id }
+    }
+}
+
+/// The id that a fragment stands for, or `None` if it is empty.
+pub(crate) fn decode_id(fragment: &str) -> Option<String> {
+    let id = percent_decode_str(fragment).decode_utf8_lossy();
+    (!id.is_empty()).then(|| id.into_owned())
+}
+
+#[derive(Debug, MallocSizeOf)]
+enum FileNode {
+    /// The place of a child element in [`SvgFile::elements`].
+    Element(usize),
+    Text(String),
+}
+
+#[derive(Debug, Default, MallocSizeOf)]
+struct FileElement {
+    name: String,
+    /// The attributes without a namespace, and `xlink:href` as `href`.
+    attributes: Vec<(String, String)>,
+    children: Vec<FileNode>,
+}
+
+/// The SVG elements of another file.
+#[derive(Debug, MallocSizeOf)]
+pub(crate) struct SvgFile {
+    /// The address that the page asked for, by which the file is known.
+    url: ServoUrl,
+    /// The address that it came from in the end, for the addresses in it.
+    base_url: ServoUrl,
+    elements: Vec<FileElement>,
+    ids: FxHashMap<String, usize>,
+}
+
+impl SvgFile {
+    /// Read the source of a file. There is nothing to show in one that is not well-formed.
+    fn parse(source: &str, url: ServoUrl, base_url: ServoUrl) -> Option<Self> {
+        /// What became of an element of the source.
+        #[derive(Clone, Copy)]
+        enum Fate {
+            Kept(usize),
+            /// It is not SVG and not inside of an SVG element. There can be SVG in it.
+            Passed,
+            /// Neither it nor anything in it is kept.
+            Dropped,
+        }
+
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: MAX_NODES_IN_FILE,
+            ..Default::default()
+        };
+        let document = roxmltree::Document::parse_with_options(source, options)
+            .inspect_err(|error| warn!("Cannot read {url}: {error}"))
+            .ok()?;
+
+        let mut file = Self {
+            url,
+            base_url,
+            elements: Vec::new(),
+            ids: FxHashMap::default(),
+        };
+        let mut fates = FxHashMap::default();
+        for node in document.root().descendants() {
+            let parent = node
+                .parent()
+                .and_then(|parent| fates.get(&parent.id()).copied())
+                .unwrap_or(Fate::Passed);
+            if let Fate::Kept(parent) = parent &&
+                let Some(text) = node.text().filter(|_| node.is_text())
+            {
+                let text = FileNode::Text(text.to_owned());
+                file.elements[parent].children.push(text);
+            }
+            if !node.is_element() {
+                continue;
+            }
+
+            let is_svg = node.tag_name().namespace() == Some(SVG_NAMESPACE);
+            let name = node.tag_name().name();
+            let fate = match parent {
+                Fate::Dropped => Fate::Dropped,
+                Fate::Passed if !is_svg => Fate::Passed,
+                _ if !is_svg || matches!(name, "foreignObject" | "script" | "style") => {
+                    Fate::Dropped
+                },
+                _ => {
+                    let index = file.elements.len();
+                    if let Fate::Kept(parent) = parent {
+                        file.elements[parent].children.push(FileNode::Element(index));
+                    }
+                    if let Some(id) = node.attribute("id") {
+                        file.ids.entry(id.to_owned()).or_insert(index);
+                    }
+                    file.elements.push(FileElement {
+                        name: name.to_owned(),
+                        attributes: Self::attributes(node),
+                        children: Vec::new(),
+                    });
+                    Fate::Kept(index)
+                },
+            };
+            fates.insert(node.id(), fate);
+        }
+        Some(file)
+    }
+
+    fn attributes(node: roxmltree::Node) -> Vec<(String, String)> {
+        let has_href = node
+            .attributes()
+            .any(|attribute| attribute.namespace().is_none() && attribute.name() == "href");
+        node.attributes()
+            .filter(|attribute| match attribute.namespace() {
+                None => {
+                    attribute.name() != "id" && !attribute.name().to_ascii_lowercase().starts_with("on")
+                },
+                Some(XLINK_NAMESPACE) => attribute.name() == "href" && !has_href,
+                Some(_) => false,
+            })
+            .map(|attribute| (attribute.name().to_owned(), attribute.value().to_owned()))
+            .collect()
+    }
+
+    fn find(&self, id: Option<&str>) -> Option<usize> {
+        match id {
+            Some(id) => self.ids.get(id).copied(),
+            None => (!self.elements.is_empty()).then_some(0),
+        }
+    }
+
+    /// What the `href` of an element of this file refers to. Only a `<use>` can take something from
+    /// another file.
+    fn resolve_href(&self, element_name: &str, href: &str) -> Option<FileReference> {
+        let href = href.trim();
+        if !href.starts_with('#') && element_name != "use" {
+            return None;
+        }
+        let url = self.base_url.join(href).ok()?;
+        let is_in_this_file = url.is_equal_excluding_fragments(&self.base_url);
+        let mut reference = FileReference::new(url);
+        if is_in_this_file {
+            reference.file = self.url.clone();
+        }
+        Some(reference)
+    }
+
+    /// The other files that this one uses.
+    fn used_files(&self) -> Vec<ServoUrl> {
+        let mut files = Vec::new();
+        for element in self.elements.iter().filter(|element| element.name == "use") {
+            for (_, href) in element.attributes.iter().filter(|(name, _)| name == "href") {
+                if let Some(reference) = self.resolve_href(&element.name, href) &&
+                    reference.file != self.url &&
+                    !files.contains(&reference.file)
+                {
+                    files.push(reference.file);
+                }
+            }
+        }
+        files
+    }
+}
+
+/// Replace each `url(#id)` in the value of an attribute, where `name` gives the new id.
+fn replace_url_references(value: &str, mut name: impl FnMut(&str) -> String) -> Cow<'_, str> {
+    const START: &str = "url(";
+    if !value.contains(START) {
+        return Cow::Borrowed(value);
+    }
+    let mut result = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find(START) {
+        let (before, after) = rest.split_at(start + START.len());
+        result.push_str(before);
+        let Some(end) = after.find(')') else {
+            rest = after;
+            break;
+        };
+        let (url, after) = after.split_at(end);
+        match url
+            .trim()
+            .trim_matches(['"', '\''])
+            .trim()
+            .strip_prefix('#')
+            .and_then(decode_id)
+        {
+            Some(id) => {
+                result.push('#');
+                result.push_str(&name(&id));
+            },
+            None => result.push_str(url),
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    Cow::Owned(result)
+}
+
+fn push_escaped(source: &mut String, text: &str) {
+    for character in text.chars() {
+        match character {
+            '&' => source.push_str("&amp;"),
+            '<' => source.push_str("&lt;"),
+            '>' => source.push_str("&gt;"),
+            '"' => source.push_str("&quot;"),
+            // Otherwise the parser takes these for spaces.
+            '\t' => source.push_str("&#9;"),
+            '\n' => source.push_str("&#10;"),
+            '\r' => source.push_str("&#13;"),
+            _ => source.push(character),
+        }
+    }
+}
+
+/// The elements that one picture needs from other files.
+#[derive(Default)]
+pub(crate) struct FileDefinitions {
+    names: FxHashMap<FileReference, String>,
+    /// The references whose element is not written yet.
+    pending: Vec<FileReference>,
+}
+
+impl FileDefinitions {
+    /// The id under which the element is in the picture. Each element is written once, so elements
+    /// that use each other come to an end.
+    pub(crate) fn name(&mut self, reference: FileReference) -> String {
+        if let Some(name) = self.names.get(&reference) {
+            return name.clone();
+        }
+        let name = format!("svg-file-{}", self.names.len());
+        self.names.insert(reference.clone(), name.clone());
+        self.pending.push(reference);
+        name
+    }
+
+    /// The source of the elements, with everything that they refer to. An element of a file that
+    /// `get_file` does not have is left out.
+    pub(crate) fn into_source(
+        mut self,
+        get_file: impl Fn(&ServoUrl) -> Option<Rc<SvgFile>>,
+    ) -> String {
+        let mut source = String::new();
+        let mut elements_left = MAX_ELEMENTS_IN_PICTURE;
+        while let Some(reference) = self.pending.pop() {
+            let Some(file) = get_file(&reference.file) else {
+                continue;
+            };
+            let Some(index) = file.find(reference.id.as_deref()) else {
+                continue;
+            };
+            let id = self.name(reference);
+            if !self.write(&file, index, &id, &mut source, &mut elements_left) {
+                warn!("An inline SVG uses too much of {}", file.url);
+                return String::new();
+            }
+        }
+        source
+    }
+
+    /// Returns `false` if there are too many elements.
+    fn write(
+        &mut self,
+        file: &SvgFile,
+        index: usize,
+        id: &str,
+        source: &mut String,
+        elements_left: &mut usize,
+    ) -> bool {
+        enum Step<'a> {
+            Node(&'a FileNode),
+            End(&'a str),
+        }
+
+        // This is not recursive, because a file can be nested deeper than the stack is.
+        let first = FileNode::Element(index);
+        let mut steps = vec![Step::Node(&first)];
+        let mut id = Some(id);
+        while let Some(step) = steps.pop() {
+            let element = match step {
+                Step::Node(FileNode::Element(index)) => &file.elements[*index],
+                Step::Node(FileNode::Text(text)) => {
+                    push_escaped(source, text);
+                    continue;
+                },
+                Step::End(name) => {
+                    source.push_str("</");
+                    source.push_str(name);
+                    source.push('>');
+                    continue;
+                },
+            };
+            if *elements_left == 0 {
+                return false;
+            }
+            *elements_left -= 1;
+
+            source.push('<');
+            source.push_str(&element.name);
+            if let Some(id) = id.take() {
+                source.push_str(&format!(" id=\"{id}\""));
+            }
+            for (name, value) in &element.attributes {
+                let reference = (name == "href")
+                    .then(|| file.resolve_href(&element.name, value))
+                    .flatten();
+                let value = match reference {
+                    Some(reference) => Cow::Owned(format!("#{}", self.name(reference))),
+                    None => replace_url_references(value, |id| {
+                        self.name(FileReference {
+                            file: file.url.clone(),
+                            id: Some(id.to_owned()),
+                        })
+                    }),
+                };
+                source.push(' ');
+                source.push_str(name);
+                source.push_str("=\"");
+                push_escaped(source, &value);
+                source.push('"');
+            }
+            source.push('>');
+            steps.push(Step::End(&element.name));
+            steps.extend(element.children.iter().rev().map(Step::Node));
+        }
+        true
+    }
+}
+
+#[derive(MallocSizeOf)]
+enum SvgFileState {
+    Loading,
+    Loaded(#[conditional_malloc_size_of] Rc<SvgFile>),
+    Failed,
+}
+
+/// A file that a document uses.
+#[derive(MallocSizeOf)]
+pub(crate) struct SvgFileEntry {
+    state: SvgFileState,
+    /// How many files lead to this one from the page, at least.
+    level: usize,
+}
+
+impl Document {
+    /// Fetch a file that a `<use>` in this document refers to, unless that was done before.
+    pub(crate) fn load_svg_file(&self, url: ServoUrl) {
+        self.load_svg_file_at_level(url, 1);
+    }
+
+    fn load_svg_file_at_level(&self, url: ServoUrl, level: usize) {
+        // Only a page loads something, and not a document that a script has parsed.
+        // <https://svgwg.org/svg2-draft/struct.html#UseElementHrefAttribute>: no `data:` URLs.
+        if !self.has_browsing_context() || level > MAX_FILES_IN_A_ROW || url.scheme() == "data" {
+            return;
+        }
+        let mut next_files = None;
+        let is_new = {
+            let mut files = self.svg_files().borrow_mut();
+            match files.get_mut(&url) {
+                Some(entry) if entry.level <= level => return,
+                Some(entry) => {
+                    entry.level = level;
+                    if let SvgFileState::Loaded(file) = &entry.state {
+                        next_files = Some(file.used_files());
+                    }
+                    false
+                },
+                None => {
+                    let state = SvgFileState::Loading;
+                    files.insert(url.clone(), SvgFileEntry { state, level });
+                    true
+                },
+            }
+        };
+        for next_url in next_files.into_iter().flatten() {
+            self.load_svg_file_at_level(next_url, level + 1);
+        }
+        if !is_new {
+            return;
+        }
+
+        let global = self.owner_global();
+        let request = create_a_potential_cors_request(
+            Some(self.webview_id()),
+            url.clone(),
+            Destination::Image,
+            Some(CorsSettings::Anonymous),
+            None,
+            global.get_referrer(),
+        )
+        .with_global_scope(&global);
+        let context = SvgFileContext {
+            document: Trusted::new(self),
+            url: url.clone(),
+            metadata: None,
+            data: Vec::new(),
+        };
+        self.fetch_blocking(LoadType::Image(url), request, context);
+    }
+
+    pub(crate) fn loaded_svg_file(&self, url: &ServoUrl) -> Option<Rc<SvgFile>> {
+        match &self.svg_files().borrow().get(url)?.state {
+            SvgFileState::Loaded(file) => Some(file.clone()),
+            _ => None,
+        }
+    }
+
+    /// These files and those that they use, each with whether it is there.
+    pub(crate) fn svg_files_behind(&self, urls: Vec<ServoUrl>) -> Vec<(ServoUrl, bool)> {
+        let mut seen: FxHashSet<_> = urls.iter().cloned().collect();
+        let mut pending = urls;
+        let mut files = Vec::new();
+        while let Some(url) = pending.pop() {
+            let file = self.loaded_svg_file(&url);
+            files.push((url, file.is_some()));
+            for next_url in file.iter().flat_map(|file| file.used_files()) {
+                if seen.insert(next_url.clone()) {
+                    pending.push(next_url);
+                }
+            }
+        }
+        files
+    }
+
+    fn finish_svg_file(&self, cx: &mut JSContext, url: ServoUrl, file: Option<SvgFile>) {
+        let next_files = file.as_ref().map(SvgFile::used_files).unwrap_or_default();
+        let level = {
+            let mut files = self.svg_files().borrow_mut();
+            let entry = files.get_mut(&url).expect("This file was asked for");
+            entry.state = match file {
+                Some(file) => SvgFileState::Loaded(Rc::new(file)),
+                None => SvgFileState::Failed,
+            };
+            entry.level
+        };
+        for next_url in next_files {
+            self.load_svg_file_at_level(next_url, level + 1);
+        }
+        self.dirty_inline_svg_pictures_with_file(cx.no_gc(), &url);
+        self.finish_load(LoadType::Image(url), cx);
+    }
+}
+
+struct SvgFileContext {
+    document: Trusted<Document>,
+    url: ServoUrl,
+    metadata: Option<Metadata>,
+    data: Vec<u8>,
+}
+
+impl SvgFileContext {
+    fn read(&mut self) -> Option<SvgFile> {
+        let metadata = self.metadata.take()?;
+        let mime = Mime::from_ct(metadata.content_type?.into_inner());
+        let is_xml =
+            mime.has_suffix(XML) || mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML);
+        if !is_xml {
+            warn!("{} is not an SVG file, but {mime}", self.url);
+            return None;
+        }
+        let encoding = metadata
+            .charset
+            .and_then(|charset| Encoding::for_label(charset.as_bytes()))
+            .unwrap_or(UTF_8);
+        let data = mem::take(&mut self.data);
+        let (source, _, _) = encoding.decode(&data);
+        SvgFile::parse(&source, self.url.clone(), metadata.final_url)
+    }
+}
+
+impl FetchResponseListener for SvgFileContext {
+    fn process_request_body(&mut self, _: &GlobalScope, _: RequestId) {}
+
+    fn process_response(
+        &mut self,
+        _: &mut JSContext,
+        _: &GlobalScope,
+        _: RequestId,
+        metadata: Result<FetchMetadata, NetworkError>,
+    ) {
+        self.metadata = metadata
+            .ok()
+            .filter(|metadata| metadata.cors_status() == CorsStatus::Safe)
+            .map(Metadata::from)
+            .filter(|metadata| check_response_status(Some(metadata)).is_ok());
+    }
+
+    fn process_response_chunk(
+        &mut self,
+        _: &mut JSContext,
+        _: &GlobalScope,
+        _: RequestId,
+        chunk: Bytes,
+    ) {
+        if self.metadata.is_some() {
+            self.data.extend_from_slice(&chunk);
+        }
+    }
+
+    fn process_response_eof(
+        mut self,
+        cx: &mut JSContext,
+        global: &GlobalScope,
+        _: RequestId,
+        response: Result<(), NetworkError>,
+        timing: ResourceFetchTiming,
+    ) {
+        network_listener::submit_timing(cx, global, &self, &response, &timing);
+        let file = response.ok().and_then(|_| self.read());
+        self.document.root().finish_svg_file(cx, self.url, file);
+    }
+
+    fn process_csp_violations(
+        &mut self,
+        cx: &mut JSContext,
+        global: &GlobalScope,
+        _: RequestId,
+        violations: Vec<Violation>,
+    ) {
+        global.report_csp_violations(cx, violations, None, None);
+    }
+}
+
+impl ResourceTimingListener for SvgFileContext {
+    fn resource_timing_information(&self) -> (InitiatorType, ServoUrl) {
+        // The page sees "other" here. `InitiatorType::Other` is for what it must not see at all.
+        (
+            InitiatorType::LocalName(LocalName::from("other")),
+            self.url.clone(),
+        )
+    }
+}

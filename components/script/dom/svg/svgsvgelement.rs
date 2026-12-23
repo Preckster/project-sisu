@@ -43,9 +43,10 @@ use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
 use crate::dom::svg::picture_style::{PictureRoot, PictureStyle};
+use crate::dom::svg::svg_file::FileDefinitions;
 use crate::dom::svg::svgdefselement::SVGDefsElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
-use crate::dom::svg::svguseelement::SVGUseElement;
+use crate::dom::svg::svguseelement::{SVGUseElement, UseReference};
 
 #[dom_struct]
 pub(crate) struct SVGSVGElement {
@@ -79,6 +80,8 @@ struct PictureContent {
     /// Each id that a `<use>` in the picture refers to, with the element outside of the `<svg>` that
     /// has it. An id that no such element has is there as well, because one can get it later.
     used: Vec<(Atom, Option<UsedElement>)>,
+    /// Each other file that is needed, with whether it was there.
+    files: Vec<(ServoUrl, bool)>,
 }
 
 /// An element at one point in time. The node is only compared and never followed.
@@ -96,6 +99,28 @@ impl UsedElement {
             version: node.inclusive_descendants_version(),
         }
     }
+}
+
+/// Give each `<use>` in the copy of a tree the id that what it refers to has in the picture. Returns
+/// what has to come from other files.
+fn name_used_elements(cx: &mut JSContext, root: &Node) -> FileDefinitions {
+    let mut definitions = FileDefinitions::default();
+    for node in root.traverse_preorder(ShadowIncluding::No) {
+        let Some(use_element) = node.downcast::<SVGUseElement>() else {
+            continue;
+        };
+        let id = match use_element.reference() {
+            Some(UseReference::InPage(id)) => id.to_string(),
+            Some(UseReference::InFile(reference)) => definitions.name(reference),
+            None => continue,
+        };
+        use_element.upcast::<Element>().set_attribute(
+            cx,
+            &local_name!("href"),
+            AttrValue::String(format!("#{id}")),
+        );
+    }
+    definitions
 }
 
 /// Of the attributes of one element that have the same name in different namespaces, keep the one
@@ -217,6 +242,15 @@ impl SVGSVGElement {
         false
     }
 
+    /// Whether the current picture was made while it needed this other file.
+    pub(crate) fn has_picture_with_file(&self, url: &ServoUrl) -> bool {
+        self.serialized_content
+            .borrow()
+            .files
+            .iter()
+            .any(|(file, _)| file == url)
+    }
+
     /// Whether the page has changed something that the current picture was made from. Of the styles
     /// only those of elements in `restyled` are taken into account, which are the inline SVGs that
     /// the last reflow has styled anew.
@@ -287,12 +321,21 @@ impl SVGSVGElement {
             }
             let _ = cloned_node.AppendChild(cx, definitions.upcast());
         }
+        let definitions_from_files = name_used_elements(cx, &cloned_node);
         remove_doubled_attributes(cx, &cloned_node);
 
-        let xml_source: String = cloned_node
+        let mut xml_source: String = cloned_node
             .xml_serialize(TraversalScope::IncludeNode)
             .map_err(|_| ())?
             .into();
+        let document = self.owner_document();
+        let definitions =
+            definitions_from_files.into_source(|url| document.loaded_svg_file(url));
+        const END: &str = "</svg>";
+        if !definitions.is_empty() && xml_source.ends_with(END) {
+            xml_source.truncate(xml_source.len() - END.len());
+            xml_source.push_str(&format!("<defs>{definitions}</defs>{END}"));
+        }
         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
         let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
         ServoUrl::parse(&data_url)
@@ -305,16 +348,24 @@ impl SVGSVGElement {
     fn collect_content(&self, no_gc: &NoGC) -> (PictureContent, Vec<DomRoot<Element>>) {
         let mut ids = FxHashSet::default();
         let mut used = Vec::new();
+        let mut files = Vec::new();
         let mut used_elements: Vec<DomRoot<Element>> = Vec::new();
         let mut root = Some(DomRoot::from_ref(self.upcast::<Node>()));
         let mut next = 0;
         while let Some(node) = root {
             for node in node.traverse_preorder_unrooted(no_gc, ShadowIncluding::No) {
-                let Some(id) = node
+                let id = match node
                     .downcast::<SVGUseElement>()
-                    .and_then(SVGUseElement::referenced_id)
-                else {
-                    continue;
+                    .and_then(SVGUseElement::reference)
+                {
+                    Some(UseReference::InPage(id)) => id,
+                    Some(UseReference::InFile(reference)) => {
+                        if !files.contains(&reference.file) {
+                            files.push(reference.file);
+                        }
+                        continue;
+                    },
+                    None => continue,
                 };
                 if !ids.insert(id.clone()) {
                     continue;
@@ -331,6 +382,7 @@ impl SVGSVGElement {
         let content = PictureContent {
             own_version: self.content_version(no_gc),
             used,
+            files: self.owner_document().svg_files_behind(files),
         };
         (content, used_elements)
     }

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Other files that the use element of an inline SVG does not take</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; color: #00aa00; }
+  .aside { position: absolute; }
+</style>
+<script>
+  const fileHasRun = () => { document.body.style.background = "red"; };
+</script>
+<!-- Another origin that does not allow it, and a data: URL. -->
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="http://{{domains[www1]}}:{{ports[http][0]}}/_mozilla/mozilla/svg/resources/red.svg#red"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect id='red' width='10' height='10' fill='red'/%3E%3C/svg%3E#red"/></svg>
+<!-- Another type, a file that is not well-formed, and an id that is not in the file. -->
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="resources/red-as-text.svg#red"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="resources/red-broken.svg#red"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="resources/red.svg#not-there"/></svg>
+<!-- Scripts in a file do not run. -->
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="resources/active.svg#active"/></svg>
