@@ -40,6 +40,7 @@ use crate::async_runtime::spawn_task;
 use crate::connector::TlsConfig;
 use crate::cookie::ServoCookie;
 use crate::door::Door;
+use crate::fetch::methods::CancellationListener;
 use crate::http_loader::HttpState;
 
 /// Create a Request object for the initial HTTP request.
@@ -216,9 +217,15 @@ async fn run_ws_loop(
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
     mut stream: WebSocketStream<ConnectStream>,
+    cancellation_listener: Arc<CancellationListener>,
 ) {
+    let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
     loop {
         select! {
+            _ = &mut cancelled => {
+                let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
+                break;
+            }
             dom_msg = dom_receiver.recv() => {
                 trace!("processing dom msg: {:?}", dom_msg);
                 let dom_msg = match dom_msg {
@@ -314,6 +321,7 @@ pub(crate) async fn start_websocket(
     client: &net_traits::request::Request,
     tls_config: TlsConfig,
     dom_action_receiver: CallbackSetter<WebSocketDomAction>,
+    cancellation_listener: Arc<CancellationListener>,
 ) -> Result<Response, Error> {
     trace!("starting WS connection to {}", client.url());
 
@@ -367,6 +375,9 @@ pub(crate) async fn start_websocket(
         // No messages can be sent while CONNECTING, so the first DOM action
         // must be Abort or Close. Dropping `connection` releases the pending socket.
         _ = dom_receiver.recv() => return Err(Error::ConnectionClosed),
+        _ = cancellation_listener.clone().cancellation_notified() => {
+            return Err(Error::ConnectionClosed);
+        },
         result = connection => result?,
     };
 
@@ -381,7 +392,12 @@ pub(crate) async fn start_websocket(
         }
 
         trace!("about to start ws loop for {}", url);
-        spawn_task(run_ws_loop(dom_receiver, resource_event_sender, stream));
+        spawn_task(run_ws_loop(
+            dom_receiver,
+            resource_event_sender,
+            stream,
+            cancellation_listener,
+        ));
     } else {
         trace!("client closed connection for {}, not running loop", url);
     }

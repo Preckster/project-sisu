@@ -510,6 +510,11 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
         ),
         named(
             "web-storage",
+            "EndPrivateSession",
+            Message::Web(WebStorageThreadMsg::EndPrivateSession),
+        ),
+        named(
+            "web-storage",
             "CollectMemoryReport",
             Message::Web(WebStorageThreadMsg::CollectMemoryReport(reports())),
         ),
@@ -517,6 +522,11 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
             "indexed-db",
             "Exit",
             Message::IndexedDb(IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender()))),
+        ),
+        named(
+            "indexed-db",
+            "EndPrivateSession",
+            Message::IndexedDb(IndexedDBThreadMsg::EndPrivateSession),
         ),
         named(
             "indexed-db",
@@ -537,9 +547,19 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
             Message::Client(ClientStorageThreadMessage::Exit(sender())),
         ),
         named(
+            "client-storage",
+            "EndPrivateSession",
+            Message::Client(ClientStorageThreadMessage::EndPrivateSession),
+        ),
+        named(
             "cache-storage",
             "Exit",
             Message::Cache(CacheStorageThreadMessage::Exit(sender())),
+        ),
+        named(
+            "cache-storage",
+            "EndPrivateSession",
+            Message::Cache(CacheStorageThreadMessage::EndPrivateSession),
         ),
     ]
 }
@@ -600,6 +620,11 @@ fn network_arms_of_the_first_process() -> Vec<(&'static str, CoreResourceMsg)> {
         (
             "CollectMemoryReport",
             CoreResourceMsg::CollectMemoryReport(reports()),
+        ),
+        ("EndPrivateSession", CoreResourceMsg::EndPrivateSession),
+        (
+            "RetirePrivateSession",
+            CoreResourceMsg::RetirePrivateSession,
         ),
         (
             "Exit",

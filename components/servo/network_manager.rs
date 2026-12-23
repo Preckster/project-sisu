@@ -12,11 +12,13 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{CredentialsMode, Referrer, RequestBuilder, ServiceWorkersMode};
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
 use servo_base::generic_channel::{self, GenericCallback};
+use servo_constellation::PrivateSessionThreads;
 use servo_constellation_traits::EmbedderToConstellationMessage;
 use servo_url::ServoUrl;
 use url::Url;
 
 use crate::proxies::ConstellationProxy;
+use crate::site_data_manager::PageKind;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CacheEntry {
@@ -40,56 +42,57 @@ impl CacheEntry {
 /// therefore intentionally separate from `SiteDataManager`.
 pub struct NetworkManager {
     public_resource_threads: ResourceThreads,
-    private_resource_threads: ResourceThreads,
+    private: PrivateSessionThreads,
     constellation_proxy: ConstellationProxy,
 }
 
 impl NetworkManager {
     pub(crate) fn new(
         public_resource_threads: ResourceThreads,
-        private_resource_threads: ResourceThreads,
+        private: PrivateSessionThreads,
         constellation_proxy: ConstellationProxy,
     ) -> Self {
         Self {
             public_resource_threads,
-            private_resource_threads,
+            private,
             constellation_proxy,
         }
+    }
+
+    /// The network threads of the pages of `kind`.
+    fn resource_threads(&self, kind: PageKind) -> impl Iterator<Item = ResourceThreads> {
+        kind.of(
+            self.public_resource_threads.clone(),
+            self.private.resource_threads(),
+        )
     }
 
     /// Returns cache entries currently stored in the HTTP cache.
     ///
     /// The returned list contains one [`CacheEntry`] per unique cache key
     /// (URL) for which the networking layer currently maintains cached
-    /// responses.
-    ///
-    /// Both public and private browsing contexts are included in the result.
+    /// responses for the pages of `kind`.
     ///
     /// Note: The networking layer currently only implements an in-memory HTTP
     /// cache. Support for an on-disk cache is under development.
-    pub fn cache_entries(&self) -> Vec<CacheEntry> {
-        let public_entries = self.public_resource_threads.cache_entries();
-        let private_entries = self.private_resource_threads.cache_entries();
-
-        let unique_keys: HashSet<String> = public_entries
-            .into_iter()
-            .chain(private_entries)
+    pub fn cache_entries(&self, kind: PageKind) -> Vec<CacheEntry> {
+        let unique_keys: HashSet<String> = self
+            .resource_threads(kind)
+            .flat_map(|threads| threads.cache_entries())
             .map(|entry| entry.key)
             .collect();
 
         unique_keys.into_iter().map(CacheEntry::new).collect()
     }
 
-    /// Clears the network (HTTP) cache.
-    ///
-    /// This removes all cached network responses maintained by the networking
-    /// layer for both public and private browsing contexts.
+    /// Clears the network (HTTP) cache of the pages of `kind`.
     ///
     /// Note: The networking layer currently only implements an in-memory HTTP
     /// cache. Support for an on-disk cache is under development.
-    pub fn clear_cache(&self) {
-        self.public_resource_threads.clear_cache();
-        self.private_resource_threads.clear_cache();
+    pub fn clear_cache(&self, kind: PageKind) {
+        for threads in self.resource_threads(kind) {
+            threads.clear_cache();
+        }
     }
 
     /// Set the network online state. This controls the value of [`navigator.onLine`]
@@ -117,6 +120,9 @@ impl NetworkManager {
 #[derive(Clone, Debug)]
 pub struct DownloadFetch {
     pub url: Url,
+    /// Whether the file is a private page's: it is then asked for with the private session's
+    /// cookies and cache, and cancelled when that session ends.
+    pub private: bool,
     /// The page that the file was first asked from, if it is to be said again.
     pub referrer: Option<Url>,
     /// Ask for the file from this byte on (a range request), together with `validator`.
@@ -165,7 +171,11 @@ impl NetworkManager {
         let id = builder.id;
 
         let (events, receiver) = channel();
-        let core = self.public_resource_threads.core_thread.clone();
+        let core = if fetch.private {
+            self.private.resource_threads().core_thread
+        } else {
+            self.public_resource_threads.core_thread.clone()
+        };
         let cancel = core.clone();
         let mut answered = false;
         let callback = GenericCallback::new(move |message: Result<FetchResponseMsg, _>| {

@@ -2289,6 +2289,7 @@ async fn http_network_fetch(
                 request,
                 tls_config,
                 dom_action_receiver,
+                context.cancellation_listener.clone(),
             )
             .await
             {
@@ -2321,8 +2322,18 @@ async fn http_network_fetch(
                 fetch_terminated_sender,
             );
 
-            // This will only get the headers, the body is read later
-            let (response_stream, msg) = match response_future.await {
+            // This will only get the headers, the body is read later. A server that does not
+            // answer must not keep a cancelled request and its connection alive.
+            let cancelled = context
+                .cancellation_listener
+                .clone()
+                .cancellation_notified();
+            let answered = tokio::select! {
+                biased;
+                _ = cancelled => Err(NetworkError::LoadCancelled),
+                answered = response_future => answered,
+            };
+            let (response_stream, msg) = match answered {
                 Ok(wrapped_response) => wrapped_response,
                 Err(error) => return Response::network_error(error),
             };
@@ -2536,15 +2547,25 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let _ = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
-            if cancellation_listener.cancelled() {
+        let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
+        loop {
+            // Also a body that the server has stopped sending is left at once when cancelled.
+            let next = tokio::select! {
+                biased;
+                _ = &mut cancelled => None,
+                next = body_stream.try_next() => Some(next?),
+            };
+            if let Some(None) = next {
+                break;
+            }
+            let Some(Some(chunk)) = next else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;

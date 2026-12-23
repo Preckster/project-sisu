@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use log::warn;
 use servo::{
-    EmbedderControl, EmbedderControlId, NewWindowTypeHint, SimpleDialog, WebDriverCommandMsg,
-    WebDriverUserPrompt, WebDriverUserPromptAction, WebViewId,
+    EmbedderControl, EmbedderControlId, NewWindowTypeHint, PageKind, SimpleDialog,
+    WebDriverCommandMsg, WebDriverUserPrompt, WebDriverUserPromptAction, WebViewId,
 };
 use url::Url;
 

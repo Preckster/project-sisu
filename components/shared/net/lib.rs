@@ -821,6 +821,12 @@ pub enum CoreResourceMsg {
     /// The page is gone: forget the answers that are kept for its preloads and that no request
     /// has used. Only the constellation sends this.
     ForgetPreloadsOfPage(PipelineId),
+    /// The last private page is closed: cancel every request of private pages and drop all
+    /// that is kept for them. Only the constellation sends this.
+    EndPrivateSession,
+    /// No page of an ended private session is left: its thread may end. Only the constellation
+    /// sends this.
+    RetirePrivateSession,
     /// Set the minimum number of bytes to be sent before response reading is suspended.
     /// This has no effect outside HTTP or if backpressure was never requested to begin with.
     /// See [`crate::request::BackpressureMode`] for more details.

@@ -12,8 +12,11 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,8 +26,8 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
 use servo::{
-    CreateNewWebViewRequest, JSValue, LoadStatus, Opts, RenderingContext, WebView, WebViewBuilder,
-    WebViewDelegate,
+    CookieSource, CreateNewWebViewRequest, DownloadEvent, DownloadFetch, JSValue, LoadStatus, Opts,
+    PageKind, RenderingContext, StorageType, WebView, WebViewBuilder, WebViewDelegate,
 };
 use url::Url;
 
@@ -890,4 +893,442 @@ fn test_service_worker_install_of_an_ordinary_page_beside_a_private_one() {
 #[test]
 fn test_service_worker_install_of_an_ordinary_page_beside_an_ordinary_one() {
     service_worker_install_waits_for_its_kind_only(false, false);
+}
+
+// The end of a private session (`docs/design/ux/windows.md`, PV4 and PV5): when the last private
+// page is closed, the private set is empty for the next one, and nothing that is still under way
+// writes into it or into the ordinary set.
+
+/// What a private page is asked to keep, each kind of thing that the engine stores.
+const KEEP: &str = "
+    document.cookie = 'kept=private; max-age=1000';
+    localStorage.setItem('kept', 'private');
+    await caches.open('kept');
+    await (await fetch('/file')).text();
+    await navigator.serviceWorker.register('/worker.js');
+    return 'kept'";
+
+/// The same things, read back.
+const KEPT: &str = "
+    const registration = await navigator.serviceWorker.getRegistration();
+    const databases = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('db');
+        request.onsuccess = () => {
+            resolve(Array.from(request.result.objectStoreNames).join());
+            request.result.close();
+        };
+        request.onerror = () => reject(request.error);
+    });
+    return [document.cookie, localStorage.getItem('kept'), await caches.has('kept'),
+            databases, Boolean(registration)].join()";
+
+const NOTHING: &str = ",,false,,false";
+
+/// A cookie, `localStorage`, a cache of the Cache API, IndexedDB, a file in the HTTP cache and a
+/// service worker registration stay while one private page is open, and are gone once none is.
+/// The ordinary ones stay.
+#[test]
+fn test_end_of_private_session() {
+    let servo_test = servo_test();
+    let (_server, url, seen) = counting_server();
+    let ordinary = Page::open(&servo_test, &url, ORDINARY);
+    assert_eq!(
+        ordinary.await_string("localStorage.setItem('kept', 'ordinary'); return 'kept'"),
+        "kept"
+    );
+
+    // Twice: the threads made for the second session are ended too.
+    for round in 1..=2 {
+        let first = Page::open(&servo_test, &url, PRIVATE);
+        assert_eq!(first.await_string(KEPT), NOTHING, "round {round}");
+        assert_eq!(first.await_string(WRITE), "written");
+        assert_eq!(first.await_string(KEEP), "kept");
+        let second = Page::open(&servo_test, &url, PRIVATE);
+
+        drop(first);
+        assert_eq!(
+            second.await_string(KEPT),
+            "kept=private,private,true,secret,true",
+            "round {round}: another private page is open"
+        );
+        let requests_before = requests(&seen, "/file");
+        assert_eq!(
+            second.await_string("await (await fetch('/file')).text(); return 'fetched'"),
+            "fetched"
+        );
+        assert_eq!(requests(&seen, "/file"), requests_before, "round {round}");
+
+        drop(second);
+        let next = Page::open(&servo_test, &url, PRIVATE);
+        assert_eq!(next.await_string(KEPT), NOTHING, "round {round}");
+        assert_eq!(
+            next.await_string("await (await fetch('/file')).text(); return 'fetched'"),
+            "fetched"
+        );
+        assert_eq!(
+            requests(&seen, "/file"),
+            requests_before + 1,
+            "round {round}: the next session asks for the file again"
+        );
+        drop(next);
+    }
+    assert_eq!(ordinary.string("localStorage.getItem('kept')"), "ordinary");
+}
+
+/// What a page of `private` kind keeps, for the calls of the embedder to find and to clear.
+fn keep_for_the_embedder(page: &Page, private: bool) {
+    let name = if private { "private" } else { "ordinary" };
+    assert_eq!(
+        page.await_string(&format!(
+            "document.cookie = '{name}=1; max-age=1000';
+             localStorage.setItem('k', '1');
+             sessionStorage.setItem('k', '1');
+             await (await fetch('/{name}')).text();
+             return 'kept'"
+        )),
+        "kept"
+    );
+}
+
+/// The kinds of data listed for `kind`, and the cached files and cookies.
+fn listed(servo_test: &ServoTest, url: &Url, kind: PageKind) -> (StorageType, usize, Vec<String>) {
+    let site_data = servo_test.servo().site_data_manager();
+    let types = site_data
+        .site_data(kind, StorageType::all())
+        .iter()
+        .fold(StorageType::empty(), |all, site| all | site.storage_types());
+    let cached = servo_test
+        .servo()
+        .network_manager()
+        .cache_entries(kind)
+        .len();
+    let mut cookies: Vec<String> = site_data
+        .cookies_for_url(kind, url.clone(), CookieSource::HTTP)
+        .iter()
+        .map(|cookie| cookie.name().to_owned())
+        .collect();
+    cookies.sort();
+    (types, cached, cookies)
+}
+
+/// Clearing one kind leaves the other alone, and so does listing it.
+#[test]
+fn test_clearing_one_kind_leaves_the_other() {
+    let servo_test = servo_test();
+    for (cleared, left, left_name) in [
+        (PageKind::Private, PageKind::Ordinary, "ordinary"),
+        (PageKind::Ordinary, PageKind::Private, "private"),
+    ] {
+        // Another server for each round, so that nothing is in a cache from the last one.
+        let (_server, url, _) = counting_server();
+        let ordinary = Page::open(&servo_test, &url, ORDINARY);
+        let private = Page::open(&servo_test, &url, PRIVATE);
+        keep_for_the_embedder(&ordinary, false);
+        keep_for_the_embedder(&private, true);
+
+        let site_data = servo_test.servo().site_data_manager();
+        let network = servo_test.servo().network_manager();
+        let done = Rc::new(Cell::new(false));
+        let noted = done.clone();
+        site_data.clear_session_cookies(cleared, Some(Box::new(move || noted.set(true))));
+        spin(&servo_test, "the session cookies to be cleared", || {
+            done.get()
+        });
+        done.set(false);
+        let noted = done.clone();
+        site_data.clear_cookies(cleared, Some(Box::new(move || noted.set(true))));
+        spin(&servo_test, "the cookies to be cleared", || done.get());
+        let sites: Vec<String> = site_data
+            .site_data(PageKind::Both, StorageType::all())
+            .iter()
+            .map(|site| site.name())
+            .collect();
+        let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
+        site_data.clear_site_data(cleared, &sites, StorageType::Local | StorageType::Session);
+        network.clear_cache(cleared);
+
+        assert_eq!(
+            listed(&servo_test, &url, cleared),
+            (StorageType::empty(), 0, vec![]),
+            "cleared: {cleared:?}"
+        );
+        let (types, cached, cookies) = listed(&servo_test, &url, left);
+        assert_eq!(types, StorageType::all(), "left: {left:?}");
+        assert!(cached > 0, "left: {left:?}");
+        assert!(
+            cookies.contains(&left_name.to_owned()),
+            "left: {left:?}, {cookies:?}"
+        );
+        site_data.clear_cookies(PageKind::Both, None);
+        site_data.clear_site_data(
+            PageKind::Both,
+            &sites,
+            StorageType::Local | StorageType::Session,
+        );
+        network.clear_cache(PageKind::Both);
+    }
+}
+
+/// A private page that is busy when its session ends runs on, and then writes and asks. Nothing
+/// of it reaches the next private session or ordinary pages, and no request reaches the server.
+#[test]
+fn test_late_writes_of_an_ended_private_session() {
+    let servo_test = servo_test();
+    let (_server, url, seen) = counting_server();
+    let old = Page::open(&servo_test, &url, PRIVATE);
+    old.run(
+        "setTimeout(() => {
+             const end = Date.now() + 3000;
+             while (Date.now() < end) {}
+             localStorage.setItem('late', '1');
+             document.cookie = 'late=1; max-age=1000';
+             new BroadcastChannel('late').postMessage('late');
+             fetch('/late', {keepalive: true});
+         }, 0)",
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    drop(old);
+
+    let next = Page::open(&servo_test, &url, PRIVATE);
+    let ordinary = Page::open(&servo_test, &url, ORDINARY);
+    for page in [&next, &ordinary] {
+        page.run(
+            "window.heard = 0;
+             window.channel = new BroadcastChannel('late');
+             channel.onmessage = () => heard++",
+        );
+    }
+    let start = Instant::now();
+    spin(&servo_test, "the old script to end", || {
+        start.elapsed() > Duration::from_secs(5)
+    });
+    for page in [&next, &ordinary] {
+        assert_eq!(
+            page.string("[localStorage.getItem('late'), document.cookie, heard].join()"),
+            ",,0"
+        );
+    }
+    assert_eq!(requests(&seen, "/late"), 0);
+}
+
+/// What the server of [`holding_server`] noted: each request as `path cookie=...`, and
+/// `closed path` when the browser closed the connection that last asked for `path`.
+type Noted = Arc<Mutex<Vec<String>>>;
+
+/// A server that shows what the browser does with a connection. `/stall-headers` is never
+/// answered, `/stall-body` sends the first bytes only, `/ws` is a WebSocket, and every other
+/// path is a page on a connection that is kept.
+fn holding_server() -> (Url, Noted) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let noted: Noted = Default::default();
+    let record = noted.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let record = record.clone();
+            std::thread::spawn(move || hold(stream, &record));
+        }
+    });
+    (url, noted)
+}
+
+fn hold(mut stream: TcpStream, noted: &Mutex<Vec<String>>) {
+    let mut last = String::new();
+    let mut buffer = [0; 8192];
+    loop {
+        // The request line and headers, peeked first so that a WebSocket's can be left for it.
+        let Ok(length) = stream.peek(&mut buffer) else {
+            break;
+        };
+        if length == 0 {
+            break;
+        }
+        let head = String::from_utf8_lossy(&buffer[..length]).into_owned();
+        let Some(end) = head.find("\r\n\r\n") else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+        let cookie = head
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("cookie: ")
+                    .or(line.strip_prefix("Cookie: "))
+            })
+            .unwrap_or("-");
+        noted
+            .lock()
+            .unwrap()
+            .push(format!("{path} cookie={cookie}"));
+        last = path;
+        if last == "/ws" {
+            let Ok(mut socket) = tungstenite::accept(stream) else {
+                return;
+            };
+            while socket.read().is_ok() {}
+            noted.lock().unwrap().push(format!("closed {last}"));
+            return;
+        }
+        if stream.read_exact(&mut buffer[..end + 4]).is_err() {
+            break;
+        }
+        let answer = match last.as_str() {
+            "/stall-headers" => "",
+            "/stall-body" => {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nfirst"
+            },
+            _ => {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 15\r\n\r\n<!DOCTYPE html>"
+            },
+        };
+        if stream.write_all(answer.as_bytes()).is_err() {
+            break;
+        }
+    }
+    noted.lock().unwrap().push(format!("closed {last}"));
+}
+
+fn wait_for_line(servo_test: &ServoTest, noted: &Mutex<Vec<String>>, start: &str) {
+    spin(servo_test, start, || {
+        noted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.starts_with(start))
+    });
+}
+
+/// Requests under way are cancelled, also ones that outlive their page (`keepalive`) and ones
+/// whose server is silent, and connections that are kept for later are closed.
+#[test]
+fn test_requests_of_an_ended_private_session() {
+    let servo_test = servo_test();
+    let (url, noted) = holding_server();
+    // Nothing of the page's own is left on this connection but the pool's.
+    let page = Page::open(&servo_test, &url, PRIVATE);
+    page.run(
+        "fetch('/stall-headers', {keepalive: true});
+         fetch('/stall-body', {keepalive: true})",
+    );
+    wait_for_line(&servo_test, &noted, "/stall-headers");
+    wait_for_line(&servo_test, &noted, "/stall-body");
+    assert_eq!(
+        page.await_string("await (await fetch('/kept')).text(); return 'ok'"),
+        "ok"
+    );
+    drop(page);
+    for path in ["/stall-headers", "/stall-body", "/kept"] {
+        wait_for_line(&servo_test, &noted, &format!("closed {path}"));
+    }
+}
+
+/// An open WebSocket is closed also when its page is busy and cannot close it itself.
+#[test]
+fn test_web_socket_of_an_ended_private_session() {
+    let servo_test = servo_test();
+    let (url, noted) = holding_server();
+    let page = Page::open(&servo_test, &url, PRIVATE);
+    page.run(
+        "window.socket = new WebSocket('/ws');
+         socket.onopen = () => setTimeout(() => {
+             const end = Date.now() + 8000;
+             while (Date.now() < end) {}
+         }, 0)",
+    );
+    wait_for_line(&servo_test, &noted, "/ws");
+    std::thread::sleep(Duration::from_millis(500));
+    servo_test.servo().spin_event_loop();
+    let start = Instant::now();
+    drop(page);
+    wait_for_line(&servo_test, &noted, "closed /ws");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "closed after {:?}, when the page was done",
+        start.elapsed()
+    );
+    // Let the busy page finish before the test ends.
+    std::thread::sleep(Duration::from_secs(8).saturating_sub(start.elapsed()));
+}
+
+/// The next event of a download, or `None` if it ended without saying how.
+fn next_event(servo_test: &ServoTest, events: &Receiver<DownloadEvent>) -> Option<DownloadEvent> {
+    let received = RefCell::new(None);
+    spin(servo_test, "the download", || match events.try_recv() {
+        Ok(event) => {
+            *received.borrow_mut() = Some(Some(event));
+            true
+        },
+        Err(TryRecvError::Disconnected) => {
+            *received.borrow_mut() = Some(None);
+            true
+        },
+        Err(TryRecvError::Empty) => false,
+    });
+    received.into_inner().unwrap()
+}
+
+/// A download that the embedder asks for has the cookies of its kind, and a private one that is
+/// still running is cancelled when the session ends (PV5).
+#[test]
+fn test_downloads_of_a_private_session() {
+    let servo_test = servo_test();
+    let (url, noted) = holding_server();
+    let ordinary = Page::open(&servo_test, &url, ORDINARY);
+    ordinary.run("document.cookie = 'kind=ordinary; max-age=1000'");
+    // The same host and port, so the two would see each other's cookie if they shared a set.
+    let private = Page::open(&servo_test, &url, PRIVATE);
+    private.run("document.cookie = 'kind=private; max-age=1000'");
+
+    let download = |private| {
+        let events = servo_test
+            .servo()
+            .network_manager()
+            .fetch_download(DownloadFetch {
+                url: url.join("/stall-body").unwrap(),
+                private,
+                referrer: None,
+                from_byte: None,
+                validator: None,
+            })
+            .unwrap();
+        assert!(matches!(
+            next_event(&servo_test, &events),
+            Some(DownloadEvent::Answer(..))
+        ));
+        assert!(matches!(
+            next_event(&servo_test, &events),
+            Some(DownloadEvent::Chunk(..))
+        ));
+        events
+    };
+    let ordinary_events = download(ORDINARY);
+    let private_events = download(PRIVATE);
+    let asked: Vec<String> = noted
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.starts_with("/stall-body"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "/stall-body cookie=kind=ordinary",
+            "/stall-body cookie=kind=private"
+        ]
+    );
+
+    drop(private);
+    assert!(
+        matches!(
+            next_event(&servo_test, &private_events),
+            Some(DownloadEvent::Failed(..))
+        ),
+        "the private download was not stopped"
+    );
+    wait_for_line(&servo_test, &noted, "closed /stall-body");
+    assert!(matches!(
+        ordinary_events.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
 }
