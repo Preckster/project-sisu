@@ -94,6 +94,8 @@ pub struct Handle {
     pub received: Mutex<Vec<u8>>,
     /// It takes no bytes while this is set.
     pub full: AtomicBool,
+    /// It draws no frame for the bytes it takes. A frame brings a `FrameDone` back to the server.
+    pub no_frames: AtomicBool,
     /// `play` takes this many milliseconds.
     pub play_takes: AtomicU64,
     pub ended: AtomicBool,
@@ -281,7 +283,7 @@ impl Player for PretendPlayer {
             handle.tell(PlayerEvent::DurationChanged(duration));
         }
         handle.tell(PlayerEvent::PositionChanged(number as f64));
-        if handle.renderer.is_some() {
+        if handle.renderer.is_some() && !handle.no_frames.load(Ordering::SeqCst) {
             handle.draw(frame(2, 2, number as u8));
             // As the GStreamer player says after a frame.
             handle.tell(PlayerEvent::VideoFrameUpdated);
@@ -353,6 +355,7 @@ impl Backend for PretendBackend {
             asked: Default::default(),
             received: Default::default(),
             full: Default::default(),
+            no_frames: Default::default(),
             play_takes: Default::default(),
             ended: Default::default(),
             dropped: Default::default(),

@@ -108,7 +108,8 @@ fn the_server_sleeps_while_its_players_wait() {
     let wakes = wakes_in(Duration::from_millis(2000));
     assert!(wakes <= 10, "a full player that is paused: {wakes} wakes");
     // What is buffered has not been looked at for a while. Bytes that are taken that late are
-    // still told to the element.
+    // still told to the element, also when no frame makes the element answer.
+    handle.no_frames.store(true, Ordering::SeqCst);
     *handle.ranges.lock().unwrap() = Some(vec![0.0..9.0]);
     handle.full.store(false, Ordering::SeqCst);
     until("the bytes that waited", || {
