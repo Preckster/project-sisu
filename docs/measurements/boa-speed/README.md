@@ -28,7 +28,9 @@ A site is named by its position in [`compatibility-target-sites.csv`](../compati
 
 The scripts belong to the sites. They are kept outside the repository and never committed; `frozen.tsv` holds only sizes and sums.
 
-`../boa-vs-spidermonkey/record_sites.py` makes a recording. Sites change every day, so **a new recording is another benchmark**: `bench.py run` refuses scripts that are not those of `frozen.tsv`. If the recording of 22 December 2026 is lost, record again, run `bench.py freeze`, and measure the baseline again with the Boa of the baseline (the fork's commit `a15823b0`) before anything is compared.
+`../boa-vs-spidermonkey/record_sites.py` makes a recording. Sites change every day, so **a new recording is another benchmark**: `bench.py run` refuses scripts that are not those of `frozen.tsv`. If the recording is lost, record again, run `bench.py freeze`, and measure the baseline again with the Boa of the baseline (the fork's commit `a15823b0`) before anything is compared.
+
+That has happened once: the recording of 22 December 2026 is lost, except for positions 21, 53 and 135.
 
 ## Run it
 

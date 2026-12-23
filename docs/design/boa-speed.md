@@ -347,7 +347,7 @@ What they are fed by, measured on the recording of 22 December (heavy sites, by 
 
 The right column is the honest one: twelve domains of one company are not twelve sites. The table is from `overlap.py` and `function-overlap`; the raw output is not in the repository.
 
-The share that is the same a day later needs a second recording, on 23 December.
+**The same a day later:** the sites were recorded again on 23 December 2026, about a day after the first time. 54.8% of the bytes were the same file on the same site, and 58.7% without the five sites that gave no scripts on the second day (positions 46, 99, 131, 167 and 170). On the middle site it is 57.4%; two sites had not changed at all, and on 40 less than half was the same. So code that is kept between visits by whole files (step 7 of the plan) can serve little more than half of a site's script on the next day. How much single functions would add is not known: the texts of the first recording are lost.
 
 **Where they stand:** A as a whole picture is dead, with holes it is open. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
 
