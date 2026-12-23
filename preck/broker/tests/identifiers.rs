@@ -309,11 +309,11 @@ fn check_12_an_answer_that_was_kept_for_another_process_is_neither_named_nor_rep
     let names = [&kept, &others];
     assert_eq!(
         names_passed_on(&first, preloading(&own(), None, &names)),
-        [kept.clone()]
+        std::slice::from_ref(&kept)
     );
     assert_eq!(
         names_passed_on(&second, preloading(&own(), None, &names)),
-        [others.clone()]
+        std::slice::from_ref(&others)
     );
     assert_eq!((first.refused(), second.refused()), (0, 0));
 
