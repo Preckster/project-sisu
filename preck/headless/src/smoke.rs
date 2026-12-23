@@ -94,6 +94,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_frame_of_another_site_loads(&server, &options.load));
     report(check_page_left_while_frames_load(&server, &options.load));
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
+    report(check_sandbox_after_back(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
         ("same", "other"),
@@ -1088,6 +1089,79 @@ fn check_back_over_a_frame(
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A page that is loaded again from the history, or reloaded, has the limits that the frame or
+/// window that holds it has then, not none (issue #925).
+fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "sandbox: Back and reload keep the limits of a frame and of its window".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut options = options.clone();
+    // One step of history is kept, so that going back two steps loads the page again.
+    options
+        .shell
+        .preferences
+        .push("session_history_max_length=1".to_owned());
+    let sandboxed = "null under own";
+    let free = "own under own";
+    let cases = [
+        ("no-scripts", "first nothing; back nothing".to_owned()),
+        ("scripts", format!("first {sandboxed}; back {sandboxed}")),
+        // The attribute is changed after the last load, before Back.
+        ("added", format!("first {free}; back {sandboxed}")),
+        (
+            "removed",
+            format!("first {sandboxed}; back {free}; parent reads yes"),
+        ),
+        ("referrer", "first own under null; back own under null".to_owned()),
+        (
+            "referrer-added",
+            format!("first {free}; back own under null"),
+        ),
+        // A frame of another site, which does not see its own `<iframe>`.
+        (
+            "reload",
+            "first other under own; reloaded null under own".to_owned(),
+        ),
+        ("popup", "first null under none; back null under none".to_owned()),
+        (
+            "popup-escape",
+            "first own under none; back own under none".to_owned(),
+        ),
+    ];
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(&options)?;
+        for (case, wanted) in &cases {
+            let url = server.url(&format!("/sandbox-back.html?case={case}"));
+            let wanted = format!("sandbox back, {case}: {wanted}.");
+            match collect_page_when(&mut run, &url, 4 * PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            }) {
+                Ok(page) if page.text.contains(&wanted) => {},
+                Ok(page) => result
+                    .problems
+                    .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+                Err(error) => result
+                    .problems
+                    .push(format!("could not load the page of {case}: {error}")),
+            }
+        }
+        run.finish();
+        Ok::<_, Error>(())
+    });
+    if let Err(error) = outcome {
+        result
+            .problems
+            .push(format!("could not start the browser: {error}"));
     }
     if !refusals.is_empty() {
         result
