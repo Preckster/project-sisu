@@ -512,6 +512,11 @@ fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
     let _held = port
         .try_recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("passed on"));
+    // A record that is closed while the gate is still sending the fetch on has it cancelled by
+    // the gate as well. One message more, and the gate is done with the fetch.
+    gate.send(CoreResourceMsg::Cancel(vec![id]))
+        .expect("the gate takes it");
+    assert_eq!(cancelled(&port), [id]);
     record.close();
     gate.send(CoreResourceMsg::Cancel(vec![id]))
         .expect("the gate takes it");
