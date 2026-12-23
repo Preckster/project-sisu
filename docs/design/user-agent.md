@@ -7,6 +7,7 @@
 # The user agent that the engine sends to sites
 
 - **Date:** 11 December 2026
+- **Changed:** 22 December 2026, [#658](https://github.com/Preckster/project-sisu/issues/658): the string now has `Gecko/20100101` too ([section 9](#9-the-gecko-token-22-december-2026), measured on 22 and 23 December). Sections 1, 3 and 7 are the measurement of 11 December
 - **Issue:** [#220](https://github.com/Preckster/project-sisu/issues/220)
 - **Comes from:** [`own-requests.md`](own-requests.md), section 13 and follow-up 9
 - **Scripts and results:** [`user-agent/measure/`](user-agent/measure/) and [`user-agent/results/`](user-agent/results/), next to this document
@@ -22,7 +23,7 @@ The engine's user agent for pages ended in `Firefox/153.0`, and the roadmap comm
 | The same string in both modes, and for everybody of one version and system | It has two inputs, the system and the version. [Section 5](#5-the-same-for-everybody) |
 | Set in one place, covered by a test | `UserAgentPlatform::to_user_agent_string` in `components/config/prefs.rs`, with the product's name as one constant. Eight unit tests. [Section 6](#6-where-it-is-set-and-how-it-is-tested) |
 
-**The choice, in one line.** Name the engine and the product, say what the engine is, and keep one compatibility token for Firefox, because without it real sites turn the browser away. The string is `Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 UnnamedBrowser/0.9.0 Firefox/153.0` on Linux, where `UnnamedBrowser` is the placeholder for the product's name. This is a trade, and it is the owner's to change: one constant (`FIREFOX_COMPATIBILITY_VERSION`) set to `None` gives the string that names nothing else, and the cost of that is listed in section 3.3.
+**The choice, in one line.** Name the engine and the product, say what the engine is, and keep two compatibility tokens of Firefox's string, because without them real sites turn the browser away. The string is `Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Servo/0.9.0 UnnamedBrowser/0.9.0 Firefox/153.0` on Linux, where `UnnamedBrowser` is the placeholder for the product's name. `Gecko/20100101` and `Firefox/153.0` are claims for compatibility only: the engine is neither. This is a trade, and it is the owner's to change: one constant (`FIREFOX_COMPATIBILITY_VERSION`) set to `None` gives the string that names nothing else, and the cost of that is listed in section 3.3.
 
 ## 1. What it was, and who reads it
 
@@ -37,7 +38,7 @@ The five strings below are the ones tried. `SYSTEM` is the system part (`X11; Li
 | Mode | String | What it says |
 | --- | --- | --- |
 | `firefox` | `Mozilla/5.0 (SYSTEM; rv:153.0) Servo/V Firefox/153.0` | Today's. The engine, and then that it is Firefox |
-| `compat` | `Mozilla/5.0 (SYSTEM; rv:153.0) Servo/V P/V Firefox/153.0` | **The choice.** The engine and the product, each with its version, and one token for Firefox that says what the sites may assume |
+| `compat` | `Mozilla/5.0 (SYSTEM; rv:153.0) Servo/V P/V Firefox/153.0` | The choice of 11 December. The engine and the product, each with its version, and one token for Firefox that says what the sites may assume. `compatgecko`, the string since 22 December, adds `Gecko/20100101` after the brackets ([section 9](#9-the-gecko-token-22-december-2026)) |
 | `gecko` | `Mozilla/5.0 (SYSTEM; rv:153.0) Gecko/20100101 Servo/V P/V` | The engine and the product, and the two tokens that Gecko's own string has |
 | `mozilla` | `Mozilla/5.0 (SYSTEM) Servo/V P/V` | The engine and the product, behind the start that every browser sends |
 | `bare` | `P/V Servo/V` | The engine and the product, and nothing else |
@@ -84,12 +85,12 @@ Of the 24 sites that differ without the token, 7 are worse for the person (3 ref
 
 ## 4. The choice
 
-**`compat`.** The engine and the product are named with their versions, and one compatibility token for Firefox stays.
+**`compatgecko`** since 22 December 2026: `compat` with `Gecko/20100101` ([section 9](#9-the-gecko-token-22-december-2026)). The engine and the product are named with their versions, and two compatibility tokens stay. What follows was written for `compat` and holds for both.
 
 - It is the only string that changes nothing for the 171 sites that load. The strings that drop the token cost something real on a list of the sites that most people use (3 refusals among the 171, Google's home page, eBay).
 - It is honest in the way that matters to the person and the site: the engine is named (`Servo/V`), the product is named (`P/V`), and the Firefox token is a compatibility claim that the note and the code both say is one. It is what Edge and Opera do with Chrome: a compatibility token, then their own. It is not the whole of "honest": a site that reads only the Firefox token sees Firefox. The issue's own wording, "an honest engine token, plus what compatibility needs", is this.
 - Dropping it is one constant and a re-run. Section 3.3 is the cost of doing so now; a later owner's decision can weigh it against the roadmap's wording.
-- **`Gecko/20100101` is left out**: the engine is not Gecko, and the measurement shows it buys nothing.
+- **`Gecko/20100101` is in, as one more claim only for compatibility**: the engine is not Gecko. It was left out on 11 December because `gecko`, which has no Firefox token, showed that it buys nothing there. Next to the Firefox token it does: some servers answer `403` without it (section 9).
 
 **Kept as it was:** the system part (`X11; Linux x86_64`, `Windows NT 10.0; Win64; x86_64`, `Macintosh; Intel Mac OS X 10.15`, and the phones'). It is the family and the processor, nothing finer, and a change would only make this string unlike every other copy of the same version. On Windows it says `x86_64` where Firefox says `x64`; that is left, because changing it is a change in what the sites see that this note did not measure.
 
@@ -106,7 +107,8 @@ There is no code that reads a mode today (the modes are in the specification, [`
 **One place:** `components/config/prefs.rs`.
 
 - `PRODUCT_TOKEN` (`"UnnamedBrowser"`): the product's name. **Replace this one constant** when the product is named.
-- `FIREFOX_COMPATIBILITY_VERSION` (`Some("153.0")`): the compatibility token; `None` removes it, and with it `rv:`.
+- `FIREFOX_COMPATIBILITY_VERSION` (`Some("153.0")`): the compatibility token; `None` removes it, and with it `rv:` and `Gecko/20100101`.
+- `GECKO_COMPATIBILITY_TOKEN` (`"Gecko/20100101"`): the second compatibility token. The date is frozen; it is the one that `navigator.productSub` gives.
 - `user_agent_string(system, version, firefox_compatibility)`: the one function that builds the string. `UserAgentPlatform::to_user_agent_string` calls it; `Preferences::default()` and `servo:default-user-agent` call that.
 
 **Servo files changed (one):** `components/config/prefs.rs`. The note adds files under `docs/design/` and one line to `README.md`; the tests are in the same Servo file (`mod user_agent_tests`), which `./mach test-unit` already runs for `servo-config`, so `docs/checks.md` needs no new row.
@@ -114,15 +116,17 @@ There is no code that reads a mode today (the modes are in the specification, [`
 **Tests** (`./mach test-unit -p servo-config`; eight, all new in this change):
 
 1. the string names the engine and the product, each once, with the version;
-2. the shipped string has exactly the form that was measured (`compat`), on every platform;
-3. the only other browser it names is the Firefox token, and it names no Gecko, Chrome, Safari or WebKit;
+2. the shipped string has exactly the form that was measured (`compatgecko`), on every platform;
+3. the only other names are the Firefox and Gecko tokens, each once, and it names no Chrome, Safari or WebKit;
 4. with the token turned off it names no other browser at all, and has no `rv:`;
 5. `rv:` and `Firefox/` carry the same version, written as Firefox writes it;
 6. the product's name is one valid HTTP token, so that replacing it cannot break the header;
 7. the string is a valid header value (printable ASCII, no line break), on every platform, with and without the token;
 8. `Preferences::default().user_agent` is the function's output, and asked twice it is the same.
 
-**Checked in the engine:** a default `servoshell` (no `--user-agent`), built from this change, loaded `https://httpbin.org/user-agent`, which echoes the header it received, and `servo:default-user-agent`. Both gave `Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 UnnamedBrowser/0.9.0 Firefox/153.0`.
+**The header and `navigator`** (since #658): `test_user_agent_header_and_navigator_agree` in `components/servo/tests/javascript_evaluator.rs` (`./mach test-unit -p servo`) loads a page from a local server, and requires that every request the server saw carried the string that `navigator.userAgent` gives, that this is the preference's default, and that it has `Gecko/20100101`.
+
+**Checked in the engine** (11 December, before #658): a default `servoshell` (no `--user-agent`), built from this change, loaded `https://httpbin.org/user-agent`, which echoes the header it received, and `servo:default-user-agent`. Both gave `Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.9.0 UnnamedBrowser/0.9.0 Firefox/153.0`.
 
 ## 7. What this does not show
 
@@ -145,3 +149,37 @@ python3 docs/design/user-agent/measure/summary.py OUT --markdown --positions
 ```
 
 Then load the sites that `--positions` names again, with `measure/retest.sh SECOND_OUT docs/measurements/compatibility-target-sites.csv POSITION…`, and give `summary.py` that directory with `--also` (the same `--also` takes a second run of `curl_sites.py` for the `curl` part). `measure/keep_binary.sh` keeps a copy of the binaries when other jobs build in the same tree. `measure/counts.py` prints the counts of section 3.2 from `results/first/`. To try a string of your own, add it to `CANDIDATES` in `run_sites.py`.
+
+## 9. The Gecko token, 22 December 2026
+
+The server of `office.com`, and the one of Microsoft's consent script (`wcpstatic.microsoft.com`), answer `403` to a string that has `Firefox/` and no `Gecko/` ([`site-looks.md`, section 5](../measurements/site-looks.md#5-the-user-agent-and-microsoft)). `Gecko/20100101` is added. **It is one more claim only for compatibility:** the engine is not Gecko. The string still names our engine and our product, and is the same for everybody (section 5).
+
+**How it was measured.** The 200 sites again, with `compat` (the reference), `compatgecko` and `compat2` (the reference a second time), loaded in turns, four sites at a time, on a release build of `dev` at `e9ace107b78` with this change; `curl` twice. Runs of 22 and 23 December. The 10 sites that differed in the engine were loaded a second time, all three strings, and a difference counts only if it shows both times.
+
+| | Compared | Differ, both runs | Won | Lost | Changed, neither |
+| --- | --- | --- | --- | --- | --- |
+| Server answers (`curl`) | 196 | 2 | 2 | 0 | 0 |
+| Pages in the engine | 179 | 4 | 2 | 1 | 1 |
+
+| Site | With `compat` | With `compatgecko` | Counted as |
+| --- | --- | --- | --- |
+| `office.com` | `403`, "Error 403" | the Microsoft 365 page | won |
+| `uefa.com` | `403`, "Request Blocked" | the site | won |
+| `ulta.com` | loads | the screenshot times out | lost; the reason is not known |
+| `canva.com` | "Unsupported client" | the site's title, and a blank page | neither: it cannot be used either way |
+
+More sites are won than lost, so the token is in. Counting `canva.com` as lost too would make it two against two. (`site-looks.md` found the blank page with Firefox's own string as well.) The consent script, which is not one of the 200 front pages, was asked by `curl` alone on 23 December: `403` without the token, `200` with it.
+
+**Seen once, and not counted:** `claude.ai`, `fandom.com` and `poshmark.com` timed out under `compatgecko` in the first run and loaded in the second; `vinted.com` had less text and `grubhub.com` another page in the first run only; `doordash.com` loaded only with the token in the first run. 18 loads of the 200 failed under `compat`, 12 under `compat2` and 15 under `compatgecko` in the first run. From site 40 on, engine processes over 6 GB or older than 200 seconds were ended; that happened on `github.com` only, under `compat` and `compatgecko` alike.
+
+Section 7's limits hold here too, except that this is a release build. [`results/658/`](user-agent/results/658/) has every load and `summary.txt`. To repeat it:
+
+```sh
+M=docs/design/user-agent/measure
+S=docs/measurements/compatibility-target-sites.csv
+python3 $M/curl_sites.py OUT $S --modes compat,compatgecko,compat2
+python3 $M/run_sites.py OUT $S 1 200 --jobs 4 --modes compat,compatgecko,compat2
+python3 $M/curl_sites.py SECOND_OUT $S --modes compat,compatgecko,compat2
+MODES=compat,compatgecko,compat2 bash $M/retest.sh SECOND_OUT $S POSITION...
+python3 $M/summary.py OUT --also SECOND_OUT --reference compat --markdown
+```

@@ -35,12 +35,12 @@ impl<D: DomTypes> IDLInterface for TestJson<D> {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestJson;
 
-    const PROTO_FIRST: u16 = 17;
-    const PROTO_LAST: u16 = 18;
+    const PROTO_FIRST: u16 = 18;
+    const PROTO_LAST: u16 = 19;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestJson` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `17..=18` are `TestJson` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `18..=19` are `TestJson` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl<D: DomTypes> js::dom::DomObject for TestJson<D> {
@@ -53,7 +53,7 @@ unsafe impl<D: DomTypes> js::dom::DomObject for TestJson<D> {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (17..=18).contains(&proto_id)
+        (18..=19).contains(&proto_id)
     }
 }
 
@@ -89,12 +89,12 @@ impl<D: DomTypes> IDLInterface for TestJsonChild<D> {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestJsonChild;
 
-    const PROTO_FIRST: u16 = 18;
-    const PROTO_LAST: u16 = 18;
+    const PROTO_FIRST: u16 = 19;
+    const PROTO_LAST: u16 = 19;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestJsonChild` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `18..=18` are `TestJsonChild` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `19..=19` are `TestJsonChild` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl<D: DomTypes> js::dom::DomObject for TestJsonChild<D> {
@@ -107,7 +107,7 @@ unsafe impl<D: DomTypes> js::dom::DomObject for TestJsonChild<D> {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (18..=18).contains(&proto_id)
+        (19..=19).contains(&proto_id)
     }
 }
 

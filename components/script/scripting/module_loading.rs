@@ -58,8 +58,11 @@ use crate::dom::promise::promisenativehandler::{Callback, PromiseNativeHandler};
 #[cfg(feature = "spidermonkey")]
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 #[cfg(feature = "spidermonkey")]
+use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
+#[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
 #[cfg(feature = "spidermonkey")]
+use crate::dom::workletglobalscope::WorkletGlobalScope;
 use crate::realms::enter_auto_realm;
 #[cfg(feature = "spidermonkey")]
 use crate::runtime::script_runtime::IntroductionType;
@@ -438,7 +441,18 @@ pub(crate) fn host_load_imported_module(
 
     let load_state = load_state_from_handle_value(host_defined);
 
-    // TODO Step 2. If settingsObject's global object implements WorkletGlobalScope or ServiceWorkerGlobalScope and loadState is undefined, then:
+    // Step 2. If settingsObject's global object implements WorkletGlobalScope or
+    // ServiceWorkerGlobalScope and loadState is undefined, then:
+    if (global_scope.is::<WorkletGlobalScope>() || global_scope.is::<ServiceWorkerGlobalScope>()) &&
+        load_state.is_none()
+    {
+        // Step 2.1. Perform FinishLoadingImportedModule(referrer, moduleRequest, payload, ThrowCompletion(a new TypeError)).
+        throw_type_error(cx, c"Dynamic import is not supported in this scope");
+        unsafe { FinishLoadingImportedModuleFailedWithPendingException(cx, payload) };
+
+        // Step 2.2. Return.
+        return;
+    }
 
     // Step 3. Let referencingScript be null.
     rooted!(&in(cx) let mut script_private = UndefinedValue());

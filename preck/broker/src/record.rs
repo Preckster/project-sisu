@@ -29,6 +29,7 @@ use servo_base::id::{
     BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
     ScriptEventLoopId, WebViewId,
 };
+use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
@@ -422,6 +423,21 @@ impl Refusal {
             "preck-broker: content process {}: refused {}::{}: {}",
             self.process, self.channel, self.message, self.reason
         )
+    }
+}
+
+/// Whether the scheme of an origin is written in a way that the first process never writes it:
+/// as [`Scheme::Other`] with the text of a scheme that has a variant of its own (`https`), in
+/// whatever case. Such an origin is not equal to the real one of the same address, though both
+/// read the same as text and have the same site: a map of the first process that is kept by
+/// origin would have a second entry for it, and a rule about the scheme would not see it.
+/// `Scheme::from` makes the real one for every address.
+fn has_a_misspelt_scheme(origin: &ImmutableOrigin) -> bool {
+    match origin.scheme() {
+        Some(Scheme::Other(text)) => {
+            !matches!(Scheme::from(text.to_ascii_lowercase()), Scheme::Other(_))
+        },
+        _ => false,
     }
 }
 
@@ -1267,8 +1283,13 @@ impl ProcessRecord {
         }
     }
 
-    /// The same for an origin. An opaque origin names no site, so it is held.
+    /// The same for an origin. An opaque origin names no site, so it is held. An origin whose
+    /// scheme is misspelt (`Other("https")`) is no origin of any address, so it is never held,
+    /// whatever its site.
     pub fn holds_site_of_origin(&self, origin: &ImmutableOrigin) -> bool {
+        if has_a_misspelt_scheme(origin) {
+            return false;
+        }
         match site_of_origin(origin) {
             Some(site) => self.held().sites.contains(&site),
             None => true,
@@ -1926,6 +1947,26 @@ mod tests {
         assert!(record.holds_site_of_origin(&url("https://x.a.example:8443/").origin()));
         assert!(!record.holds_site_of_origin(&url("http://b.example/").origin()));
         assert!(record.holds_site_of_origin(&ImmutableOrigin::new_opaque()));
+    }
+
+    /// The scheme of an origin is an enum with a variant for any other text, so a process can
+    /// write `https` in two ways that are not equal. Only the way that an address gives is held.
+    #[test]
+    fn an_origin_whose_scheme_is_misspelt_is_not_held() {
+        let record = ProcessRecord::quiet("test");
+        record.hold_url(&url("https://a.example/"));
+        let with =
+            |scheme| ImmutableOrigin::Tuple(scheme, Host::Domain("a.example".to_owned()), 443);
+        assert_eq!(with(Scheme::Https), url("https://a.example/").origin());
+        assert!(record.holds_site_of_origin(&with(Scheme::Https)));
+        for text in ["http", "https", "file", "ftp", "ws", "wss", "HTTPS", "Http"] {
+            let misspelt = with(Scheme::Other(text.to_owned()));
+            assert_ne!(misspelt, with(Scheme::from(text.to_ascii_lowercase())));
+            assert!(!record.holds_site_of_origin(&misspelt), "{text}");
+        }
+        // A scheme that has no variant of its own is another scheme, and goes by its site.
+        let own_scheme = with(Scheme::Other("app".to_owned()));
+        assert!(record.holds_site_of_origin(&own_scheme));
     }
 
     #[test]

@@ -1,0 +1,34 @@
+
+What the servers answer (curl)
+| Mode | Sites compared | Sites with a difference |
+| --- | --- | --- |
+| `compatgecko` | 196 | 2 |
+
+What the pages do (preck-headless)
+| Mode | Sites compared | Sites with a difference |
+| --- | --- | --- |
+| `compatgecko` | 179 | 10 |
+
+Sites that loaded under both loads of the reference: 179 of 200
+
+Differences, curl:
+- 031 office.com `compatgecko`: status 403 -> 200
+- 031 office.com `compatgecko`: address office.com -> m365.cloud.microsoft
+- 132 uefa.com `compatgecko`: status 403 -> 200
+- 132 uefa.com `compatgecko`: address uefa.com -> www.uefa.com
+
+Differences, engine:
+- 031 office.com `compatgecko`: address office.com -> m365.cloud.microsoft
+- 031 office.com `compatgecko`: title 'Error 403' -> 'Microsoft 365 - Sign into Copilot'
+- 035 canva.com `compatgecko`: title 'Unsupported client – Canva' -> 'Canva: Visual Suite for Everyone'
+- 035 canva.com `compatgecko`: shrunk 321 -> 0 bytes of text
+- 037 claude.ai `compatgecko`: lost: preck-headless: GET /session/abae82b9-d1ce-4b3c-8c06-9a0d36d6eb3a/screenshot: ti
+- 038 fandom.com `compatgecko`: lost: preck-headless: GET /session/00513717-306c-4746-8d11-e758fb075115/screenshot: ti
+- 132 uefa.com `compatgecko`: address uefa.com -> www.uefa.com
+- 132 uefa.com `compatgecko`: title 'Request Blocked' -> 'The official website for European football | UEFA.'
+- 172 ulta.com `compatgecko`: lost: preck-headless: GET /session/abdd0cd2-658a-4b72-9f70-18b86c373447/screenshot: ti
+- 177 poshmark.com `compatgecko`: lost: preck-headless: GET /session/36ceac30-cd8a-4fb8-8855-e8a41bb5243d/screenshot: ti
+- 179 vinted.com `compatgecko`: shrunk 1921 -> 858 bytes of text
+- 190 doordash.com `compatgecko`: gained: preck-headless: POST /session/a10f7ebe-5c8a-474d-bd58-0387bafddb1f/url: unknown
+- 192 grubhub.com `compatgecko`: title '' -> 'Prepare your taste buds...'
+- 192 grubhub.com `compatgecko`: shrunk 6064 -> 0 bytes of text
