@@ -422,8 +422,9 @@ fn import_after_close(start: &str) {
         ),
         (
             "/shared-closes.js",
-            "onconnect = event => { close(); importScripts('/imported.js');\
-             event.ports[0].postMessage(imported) }",
+            // Not through its port: that queues a task in the worker, and `close()` discards those.
+            "onconnect = () => { close(); importScripts('/imported.js');\
+             new BroadcastChannel('imported').postMessage(imported) }",
         ),
         ("/imported.js", "var imported = 'imported'"),
     ];
@@ -445,8 +446,8 @@ fn test_a_worker_still_imports_after_it_has_closed_itself() {
 #[test]
 fn test_a_shared_worker_still_imports_after_it_has_closed_itself() {
     import_after_close(
-        "new SharedWorker('/shared-closes.js').port.onmessage = \
-         event => document.title = event.data; 'started'",
+        "new BroadcastChannel('imported').onmessage = event => document.title = event.data;\
+         new SharedWorker('/shared-closes.js'); 'started'",
     );
 }
 
