@@ -82,6 +82,7 @@ use crate::settings::page::{
 };
 use crate::settings::profile::Context as SettingsContext;
 use crate::settings::window::{self as settings_window, Loaded};
+use crate::sidebar::{Scrolls, Stands, scrolled_by};
 use crate::site::site_key;
 use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
@@ -93,8 +94,8 @@ use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
     appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
-    licences, look, notice_view, notification_view, question_view, report_view, settings_view,
-    site_view, start_view, strings, tab_view,
+    licences, limit, look, notice_view, notification_view, question_view, report_view,
+    settings_view, sidebar_view, site_view, start_view, strings, tab_view,
 };
 
 mod address;
@@ -113,6 +114,7 @@ mod pump;
 mod report;
 mod reveal;
 mod settings_page;
+mod sidebar;
 mod site_panel;
 mod startup;
 mod tabs;
@@ -209,6 +211,12 @@ struct Survey {
     /// How far that part has scrolled: Iced reports the places of what is in it as if it had
     /// not, and draws it moved.
     scroll: f32,
+    /// The same for the column of the sidebar, with the items of the settings page that stand
+    /// in it.
+    side_scroll: f32,
+    side_items: std::collections::HashSet<usize>,
+    /// Whether the sidebar is rows that scroll with the page.
+    narrow: bool,
     /// The same for the row of tabs, which scrolls sideways when they do not fit.
     tab_scroll: f32,
 }
@@ -220,13 +228,26 @@ impl Survey {
         };
         for (wanted, part) in &self.wanted {
             if wanted == id {
-                let moved = match part {
-                    Part::Settings(index) | Part::Bookmarks(index) | Part::History(index)
-                        if self.scrolled.contains(index) =>
-                    {
-                        self.scroll
+                let stands = match part {
+                    Part::Side(_) => Some(Stands::Column),
+                    Part::Settings(index) if self.side_items.contains(index) => {
+                        Some(Stands::Column)
                     },
-                    _ => 0.0,
+                    Part::Settings(index) | Part::Bookmarks(index) | Part::History(index) => {
+                        Some(if self.scrolled.contains(index) {
+                            Stands::Main
+                        } else {
+                            Stands::Above
+                        })
+                    },
+                    Part::DownloadsPage => Some(Stands::Above),
+                    Part::DownloadsPageStop(_) => Some(Stands::Main),
+                    _ => None,
+                };
+                let moved = match stands.and_then(|stands| scrolled_by(stands, self.narrow)) {
+                    Some(Scrolls::Column) => self.side_scroll,
+                    Some(Scrolls::Page) => self.scroll,
+                    None => 0.0,
                 };
                 let moved_x = match part {
                     Part::Tab(_) => self.tab_scroll,
@@ -266,9 +287,13 @@ impl Operation<Surveyed> for Survey {
     ) {
         if id == Some(&widget::Id::new(settings_view::MAIN_ID)) ||
             id == Some(&widget::Id::new(bookmarks_view::MAIN_ID)) ||
-            id == Some(&widget::Id::new(history_view::MAIN_ID))
+            id == Some(&widget::Id::new(history_view::MAIN_ID)) ||
+            id == Some(&widget::Id::new(download_view::MAIN_ID))
         {
             self.scroll = translation.y;
+        }
+        if id == Some(&widget::Id::new(sidebar_view::SIDE_ID)) {
+            self.side_scroll = translation.y;
         }
         if id == Some(&tab_view::scroll_id()) {
             self.tab_scroll = translation.x;
@@ -482,6 +507,8 @@ enum Message {
     SystemContrast(Option<look::SystemColours>),
     /// Something on the settings page was pressed or chosen with the pointer.
     SettingsAct(SettingsAct),
+    /// A press on an entry of the sidebar of the four pages.
+    SidePressed(crate::sidebar::Entry),
     /// A key that only the settings page uses: an arrow, Alt+Down, Ctrl+F, text, Backspace.
     SettingsInput(SettingsInput),
     /// Every press of a key with its modifiers, written as the table of commands writes it
@@ -502,6 +529,8 @@ enum Message {
     TabsPressed,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
+    /// The pointer left the row of tabs.
+    TabsLeft,
     /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
     /// so in the order of the press): a drag of a tab ends.
     PointerReleased,
@@ -599,8 +628,6 @@ struct App {
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
-    /// The picture of the button's shape, kept while what it is made from stays the same.
-    shape: Option<(site_view::ShapeKey, Handle)>,
     /// The panel was closed because the page changed under it (rule SP3), and the status says
     /// so until the next key or click.
     panel_closed_by_page: bool,
@@ -670,8 +697,6 @@ struct App {
     /// The suggestions that the address field makes for what is typed (bookmarks and history),
     /// and the row that is highlighted, while they are shown.
     suggestions: Option<(Vec<Suggested>, Option<usize>)>,
-    /// The picture of the star, kept while what it is made from stays the same.
-    star_picture: Option<(bookmarks_view::StarKey, Handle)>,
     /// What the tabs that are not shown keep, by their numbers.
     parked: HashMap<TabId, Parked>,
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
@@ -782,8 +807,6 @@ impl App {
         self.remember_tabs();
         // The connection of a page of ours is the one of a page that could not be loaded.
         self.site.set_failed(self.ours().is_some());
-        self.refresh_shape();
-        self.refresh_star();
         self.refresh_bookmarks();
         self.refresh_history();
         // What the page answered to the find bar, and the zoom that each page has (`app/find.rs`,
@@ -850,11 +873,16 @@ impl App {
             Message::HistoryAct(stop) => self.history_act(stop),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
             Message::SettingsAct(act) => self.settings_act(act),
+            Message::SidePressed(entry) => self.press_side(entry),
             Message::SettingsInput(input) => self.settings_input(input),
             Message::Chord(chord) => self.chord(chord),
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsMiddle => self.tabs_middle(),
+            Message::TabsLeft => {
+                self.tabs_pointer = None;
+                Task::none()
+            },
             Message::PointerReleased => {
                 self.hand.release();
                 Task::none()

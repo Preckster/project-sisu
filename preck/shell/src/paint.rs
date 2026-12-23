@@ -78,11 +78,34 @@ impl Paint {
         }
     }
 
+    /// A button on the band of the tabs, where the face of every other button under the pointer
+    /// is the band's own colour: here it is `under`, which is told from what it lies on.
+    pub fn band_button(self, under: Role) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let tool = self.tool_button(look::BUTTON_RADIUS);
+        move |theme, status| {
+            let mut style = tool(theme, status);
+            if !self.colours.high_contrast() && status == button::Status::Hovered {
+                style.background = Some(Background::Color(self.colour(under)));
+            }
+            style
+        }
+    }
+
+    /// The thin line between two tabs that are flat on the band. In high contrast each tab has
+    /// its own edge, so there is none.
+    pub fn tab_line(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: (!self.colours.high_contrast())
+                .then(|| Background::Color(self.colour(Role::Edge))),
+            ..container::Style::default()
+        }
+    }
+
     /// A tab of the row. The one that is shown is raised out of the band, in the colour of the
     /// window with a soft shadow, and its name is bold, so that it is not told by a colour alone;
     /// the others are flat on the band. In high contrast every tab has its line and its face, and
     /// the one that is shown has the bar as well.
-    pub fn tab(self, selected: bool) -> impl Fn(&Theme) -> container::Style {
+    pub fn tab(self, selected: bool, pointed: bool) -> impl Fn(&Theme) -> container::Style {
         move |_| {
             let mut style = container::Style {
                 text_color: Some(self.colour(Role::Text)),
@@ -107,6 +130,8 @@ impl Paint {
                     offset: Vector::new(0.0, look::SHADOW_OFFSET),
                     blur_radius: look::SHADOW_BLUR,
                 };
+            } else if pointed {
+                style.background = Some(Background::Color(self.colour(Role::ButtonPressed)));
             }
             style
         }
@@ -193,7 +218,26 @@ impl Paint {
         }
     }
 
-    /// A category in the list of Settings: the open one has the face of the band.
+    /// The words and icons that are quieter than the text: the headings, counts and icons of the
+    /// sidebar. `muted` is false for what is chosen, which is in the colour of the text. In high
+    /// contrast nothing is quieter.
+    pub fn quiet(self, muted: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: (muted && !self.colours.high_contrast())
+                .then(|| self.colour(Role::Placeholder)),
+            ..container::Style::default()
+        }
+    }
+
+    /// A dividing line.
+    pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Edge))),
+            ..container::Style::default()
+        }
+    }
+
+    /// A row of the sidebar: the chosen one has the face of the band.
     pub fn category(self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         let tool = self.tool_button(look::BUTTON_RADIUS);
         move |theme, status| {
@@ -338,22 +382,62 @@ mod tests {
     }
 
     #[test]
+    fn what_is_pointed_at_on_the_band_changes_in_every_palette() {
+        for (scheme, variant) in Scheme::ALL
+            .into_iter()
+            .flat_map(|scheme| Variant::ALL.map(|variant| (scheme, variant)))
+        {
+            let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+            let theme = paint.theme();
+            let hovered = |style: button::Style| style.background;
+            let band = Some(Background::Color(paint.colour(Role::Strip)));
+            let tab = paint.tab(false, true)(&theme).background;
+            let new_tab = hovered(paint.band_button(Role::ButtonPressed)(
+                &theme,
+                button::Status::Hovered,
+            ));
+            // The button that closes a tab which is flat on the band, on the pointed tab's face.
+            let close = hovered(paint.band_button(Role::Background)(
+                &theme,
+                button::Status::Hovered,
+            ));
+            assert_ne!(new_tab, band, "{scheme:?} {variant:?}");
+            assert_ne!(close, band, "{scheme:?} {variant:?}");
+            assert_ne!(close, tab, "{scheme:?} {variant:?}");
+            // And the one on the shown tab, on the window's own colour.
+            let shown = paint.tab(true, false)(&theme).background;
+            let on_shown = hovered(paint.tool_button(look::SMALL_RADIUS)(
+                &theme,
+                button::Status::Hovered,
+            ));
+            assert_ne!(on_shown, shown, "{scheme:?} {variant:?}");
+        }
+    }
+
+    #[test]
     fn the_shown_tab_is_raised_and_in_high_contrast_has_the_bar() {
         let light = paint(Variant::Light);
         let theme = light.theme();
-        let shown = light.tab(true)(&theme);
+        let shown = light.tab(true, false)(&theme);
         assert_eq!(
             shown.background,
             Some(Background::Color(light.colour(Role::Background)))
         );
         assert!(shown.shadow.blur_radius > 0.0);
-        assert_eq!(light.tab(false)(&theme).background, None);
+        assert_eq!(light.tab(false, false)(&theme).background, None);
+        // The tab under the pointer has a face, and no shadow: it is not the shown one.
+        let pointed = light.tab(false, true)(&theme);
+        assert_eq!(
+            pointed.background,
+            Some(Background::Color(light.colour(Role::ButtonPressed)))
+        );
+        assert_eq!(pointed.shadow, Shadow::default());
         assert_eq!(light.tab_bar(true)(&theme).background, None);
         let high = paint(Variant::HighContrast);
         assert!(high.tab_bar(true)(&theme).background.is_some());
         assert!(high.tab_bar(false)(&theme).background.is_none());
         for selected in [true, false] {
-            let style = high.tab(selected)(&theme);
+            let style = high.tab(selected, false)(&theme);
             assert_eq!(style.border.width, look::EDGE_WIDTH);
             assert_eq!(style.shadow, Shadow::default());
         }
@@ -383,7 +467,7 @@ mod tests {
             6.0
         );
         assert_eq!(paint.panel()(&theme).border.radius.top_left, 12.0);
-        assert_eq!(paint.tab(true)(&theme).border.radius.top_left, 8.0);
+        assert_eq!(paint.tab(true, false)(&theme).border.radius.top_left, 8.0);
         let field = paint.field()(&theme, iced::widget::text_input::Status::Active);
         assert_eq!(field.border.radius.top_left, 10.0);
     }

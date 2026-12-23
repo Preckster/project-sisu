@@ -48,7 +48,6 @@ impl App {
             history_items: Vec::new(),
             history_store,
             suggestions: None,
-            star_picture: None,
             engine: None,
             problem: None,
             tabs: Tabs::default(),
@@ -71,7 +70,6 @@ impl App {
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
             blocker_failed,
-            shape: None,
             panel_closed_by_page: false,
             focus: Focus::default(),
             system,
@@ -131,8 +129,10 @@ impl App {
                 .saturating_sub(look::CHROME_HEIGHT)
                 .max(1),
         );
+        limit::step("starting the engine");
         match Engine::with_blocker(wake, size, 1.0, start, hook) {
             Ok(engine) => {
+                limit::step("opening the window");
                 app.engine = Some(engine);
                 app.apply_zoom();
                 app.apply_source();

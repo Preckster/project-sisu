@@ -30,7 +30,9 @@
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`history`] is the pages that were visited, the file in the profile and the history page as a
 //!   machine that takes keys.
+//! * [`limit`] is the time limit of a check of the window, and the printing of its steps.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
+//! * [`icons`] is the icons of the window's controls, and the one place where they are drawn.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`notice`] is what the window says when a site does not work: the page for a load that
 //!   failed, the two warnings and the line under the toolbar, as data and rules.
@@ -39,7 +41,6 @@
 //! * [`panel`] is what the panel of the site button holds, as data.
 //! * [`settings`] is the settings page: its tree, its search, putting back, the file beside the
 //!   program, the settings in the profile, and the page as a machine that takes keys.
-//! * [`shapes`] draws the four shapes of the site button.
 //! * [`site`] is the site of a page and the kind of connection that brought it.
 //! * [`site_button`] is what the site button shows and says.
 //! * [`site_state`] is what the window knows of the button and its panel: the count, the choices
@@ -96,7 +97,9 @@ pub mod field;
 pub mod find;
 pub mod focus;
 pub mod history;
+pub mod icons;
 pub mod licences;
+pub mod limit;
 pub mod loading;
 pub mod look;
 pub mod notice;
@@ -108,9 +111,10 @@ pub mod permission;
 pub mod report_page;
 pub mod scroll;
 pub mod settings;
-pub mod shapes;
+pub mod sidebar;
 pub mod site;
 pub mod site_button;
+pub mod site_icon;
 pub mod site_state;
 pub mod start_page;
 pub mod stats;
@@ -160,6 +164,8 @@ pub mod question_view;
 pub mod report_view;
 #[cfg(feature = "window")]
 pub mod settings_view;
+#[cfg(feature = "window")]
+pub mod sidebar_view;
 #[cfg(feature = "window")]
 pub mod site_view;
 #[cfg(feature = "window")]

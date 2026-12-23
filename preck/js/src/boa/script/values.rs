@@ -343,7 +343,7 @@ pub mod glue {
 pub mod rust {
 
     use boa_engine::builtins::error::Error as ErrorObject;
-    use boa_engine::{Context, JsValue, js_string};
+    use boa_engine::{Context, JsError, JsValue, js_string};
 
     use crate::boa::context::JSContext;
     use crate::boa::gc::{Handle, HandleObject, MutableHandle, MutableHandleValue};
@@ -481,6 +481,33 @@ pub mod rust {
         })
     }
 
+    /// Where `error` was thrown: the file, the line and the column of the innermost call that is in a named file.
+    /// Boa keeps this in the error's backtrace, which only its `Display` gives: after the value, a line
+    /// `    at function (file:line:column)` for each call, the innermost first. `eval`'s own code has no file, so
+    /// the place is then that of the call of `eval`.
+    fn place_of(error: &JsError) -> Option<(String, u32, u32)> {
+        let text = error.to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        let calls = lines
+            .iter()
+            .rev()
+            .take_while(|line| line.starts_with("    at "))
+            .count();
+        lines[lines.len() - calls..].iter().find_map(|line| {
+            let (_, place) = line.strip_suffix(')')?.rsplit_once(" (")?;
+            let (place, col) = place.rsplit_once(':')?;
+            let (file, line) = place.rsplit_once(':')?;
+            // A native function, and code that was given as a string, have no file.
+            if ["native", "eval at", "unknown at", "json at"]
+                .iter()
+                .any(|none| file.starts_with(none))
+            {
+                return None;
+            }
+            Some((file.to_owned(), line.parse().ok()?, col.parse().ok()?))
+        })
+    }
+
     /// Takes the pending exception off the context, gives its value in `rval`, and tells what it says
     /// (`mozjs::rust::error_info_from_exception_stack`). `None` if no exception is pending, or if it cannot be
     /// reported (an engine error that script cannot catch, a symbol or a big integer, which the stand-in has no
@@ -490,14 +517,20 @@ pub mod rust {
         mut rval: MutableHandleValue,
     ) -> Option<ErrorInfo> {
         let error = cx.take_pending()?;
+        let (filename, line, col) = place_of(&error).unwrap_or_default();
         let value = error.into_opaque(&mut cx.state().ctx).ok()?;
         let message = message_of(&mut cx.state().ctx, &value);
         // The conversion sets a `TypeError` as the pending exception if the value has no `JSVal`.
-        let raw = to_jsval(cx, &value)?;
+        let Some(raw) = to_jsval(cx, &value) else {
+            cx.clear_pending();
+            return None;
+        };
         rval.set(raw);
         Some(ErrorInfo {
             message,
-            ..ErrorInfo::default()
+            filename,
+            line,
+            col,
         })
     }
 }

@@ -17,7 +17,7 @@ use std::thread;
 use embedder_traits::{AnimationState, ViewportDetails};
 use paint_api::PaintMessage;
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{ProcessRecord, paint};
+use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
 use servo_base::generic_channel::channel;
 use servo_base::id::{
@@ -32,7 +32,10 @@ use servo_constellation_traits::{
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
-use webrender_api::{IdNamespace, PipelineId as WebRenderPipelineId};
+use webrender_api::{
+    FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
+    IdNamespace, PipelineId as WebRenderPipelineId,
+};
 
 /// The namespace of the numbers that the content process makes for itself.
 const OWN_NAMESPACE: u32 = 9;
@@ -1018,6 +1021,27 @@ fn check_13_a_page_asks_about_its_parent_in_another_process_as_one_of_its_own() 
 fn painting(world: &World, message: PaintMessage) -> Result<(), String> {
     paint::check(&world.record, &message)
         .map_err(|refused| format!("{}: {}", refused.message, refused.reason))
+}
+
+#[test]
+fn check_18_a_font_instance_names_few_variations() {
+    // `paint::check`: the instance of a web font does not pass the font service, so its
+    // variations are counted here.
+    let world = world();
+    let painter = PainterId::from(world.webview);
+    let instance = |count: usize| {
+        PaintMessage::AddFontInstance(
+            painter,
+            FontInstanceKey(IdNamespace(1), 1),
+            FontKey(IdNamespace(1), 1),
+            16.0,
+            FontInstanceOptions::default(),
+            FontInstancePlatformOptions::default(),
+            vec![FontVariation { tag: 0, value: 1.0 }; count],
+        )
+    };
+    assert_eq!(painting(&world, instance(MOST_FONT_VARIATIONS)), Ok(()));
+    assert!(painting(&world, instance(MOST_FONT_VARIATIONS + 1)).is_err());
 }
 
 #[test]

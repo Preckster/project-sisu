@@ -24,6 +24,7 @@
 
 use std::sync::Arc;
 
+use embedder_traits::JavaScriptEvaluationError;
 use embedder_traits::resources::ResourceBytes;
 use layout::LayoutFactoryImpl;
 use net::image_cache::ImageCacheFactoryImpl;
@@ -555,6 +556,83 @@ fn a_page_that_holds_a_lot_ends_with_no_live_object() {
     });
 }
 
+/// The `WindowProxy` of a frame whose page is in another script thread (decision D5 of
+/// `docs/design/boa-swap/milestone-5.md`): script reads nothing from it, not what the frame's page has and not what
+/// every object inherits, and it stays one object while its browsing context navigates to this thread and back.
+/// (A script of a page that reaches it through `iframe.contentWindow` waits for the getter.)
+#[test]
+fn the_window_proxy_of_another_thread_is_empty() {
+    in_a_window(|page| {
+        let remote = page.add_remote_window("remote");
+        let empty = "
+            return typeof remote === 'object' && Object.getPrototypeOf(remote) === null &&
+                Reflect.ownKeys(remote).length === 0 && remote.document === undefined &&
+                remote.location === undefined && remote.window === undefined &&
+                remote.toString === undefined && remote !== globalThis;
+            ";
+        page.check(empty);
+        assert!(page.is_remote(&remote));
+        page.check("globalThis.kept = remote; return true;");
+
+        page.navigate_here(&remote);
+        assert!(!page.is_remote(&remote));
+        page.check(empty);
+
+        page.navigate_away(&remote);
+        assert!(page.is_remote(&remote));
+        page.check(empty);
+        page.check("return kept === remote;");
+    });
+}
+
+/// Elements that share an `id` are found in tree order. Layout and the selector engine read them from the row
+/// that the id map keeps for that (`TreeOrderedIndexMap::get_all_for_layout`, on Boa a row of its own, which a
+/// debug assertion compares with the map's handles at every read).
+///
+/// The documents are made by `createHTMLDocument`, not the page's own: `about:blank` is in quirks mode, where
+/// ids are matched without regard to case, so the selector engine walks the tree and never reads the id map.
+#[test]
+fn elements_that_share_an_id_are_found_in_tree_order() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const doc = document.implementation.createHTMLDocument('');
+            const other = document.implementation.createHTMLDocument('');
+            if (doc.compatMode !== 'CSS1Compat' || other.compatMode !== 'CSS1Compat') return false;
+            const add = (to, id, before) => {
+                const p = to.createElement('p');
+                p.id = id;
+                return to.body.insertBefore(p, before);
+            };
+            const is = (of, ...want) => {
+                const got = of.querySelectorAll('#x');
+                return got.length === want.length && want.every((e, i) => got[i] === e) &&
+                    of.querySelector('#x') === (want[0] || null);
+            };
+            // One element, then two, then three, the third before the first.
+            const a = add(doc, 'x', null);
+            if (!is(doc, a)) return false;
+            const b = add(doc, 'x', null);
+            if (!is(doc, a, b)) return false;
+            const c = add(doc, 'x', a);
+            if (!is(doc, c, a, b)) return false;
+            // One removed, one whose id changes.
+            b.remove();
+            if (!is(doc, c, a)) return false;
+            a.id = 'y';
+            if (!is(doc, c)) return false;
+            a.id = 'x';
+            if (!is(doc, c, a)) return false;
+            // One moved into another document that has an element of the same id.
+            const d = add(other, 'x', null);
+            if (!is(other, d)) return false;
+            other.body.appendChild(c);
+            return c.ownerDocument === other && is(doc, a) && is(other, d, c);
+            ",
+        );
+    });
+}
+
 /// The same with two pages in one script thread (two webviews, two realms), each with objects of its own: the
 /// shutdown ends both in order, and nothing is alive after it.
 #[test]
@@ -580,4 +658,87 @@ fn two_pages_in_one_thread_end_with_no_live_object() {
             }
         },
     );
+}
+
+/// A classic script that the page inserts runs at once, one inside another too, in the window's realm, with the
+/// script element as `document.currentScript` (issue #614).
+#[test]
+fn an_inserted_classic_script_runs() {
+    in_a_window(|page| {
+        page.check(
+            "
+            globalThis.ran = [];
+            globalThis.add = text => {
+                const script = document.createElement('script');
+                script.textContent = text;
+                document.body.appendChild(script);
+                return script;
+            };
+            const outer = add(`
+                var declared = document.currentScript;
+                ran.push('before');
+                add(\"ran.push('inside'); ran.push(document.currentScript !== declared)\");
+                ran.push(document.currentScript === declared);
+            `);
+            return ran.join() === 'before,inside,true,true' && declared === outer &&
+                document.currentScript === null;
+            ",
+        );
+        // What one script declares, another sees.
+        page.check(
+            "add('let shared = 6'); add('globalThis.product = shared * 7'); return product === 42;",
+        );
+    });
+}
+
+/// What a classic script throws, and a script that is not parsed, are reported to the window with the name of the
+/// document and the line (issue #614).
+#[test]
+fn the_errors_of_a_classic_script_reach_the_window() {
+    in_a_window(|page| {
+        page.check(
+            "
+            globalThis.seen = [];
+            addEventListener('error', event => seen.push(
+                event.filename + ':' + event.lineno + ':' + event.message + ':' + typeof event.error));
+            const add = text => {
+                const script = document.createElement('script');
+                script.textContent = text;
+                document.body.appendChild(script);
+            };
+            add('1;\\n2;\\nmissing.x;');
+            add('globalThis.parsed = 1;\\nvar = 2;');
+            add('\\n\\n\\nthrow 5;');
+            return true;
+            ",
+        );
+        page.check(
+            "
+            return seen.length === 3 && seen[0].startsWith('about:blank:3:') && seen[0].includes('missing') &&
+                seen[1].startsWith('about:blank:2:') && seen[1].endsWith(':object') &&
+                seen[2] === 'about:blank:4:uncaught exception: 5:number' && !('parsed' in globalThis);
+            ",
+        );
+    });
+}
+
+/// The script of a WebDriver command or of the embedder runs on Boa, and one that fails says how (issue #614).
+#[test]
+fn script_is_evaluated_on_the_global() {
+    in_a_window(|page| {
+        page.evaluate_on_global("globalThis.fromOutside = document.URL")
+            .expect("the script runs");
+        page.check("return fromOutside === 'about:blank';");
+        assert!(matches!(
+            page.evaluate_on_global("var = 1"),
+            Err(JavaScriptEvaluationError::CompilationFailure)
+        ));
+        match page.evaluate_on_global("\nthrow new Error('missing')") {
+            Err(JavaScriptEvaluationError::EvaluationFailure(Some(error))) => {
+                assert!(error.message.contains("missing"), "{}", error.message);
+                assert_eq!(error.line_number, 2);
+            },
+            other => panic!("{other:?}"),
+        }
+    });
 }

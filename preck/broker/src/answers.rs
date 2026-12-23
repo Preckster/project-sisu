@@ -1,0 +1,614 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The answers that the first process writes into the senders of a content process (F31 of
+//! `docs/design/process-broker.md`, issue #511).
+//!
+//! A message of a content process often carries a sender for its answer (a reply channel, a
+//! callback), and a thread of the first process writes the answer into it. A **send into a Unix
+//! socket whose buffer is full waits** until the process has read. A process that keeps the
+//! receiving end and never reads would stop that thread: the constellation's, the WebGL thread,
+//! the network's, and every page with it.
+//!
+//! The gates read each message of a process inside a scope ([`Answers::channel`] gives the scope
+//! of one gate of one process, `servo_base::generic_channel::read_answers_through`), and every
+//! sender that a gate reads is replaced, as it is read, by one that the first process makes:
+//!
+//! ```text
+//!  thread of the first process --send--> [ the first process's sender ]
+//!        (never waits for the process)          |  read at once by the process's own router
+//!                                               v
+//!                       [ queue of MOST_UNSENT_BYTES, never waited for ]
+//!                                               |  the process's own writer thread
+//!                                               v
+//!                          [ the sender that the content process wrote ]
+//! ```
+//!
+//! * **What waits is one thread for each process**, the writer: a process that does not read
+//!   stops its own answers and nobody else's.
+//! * **What is queued is bounded in bytes** ([`MOST_UNSENT_BYTES`], with what each answer costs
+//!   besides its size). An answer that does not fit is dropped **and the sender it was for is
+//!   closed**: the answers that were queued before it are written, and then the process sees the
+//!   channel close. A stream of answers has no piece missing in the middle. A process that has
+//!   not read what waits for it cannot use up the first process's memory.
+//! * **What the first process holds for the process is bounded.** A sender that the process
+//!   writes costs the first process three descriptors (the sender that the process wrote, the one
+//!   that the first process's threads answer into, and the end that the process's router reads),
+//!   and a route of the router, until the first process has dropped every copy of the sender it
+//!   answers into **and every answer queued into it has been written or dropped**. A process may
+//!   have [`AnswerBounds::channels`] at once, sized from the first process's limit on open
+//!   descriptors, and no gate of it more than [`AnswerBounds::per_channel`] of them, so that
+//!   what a page keeps waiting on one channel (hundreds of fetches in flight) does not turn away
+//!   the requests of the others.
+//! * **A message that carries a sender over a bound is turned away whole**: the gate reads the
+//!   message to its end (every descriptor in it is taken out), and then refuses it
+//!   ([`ChannelAnswers::refuse_whole`]); a message that is owed an answer (a fetch) is answered
+//!   with the refusal, through the queue, never by the gate's own thread.
+//!
+//! Windows: the gates read there through the IPC router, which is shared and reads before a gate
+//! can set a scope, so the senders are not replaced there (F32, F36 of the design note; the
+//! reads of #510).
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
+
+use crossbeam_channel::{Receiver, Sender, TrySendError, unbounded};
+use ipc_channel::router::RouterProxy;
+use servo_base::generic_channel::{
+    AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard, LaterScope,
+    read_answers_through,
+};
+
+/// How many senders that a content process wrote the first process may answer into at once, at
+/// the most. Each is a channel of the first process from the moment its message is read until the
+/// first process has let go of it and every answer queued into it is written: **three
+/// descriptors** of the first process, so this is also a bound on the descriptors that a process
+/// makes the first process hold: 3,072 of the 8,192 that the first process has. A page that has
+/// 400 fetches in flight at once (a gallery) holds 400 of them. The number is lower for a first
+/// process with a lower limit ([`AnswerBounds::for_descriptor_limit`]).
+pub const MOST_ANSWER_CHANNELS: usize = 1024;
+
+/// How much may wait for a content process to read the answers before it, in bytes of the
+/// answers and what each costs besides ([`servo_base::generic_channel::ANSWER_OVERHEAD`]). A
+/// process that has not read this much has stopped reading. The answers of an honest process are
+/// read as they come, by a thread that does nothing else: 20,000 answers of 64 bytes, 4,000 of
+/// 64 KiB, are written without a drop.
+pub const MOST_UNSENT_BYTES: usize = 32 * 1024 * 1024;
+
+/// The bounds of one process's answers: [`MOST_ANSWER_CHANNELS`] and [`MOST_UNSENT_BYTES`], unless
+/// the first process's limit on descriptors is lower, or a test asks for fewer, so that it does
+/// not have to fill what an engine's process may fill.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AnswerBounds {
+    /// How many senders that the process wrote the first process answers into at once.
+    pub channels: usize,
+    /// How many of them one gate (one channel of the process) may hold: less than `channels`, so
+    /// that the others always have room.
+    pub per_channel: usize,
+    /// How many bytes of answers wait for the process to read the ones before them.
+    pub unsent_bytes: usize,
+}
+
+impl AnswerBounds {
+    /// The bounds for a first process that may have `limit` descriptors open: the senders of one
+    /// process take at most a third of them, three descriptors each (so a limit of 8,192 gives
+    /// [`MOST_ANSWER_CHANNELS`]), and one gate at most three quarters of those.
+    pub fn for_descriptor_limit(limit: u64) -> AnswerBounds {
+        let third = usize::try_from(limit / 8).unwrap_or(usize::MAX);
+        AnswerBounds::with_channels(third.clamp(8, MOST_ANSWER_CHANNELS))
+    }
+
+    /// The bounds for a process that may have `channels` senders open (three quarters of them in
+    /// one gate).
+    pub fn with_channels(channels: usize) -> AnswerBounds {
+        AnswerBounds {
+            channels,
+            per_channel: (channels * 3 / 4).max(1),
+            unsent_bytes: MOST_UNSENT_BYTES,
+        }
+    }
+}
+
+impl Default for AnswerBounds {
+    /// For the limit on descriptors that this process has now: the first process raises it when
+    /// it starts in several processes (`preck_process::raise_own_limit`), so that it is 8,192
+    /// (or the hard limit, if lower) when a content process's record is made.
+    fn default() -> AnswerBounds {
+        AnswerBounds::for_descriptor_limit(
+            preck_process::soft_limit().unwrap_or(preck_process::FIRST_PROCESS_DESCRIPTORS),
+        )
+    }
+}
+
+/// What the threads that answer, and the process's own threads, share.
+#[derive(Default)]
+struct Counters {
+    /// Senders that the process wrote and that the first process still answers into, or has an
+    /// answer queued into.
+    open: AtomicUsize,
+    /// Answers in the queue or being written.
+    unsent: AtomicUsize,
+    /// Bytes of answers in the queue or being written.
+    unsent_bytes: AtomicUsize,
+    /// Answers dropped because the queue was full.
+    dropped: AtomicUsize,
+    /// Answers that the writer has written (or found nobody to read).
+    written: AtomicUsize,
+    /// Senders that were not admitted, because the process had too many already (the message
+    /// that carried one was turned away, and so nothing is owed for it but its refusal).
+    turned_away: AtomicUsize,
+}
+
+/// Counts a sender that the process wrote until the first process lets go of it and nothing is
+/// queued into it any more.
+struct Open {
+    counters: Arc<Counters>,
+    channel: Arc<AtomicUsize>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.counters.open.fetch_sub(1, Ordering::Relaxed);
+        self.channel.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// What an answer in the queue still holds: its place in the counts, given back when it has been
+/// written or when it is dropped without being written.
+struct Charge {
+    counters: Arc<Counters>,
+    bytes: usize,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.counters.unsent.fetch_sub(1, Ordering::Relaxed);
+        self.counters
+            .unsent_bytes
+            .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+/// The queue of one kind of thing that waits for a content process, and the thread that writes it:
+/// the answers into the senders that the process wrote (one for the process), and the messages
+/// into one of the ports that it reads (one for each port, see [`ProcessSender`]). Each has a
+/// writer of its own, so that what one is stopped by is never in front of what another has to
+/// write: a script port that is full must not hold up the answer that a script waits for.
+struct Outbox {
+    counters: Arc<Counters>,
+    label: String,
+    /// What the queue holds, for the log and the thread's name.
+    what: &'static str,
+    log: bool,
+    unsent_bytes_bound: usize,
+    /// `None` once the process is gone: nothing more is queued.
+    queue: Mutex<Option<Sender<AnswerJob>>>,
+    /// The writer's end, until the thread that takes it is started.
+    writer: Mutex<Option<Receiver<AnswerJob>>>,
+}
+
+impl Outbox {
+    fn new(label: &str, what: &'static str, log: bool, unsent_bytes_bound: usize) -> Arc<Outbox> {
+        let (queue, writer) = unbounded();
+        Arc::new(Outbox {
+            counters: Arc::new(Counters::default()),
+            label: label.to_owned(),
+            what,
+            log,
+            unsent_bytes_bound,
+            queue: Mutex::new(Some(queue)),
+            writer: Mutex::new(Some(writer)),
+        })
+    }
+}
+
+impl AnswerOutbox for Outbox {
+    fn submit(&self, job: AnswerJob, bytes: usize) -> bool {
+        // The writer thread is started by the first answer, and not before: a process that is
+        // never answered into a sender of its own costs nothing.
+        if let Some(receiver) = self
+            .writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let spawned = thread::Builder::new()
+                .name(format!("Gate:{}:{}", self.what, self.label))
+                .spawn(move || {
+                    // Ends when the queue has no sender any more: the process is gone and the
+                    // first process has dropped every sender that it answers into.
+                    while let Ok(job) = receiver.recv() {
+                        job();
+                    }
+                });
+            if let Err(error) = spawned {
+                eprintln!(
+                    "preck-broker: content process {}: the first process could not start a thread \
+                     that writes its {}: {error}",
+                    self.label, self.what
+                );
+                *self.queue.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                return false;
+            }
+        }
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(queue) = queue.as_ref() else {
+            return false;
+        };
+        // An answer that comes to an empty queue is taken whatever its size: a process that has
+        // read all it was sent must be able to receive one answer, large as it is (the first
+        // process made it, and holds it already). What is bounded is what waits behind it.
+        let held = self.counters.unsent_bytes.load(Ordering::Relaxed);
+        if held != 0 && held.saturating_add(bytes) > self.unsent_bytes_bound {
+            self.note_dropped();
+            return false;
+        }
+        self.counters.unsent.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .unsent_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
+        let charge = Charge {
+            counters: Arc::clone(&self.counters),
+            bytes,
+        };
+        let counters = Arc::clone(&self.counters);
+        let sent = queue.try_send(Box::new(move || {
+            job();
+            counters.written.fetch_add(1, Ordering::Relaxed);
+            drop(charge);
+        }));
+        match sent {
+            Ok(()) => true,
+            // The queue has no end of its own (its bound is the bytes); a writer that is gone
+            // drops the job, and the charge with it.
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                self.note_dropped();
+                false
+            },
+        }
+    }
+}
+
+impl Outbox {
+    fn note_dropped(&self) {
+        if self.counters.dropped.fetch_add(1, Ordering::Relaxed) == 0 && self.log {
+            eprintln!(
+                "preck-broker: content process {}: it has not read the {} bytes that wait for its \
+                 {}, and what comes after them is dropped",
+                self.label, self.unsent_bytes_bound, self.what
+            );
+        }
+    }
+}
+
+/// The scope of one content process: what its gates read their messages inside, so that the
+/// senders in them are answered into without waiting (see the module). A gate reads inside the
+/// scope of its own channel ([`Answers::channel`]).
+pub struct Answers {
+    counters: Arc<Counters>,
+    outbox: Arc<Outbox>,
+    bounds: AnswerBounds,
+    label: String,
+    log: bool,
+    /// How many senders each gate holds (see [`AnswerBounds::per_channel`]).
+    channels: Mutex<HashMap<&'static str, Arc<AtomicUsize>>>,
+    /// A thread of the process's own that reads the answers of the first process's threads and
+    /// puts them into the queue. Made with the first sender.
+    router: OnceLock<RouterProxy>,
+    closed: AtomicBool,
+}
+
+impl Answers {
+    pub(crate) fn new(label: &str, log: bool, bounds: AnswerBounds) -> Answers {
+        let outbox = Outbox::new(label, "answers", log, bounds.unsent_bytes);
+        Answers {
+            counters: Arc::clone(&outbox.counters),
+            outbox,
+            bounds,
+            label: label.to_owned(),
+            log,
+            channels: Mutex::new(HashMap::new()),
+            router: OnceLock::new(),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// The scope of the gate of `channel`: the one that a gate reads its messages inside, and
+    /// that it asks for the refusal of a message that was turned away. The same value for the
+    /// same name.
+    pub fn channel(self: &Arc<Self>, channel: &'static str) -> ChannelAnswers {
+        let count = Arc::clone(
+            self.channels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(channel)
+                .or_default(),
+        );
+        ChannelAnswers(Arc::new(ChannelScope {
+            answers: Arc::clone(self),
+            channel,
+            count,
+        }))
+    }
+
+    /// The scope of `channel`, for a sender that is replaced by a rule and not by a read (the body
+    /// of a request, the font keys of painting).
+    pub fn scope_of(self: &Arc<Self>, channel: &'static str) -> Arc<dyn AnswerScope> {
+        Arc::clone(&self.channel(channel).0) as Arc<dyn AnswerScope>
+    }
+
+    /// The process is gone: no sender is replaced from now on, and nothing more is queued. What
+    /// is in the queue is still written (into senders whose receiving end has gone, which is a
+    /// failure that ends the writer's work quickly).
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        *self
+            .outbox
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The bounds that this process's answers are under.
+    pub fn bounds(&self) -> AnswerBounds {
+        self.bounds
+    }
+
+    /// Senders that the process wrote and that the first process still answers into (or has an
+    /// answer queued into).
+    pub fn open_channels(&self) -> usize {
+        self.counters.open.load(Ordering::Relaxed)
+    }
+
+    /// Answers that wait for the process to read the ones before them (and the one that is
+    /// being written).
+    pub fn unsent(&self) -> usize {
+        self.counters.unsent.load(Ordering::Relaxed)
+    }
+
+    /// The bytes of those answers, with what each costs besides its size.
+    pub fn unsent_bytes(&self) -> usize {
+        self.counters.unsent_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Answers that were dropped, because the process had not read the ones before them.
+    pub fn dropped(&self) -> usize {
+        self.counters.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Senders that were turned away because the process had too many already. The message that
+    /// carried one was refused whole, so no answer is owed for it but its refusal.
+    pub fn turned_away(&self) -> usize {
+        self.counters.turned_away.load(Ordering::Relaxed)
+    }
+
+    /// Answers that the writer has written, or found nobody to read.
+    pub fn written(&self) -> usize {
+        self.counters.written.load(Ordering::Relaxed)
+    }
+
+    /// Put `job` into the queue of answers, **without waiting**: it is written into what the
+    /// process wrote by the thread that serves this process only. `bytes` is what it holds.
+    /// `false` if the process holds too much already.
+    pub fn submit(&self, job: AnswerJob, bytes: usize) -> bool {
+        self.outbox.submit(job, bytes)
+    }
+}
+
+impl Drop for Answers {
+    /// Ends the router on a thread of its own. Dropping a `RouterProxy` waits for the router's
+    /// thread to answer, and the last holder of the answers may be that very thread (a route
+    /// that has the scope for a moment while the record is dropped elsewhere), which would wait
+    /// for itself for ever.
+    fn drop(&mut self) {
+        let Some(router) = self.router.take() else {
+            return;
+        };
+        if let Err(error) = thread::Builder::new()
+            .name(format!("Gate:end:{}", self.outbox.label))
+            .spawn(move || drop(router))
+        {
+            eprintln!(
+                "preck-broker: content process {}: no thread to end the router of its answers: \
+                 {error}",
+                self.outbox.label
+            );
+        }
+    }
+}
+
+/// The scope of one gate of one content process (see [`Answers::channel`]).
+#[derive(Clone)]
+pub struct ChannelAnswers(Arc<ChannelScope>);
+
+/// What a gate's reads and the senders that a rule replaces are admitted by.
+struct ChannelScope {
+    answers: Arc<Answers>,
+    channel: &'static str,
+    count: Arc<AtomicUsize>,
+}
+
+impl ChannelAnswers {
+    /// Until the guard is dropped, the thread that calls this replaces every sender that it reads
+    /// from a message (see the module). A gate calls it around each read of its channel, and
+    /// asks the guard ([`AnswerScopeGuard::turned_away`]) afterwards.
+    pub fn reading(&self) -> AnswerScopeGuard {
+        let scope: Arc<dyn AnswerScope> = Arc::clone(&self.0) as Arc<dyn AnswerScope>;
+        read_answers_through(&scope)
+    }
+
+    /// The process's answers, for what a rule answers (a refusal).
+    pub fn answers(&self) -> &Arc<Answers> {
+        &self.0.answers
+    }
+
+    /// The name of the channel that this is the scope of.
+    pub fn name(&self) -> &'static str {
+        self.0.channel
+    }
+
+    /// A message that a sender in it turned away, read whole: write what the process is owed for
+    /// it (`answer`, for a message that was asked something) through the queue, and count the
+    /// message as refused, with the name of the bound in the reason. The thread that reads is
+    /// never the one that waits for the process.
+    pub fn refuse_whole(
+        &self,
+        record: &crate::record::ProcessRecord,
+        message: &'static str,
+        why: &str,
+        answer: Option<AnswerJob>,
+    ) {
+        if let Some(answer) = answer {
+            // The answer is small; if the queue is full the process is not reading, and gets
+            // nothing: its channel closes when the message is dropped.
+            let _ = self
+                .0
+                .answers
+                .submit(answer, servo_base::generic_channel::ANSWER_OVERHEAD);
+        }
+        record.refuse(self.0.channel, message, why.to_owned());
+    }
+}
+
+impl AnswerScope for ChannelScope {
+    fn admit(&self) -> Result<AnswerPlace, String> {
+        let answers = &self.answers;
+        if answers.closed.load(Ordering::Relaxed) {
+            return Err("the process has ended".to_owned());
+        }
+        // Count first, and undo if it is too many: two senders read at once must not both pass.
+        if self.count.fetch_add(1, Ordering::Relaxed) >= answers.bounds.per_channel {
+            self.count.fetch_sub(1, Ordering::Relaxed);
+            answers.counters.turned_away.fetch_add(1, Ordering::Relaxed);
+            return Err(format!(
+                "the {} gate already has {} senders that the first process answers into \
+                 (bound per gate, of {} for the process)",
+                self.channel, answers.bounds.per_channel, answers.bounds.channels
+            ));
+        }
+        if answers.counters.open.fetch_add(1, Ordering::Relaxed) >= answers.bounds.channels {
+            answers.counters.open.fetch_sub(1, Ordering::Relaxed);
+            self.count.fetch_sub(1, Ordering::Relaxed);
+            answers.counters.turned_away.fetch_add(1, Ordering::Relaxed);
+            return Err(format!(
+                "the process already has {} senders that the first process answers into \
+                 (bound for the process)",
+                answers.bounds.channels
+            ));
+        }
+        let keep: Arc<dyn Any + Send + Sync> = Arc::new(Open {
+            counters: Arc::clone(&answers.counters),
+            channel: Arc::clone(&self.count),
+        });
+        let outbox: Arc<dyn AnswerOutbox> = Arc::clone(&answers.outbox) as Arc<dyn AnswerOutbox>;
+        Ok(AnswerPlace { keep, outbox })
+    }
+
+    fn router(&self) -> &RouterProxy {
+        self.answers.router.get_or_init(RouterProxy::new)
+    }
+
+    fn later(&self) -> LaterScope {
+        let answers = Arc::downgrade(&self.answers);
+        let (channel, count) = (self.channel, Arc::clone(&self.count));
+        Box::new(move || {
+            let scope = ChannelScope {
+                answers: answers.upgrade()?,
+                channel,
+                count: Arc::clone(&count),
+            };
+            Some(Arc::new(scope) as Arc<dyn AnswerScope>)
+        })
+    }
+}
+
+/// A sender of the first process into a channel that a content process reads (its script port, its
+/// hang monitor's control port), whose sends **never wait for the process** (the second review of
+/// #511, item 5). A plain send into such a channel waits once the process's socket is full, and the
+/// thread that sends is the constellation's: a process that stopped reading its script port (taken
+/// over, or a script thread stuck in a loop) would stop it after a few hundred frames of
+/// `TickAllAnimations`, and with it every page.
+///
+/// The message is put into a queue of the port's own, bounded in bytes as the answers' queue is,
+/// and a thread of the first process that serves that port only writes it, in the order in which
+/// it was queued. **The queue and the writer are not the answers'**: a script port that is full
+/// (a page whose script runs for seconds while an animation ticks) stops its own writer, and the
+/// answer that the script is waiting for, written by the answers' writer, still arrives; with one
+/// writer for both, the writer would wait for the script and the script for the answer, for ever.
+/// When the process has not read what waits for it, the message is not sent and **the sender
+/// stops**: this and every later send fails with
+/// [`SendError::Disconnected`](servo_base::generic_channel::SendError::Disconnected), as for a
+/// process that is gone, and a message that was sent after one that was dropped never reaches the
+/// process (a stream with a piece missing is worse than one that ends).
+pub struct ProcessSender<T: serde::Serialize> {
+    outbox: Arc<Outbox>,
+    sender: servo_base::generic_channel::GenericSender<T>,
+    stopped: AtomicBool,
+}
+
+impl<T: serde::Serialize + Send + 'static> ProcessSender<T> {
+    /// A sender into `sender`, a port of the process that `record` stands for, which it reads;
+    /// `port` names the port, for the log and for the thread that writes it.
+    pub fn new(
+        record: &crate::record::ProcessRecord,
+        port: &'static str,
+        sender: servo_base::generic_channel::GenericSender<T>,
+    ) -> ProcessSender<T> {
+        let answers = record.answers();
+        ProcessSender {
+            outbox: Outbox::new(
+                &answers.label,
+                port,
+                answers.log,
+                answers.bounds.unsent_bytes,
+            ),
+            sender,
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// Send `message` without waiting for the process.
+    pub fn send(&self, message: T) -> Result<(), servo_base::generic_channel::SendError> {
+        use servo_base::generic_channel::SendError;
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(SendError::Disconnected);
+        }
+        let bytes = servo_base::generic_channel::answer_size(&message);
+        let sender = self.sender.clone();
+        let queued = self.outbox.submit(
+            Box::new(move || {
+                // A process that is gone, or that closed its port: nobody to read it.
+                let _ = sender.send(message);
+            }),
+            bytes,
+        );
+        if queued {
+            Ok(())
+        } else {
+            self.stopped.store(true, Ordering::Relaxed);
+            Err(SendError::Disconnected)
+        }
+    }
+
+    /// Messages that wait for the process to read the ones before them (and the one that is being
+    /// written).
+    pub fn unsent(&self) -> usize {
+        self.outbox.counters.unsent.load(Ordering::Relaxed)
+    }
+
+    /// Messages that were dropped, because the process had not read the ones before them.
+    pub fn dropped(&self) -> usize {
+        self.outbox.counters.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Messages that the writer has written, or found nobody to read.
+    pub fn written(&self) -> usize {
+        self.outbox.counters.written.load(Ordering::Relaxed)
+    }
+}

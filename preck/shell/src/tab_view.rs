@@ -6,9 +6,11 @@
 
 //! How the row of tabs is drawn, in Iced (`docs/design/ux/tabs.md`, rules TB1 to TB3).
 //!
-//! The row is one line under the system's title bar: the tabs side by side, each with its words
-//! and a button that closes it, and at the end of the row the button that opens a new tab. When
-//! the tabs do not fit, the tabs scroll and the button stays where it is. The sums (how wide a
+//! The row is one line under the system's title bar: the tabs side by side, flat on the band,
+//! each with its icon and its words, and after the last the button that opens a new tab. The tab
+//! that is shown is raised and has its button that closes it; the others have theirs when the
+//! pointer or the keyboard is on them. When the tabs do not fit, the tabs scroll and the button
+//! stays at the end of the row. The sums (how wide a
 //! tab is, which is under the pointer) are in `tab_row.rs`; which tab is shown, which has the
 //! keyboard and what a press does are the window's (`app.rs`). Iced's buttons cannot take the
 //! keyboard (`docs/shell.md`), so the window keeps it itself and these functions only draw the
@@ -16,13 +18,17 @@
 
 use iced::advanced::widget;
 use iced::widget::{
-    Space, button, center, column, container, mouse_area, row, scrollable, text, tooltip,
+    Space, button, center, column, container, image, mouse_area, row, scrollable, stack, text,
+    tooltip,
 };
 use iced::{Element, Fill, Length, Point};
 
 use crate::commands::Command;
+use crate::icons::{Icon, Picture};
+use crate::look::Role;
 use crate::paint::Paint;
-use crate::tab_row::Row;
+use crate::site_icon::SiteIcon;
+use crate::tab_row::{Row, has_close, line_before};
 use crate::{fonts, look};
 
 /// The part of the row that scrolls.
@@ -60,6 +66,17 @@ pub struct Handlers<M> {
     pub scrolled: fn(f32) -> M,
     /// The button that opens a new tab was pressed.
     pub open: M,
+    /// The pointer left the tabs.
+    pub left: M,
+}
+
+/// What stands on a tab beside its words.
+pub struct Mark {
+    /// The page's own icon, drawn where there is no site's icon.
+    pub icon: Icon,
+    pub site: Option<SiteIcon>,
+    /// Whether its page uses the camera. The words of the tab say it as well (rule TB10).
+    pub camera: bool,
 }
 
 /// What the row shows: the words of each tab, which is shown, and which has the keyboard.
@@ -70,39 +87,60 @@ pub struct Tabs<'a> {
     pub keyboard: Option<usize>,
     /// Whether the button that opens a tab has the keyboard.
     pub button_keyboard: bool,
+    /// The window's physical pixels to one logical pixel, for the icons.
+    pub scale: f32,
+    /// One for each tab.
+    pub marks: &'a [Mark],
+    /// The tab that the pointer is on.
+    pub pointed: Option<usize>,
 }
 
-/// A ring round a control, drawn when it has the keyboard. The room for it is there all the time.
+/// A ring round a control, drawn when it has the keyboard. The room for it is there all the
+/// time: between two tabs it is the space that parts them.
 fn ring<'a, M: 'a>(
     paint: Paint,
     control: impl Into<Element<'a, M>>,
     focused: bool,
 ) -> iced::widget::Container<'a, M> {
     container(control)
-        .padding(look::RING_WIDTH + look::RING_GAP)
+        .padding(look::RING_WIDTH)
         .style(paint.ring(focused))
 }
 
-/// One tab: a bar along its top when it is shown, its words, and the button that closes it.
+/// The icon at the left of a tab: the site's own, or the page's.
+fn mark<'a, M: 'a>(mark: &Mark, scale: f32) -> Element<'a, M> {
+    match &mark.site {
+        Some(site) => {
+            let pixels = &site.0;
+            let handle = pixels.handle.get_or_init(|| {
+                image::Handle::from_rgba(pixels.width, pixels.height, pixels.rgba.clone())
+            });
+            image(handle.clone())
+                .width(look::ICON_TAB)
+                .height(look::ICON_TAB)
+                .into()
+        },
+        None => Picture::new(mark.icon, look::ICON_TAB, scale).into(),
+    }
+}
+
+/// One tab: its icon, its words, the camera's mark, and the button that closes it, if it has it
+/// now. In high contrast the shown tab also has a bar along its top.
 fn tab<'a, M: Clone + 'a>(
     paint: Paint,
-    label: &str,
-    shown: bool,
-    keyboard: bool,
-    width: f32,
+    tabs: &Tabs<'_>,
     index: usize,
+    width: f32,
     close: &fn(usize) -> M,
 ) -> Element<'a, M> {
-    let close = button(center(text("\u{d7}").size(look::TEXT)))
-        .width(look::SMALL_TARGET)
-        .height(look::SMALL_TARGET)
-        .padding(0)
-        .style(paint.tool_button(look::SMALL_RADIUS))
-        .on_press(close(index));
+    let shown = index == tabs.shown;
+    let keyboard = tabs.keyboard == Some(index);
+    let pointed = tabs.pointed == Some(index);
+    let closes = has_close(index, tabs.shown, tabs.pointed, tabs.keyboard);
     // The words are cut at the edge of their own room, so that a long title does not run under
-    // the button that closes the tab (issue #472, W9). The text itself is not cut by Iced.
+    // what follows them (issue #472, W9). The text itself is not cut by Iced.
     let words = container(
-        text(label.to_owned())
+        text(tabs.labels[index].clone())
             .size(look::SMALL_TEXT)
             .font(if shown { fonts::BOLD } else { fonts::REGULAR })
             .wrapping(text::Wrapping::None)
@@ -110,20 +148,48 @@ fn tab<'a, M: Clone + 'a>(
     )
     .width(Fill)
     .clip(true);
+    let mut parts = row![mark(&tabs.marks[index], tabs.scale), words]
+        .spacing(look::TAB_SPACING)
+        .align_y(iced::Center)
+        .width(Fill);
+    if tabs.marks[index].camera {
+        parts = parts.push(Picture::new(Icon::Camera, look::ICON_TAB, tabs.scale));
+    }
+    if closes {
+        let cross = Picture::new(Icon::CloseTab, look::ICON_CLOSE, tabs.scale);
+        let style: Box<dyn Fn(&iced::Theme, button::Status) -> button::Style> = if shown {
+            Box::new(paint.tool_button(look::SMALL_RADIUS))
+        } else {
+            Box::new(paint.band_button(Role::Background))
+        };
+        parts = parts.push(
+            button(center(cross))
+                .width(look::SMALL_TARGET)
+                .height(look::SMALL_TARGET)
+                .padding(0)
+                .style(style)
+                .on_press(close(index)),
+        );
+    }
+    let padding = iced::Padding {
+        top: 0.0,
+        bottom: 0.0,
+        left: look::TAB_PADDING,
+        right: if closes {
+            look::TAB_CLOSE_PADDING
+        } else {
+            look::TAB_PADDING
+        },
+    };
     let face = container(
         column![
             container(Space::new())
                 .width(Fill)
                 .height(look::TAB_BAR)
                 .style(paint.tab_bar(shown)),
-            container(
-                row![words, close]
-                    .spacing(look::GAP)
-                    .align_y(iced::Center)
-                    .width(Fill)
-            )
-            .padding([0.0, look::GAP])
-            .center_y(Fill),
+            container(parts).padding(padding).center_y(Fill),
+            // As much room under the words as the bar takes over them: they stay in the middle.
+            Space::new().height(look::TAB_BAR),
         ]
         .width(Fill)
         .height(Fill),
@@ -132,8 +198,20 @@ fn tab<'a, M: Clone + 'a>(
     .width(width)
     .height(look::TAB_HEIGHT)
     .clip(true)
-    .style(paint.tab(shown));
-    ring(paint, face, keyboard).into()
+    .style(paint.tab(shown, pointed));
+    let cell = ring(paint, face, keyboard);
+    if !line_before(index, tabs.shown, tabs.pointed) {
+        return cell.into();
+    }
+    // The line is laid over the space between this tab and the one before it.
+    let line = container(
+        container(Space::new())
+            .width(look::EDGE_WIDTH)
+            .height(look::TAB_LINE)
+            .style(paint.tab_line()),
+    )
+    .center_y(look::TAB_HEIGHT + 2.0 * look::RING_WIDTH);
+    stack![cell, line].into()
 }
 
 /// The row of tabs, and at its end the button that opens one. `geometry` is how wide each tab is
@@ -145,18 +223,9 @@ pub fn tab_row<'a, M: Clone + 'a>(
     handlers: &Handlers<M>,
 ) -> Element<'a, M> {
     let width = geometry.tab_width();
-    let list = row(tabs.labels.iter().enumerate().map(|(index, label)| {
-        tab(
-            paint,
-            label,
-            index == tabs.shown,
-            tabs.keyboard == Some(index),
-            width,
-            index,
-            &handlers.close,
-        )
-    }))
-    .spacing(0);
+    let list =
+        row((0..tabs.labels.len()).map(|index| tab(paint, tabs, index, width, &handlers.close)))
+            .spacing(0);
     let moved = handlers.moved;
     let scrolled = handlers.scrolled;
     let strip = scrollable(list)
@@ -173,19 +242,23 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .width(Fill);
     let strip = mouse_area(strip)
         .on_move(moved)
+        .on_exit(handlers.left.clone())
         .on_press(handlers.pressed.clone())
         .on_release(handlers.released.clone())
         .on_middle_release(handlers.middle.clone());
     let open = ring(
         paint,
         container(tooltip(
-            button(center(text("+").size(look::TEXT)))
-                .width(look::TARGET)
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .padding(0)
-                .style(paint.tool_button(look::BUTTON_RADIUS))
-                .on_press(handlers.open.clone()),
+            button(center(Picture::new(
+                Icon::NewTab,
+                look::ICON_NEW_TAB,
+                tabs.scale,
+            )))
+            .width(look::NEW_TAB_TARGET)
+            .height(look::NEW_TAB_TARGET)
+            .padding(0)
+            .style(paint.band_button(Role::ButtonPressed))
+            .on_press(handlers.open.clone()),
             container(text(Command::NewTab.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
@@ -196,8 +269,9 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .id(new_tab_id()),
         tabs.button_keyboard,
     );
-    row![container(strip).width(Length::Fill), open]
-        .spacing(look::GAP)
+    // The button follows the last tab until the tabs fill the row (rule TB1).
+    row![container(strip).width(geometry.seen_width()), open]
+        .width(Length::Fill)
         .align_y(iced::Center)
         .into()
 }

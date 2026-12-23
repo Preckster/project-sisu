@@ -146,6 +146,8 @@ mod tests {
     /// A stand-in for the network's resource thread, which keeps a note of what the cookie
     /// messages asked and answers a read with the cookies `a=1` and `b=2`.
     fn network() -> (ResourceThreads, Arc<Mutex<Vec<Asked>>>) {
+        #[cfg(feature = "multiprocess")]
+        crate::event_loop::tests::ipc();
         let (sender, receiver) = generic_channel::channel::<CoreResourceMsg>().unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let seen = asked.clone();

@@ -107,12 +107,19 @@ jobs:
       # Reads the workflows as text: every action pinned to a full commit, the build cache saved
       # only by a push to dev, none in the release build, no secret, `actions: write` only for the
       # jobs that delete older caches. The first command breaks the
-      # workflows in memory in seventeen ways and checks that the second would fail each time.
+      # workflows in memory in eighteen ways and checks that the second would fail each time.
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
           python3 etc/ci/prune_build_caches.py --self-test
+
+      # The build workflows skip their builds for a pull request that changes only documents. A document
+      # that a build or a test reads must not be one of those: this reads the code for names of documents.
+      - name: Documents that a build or a test reads (etc/ci/builds_needed.py)
+        run: |
+          python3 etc/ci/builds_needed.py --self-test
+          python3 etc/ci/builds_needed.py check
 
       - name: Install uv, taplo and cargo-deny
         run: |

@@ -245,6 +245,7 @@ jobs:
       # that holds only Windows' own folders, so that a file missing from the zip fails here
       # and not on a user's machine. Nothing is attached if this fails.
       - name: Unzip it and start the program (preck-shell --check)
+        timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'release-files'
@@ -272,11 +273,15 @@ jobs:
           "{0} files in the zip" -f (Get-ChildItem $unzipped -Recurse -File).Count
 
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
-          $p = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--check' -WorkingDirectory $work -PassThru
-          if (-not $p.WaitForExit(120000)) {
+          # -NoNewWindow: what the program prints goes into this step's log. The wait is longer than
+          # the 180 seconds after which preck-shell --check says which step it was in.
+          $p = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--check' -WorkingDirectory $work -PassThru -NoNewWindow
+          # Read at once, or `ExitCode` can be empty after the program has ended.
+          $null = $p.Handle
+          if (-not $p.WaitForExit(210000)) {
             Write-Host "Window title: '$($p.MainWindowTitle)'; responding: $($p.Responding); DLLs loaded: $($p.Modules.Count)"
             $p.Kill()
-            throw 'preck-shell.exe --check did not finish in 120 seconds'
+            throw 'preck-shell.exe --check did not finish in 210 seconds'
           }
           if ($p.ExitCode -ne 0) { throw "preck-shell.exe --check exited with code $($p.ExitCode)" }
           'preck-shell.exe --check, started from the unzipped zip, finished with exit code 0'
@@ -303,3 +308,105 @@ jobs:
           }
           $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG"
           "Attached $env:ASSET.zip and $env:ASSET.zip.sha256 to $url" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+  # Issue #621: a release build gives a child process only the variables of the release
+  # list (no PATH, TEMP or TMP; docs/design/process-split.md, 3.7), and the checks of pull
+  # requests are debug builds. So servoshell is built in release mode here too, and the
+  # headless smoke test starts it with several processes, without and with --sandbox. A
+  # job of its own, beside the zip: it does not delay the zip and has no token that can
+  # write.
+  content-process:
+    name: Windows release build with content processes
+    runs-on: windows-2022
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      UV_VERSION: 0.11.16
+      UV_SHA256: dd9d6d6554bfab265bfa98aa8e8a406c5c3a7b97582f93de1f4d48d9154a0395
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code at the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name && format('refs/tags/{0}', github.event.release.tag_name) || inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:USERPROFILE '.local\bin'
+          $tmp = Join-Path $env:RUNNER_TEMP 'tools'
+          New-Item -ItemType Directory -Force $bin, $tmp | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/astral-sh/uv/releases/download/$env:UV_VERSION/uv-x86_64-pc-windows-msvc.zip" -OutFile "$tmp\uv.zip" -MaximumRetryCount 4 -RetryIntervalSec 15
+          $actual = (Get-FileHash -Algorithm SHA256 "$tmp\uv.zip").Hash.ToLowerInvariant()
+          if ($actual -ne $env:UV_SHA256) { throw "Wrong SHA-256 for uv: $actual" }
+          Expand-Archive "$tmp\uv.zip" -DestinationPath "$tmp\uv"
+          Copy-Item "$tmp\uv\uv.exe" $bin
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & "$bin\uv.exe" --version
+
+      # As in build-windows.yml: `.\mach bootstrap` would use winget, which the runner
+      # does not have and does not need; CMake, LLVM and Ninja are on the image.
+      - name: Show the tools that the runner provides
+        run: |
+          clang-cl --version
+          cmake --version
+          ninja --version
+
+      - name: Install the Rust toolchain named in rust-toolchain.toml
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          rustc --version
+          cargo --version
+
+      # GitHub's release storage now and then answers a download with an error, so each
+      # command is tried up to four times (see build-windows.yml). GStreamer is not fetched:
+      # the zip is built without it (`--media-stack dummy`, issue #269).
+      - name: Fetch the crates and the Windows dependencies (.\mach fetch)
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Invoke-WithRetry([string]$Name, [scriptblock]$Command) {
+            $attempts = 4
+            for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+              $global:LASTEXITCODE = 0
+              & $Command
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -lt $attempts) {
+                $wait = 15 * $attempt
+                Write-Host "::warning::$Name failed with exit code $LASTEXITCODE (attempt $attempt of $attempts). Trying again in $wait seconds."
+                Start-Sleep -Seconds $wait
+              }
+            }
+            throw "$Name failed $attempts times"
+          }
+
+          Invoke-WithRetry 'mach fetch' { .\mach fetch }
+
+      - name: Build servoshell and the headless test program, release mode
+        run: |
+          .\mach build --release --media-stack dummy --locked
+          if ($LASTEXITCODE -ne 0) { throw 'mach build --release failed' }
+          .\mach build --release --media-stack dummy --locked -p preck-headless
+          if ($LASTEXITCODE -ne 0) { throw 'mach build --release -p preck-headless failed' }
+
+      - name: Headless smoke test with content processes (preck-headless smoke)
+        run: |
+          target\release\preck-headless.exe smoke
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke of the release build failed' }
+
+      - name: Headless smoke test with locked down content processes (preck-headless smoke --sandbox)
+        if: ${{ !cancelled() }}
+        run: |
+          target\release\preck-headless.exe smoke --sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox of the release build failed' }

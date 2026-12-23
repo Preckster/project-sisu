@@ -35,7 +35,6 @@ impl App {
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
         let outside = state.question.is_some().then_some(Message::OutsideQuestion);
-        let shape_key = site_view::shape_key(paint, state.site.shape, self.scale);
         let tab_row = watch(
             tab_view::tab_row(
                 paint,
@@ -47,6 +46,9 @@ impl App {
                         _ => None,
                     },
                     button_keyboard: focus == Focus::Button(Command::NewTab),
+                    scale: self.pixel_scale(),
+                    marks: &self.tab_marks(),
+                    pointed: self.pointed_tab(),
                 },
                 &self.tab_geometry(),
                 &tab_view::Handlers {
@@ -54,6 +56,7 @@ impl App {
                     pressed: Message::TabsPressed,
                     released: Message::PointerReleased,
                     middle: Message::TabsMiddle,
+                    left: Message::TabsLeft,
                     close: Message::CloseTab,
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),
@@ -96,10 +99,7 @@ impl App {
                 let mut group = row![site_view::site_button(
                     paint,
                     &state.site,
-                    match &self.shape {
-                        Some((cached, handle)) if *cached == shape_key => handle.clone(),
-                        _ => site_view::shape_handle(shape_key),
-                    },
+                    self.pixel_scale(),
                     focus == Focus::Site,
                     Message::SiteButton,
                 )]
@@ -154,14 +154,10 @@ impl App {
                     )
                     .width(Fill);
                     // The star lies over the right end of the field (rule BK1).
-                    let star_key = bookmarks_view::star_key(paint, state_star.kept, self.scale);
-                    let picture = match &self.star_picture {
-                        Some((cached, handle)) if *cached == star_key => handle.clone(),
-                        _ => bookmarks_view::star_handle(star_key),
-                    };
                     let mut stack = Stack::new().push(field).push(bookmarks_view::star(
                         paint,
-                        picture,
+                        state_star.kept,
+                        self.pixel_scale(),
                         state_star.available,
                         focus == Focus::Star,
                         Message::StarPressed,
@@ -260,6 +256,25 @@ impl App {
             Focus::Stop(index) => Some(index),
             _ => None,
         };
+        let side_focus = match focus {
+            Focus::Side(entry) => Some(entry),
+            _ => None,
+        };
+        let narrow = crate::sidebar::is_narrow(self.window_width);
+        // In a narrow window the sidebar is rows that the page scrolls with.
+        let rows = state
+            .side
+            .as_ref()
+            .filter(|_| narrow && tab.content != Content::Settings)
+            .map(|side| {
+                sidebar_view::above(
+                    paint,
+                    side,
+                    side_focus,
+                    self.pixel_scale(),
+                    Message::SidePressed,
+                )
+            });
         let content: Element<'_, Message> = match tab.content {
             // A page of ours stands in the place of the engine's page for a load that failed. The
             // engine's own page is not in the window's tree of widgets at all, so no pointer
@@ -282,9 +297,20 @@ impl App {
                 Message::Proceed,
             ),
             Content::Settings => match &self.settings {
-                Some(page) => {
-                    settings_view::page(paint, page, &self.settings_items, Message::SettingsAct)
-                },
+                Some(page) => settings_view::page(
+                    paint,
+                    page,
+                    &self.settings_items,
+                    Message::SettingsAct,
+                    settings_view::Around {
+                        sidebar: state.side.clone(),
+                        focused: side_focus,
+                        narrow,
+                        scale: self.pixel_scale(),
+                        active: focus == Focus::Page,
+                        press: Message::SidePressed,
+                    },
+                ),
                 None => Space::new().into(),
             },
             Content::Bookmarks => bookmarks_view::page(
@@ -292,12 +318,16 @@ impl App {
                 &self.bookmarks,
                 &self.bookmarks_items,
                 Message::BookmarksAct,
+                focus == Focus::Page,
+                rows,
             ),
             Content::History => history_view::page(
                 paint,
                 &self.history,
                 &self.history_items,
                 Message::HistoryAct,
+                focus == Focus::Page,
+                rows,
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
@@ -319,10 +349,22 @@ impl App {
             // The page of downloads, drawn by the window. The engine is asked for nothing.
             Content::Downloads => match &state.downloads_page {
                 Some(screen) => {
-                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed)
+                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed, rows)
                 },
                 None => Space::new().into(),
             },
+        };
+        // The sidebar stands beside the page it is part of; on Settings the page draws it.
+        let content = match &state.side {
+            Some(side) if !narrow && tab.content != Content::Settings => sidebar_view::beside(
+                paint,
+                side,
+                side_focus,
+                self.pixel_scale(),
+                Message::SidePressed,
+                content,
+            ),
+            _ => content,
         };
         let mut page = Stack::new().push(content).width(Fill).height(Fill);
         if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {

@@ -16,7 +16,7 @@ use crate::site::Connection;
 use crate::strings;
 
 /// The four shapes of the button (section 3.1). They differ in outline, so that they can be told
-/// apart when drawn in one colour (rule SB6, `shapes.rs`).
+/// apart when drawn in one colour (rule SB6, `icons.rs`).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Shape {
     /// Blocking is on.
