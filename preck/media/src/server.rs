@@ -312,14 +312,17 @@ impl Live {
                 Ok(()) => {},
             }
             self.pushes.pop_front();
+            // What it took may change the ranges, however late it takes it.
+            self.quiet = 0;
             self.shared.out.send(FromMedia::Taken {
                 player: self.shared.number,
             });
         }
-        if std::mem::take(&mut self.end) &&
-            let Err(error) = self.player.lock().unwrap().end_of_stream()
-        {
-            log::warn!("preck-media: could not end the stream: {error:?}");
+        if std::mem::take(&mut self.end) {
+            self.quiet = 0;
+            if let Err(error) = self.player.lock().unwrap().end_of_stream() {
+                log::warn!("preck-media: could not end the stream: {error:?}");
+            }
         }
     }
 

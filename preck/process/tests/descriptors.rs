@@ -24,7 +24,8 @@
 //! * **what is not bounded:** another child, with the same limit, is refused too. The count is
 //!   for the user, so one content process can still stop another's messages that carry a sender
 //!   (F37 (b) of `docs/design/process-broker.md`; the cure is a user for each content process,
-//!   which is a question for the lockdown). The test says so, so that a change is noticed.
+//!   which is a question for the lockdown). The same goes for the media process: a media child
+//!   that fills the count stops a content child. The test says so, so that a change is noticed.
 //!
 //! In a file of its own: it sets the variable that the launcher reads the child's limit from.
 
@@ -236,6 +237,21 @@ fn check_37_a_child_can_put_in_flight_no_more_than_its_limit_and_the_first_proce
             "the media child was not refused for too many descriptors in flight: {said}"
         );
         assert!(number(&said, "in_flight") <= LIMIT + 64, "{said}");
+
+        // F37 (b) applies to the media process too: while it has its descriptors in flight, a
+        // content child is refused.
+        match try_child("send") {
+            Err(error) => eprintln!("a content child could not start beside it: {error:?}"),
+            Ok((mut other, said_by_the_other)) => {
+                assert!(
+                    said_by_the_other.contains("code: 109"),
+                    "a content child could send a descriptor beside a media child that had \
+                     filled the count, which is F37 (b) fixed; change this test and the design \
+                     note: {said_by_the_other}"
+                );
+                other.kill();
+            },
+        }
         media.kill();
     }
 }

@@ -21,7 +21,7 @@ use std::time::Duration;
 use common::*;
 use ipc_channel::ipc;
 use preck_media::{Refusals, Timeouts, serve};
-use servo_media_player::StreamType;
+use servo_media_player::{PlayerEvent, StreamType};
 
 /// The voluntary context switches of the server's thread.
 fn server_sleeps() -> u64 {
@@ -107,8 +107,42 @@ fn the_server_sleeps_while_its_players_wait() {
     // At 20 ms it would be about a hundred.
     let wakes = wakes_in(Duration::from_millis(2000));
     assert!(wakes <= 10, "a full player that is paused: {wakes} wakes");
+    // What is buffered has not been looked at for a while. Bytes that are taken that late are
+    // still told to the element.
+    *handle.ranges.lock().unwrap() = Some(vec![0.0..9.0]);
     handle.full.store(false, Ordering::SeqCst);
     until("the bytes that waited", || {
         handle.received.lock().unwrap().len() == 20
+    });
+    until("what is buffered after late bytes", || {
+        element.player.lock().unwrap().buffered() == vec![0.0..9.0]
+    });
+    thread::sleep(Duration::from_millis(2000));
+    assert_eq!(wakes_in(Duration::from_millis(1000)), 0, "after late bytes");
+
+    // The same for an end of the stream that waits for a seek to be unlocked.
+    handle.seek_takes.store(3000, Ordering::SeqCst);
+    element.player.lock().unwrap().seek(1.0).unwrap();
+    let lock = element
+        .wait_for("seek data", |event| {
+            matches!(event, PlayerEvent::SeekData(..))
+        })
+        .pop();
+    let Some(PlayerEvent::SeekData(_, lock)) = lock else {
+        unreachable!()
+    };
+    let element_player = element.player.clone();
+    let unlock = thread::spawn(move || lock.unlock(true));
+    unlock.join().unwrap();
+    element_player.lock().unwrap().end_of_stream().unwrap();
+    // Past the time in which the ranges are looked at after a message.
+    thread::sleep(Duration::from_millis(2000));
+    assert!(
+        !handle.ended.load(Ordering::SeqCst),
+        "the end came too soon"
+    );
+    *handle.ranges.lock().unwrap() = Some(vec![0.0..10.0]);
+    until("what is buffered after a late end", || {
+        element.player.lock().unwrap().buffered() == vec![0.0..10.0]
     });
 }
