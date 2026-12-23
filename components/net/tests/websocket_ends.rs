@@ -20,6 +20,7 @@ use net::connector::CACertificates;
 use net::embedder::NetToEmbedderMsg;
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_core_resource_thread;
+use net::test_util::create_embedder_proxy;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestId, RequestMode};
 use net_traits::{CoreResourceMsg, FetchChannels, WebSocketDomAction, WebSocketNetworkEvent};
@@ -37,6 +38,8 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// A network thread with an embedder that lets every request go.
 fn network(directory: &TempDir) -> GenericSender<CoreResourceMsg> {
+    // The network thread needs the async runtime of the test helpers, which this starts once.
+    let _ = create_embedder_proxy();
     let (proxy, embedder) = create_generic_embedder_proxy_and_receiver();
     std::thread::spawn(move || {
         while let Ok(message) = embedder.recv() {
@@ -78,13 +81,13 @@ fn connect(
         UrlWithBlobClaim::for_url(url.clone()).expect("not a blob address"),
         Referrer::NoReferrer,
     )
-        .origin(url.origin())
-        .pipeline_id(Some(TEST_PIPELINE_ID))
-        .policy_container(Default::default())
-        .mode(RequestMode::WebSocket {
-            protocols: Vec::new(),
-            original_url: url,
-        });
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default())
+    .mode(RequestMode::WebSocket {
+        protocols: Vec::new(),
+        original_url: url,
+    });
     let id = request.id;
     network
         .send(CoreResourceMsg::Fetch(

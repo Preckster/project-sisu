@@ -611,10 +611,7 @@ fn forward(
                 )))
             };
             // The callback is a channel of the first process, as long as the registry holds it.
-            let held = match record
-                .answers()
-                .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)
-            {
+            let held = match record.answers().hold_descriptors(DESCRIPTORS_OF_A_CHANNEL) {
                 Ok(held) => held,
                 Err(why) => return undo(why),
             };
