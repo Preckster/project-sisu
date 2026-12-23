@@ -208,3 +208,36 @@ fn a_script_with_muted_errors_tells_no_rejection() {
         assert_eq!(rejections::take(cx).len(), 1);
     });
 }
+
+#[test]
+fn code_that_a_muted_script_made_from_a_string_is_muted() {
+    in_a_realm(|cx| {
+        const MUTED: &str = "https://other.example/muted.js";
+        const OWN: &str = "https://example.org/own.js";
+        rejections::track(cx);
+        // Before any script with muted errors, the page's own `eval` is told of.
+        run(cx, "eval('Promise.reject(0)');", OWN);
+        assert_eq!(rejections::take(cx).len(), 1);
+        mute_rejections_of(cx, MUTED);
+        run(
+            cx,
+            "eval('globalThis.viaEval = function () { Promise.reject(1); }'); \
+             globalThis.viaNew = new Function('Promise.reject(2)');",
+            MUTED,
+        );
+        assert_eq!(rejections::take(cx).len(), 0);
+        // Called by the page's own script, whose file must not decide.
+        for call in ["viaEval();", "viaNew();"] {
+            run(cx, call, OWN);
+            assert_eq!(rejections::take(cx).len(), 0, "{call}");
+        }
+        // With no file on the stack at all: the function is the job.
+        run(
+            cx,
+            "Promise.resolve().then(new Function('Promise.reject(3)'));",
+            MUTED,
+        );
+        assert!(js::jobs::run_jobs(cx));
+        assert_eq!(rejections::take(cx).len(), 0);
+    });
+}
