@@ -415,11 +415,7 @@ impl ModuleTree {
         let global = GlobalScope::from_current_realm(cx);
         let module = Rc::new(ModuleTree::default());
         rooted!(&in(cx) let mut exception = UndefinedValue());
-        Error::NotSupported(Some(message.to_owned())).to_jsval(
-            cx,
-            &global,
-            exception.handle_mut(),
-        );
+        Error::NotSupported(Some(message.to_owned())).to_jsval(cx, &global, exception.handle_mut());
         module.set_parse_error(cx.no_gc(), exception.handle());
         module
     }
