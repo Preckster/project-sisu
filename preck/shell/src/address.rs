@@ -215,9 +215,7 @@ pub fn read_typed(typed: &str) -> Typed {
     }
     let labels: Vec<&str> = domain.split('.').collect();
     // S8d
-    if labels.len() >= 2 &&
-        labels.iter().all(|label| !label.is_empty()) &&
-        is_known_ending(domain)
+    if labels.len() >= 2 && labels.iter().all(|label| !label.is_empty()) && is_known_ending(domain)
     {
         return address(without_user(url));
     }
@@ -424,10 +422,7 @@ mod tests {
             ("data:text/html,<p>hi</p>", "data:text/html,<p>hi</p>"),
             ("/home/ana/page.html", "file:///home/ana/page.html"),
             (r"C:\Users\ana\page.html", "file:///C:/Users/ana/page.html"),
-            (
-                "www.example.gov.np",
-                "https://www.example.gov.np/",
-            ),
+            ("www.example.gov.np", "https://www.example.gov.np/"),
             ("example.com.bd", "https://example.com.bd/"),
         ] {
             assert_eq!(loads(typed), url, "{typed:?}");
