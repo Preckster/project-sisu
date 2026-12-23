@@ -80,8 +80,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     }
     let server = Server::start(&options.pages_dir)?;
     let mut results = Vec::new();
+    // Each check is run as the argument of `report`, so the time since the line before is its own.
+    let mut since = Instant::now();
     let mut report = |result: CheckResult| {
-        print_result(&result);
+        println!("{}", result_line(&result, lap(&mut since, Instant::now())));
+        print_problems(&result);
         results.push(result);
     };
 
@@ -1071,8 +1074,7 @@ fn check_back_over_a_frame(
         .push("session_history_max_length=1".to_owned());
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(&options).and_then(|mut run| {
-            // The page takes about 25 seconds by its own delays and pauses. On Windows each load
-            // from `localhost`, the other site, takes some seconds more.
+            // The page takes about 25 seconds by its own delays and pauses.
             let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
                 !page.text.contains("waiting")
             });
@@ -1132,14 +1134,20 @@ fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -
     result
 }
 
-fn print_result(result: &CheckResult) {
-    if result.passed() {
-        println!("ok    {}", result.name);
-    } else {
-        println!("FAIL  {}", result.name);
-        for problem in &result.problems {
-            println!("        {problem}");
-        }
+/// The time since `since`, which becomes `now`: the next time is counted from here.
+fn lap(since: &mut Instant, now: Instant) -> Duration {
+    now.duration_since(std::mem::replace(since, now))
+}
+
+/// The line of a check, with the time that it took.
+fn result_line(result: &CheckResult, took: Duration) -> String {
+    let mark = if result.passed() { "ok  " } else { "FAIL" };
+    format!("{mark}  {} ({:.1} s)", result.name, took.as_secs_f32())
+}
+
+fn print_problems(result: &CheckResult) {
+    for problem in &result.problems {
+        println!("        {problem}");
     }
 }
 
@@ -1731,6 +1739,21 @@ fn visit_twice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_says_how_long_its_own_check_took() {
+        let start = Instant::now();
+        let mut since = start;
+        let first = lap(&mut since, start + Duration::from_millis(1500));
+        let second = lap(&mut since, start + Duration::from_millis(1750));
+        let mut result = CheckResult {
+            name: "a.html".to_owned(),
+            problems: Vec::new(),
+        };
+        assert_eq!(result_line(&result, first), "ok    a.html (1.5 s)");
+        result.problems.push("broken".to_owned());
+        assert_eq!(result_line(&result, second), "FAIL  a.html (0.2 s)");
+    }
 
     #[test]
     fn parses_probe_state() {
