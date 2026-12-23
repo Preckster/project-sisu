@@ -28,7 +28,7 @@
 //! names, not `mozjs`'s.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{self, Poll, Waker};
@@ -172,6 +172,8 @@ pub struct Hooks {
     /// ([`track_promises`]); `None` keeps nothing. Held by the collector's handles outside its heap, which roots
     /// them until the host takes them.
     tracked: RefCell<Option<Vec<(Operation, JsObject)>>>,
+    /// The files of the classic scripts with muted errors that were compiled on this thread.
+    muted: RefCell<HashSet<String>>,
     /// The DOM object that the next realm's global object is the wrapper of, set for the one call of
     /// `Context::create_realm` that `reflect_as_global` makes. Boa's hook has no argument for it.
     #[cfg(target_pointer_width = "64")]
@@ -262,9 +264,40 @@ impl HostHooks for Hooks {
             // A promise that a handler was added to after it was rejected is handled (`GetPromiseIsHandled`).
             super::script::promises::note_handled(context, &promise);
         }
+        // Step 2 of HTML's `HostPromiseRejectionTracker`: nothing for a script with muted errors.
+        if self.runs_muted(context) {
+            return;
+        }
         if let Some(tracked) = self.tracked.borrow_mut().as_mut() {
             tracked.push((operation, promise));
         }
+    }
+}
+
+impl Hooks {
+    /// From now on the host is not told of a promise that is rejected or handled while a script of `filename` is
+    /// the innermost one running, nor, from then on, while code made from a string is.
+    pub(crate) fn mute(&self, filename: &str) {
+        self.muted.borrow_mut().insert(filename.to_owned());
+    }
+
+    /// Whether the innermost script that is running has muted errors, or may have.
+    ///
+    /// The code of `eval` and `new Function` has the muted errors of the script that made it, which Boa does not
+    /// keep. So once a muted script was compiled on this thread, all such code counts as muted, the page's own
+    /// too: the page is told too little, never too much. The file of a caller further out must not decide, as it
+    /// may be the page's own while the function is a muted script's.
+    fn runs_muted(&self, context: &Context) -> bool {
+        let muted = self.muted.borrow();
+        !muted.is_empty() &&
+            context
+                .stack_trace()
+                .map(|frame| frame.position().path.to_string())
+                // A native function and `JSON.parse` are no script.
+                .find(|name| !name.starts_with("native") && !name.starts_with("json at"))
+                .is_some_and(|name| {
+                    super::script::values::rust::is_no_file(&name) || muted.contains(&name)
+                })
     }
 }
 
@@ -342,8 +375,7 @@ fn runtime_jobs(cx: &mut JSContext) -> &RuntimeJobs {
 }
 
 /// The host hooks of a context that a runtime made, if it is one.
-#[cfg(target_pointer_width = "64")]
-pub(crate) fn host_hooks(ctx: &Context) -> Option<Rc<Hooks>> {
+pub(crate) fn hooks_of(ctx: &Context) -> Option<Rc<Hooks>> {
     ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone())
 }
 

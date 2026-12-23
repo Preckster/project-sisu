@@ -5,12 +5,19 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-     What build-check-scripts.html shows. The numbers are lines of that file and of build-check-scripts.js. -->
+     What build-check-scripts.html shows. The numbers are lines (and columns) of that file and of
+     build-check-scripts.js. -->
 <title>Build check</title><pre id="log">inline ran
-error at build-check-scripts.html:22
-error at build-check-scripts.html:26
+error at build-check-scripts.html:50
+error at build-check-scripts.html:54
+error at build-check-scripts.html:57:9 TypeError
 external ran: 6 x 7 = 42
-muted error
+muted error :0:0 null
 timer ran
 error at build-check-scripts.js:1
+error at build-check-scripts.html:40:16 Error
+error at build-check-scripts.html:42:42 RangeError
+error at build-check-scripts.html:2
+unhandled late
+handled late
 </pre>

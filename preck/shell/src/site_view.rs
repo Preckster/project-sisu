@@ -61,20 +61,24 @@ pub fn site_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     // The row fills the button's height, so that the shape and the words stand in its middle.
     let mut face = row![Picture::new(site.shape.into(), look::ICON_SITE, scale)]
-        .spacing(look::GAP)
+        .spacing(look::SITE_GAP)
         .height(Fill)
         .align_y(iced::Center);
     if let Some(words) = site.words {
-        face = face.push(text(words).size(look::SMALL_TEXT));
+        face = face.push(text(words).size(look::SMALL_TEXT).font(fonts::BOLD));
     } else if let Some(number) = &site.number {
-        face = face.push(text(number.clone()).size(look::SMALL_TEXT));
+        face = face.push(
+            text(number.clone())
+                .size(look::SMALL_TEXT)
+                .font(fonts::BOLD),
+        );
     }
     ring(
         paint,
         container(tooltip(
             button(face)
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .height(look::FIELD_BUTTON)
+                .padding([0.0, look::SITE_PADDING])
                 .style(paint.small_button())
                 .on_press(press),
             container(text(site.description.clone()).size(look::SMALL_TEXT))

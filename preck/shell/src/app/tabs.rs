@@ -19,36 +19,65 @@ use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
 use crate::permission::Kind;
+use crate::title_bar;
+
+/// What stands on a tab, given what its page is using now.
+fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
+    tab_view::Mark {
+        icon: tab.own_icon(),
+        site: tab.site_icon().cloned(),
+        camera: in_use.contains(&Kind::Camera),
+    }
+}
+
+/// Where the pointer is on the row of tabs after a message: it is where it was last moved to,
+/// and nowhere once it has left.
+pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
+    match message {
+        Message::TabsMoved(point) => *pointer = Some(point.x),
+        Message::TabsLeft => *pointer = None,
+        _ => {},
+    }
+}
+
+/// The row of `count` tabs in a window of this width, inside a border of `edge` on each side.
+fn row_of(count: usize, window_width: f32, own_buttons: bool, edge: f32) -> TabRow {
+    let width = window_width - 2.0 * (look::GAP + edge);
+    // The window's own buttons take their room at the right of the row.
+    let taken = if own_buttons {
+        title_bar::BUTTONS_ROOM
+    } else {
+        0.0
+    };
+    // The ring of a tab is drawn in the space round it, which is the space between two tabs.
+    let pad = look::RING_WIDTH;
+    // The button that opens a tab, with its own room for the ring.
+    let button = look::NEW_TAB_TARGET + 2.0 * pad;
+    TabRow {
+        count,
+        room: (width - button - taken).max(0.0),
+        pad,
+        least: look::TAB_MIN_WIDTH,
+        most: look::TAB_MAX_WIDTH,
+    }
+}
 
 impl App {
     /// Where the tabs of the row are (`tab_row.rs`).
     pub(super) fn tab_geometry(&self) -> TabRow {
-        let width = self.page_size.map_or_else(
-            || self.options.size.0 as f32 - 2.0 * look::GAP,
-            |size| size.width,
-        );
-        // The ring of a tab is drawn in the space round it, which is the space between two tabs.
-        let pad = look::RING_WIDTH;
-        // The button that opens a tab, with its own room for the ring.
-        let button = look::NEW_TAB_TARGET + 2.0 * pad;
-        TabRow {
-            count: self.tabs.len(),
-            room: (width - button).max(0.0),
-            pad,
-            least: look::TAB_MIN_WIDTH,
-            most: look::TAB_MAX_WIDTH,
-        }
+        row_of(
+            self.tabs.len(),
+            self.window_width,
+            self.chrome.is_some(),
+            self.window_edge(),
+        )
     }
 
     /// What stands on each tab beside its words.
     pub(super) fn tab_marks(&self) -> Vec<tab_view::Mark> {
         self.tabs
             .iter()
-            .map(|tab| tab_view::Mark {
-                icon: tab.own_icon(),
-                site: tab.site_icon().cloned(),
-                camera: self.permissions.in_use(tab.id).contains(&Kind::Camera),
-            })
+            .map(|tab| mark_of(tab, &self.permissions.in_use(tab.id)))
             .collect()
     }
 
@@ -179,8 +208,7 @@ impl App {
         let mut tab = Tab::default();
         let load = match &web {
             Some(url) => {
-                tab.content = Content::Web;
-                tab.address = url.to_string();
+                tab = web_tab(url);
                 url.clone()
             },
             None => {
@@ -345,7 +373,6 @@ impl App {
     /// The pointer moved over the row: a tab that is held is dragged along it (rule TB7). While
     /// no tab is held it moves nothing.
     pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
-        self.tabs_pointer = Some(point.x);
         let row = self.tab_geometry();
         let scroll = self.tab_scroll;
         match self.hand.pointer(&row, point.x, scroll) {
@@ -549,9 +576,25 @@ impl App {
     }
 }
 
+/// A tab that is about to load `url`. The field holds the address without a user name and a
+/// password from the start, not only once the engine reports the page (rule D3).
+fn web_tab(url: &Url) -> Tab {
+    Tab {
+        content: Content::Web,
+        address: crate::address::shown_address(url.as_str()),
+        ..Tab::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_tab_never_holds_a_user_name_or_a_password() {
+        let url = Url::parse("https://ana:secret@example.org/a").expect("an address");
+        assert_eq!(web_tab(&url).address, "https://example.org/a");
+    }
 
     #[test]
     fn a_parked_tab_starts_with_nothing_kept() {
@@ -559,5 +602,42 @@ mod tests {
         assert_eq!(parked.load, Load::Idle);
         assert!(parked.held.is_empty());
         assert!(!parked.new_document);
+    }
+
+    #[test]
+    fn a_full_row_leaves_room_for_the_windows_border() {
+        let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
+        for edge in [0.0, look::EDGE_WIDTH] {
+            let row = row_of(40, 600.0, true, edge);
+            let used =
+                2.0 * (look::GAP + edge) + row.seen_width() + button + title_bar::BUTTONS_ROOM;
+            assert_eq!(used, 600.0, "{edge}");
+        }
+    }
+
+    #[test]
+    fn the_windows_buttons_take_their_room_from_the_row() {
+        let with = row_of(40, 600.0, true, 0.0).room;
+        let without = row_of(40, 600.0, false, 0.0).room;
+        assert_eq!(without - with, title_bar::BUTTONS_ROOM);
+    }
+
+    #[test]
+    fn only_a_camera_in_use_puts_the_camera_on_a_tab() {
+        let tab = Tab::default();
+        assert!(mark_of(&tab, &[Kind::Camera]).camera);
+        assert!(!mark_of(&tab, &[Kind::Microphone]).camera);
+        assert!(!mark_of(&tab, &[]).camera);
+    }
+
+    #[test]
+    fn no_tab_is_pointed_at_after_the_pointer_leaves_the_row() {
+        let mut pointer = None;
+        follow_pointer(&mut pointer, &Message::TabsMoved(Point::new(40.0, 10.0)));
+        assert_eq!(pointer, Some(40.0));
+        follow_pointer(&mut pointer, &Message::PointerReleased);
+        assert_eq!(pointer, Some(40.0));
+        follow_pointer(&mut pointer, &Message::TabsLeft);
+        assert_eq!(pointer, None);
     }
 }

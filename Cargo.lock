@@ -5534,7 +5534,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=4d0176de8af6f9756984440c9470a683caee5dab#4d0176de8af6f9756984440c9470a683caee5dab"
+source = "git+https://github.com/Preckster/ipc-channel?rev=e1bdbca7e8d3b2ff608279b57295626c40ef7493#e1bdbca7e8d3b2ff608279b57295626c40ef7493"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -8125,6 +8125,7 @@ dependencies = [
  "stylo_atoms",
  "uuid",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -10568,8 +10569,10 @@ dependencies = [
  "rusqlite",
  "rustc-hash 2.1.4",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "schannel",
  "sea-query",
  "sea-query-rusqlite",
  "serde",

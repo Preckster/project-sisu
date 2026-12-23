@@ -9,14 +9,21 @@
 //! from), and what a key or a click does is `settings/page.rs`'s: this file draws, and sends the
 //! act of the item that was pressed. Sizes and colours are the palette's (`look.rs`).
 
-use iced::widget::{
-    Id, Space, button, checkbox, column, container, mouse_area, row, scrollable, text,
-};
-use iced::{Element, Fill};
+use std::ops::Range;
 
+use iced::widget::scrollable::{Direction, Scrollbar};
+use iced::widget::text::LineHeight;
+use iced::widget::{
+    Id, Space, button, checkbox, column, container, mouse_area, radio, row, scrollable, stack,
+    text, toggler,
+};
+use iced::{Element, Fill, Padding};
+
+use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
+use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
-use crate::settings::page::Page;
+use crate::settings::page::{Page, Stop};
 use crate::sidebar::{Entry, Sidebar};
 use crate::strings::{settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view};
@@ -45,12 +52,69 @@ pub fn item_id(index: usize) -> Id {
 pub fn drawn(item: &Item) -> bool {
     !matches!(
         item.kind,
-        Kind::Document | Kind::Categories | Kind::Dialog | Kind::Group
+        Kind::Document | Kind::Categories | Kind::Dialog | Kind::Group | Kind::Heading(1)
     )
 }
 
 fn indent(depth: u8) -> f32 {
     f32::from(depth.saturating_sub(1)) * look::GAP * 3.0
+}
+
+/// The search field: one line that does not wrap, cut off at the edges of the field, with its
+/// end, where the caret is, in view.
+/// The area that takes the press lies over the field: round it, a finger's press would be taken
+/// by the scrolling line first.
+pub fn search_field<'a, M: Clone + 'a>(
+    paint: Paint,
+    words: String,
+    scale: f32,
+    press: M,
+) -> Element<'a, M> {
+    // The line is as high as the field: the software renderer repaints the box of a line of
+    // text when it changes, and left marks of the caret above a lower one.
+    let words = text(words)
+        .size(look::TEXT)
+        .line_height(LineHeight::Absolute(look::TARGET.into()));
+    let line = scrollable(words)
+        .direction(Direction::Horizontal(Scrollbar::hidden()))
+        .anchor_right()
+        .width(Fill);
+    let field = container(
+        row![Picture::new(Icon::Search, look::ICON_FIELD, scale), line]
+            .spacing(look::GAP)
+            .align_y(iced::Center),
+    )
+    .padding([0.0, look::BUTTON_SIDE])
+    .height(look::TARGET)
+    .align_y(iced::Center)
+    .width(Fill)
+    .style(paint.panel());
+    let area = mouse_area(Space::new().width(Fill).height(Fill)).on_press(press);
+    stack![field, area].into()
+}
+
+/// A switch with its word, "On" or "Off", beside it, so that colour and the knob's place are
+/// not the only sign (rule EE7). The switch is drawn lower than the smallest press area, so the
+/// word, the switch and the room round them take a press; the rest of the row does not, so that
+/// a finger that scrolls the page turns nothing there.
+pub fn switch<'a, M: Clone + 'a>(
+    paint: Paint,
+    on: bool,
+    word: String,
+    keyboard: bool,
+    press: M,
+) -> Element<'a, M> {
+    let drawn = toggler(on)
+        .size(look::SWITCH_HEIGHT)
+        .style(paint.switch())
+        .on_toggle({
+            let press = press.clone();
+            move |_| press.clone()
+        });
+    let both = row![text(word).size(look::TEXT), stop(paint, drawn, keyboard)]
+        .spacing(look::GAP)
+        .align_y(iced::Center);
+    mouse_area(both).on_press(press).into()
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
@@ -67,19 +131,26 @@ fn item<'a, M: Clone + 'a>(
     let line =
         |words: &str, size: f32| -> Element<'a, M> { text(words.to_owned()).size(size).into() };
     let widget: Element<'a, M> = match item.kind {
-        Kind::Document | Kind::Categories | Kind::Dialog | Kind::Group => return None,
+        // The design has no heading "Settings"; it stays in the tree.
+        Kind::Document | Kind::Categories | Kind::Dialog | Kind::Group | Kind::Heading(1) => {
+            return None;
+        },
         Kind::List => text(item.name.clone())
             .size(look::TEXT)
             .font(fonts::BOLD)
             .into(),
-        Kind::Heading(1) => text(item.name.clone())
-            .size(look::HEADING)
-            .font(fonts::BOLD)
-            .into(),
-        Kind::Heading(2) => text(item.name.clone())
-            .size(look::SUBHEADING)
-            .font(fonts::BOLD)
-            .into(),
+        Kind::Heading(2) => {
+            let mut heading = column![
+                text(item.name.clone())
+                    .size(look::HEADING)
+                    .font(fonts::BOLD)
+            ]
+            .spacing(look::GAP);
+            for line in &item.description {
+                heading = heading.push(said(paint, line.clone()));
+            }
+            heading.into()
+        },
         Kind::Heading(_) => text(item.name.clone())
             .size(look::TEXT)
             .font(fonts::BOLD)
@@ -97,26 +168,39 @@ fn item<'a, M: Clone + 'a>(
                 item.value.clone()
             };
             let caret = if keyboard { "|" } else { "" };
-            let field = container(text(format!("{shown}{caret}")).size(look::TEXT))
-                .padding(look::PANEL_PADDING)
-                .width(Fill)
-                .style(paint.panel());
+            let field = search_field(
+                paint,
+                format!("{shown}{caret}"),
+                around.scale,
+                press(item.act.clone()),
+            );
+            stop(paint, field, keyboard)
+        },
+        Kind::Row => line(&item.name, look::TEXT),
+        Kind::Button => {
+            let face: Element<'a, M> = if cards::opens(item) {
+                Picture::new(Icon::Opens, look::ICON_FIELD, around.scale).into()
+            } else if item.stop == Some(Stop::Filter) {
+                row![
+                    Picture::new(Icon::Filter, look::ICON_FIELD, around.scale),
+                    text(item.label.clone()).size(look::TEXT)
+                ]
+                .spacing(look::GAP)
+                .align_y(iced::Center)
+                .into()
+            } else {
+                text(item.label.clone()).size(look::TEXT).into()
+            };
             stop(
                 paint,
-                mouse_area(field).on_press(press(item.act.clone())),
+                button(face)
+                    .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                    .style(paint.button())
+                    .on_press(press(item.act.clone())),
                 keyboard,
             )
         },
-        Kind::Row => line(&item.name, look::TEXT),
-        Kind::Button => stop(
-            paint,
-            button(text(item.label.clone()).size(look::TEXT))
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(press(item.act.clone())),
-            keyboard,
-        ),
         Kind::Category { selected } => {
             let Act::Category(cat) = item.act else {
                 return None;
@@ -140,33 +224,25 @@ fn item<'a, M: Clone + 'a>(
                 keyboard,
             )
         },
-        Kind::Switch { on } => {
-            let label = format!("{}  ({})", item.name, item.value);
-            stop(
-                paint,
-                checkbox(on)
-                    .label(label)
-                    .size(look::SMALL_TARGET)
-                    .text_size(look::TEXT)
-                    .style(paint.checkbox())
-                    .on_toggle({
-                        let act = item.act.clone();
-                        move |_| press(act.clone())
-                    }),
-                keyboard,
-            )
-        },
-        Kind::Choice { open } => stop(
+        Kind::Switch { on } => switch(
+            paint,
+            on,
+            item.value.clone(),
+            keyboard,
+            press(item.act.clone()),
+        ),
+        Kind::Choice { .. } => stop(
             paint,
             button(
-                text(format!(
-                    "{}: {} {}",
-                    item.name,
-                    item.value,
-                    if open { "(open)" } else { "" }
-                ))
-                .size(look::TEXT),
+                row![
+                    text(item.label.clone()).size(look::TEXT).width(Fill),
+                    Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
+                ]
+                .spacing(look::GAP)
+                .align_y(iced::Center),
             )
+            .width(look::CHOICE_WIDTH)
+            .height(look::TARGET)
             .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
             .style(paint.button())
             .on_press(press(item.act.clone())),
@@ -185,22 +261,33 @@ fn item<'a, M: Clone + 'a>(
             keyboard,
         ),
         Kind::ModeGroup => text(words::MODE_GROUP)
-            .size(look::TEXT)
+            .size(look::SUBHEADING)
             .font(fonts::BOLD)
             .into(),
-        Kind::Mode { chosen, .. } => stop(
-            paint,
-            checkbox(chosen)
-                .label(item.name.clone())
-                .size(look::SMALL_TARGET)
-                .text_size(look::TEXT)
-                .style(paint.checkbox())
-                .on_toggle({
-                    let act = item.act.clone();
-                    move |_| press(act.clone())
-                }),
-            keyboard,
-        ),
+        Kind::Mode { chosen, .. } => {
+            let act = item.act.clone();
+            let circle = radio("", (), chosen.then_some(()), move |()| press(act.clone()))
+                .size(look::RADIO_SIZE)
+                .spacing(0.0)
+                .style(paint.radio());
+            let mut about = column![text(item.name.clone()).size(look::TEXT).font(fonts::BOLD)]
+                .spacing(look::LINE_GAP)
+                .width(Fill);
+            // The first sentences are quiet; the warning after them is not.
+            for (at, line) in item.description.iter().enumerate() {
+                about = about.push(if at == 0 {
+                    said(paint, line.clone())
+                } else {
+                    text(line.clone()).size(look::SMALL_TEXT).into()
+                });
+            }
+            stop(
+                paint,
+                mouse_area(row![circle, about].spacing(look::ROW_SIDE))
+                    .on_press(press(item.act.clone())),
+                keyboard,
+            )
+        },
         Kind::CheckBox { ticked } => stop(
             paint,
             checkbox(ticked)
@@ -221,12 +308,154 @@ fn item<'a, M: Clone + 'a>(
             .into(),
     };
     // The depth of an item is how far in it stands (a line under a setting, a button of a list).
-    let widget: Element<'a, M> = if item.depth > 1 && item.region != Region::Side {
-        row![Space::new().width(indent(item.depth)), widget].into()
+    let widget: Element<'a, M> = if item.depth > 2 && item.region != Region::Side {
+        row![Space::new().width(indent(item.depth - 1)), widget].into()
     } else {
         widget
     };
     Some(container(widget).id(item_id(index)).into())
+}
+
+/// The category as the design has it: headings, and cards of rows. A row has the name and what
+/// is said of it at the left and its control at the right; a row that holds a list or a field has
+/// them under one another.
+pub fn cards_of<'a, M: Clone + 'a>(
+    paint: Paint,
+    items: &'a [Item],
+    mut widgets: Vec<Option<Element<'a, M>>>,
+    send: fn(Act) -> M,
+) -> Vec<Element<'a, M>> {
+    let mut parts: Vec<Element<'a, M>> = Vec::new();
+    for block in cards::blocks(items) {
+        match block {
+            Block::Alone(index) => {
+                let Some(widget) = widgets[index].take() else {
+                    continue;
+                };
+                parts.push(match items[index].kind {
+                    Kind::Heading(_) | Kind::ModeGroup => container(widget)
+                        .padding(Padding {
+                            top: look::GROUP_TOP,
+                            bottom: look::GROUP_BOTTOM,
+                            ..Padding::ZERO
+                        })
+                        .into(),
+                    _ => widget,
+                });
+            },
+            Block::Card(rows) => {
+                let mut card = column![];
+                for (number, range) in rows.into_iter().enumerate() {
+                    if number > 0 {
+                        card = card.push(
+                            container(Space::new())
+                                .width(Fill)
+                                .height(look::EDGE_WIDTH)
+                                .style(paint.rule()),
+                        );
+                    }
+                    let head = &items[range.start];
+                    let line = container(row_of(paint, items, range, &mut widgets))
+                        .padding([look::ROW_PAD, look::ROW_SIDE])
+                        .width(Fill);
+                    card = card.push(if cards::opens(head) {
+                        Element::from(mouse_area(line).on_press(send(head.act.clone())))
+                    } else {
+                        line.into()
+                    });
+                }
+                // The room of the line, so that the rules of the rows do not cover it.
+                parts.push(
+                    container(card)
+                        .padding(look::EDGE_WIDTH)
+                        .width(Fill)
+                        .style(paint.panel())
+                        .into(),
+                );
+            },
+        }
+    }
+    parts
+}
+
+/// A quiet line under the name of a row.
+fn said<'a, M: 'a>(paint: Paint, words: String) -> Element<'a, M> {
+    container(text(words).size(look::SMALL_TEXT))
+        .style(paint.quiet(true))
+        .into()
+}
+
+fn row_of<'a, M: Clone + 'a>(
+    paint: Paint,
+    items: &'a [Item],
+    range: Range<usize>,
+    widgets: &mut [Option<Element<'a, M>>],
+) -> Element<'a, M> {
+    let head = range.start;
+    // A row that begins with a line of text begins with the name of a setting: it is drawn as
+    // the other names are, and what the line holds besides stands quiet under it.
+    if cards::named_by_text(&items[range.clone()]) {
+        let (name, rest) = cards::name_and_rest(&items[head].name);
+        let mut drawn = column![text(name.to_owned()).size(look::TEXT).font(fonts::BOLD)]
+            .spacing(look::LINE_GAP);
+        if let Some(rest) = rest {
+            drawn = drawn.push(said(paint, rest.to_owned()));
+        }
+        widgets[head] = Some(container(drawn).id(item_id(head)).into());
+    }
+    if cards::stacked(&items[range.clone()]) {
+        let under: Vec<Element<'a, M>> = range
+            .filter_map(|at| {
+                let widget = widgets[at].take()?;
+                Some(
+                    if at > head && matches!(items[at].kind, Kind::Text | Kind::Status) {
+                        container(widget).style(paint.quiet(true)).into()
+                    } else {
+                        widget
+                    },
+                )
+            })
+            .collect();
+        return column(under).spacing(look::GAP).width(Fill).into();
+    }
+    let mut left = column![].spacing(look::LINE_GAP).width(Fill);
+    let mut right = column![].spacing(look::GAP).align_x(iced::Right);
+    let mut marks: Vec<Element<'a, M>> = Vec::new();
+    match items[head].kind {
+        // The control says its value; the name stands at the left.
+        Kind::Switch { .. } | Kind::Choice { .. } | Kind::Button => {
+            left = left.push(
+                text(items[head].name.clone())
+                    .size(look::TEXT)
+                    .font(fonts::BOLD),
+            );
+            right = right.extend(widgets[head].take());
+        },
+        // The widget of a mode holds its circle, its name and its sentences.
+        _ => left = left.extend(widgets[head].take()),
+    }
+    for at in head + 1..range.end {
+        let Some(widget) = widgets[at].take() else {
+            continue;
+        };
+        match items[at].kind {
+            Kind::Text if items[at].name == words::CHANGED_MARK => marks.push(widget),
+            Kind::Button if matches!(items[at].act, Act::Press(Stop::PutBack(_))) => {
+                marks.push(widget)
+            },
+            Kind::Text | Kind::Status => {
+                left = left.push(container(widget).style(paint.quiet(true)))
+            },
+            _ => right = right.push(widget),
+        }
+    }
+    if !marks.is_empty() {
+        left = left.push(row(marks).spacing(look::GAP).align_y(iced::Center));
+    }
+    row![left, right]
+        .spacing(look::ROW_SIDE)
+        .align_y(iced::Center)
+        .into()
 }
 
 /// The sidebar round the page (`sidebar.rs`): the Library rows, and what draws the rows.
@@ -243,8 +472,8 @@ pub struct Around<M> {
     pub press: fn(Entry) -> M,
 }
 
-/// The page: the sidebar (the Library, the list of categories and what is under it), the
-/// heading, the search field and what is under them at the top, and the category (or the results
+/// The page: the sidebar (the Library and the list of categories), the
+/// search field and the filter at the top, and the category (or the results
 /// of a search, or a question). The category scrolls. In a narrow window the sidebar is rows
 /// under the search field and over the category, and all of it scrolls as one.
 pub fn page<'a, M: Clone + 'a>(
@@ -256,20 +485,33 @@ pub fn page<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let narrow = around.narrow;
     let mut top = column![].spacing(look::GAP);
+    let mut field: Option<Element<'a, M>> = None;
     let mut categories: Vec<Element<'a, M>> = Vec::new();
-    let mut under: Vec<Element<'a, M>> = Vec::new();
-    let mut main = column![].spacing(look::GAP);
+    let mut main: Vec<Option<Element<'a, M>>> = items.iter().map(|_| None).collect();
     for (index, entry) in items.iter().enumerate() {
         let Some(widget) = item(paint, state, index, entry, send, &around) else {
             continue;
         };
         match entry.region {
-            Region::Top => top = top.push(widget),
-            Region::Side if matches!(entry.kind, Kind::Category { .. }) => categories.push(widget),
-            Region::Side => under.push(widget),
-            Region::Main => main = main.push(widget),
+            // The search field and the filter stand in one row.
+            Region::Top if entry.kind == Kind::Search => field = Some(widget),
+            Region::Top if entry.stop == Some(Stop::Filter) => {
+                let mut search = row![].spacing(look::GAP).align_y(iced::Center);
+                search = search.extend(field.take());
+                top = top.push(search.push(widget));
+            },
+            // A line that is no stop keeps the edge of those that are.
+            Region::Top => {
+                let ring = look::RING_WIDTH + look::RING_GAP;
+                top = top.push(container(widget).padding([0.0, ring]));
+            },
+            Region::Side => categories.push(widget),
+            Region::Main => main[index] = Some(widget),
         }
     }
+    let main = column(cards_of(paint, items, main, send))
+        .spacing(look::GAP)
+        .width(Fill);
     let main = container(main)
         .padding(look::PAGE_PADDING / 2.0)
         .max_width(look::PAGE_COLUMN * 1.5);
@@ -290,7 +532,6 @@ pub fn page<'a, M: Clone + 'a>(
         if !categories.is_empty() {
             body = body.push(row(categories).spacing(look::LINE_GAP).wrap());
         }
-        body = body.extend(under);
         let body = container(body)
             .padding([look::SIDE_NARROW_TOP, look::SIDE_NARROW_EDGE])
             .width(Fill);
@@ -301,8 +542,15 @@ pub fn page<'a, M: Clone + 'a>(
         );
     }
     let main = scrollable(main).id(MAIN_ID).width(Fill).height(Fill);
-    let content = container(column![top, main].spacing(look::GAP * 2.0))
-        .padding(look::PAGE_PADDING)
+    // The room of the page is half round the column and half round what is
+    // in it. A stop of the keyboard has the room of its ring besides.
+    let half = look::PAGE_PADDING / 2.0;
+    let ring = look::RING_WIDTH + look::RING_GAP;
+    let top = container(top)
+        .padding([0.0, half - ring])
+        .max_width(look::PAGE_COLUMN * 1.5);
+    let content = container(column![top, main])
+        .padding([look::PAGE_PADDING, half])
         .width(Fill)
         .height(Fill);
     if categories.is_empty() && library.is_empty() {
@@ -313,7 +561,6 @@ pub fn page<'a, M: Clone + 'a>(
         side.push(sidebar_view::heading(paint, sidebar_words::SETTINGS, false));
     }
     side.extend(categories);
-    side.extend(under);
     row![sidebar_view::column_of(paint, side), content]
         .width(Fill)
         .height(Fill)

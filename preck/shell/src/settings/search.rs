@@ -149,7 +149,7 @@ pub const NO_SETTING: [(&str, &[&str]); 8] = [
     ),
 ];
 
-/// Rule EF8: the button under the list of categories is found by these words and its own.
+/// Rule EF8: the button "Put all settings back" is found by these words and its own.
 fn reset_words() -> Vec<String> {
     words_of(&format!(
         "{} reset restore default defaults factory original undo",
@@ -470,9 +470,9 @@ mod tests {
                 &[
                     "Privacy and protection: Protection mode",
                     "Privacy and protection: Cookies of a site shown inside another site",
-                    "Privacy and protection: Cookies and site data when you close the browser",
+                    "Privacy and protection: Cookies and site data on close",
                     "Privacy and protection: Sites to keep",
-                    "Privacy and protection: Clear data",
+                    "Privacy and protection: Clear browsing data",
                 ],
                 "5 settings match \"cook\".",
             ),
@@ -482,13 +482,12 @@ mod tests {
                 &[
                     "General: Show how much was blocked",
                     "Privacy and protection: Cookies of a site shown inside another site",
-                    "Privacy and protection: Block ads and trackers",
                     "Privacy and protection: Your place",
                     "Search: Search engine",
                     "Search: Show suggestions from Qwant as you type",
                     "About: Report a problem",
                 ],
-                "7 settings match \"sent\".",
+                "6 settings match \"sent\".",
             ),
             (
                 "administrator",
