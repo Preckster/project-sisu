@@ -588,8 +588,8 @@ Stylo, the style engine, is not in this tree: Servo depends on it by commit, and
 
 **A Servo merge that brings a newer Stylo moves the fork.** `Cargo.toml` conflicts there, because Servo names `servo/stylo`. Then, before the merge's pull request can build:
 
-1. In the fork, open a pull request into `preck-main` that merges the commit of `servo/stylo` that Servo now pins (a merge commit, no rebase). Keep our changes; a topic that Stylo has taken over is dropped, and its row in `PRECK.md` with it.
-2. Once it is reviewed and merged, set every one of those lines of `Cargo.toml` to the fork and the new head of `preck-main`, update `Cargo.lock`, and write the licence pages again ([checks](../checks.md#dependencies)).
+1. In the fork, bring in the commit of `servo/stylo` that Servo now pins, through a reviewed pull request: a merge commit into `preck-main`, or, where Servo's Stylo has been rebased and cannot be merged, a new branch from Servo's revision with our topics cherry-picked onto it (`PRECK.md`). A topic that Stylo has taken over is dropped, and its row in `PRECK.md` with it.
+2. Once it is reviewed and merged, set every one of those lines of `Cargo.toml` to the fork and the new commit, update `Cargo.lock`, and write the licence pages again ([checks](../checks.md#dependencies)).
 
 A Servo merge that leaves Stylo's commit as it was keeps our lines.
 
