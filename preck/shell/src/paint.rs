@@ -229,6 +229,15 @@ impl Paint {
         }
     }
 
+    /// The zoom row of the menu, which is no button: its word and icon are greyed as those of
+    /// a greyed entry are, where the page cannot be zoomed (MN5).
+    pub fn zoom_row(self, zoomable: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: (!zoomable).then(|| self.colour(Role::DisabledText)),
+            ..container::Style::default()
+        }
+    }
+
     /// A dividing line, of the sidebar or between two groups of the menu.
     pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
@@ -513,6 +522,16 @@ mod tests {
         assert_eq!(quiet(high, true), None);
         // The software renderer smears a shadow over the menu (see `Paint::menu`).
         assert_eq!(light.menu()(&light.theme()).shadow, Shadow::default());
+    }
+
+    #[test]
+    fn the_zoom_row_is_greyed_where_the_page_cannot_be_zoomed() {
+        for variant in [Variant::Light, Variant::HighContrast] {
+            let paint = paint(variant);
+            let colour = |zoomable| paint.zoom_row(zoomable)(&paint.theme()).text_color;
+            assert_eq!(colour(false), Some(paint.colour(Role::DisabledText)));
+            assert_eq!(colour(true), None);
+        }
     }
 
     #[test]

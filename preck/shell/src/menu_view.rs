@@ -290,6 +290,7 @@ pub fn menu<'a, M: Clone + 'a>(
                 container(line)
                     .height(look::MENU_ZOOM_ROW)
                     .center_y(look::MENU_ZOOM_ROW)
+                    .style(paint.zoom_row(menu.zoomable))
                     .padding(iced::Padding {
                         left: look::MENU_ROW_SIDE,
                         right: look::MENU_ROW_SIDE - look::RING_WIDTH - look::RING_GAP,
@@ -320,6 +321,27 @@ pub fn menu<'a, M: Clone + 'a>(
     .into()
 }
 
+/// The parts whose place is asked for, each with the id it has in Iced.
+pub fn wanted(state: &State) -> Vec<(Id, Part)> {
+    let mut parts = vec![(Id::new(BUTTON_ID), Part::MenuButton)];
+    if let Some(menu) = &state.menu {
+        parts.push((Id::new(MENU_ID), Part::Menu));
+        parts.push((Id::new(LINE_ID), Part::MenuLine));
+        // The controls that are greyed have a place too.
+        let mut stops = menu.stops();
+        for item in menu.items().filter(|item| !item.enabled) {
+            match item.entry {
+                Entry::Zoom => stops.extend([Stop::ZoomOut, Stop::ZoomReset, Stop::ZoomIn]),
+                entry => stops.push(Stop::Entry(entry)),
+            }
+        }
+        for stop in stops {
+            parts.push((stop_id(stop), Part::MenuStop(stop)));
+        }
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,25 +365,4 @@ mod tests {
             assert_eq!(entry_icon(entry).map(Icon::name), name, "{entry:?}");
         }
     }
-}
-
-/// The parts whose place is asked for, each with the id it has in Iced.
-pub fn wanted(state: &State) -> Vec<(Id, Part)> {
-    let mut parts = vec![(Id::new(BUTTON_ID), Part::MenuButton)];
-    if let Some(menu) = &state.menu {
-        parts.push((Id::new(MENU_ID), Part::Menu));
-        parts.push((Id::new(LINE_ID), Part::MenuLine));
-        // The controls that are greyed have a place too.
-        let mut stops = menu.stops();
-        for item in menu.items().filter(|item| !item.enabled) {
-            match item.entry {
-                Entry::Zoom => stops.extend([Stop::ZoomOut, Stop::ZoomReset, Stop::ZoomIn]),
-                entry => stops.push(Stop::Entry(entry)),
-            }
-        }
-        for stop in stops {
-            parts.push((stop_id(stop), Part::MenuStop(stop)));
-        }
-    }
-    parts
 }
