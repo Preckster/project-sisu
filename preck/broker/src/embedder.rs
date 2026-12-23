@@ -633,9 +633,7 @@ fn too_late(record: &ProcessRecord, message: &EmbedderMsg) -> bool {
     match message {
         EmbedderMsg::ChangePageTitle(webview, _) |
         EmbedderMsg::SetFavicon(webview, _) |
-        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => {
-            !record.speaks_for_the_top_of(*webview)
-        },
+        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => !record.speaks_for_the_top_of(*webview),
         _ => false,
     }
 }
