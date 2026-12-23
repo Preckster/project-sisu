@@ -344,7 +344,12 @@ fn stalled_service() {
             let _ = gated.send(SystemFontServiceMessage::Ping);
         }
     });
-    open_handles::report("font gate, a service that does not read", before, peak, MOST_ABOVE);
+    open_handles::report(
+        "font gate, a service that does not read",
+        before,
+        peak,
+        MOST_ABOVE,
+    );
     assert!(
         peak <= before + MOST_ABOVE,
         "{FLOOD} requests for a service that does not read: the first process had {before} \

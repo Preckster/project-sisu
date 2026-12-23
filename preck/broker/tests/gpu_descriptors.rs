@@ -294,7 +294,12 @@ fn a_canvas_thread_that_does_not_read() {
             let _ = gate_for_flood.send((CanvasId(1), CanvasCommand::GetImageData(None, reply)));
         }
     });
-    open_handles::report("canvas gate, a thread that does not read", before, peak, MOST_ABOVE);
+    open_handles::report(
+        "canvas gate, a thread that does not read",
+        before,
+        peak,
+        MOST_ABOVE,
+    );
     assert!(
         peak <= before + MOST_ABOVE,
         "{} descriptors of the first process were held at the peak of a flood to a canvas thread \
@@ -400,7 +405,12 @@ fn a_webgl_thread_that_does_not_read() {
             let _ = sender_of_context.send(WebGLCommand::GetContextAttributes(reply), backtrace());
         }
     });
-    open_handles::report("WebGL gate, a thread that does not read", before, peak, MOST_ABOVE);
+    open_handles::report(
+        "WebGL gate, a thread that does not read",
+        before,
+        peak,
+        MOST_ABOVE,
+    );
     assert!(
         peak <= before + MOST_ABOVE,
         "{} descriptors of the first process were held at the peak of a flood to a WebGL thread \

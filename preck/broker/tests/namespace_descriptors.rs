@@ -174,7 +174,12 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     // On Windows also the handles of the requests that wait to be read (`UNREAD`; none on Linux).
     let most_above =
         3 * (MOST_HELD_NAMESPACE_REQUESTS + 1 + MOST_ANSWER_CHANNELS) + 16 + open_handles::UNREAD;
-    open_handles::report("namespace gate, held for the rate", before, peak, most_above);
+    open_handles::report(
+        "namespace gate, held for the rate",
+        before,
+        peak,
+        most_above,
+    );
     assert!(
         peak <= before + most_above,
         "{burst} requests held for the rate: the first process had {before} descriptors, and \
@@ -195,5 +200,7 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
         .unwrap_or_else(|_| panic!("a request after the burst is answered"));
     assert_eq!(record.refused(), burst - MOST_HELD_NAMESPACE_REQUESTS);
     // The stand-in drops each way back after it has answered: they are let go a moment later.
-    wait_until("the descriptors are let go", || open_handles::count() <= before);
+    wait_until("the descriptors are let go", || {
+        open_handles::count() <= before
+    });
 }
