@@ -202,7 +202,7 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let system_font_service = constellation.system_font_service.to_sender();
 
-        // The things that draw are three more (checks 33 to 35, F6). The channel to the canvas
+        // The things that draw are two more (checks 33 and 34, F6). The channel to the canvas
         // thread is not here: the constellation makes the thread when the first canvas is asked
         // for, and the process's gate to it is made from the answer (`preck_broker::canvas`).
         #[cfg(feature = "webgl")]
@@ -215,12 +215,8 @@ impl EventLoop {
             (Some(record), Some(pipeline)) => Some(preck_broker::admit_webgl(record, &pipeline)),
             (_, pipeline) => pipeline,
         };
-        #[cfg(feature = "multiprocess")]
-        let player_context = match &process_record {
-            Some(record) => preck_broker::admit_gl_players(record, &WindowGLContext::get()),
-            None => WindowGLContext::get(),
-        };
-        #[cfg(not(feature = "multiprocess"))]
+        // Only for a script thread of this process: it arrives inactive in a content process
+        // (check 35).
         let player_context = WindowGLContext::get();
 
         // The WebXR registry is one more (check 38, F41): a content process had a copy of the
@@ -426,7 +422,8 @@ impl EventLoop {
 
     /// The constellation puts pipeline `pipeline` into this event loop, for the page at `url` in
     /// `webview_id`: its process may speak for it to the constellation
-    /// and to painting from now on (docs/design/process-broker.md, F4). This must happen before
+    /// and to painting from now on (docs/design/process-broker.md, F4), and `is_in_its_tab` says
+    /// whether the page belongs to what its web view shows (check 42). This must happen before
     /// the pipeline is sent to the process.
     pub(crate) fn hold_pipeline(
         &self,
@@ -434,13 +431,14 @@ impl EventLoop {
         webview_id: WebViewId,
         url: &ServoUrl,
         is_frame: bool,
+        is_in_its_tab: bool,
     ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.hold_pipeline_as(pipeline, webview_id, url, is_frame);
+            record.hold_pipeline_as(pipeline, webview_id, url, is_frame, is_in_its_tab);
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, webview_id, url, is_frame);
+        let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
     }
 
     /// The constellation put `pipeline` into another event loop: if this process made the number
@@ -494,6 +492,28 @@ impl EventLoop {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
             record.leave_top_level(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// The web view of `pipeline`, a page of this event loop, shows it: it is the web view's page
+    /// or a frame in it. The requests of its process may be for that web view
+    /// (docs/design/process-broker.md, check 42).
+    pub(crate) fn enter_tab(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.enter_tab(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// The web view of `pipeline` no longer shows it: it stays in the session history, or was closed.
+    pub(crate) fn leave_tab(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.leave_tab(pipeline);
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = pipeline;

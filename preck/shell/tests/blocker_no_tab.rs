@@ -428,7 +428,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
             "the shared worker is not shared: {:?}",
             server.reached.lock().unwrap()
         );
-        assert!(engine.close_tab(leave), "the tab is closed");
+        assert!(engine.close_tab(leave, stay), "the tab is closed");
         work(&engine, &mut seen, Duration::from_secs(1), || false);
         if cleared {
             engine.forget_closed_tabs();

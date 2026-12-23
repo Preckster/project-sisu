@@ -189,12 +189,12 @@ pub fn cause_of(request: &WebResourceRequest) -> Cause {
 
 /// The question for a request, or `None` if the blocker is not asked: the tab's own document
 /// (BQ5), a request that the engine has already refused (BQ12), or the window's own download.
+///
+/// Whether it is the tab's own document is the engine's word (`is_for_main_frame`: a navigation
+/// of the tab's page). `destination` is not enough: a frame that follows a link is for a document
+/// too, and so is any request of a process that says so.
 pub fn question_for(request: &WebResourceRequest, tab: Option<&str>) -> Option<Question> {
-    if request.is_for_main_frame ||
-        request.destination == Destination::Document ||
-        request.is_already_refused ||
-        request.is_own_download
-    {
+    if request.is_for_main_frame || request.is_already_refused || request.is_own_download {
         return None;
     }
     // A request that follows a redirect is asked about by the address the redirect points to
@@ -226,7 +226,8 @@ pub fn kind_of(destination: Destination) -> RequestKind {
     }
     match destination {
         Destination::Image => RequestKind::Image,
-        Destination::IFrame | Destination::Frame => RequestKind::Frame,
+        // A document that is not the tab's own is a frame's: one that followed a link in it.
+        Destination::IFrame | Destination::Frame | Destination::Document => RequestKind::Frame,
         Destination::Style => RequestKind::Stylesheet,
         Destination::Font => RequestKind::Font,
         Destination::Audio | Destination::Video | Destination::Track => RequestKind::Media,
