@@ -140,7 +140,7 @@ impl IndependentFormattingContext {
                 unreachable!("Should never try to rebuild IndependentFormattingContext with no box")
             },
             Display::GeneratingBox(display) => {
-                display.used_value_for_contents(&contents, node_and_style_info)
+                display.used_value_for_contents(&contents, node_and_style_info, layout_context)
             },
         };
 

@@ -41,6 +41,7 @@ impl RequestInterceptor {
             is_redirect,
             is_reading_ahead: request.purpose == RequestPurpose::ReadingAhead,
             is_background_refresh: request.purpose == RequestPurpose::BackgroundRefresh,
+            is_own_download: request.purpose == RequestPurpose::OwnDownload,
             keeps_connection_open: matches!(request.mode, RequestMode::WebSocket { .. }),
             // `url()` is the first address of the request; a redirect adds the address it
             // points to at the end of the list.

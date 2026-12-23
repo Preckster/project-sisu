@@ -21,7 +21,7 @@
 //!   thread of the process's own (its router, [`AnswerScope::router`]) that does nothing but put
 //!   it into a queue **that is never waited for** ([`AnswerOutbox::submit`]); a queue that is
 //!   full drops the answer, and **closes the sender**, so that what waits for the answers sees the
-//!   stream end and never a stream with a piece missing;
+//!   stream end and never a stream with a piece missing (a write that fails closes it too);
 //! * another thread of the process's own (its writer) takes the answers out of the queue and
 //!   writes each into the sender that the content process wrote. This is the one place that
 //!   waits for the process, and it is a thread that serves that process only.
@@ -39,7 +39,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ipc_channel::SerDeError;
 use ipc_channel::ipc::{self, IpcSender};
@@ -363,6 +363,15 @@ where
     Ok(ours)
 }
 
+/// The sender in `target`, unless a write into it has failed. A copy, so that nobody waits for the
+/// lock while the writer waits for the process.
+fn current_sender<T: Serialize>(target: &Mutex<Option<IpcSender<T>>>) -> Option<IpcSender<T>> {
+    target
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Read `answers` on the process's router, and write each answer into `sender` through the
 /// process's queue (see the module). `stream` is `Some` for a stream of messages that carries
 /// receivers: see [`StreamOf`].
@@ -376,8 +385,9 @@ fn route<T>(
     T: Serialize + DeserializeOwned + Send + 'static,
 {
     let AnswerPlace { keep, outbox } = place;
-    // `None` once an answer has been dropped: the stream is closed there (see below).
-    let mut target = Some(sender);
+    // `None` once an answer has been dropped: the stream is closed there (see below). The sender
+    // inside is `None` once a write into it has failed.
+    let mut target = Some(Arc::new(Mutex::new(Some(sender))));
     // The route must not own the scope: see `AnswerScope::later`.
     let follow = stream.map(|stream| (stream, scope.later()));
     // The route is on the process's own router: it is read at once, and what it does with each
@@ -395,6 +405,14 @@ fn route<T>(
             let Some(sender) = &target else {
                 return;
             };
+            if sender
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none()
+            {
+                target = None;
+                return;
+            }
             let (answer, bytes) = match &follow {
                 Some((stream, later)) => match (stream.follow)(later, answer) {
                     Ok(answer) => (answer, stream.bytes.saturating_add(ANSWER_OVERHEAD)),
@@ -409,16 +427,24 @@ fn route<T>(
                     (answer, bytes)
                 },
             };
-            let write = sender.clone();
+            let write = Arc::clone(sender);
             // Each queued answer holds the count of the sender, and the descriptor with it, until
             // it has been written or dropped.
             let held = Arc::clone(&keep);
             let queued = outbox.submit(
                 Box::new(move || {
                     let _held = held;
+                    let Some(sender) = current_sender(&write) else {
+                        return;
+                    };
                     // A process that is gone, or that closed the channel, is an error that
-                    // nobody is told of: the answer had nobody to read it.
-                    let _ = write.send(answer);
+                    // nobody is told of: the answer had nobody to read it. But a write can also
+                    // fail while the process is there: on Windows a large answer that is not
+                    // taken in time is given up (`preck_process::LARGE_SEND_LIMIT`). So the
+                    // stream ends here, and the answers that are queued behind are not written.
+                    if sender.send(answer).is_err() {
+                        *write.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    }
                 }),
                 bytes,
             );

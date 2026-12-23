@@ -36,7 +36,7 @@ use hyper_util::rt::TokioIo;
 use ipnet::IpNet;
 use log::warn;
 use percent_encoding::percent_decode_str;
-use servo_config::pref;
+use servo_config::{pref, prefs};
 use tokio::net::TcpStream;
 use tower::Service;
 use url::{Host, Url};
@@ -59,6 +59,14 @@ pub enum Refusal {
     TlsToProxy,
     /// A password in the address of the preference, where none is allowed (XP9).
     PasswordInPreference,
+    /// A `.onion` name that only the system's resolver could be asked for (XP8).
+    Onion,
+    /// A `file:` address that names another computer, while the connection is not direct (XP16).
+    FileOfAnotherComputer,
+    /// The proxy did not open the tunnel within the time limit.
+    NoAnswer,
+    /// The proxy did not accept the user name and password.
+    PasswordRejected,
 }
 
 /// What a person is told when a request is refused.
@@ -80,6 +88,14 @@ impl fmt::Display for Refusal {
             Self::PasswordInPreference => {
                 "the proxy setting holds a password, which is not allowed there"
             },
+            Self::Onion => {
+                "an .onion name is never looked up by this computer, and only a proxy can reach it"
+            },
+            Self::FileOfAnotherComputer => {
+                "a file on another computer cannot be opened while a proxy is set"
+            },
+            Self::NoAnswer => "the proxy did not answer in time",
+            Self::PasswordRejected => "the proxy did not accept the user name and password",
         };
         write!(formatter, "Nothing was sent, because {why}.")
     }
@@ -178,6 +194,26 @@ impl Exception {
     }
 }
 
+/// Whether the last part of the name is `onion` (RFC 7686), with or without the closing dot.
+fn is_onion(host: &str) -> bool {
+    host.trim_end_matches('.')
+        .rsplit('.')
+        .next()
+        .is_some_and(|last| last.eq_ignore_ascii_case("onion"))
+}
+
+/// Whether the configuration that the preferences and the environment name is direct, for the
+/// parts of the engine that do not hold the configuration (XP12, XP15).
+pub fn configured_as_direct() -> bool {
+    ProxyConfig::new(
+        &pref!(network_proxy_mode),
+        &pref!(network_proxy_url),
+        &pref!(network_proxy_bypass),
+        |name| std::env::var_os(name),
+    )
+    .is_direct()
+}
+
 fn without_brackets(host: &str) -> &str {
     host.strip_prefix('[')
         .and_then(|host| host.strip_suffix(']'))
@@ -208,6 +244,10 @@ fn parse_address(value: &str) -> Result<ProxyAddress, Refusal> {
             .ok()
             .and_then(|url| url.port())
     });
+    // The proxy's own host is looked up by the system, which is never asked for such a name.
+    if is_onion(host) {
+        return Err(Refusal::Onion);
+    }
     let port = written.unwrap_or(if socks { 1080 } else { 80 });
     if port == 0 {
         return Err(Refusal::Unreadable);
@@ -256,6 +296,8 @@ pub struct ProxyConfig {
     /// For `https:` and `wss:`.
     secure: Route,
     exceptions: Vec<Exception>,
+    /// How long a proxy may take to open a tunnel, the connection to it included.
+    handshake_limit: Duration,
 }
 
 impl ProxyConfig {
@@ -269,17 +311,29 @@ impl ProxyConfig {
             plain: route.clone(),
             secure: route,
             exceptions: Vec::new(),
+            handshake_limit: Duration::from_secs(pref!(network_connection_timeout)),
         }
+    }
+
+    /// The same configuration with another time limit for a proxy that opens a tunnel.
+    pub fn with_handshake_limit(mut self, limit: Duration) -> Self {
+        self.handshake_limit = limit;
+        self
     }
 
     /// The configuration that the preferences and, in the mode `system`, the environment name.
     pub fn from_preferences() -> Self {
-        let config = Self::new(
-            &pref!(network_proxy_mode),
-            &pref!(network_proxy_url),
-            &pref!(network_proxy_bypass),
-            |name| std::env::var_os(name),
-        );
+        // One reading of the three, so that a change never gives the address of one setting
+        // with the exceptions of another. The lock is let go before the environment is read.
+        let (mode, url, bypass) = {
+            let prefs = prefs::get();
+            (
+                prefs.network_proxy_mode.clone(),
+                prefs.network_proxy_url.clone(),
+                prefs.network_proxy_bypass.clone(),
+            )
+        };
+        let config = Self::new(&mode, &url, &bypass, |name| std::env::var_os(name));
         for (schemes, route) in [
             ("http: and ws:", &config.plain),
             ("https: and wss:", &config.secure),
@@ -352,15 +406,24 @@ impl ProxyConfig {
             plain: route(http),
             secure: route(https),
             exceptions,
+            ..Self::direct()
         }
     }
 
+    /// Whether the connection is direct in the sense of section 2: both pairs of schemes go
+    /// straight to their destination. A refused one is not direct, and exceptions do not count.
+    pub fn is_direct(&self) -> bool {
+        self.plain == Route::Direct && self.secure == Route::Direct
+    }
+
     /// What happens to a request for `host`. An exception does not open a way for a scheme that
-    /// is refused.
+    /// is refused, nor for a `.onion` name, which only a proxy may be given (XP8).
     pub fn route(&self, secure: bool, host: &str) -> &Route {
         let route = if secure { &self.secure } else { &self.plain };
+        let onion = is_onion(host);
         match route {
-            Route::Proxy(_) if self.exceptions.iter().any(|entry| entry.covers(host)) => {
+            Route::Direct if onion => &Route::Refuse(Refusal::Onion),
+            Route::Proxy(_) if !onion && self.exceptions.iter().any(|entry| entry.covers(host)) => {
                 &Route::Direct
             },
             route => route,
@@ -558,7 +621,8 @@ impl Door {
                 if let Some(authorization) = authorization {
                     tunnel = tunnel.with_auth(authorization.clone());
                 }
-                Box::pin(
+                within(
+                    self.config.handshake_limit,
                     tunnel
                         .call(dest)
                         .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
@@ -572,10 +636,18 @@ impl Door {
                 if let Some(credentials) = credentials {
                     socks = socks.with_auth(credentials.user.clone(), credentials.password.clone());
                 }
-                Box::pin(
-                    socks
-                        .call(with_port(dest))
-                        .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
+                within(
+                    self.config.handshake_limit,
+                    socks.call(with_port(dest)).map_err(|error| {
+                        // hyper-util does not export the type of its error, only the words.
+                        ConnectionError::ProxyError(
+                            if error.to_string() == "SOCKS error: credentials not accepted" {
+                                Box::new(Refusal::PasswordRejected)
+                            } else {
+                                Box::new(error)
+                            },
+                        )
+                    }),
                 )
             },
             Route::Refuse(reason) => Box::pin(std::future::ready(Err(
@@ -583,6 +655,19 @@ impl Door {
             ))),
         }
     }
+}
+
+/// `tunnel`, which fails when the proxy has not opened it within `limit`. A proxy that accepts the
+/// connection and then says nothing would leave the request waiting for ever.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    tunnel: impl Future<Output = Result<T, ConnectionError>> + Send + 'static,
+) -> Connecting<T> {
+    Box::pin(async move {
+        tokio::time::timeout(limit, tunnel)
+            .await
+            .unwrap_or_else(|_| Err(ConnectionError::ProxyError(Box::new(Refusal::NoAnswer))))
+    })
 }
 
 /// `dest` with the usual port of its scheme written out, when it names none. hyper-util's

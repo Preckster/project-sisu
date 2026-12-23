@@ -26,6 +26,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 
+use crate::answers::PROCESS_HAS_ENDED;
 use crate::record::ProcessRecord;
 
 /// Make a channel for the content process that `record` stands for. What a content process sends
@@ -36,13 +37,13 @@ use crate::record::ProcessRecord;
 ///
 /// The thread ends when every copy of the returned sender is gone: the content process's, which
 /// goes with the process, and the first process's, which is dropped once the process has been
-/// started.
+/// started. It ends too when the channel itself fails (`ReceiveError::Io`), and says so in the log;
+/// a message that does not read is refused, and the thread reads on.
 ///
 /// **Since #511 every gate reads its channel itself** ([`gate_direct`]): the senders that a
 /// message carries can be replaced only by the thread that reads the message, and the IPC router
 /// that this function used is one thread for every process. A gate that reads directly also has
-/// no queue that a process can fill with descriptors of the first process. On Windows the read
-/// is still through the router (see [`gate_direct`]).
+/// no queue that a process can fill with descriptors of the first process.
 pub fn gate<T, R>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
@@ -72,10 +73,10 @@ where
 /// The thread that reads is also the one that replaces the senders of the message with the first
 /// process's own (F31, [`crate::answers`]): it reads inside the process's scope.
 ///
-/// **Not on Windows**: there the gate reads through the router (F32 of
-/// `docs/design/process-broker.md`: the direct read made `test_notify_crashed` fail there, and
-/// the cause was not found). So on Windows the router's queue is still unbounded, and the senders
-/// of a message are not replaced: F31 stays open there until the Windows reads of #510.
+/// **On Windows** a message that the gate has not taken yet is bytes in the pipe too, but its
+/// handles are in the first process already, from the moment the process sent them (the table of
+/// `ipc_channel::platform::broker`). There the direct read bounds the messages, and
+/// `MOST_IN_TRANSIT_FOR_A_CHILD` of that module bounds the handles (#510).
 pub fn gate_direct<T, R>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
@@ -136,6 +137,63 @@ where
         |_, _| {},
         || {},
         Some(turned_away),
+        None,
+    )
+}
+
+/// [`gate_answering`] and [`gate_late`] together.
+pub(crate) fn gate_answering_late<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    turned_away: TurnedAway<T>,
+    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        Some(turned_away),
+        Some(Box::new(late)),
+    )
+}
+
+/// Whether a message that was read after the record was closed, and was turned away because a
+/// sender in it can no longer be answered into, is one that the process had the right to send: it
+/// is then an honest message that comes late, dropped and not counted. It is the pure check of the
+/// channel's rule; the message is dropped whatever it says (`&mut` for a check that needs the
+/// message rewritten first).
+pub(crate) type Late<T> = Box<dyn Fn(&ProcessRecord, &mut T) -> bool + Send>;
+
+/// [`gate`], with `late` for the messages that are read after the record is closed ([`Late`]).
+pub(crate) fn gate_late<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        None,
+        Some(Box::new(late)),
     )
 }
 
@@ -158,10 +216,12 @@ where
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
-    gate_direct_inner(record, channel, target, rule, finish, passed, None)
+    gate_direct_inner(record, channel, target, rule, finish, passed, None, None)
 }
 
-fn gate_direct_inner<T, R, F, N>(
+// Each is a part of the gate that only some gates have.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gate_direct_inner<T, R, F, N>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
     target: GenericSender<T>,
@@ -169,6 +229,7 @@ fn gate_direct_inner<T, R, F, N>(
     finish: F,
     passed: N,
     turned_away: Option<TurnedAway<T>>,
+    late: Option<Late<T>>,
 ) -> GenericSender<T>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
@@ -178,23 +239,12 @@ where
 {
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own gate");
-    #[cfg(windows)]
-    let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);
-    #[cfg(not(windows))]
     let answers = record.answers().channel(channel);
-    #[cfg(windows)]
-    let _ = turned_away;
     thread::Builder::new()
         .name(format!("Gate:{channel}"))
         .spawn(move || {
             loop {
-                #[cfg(windows)]
-                let received = match routed.recv() {
-                    Ok(received) => received,
-                    Err(_) => break,
-                };
-                #[cfg(not(windows))]
                 let received = {
                     // The senders in the message are read inside the gate's scope (F31). A sender
                     // that the scope will not admit leaves the message complete and marked.
@@ -203,10 +253,25 @@ where
                         Ok(message) => Ok(message),
                         // Every copy of the sender is gone: the process has ended.
                         Err(generic_channel::ReceiveError::Disconnected) => break,
+                        // The channel itself has failed, not one message of it. It may never
+                        // work again, and then every read fails at once: a gate that read on
+                        // would keep a core busy for ever. So this is the end of it too.
+                        Err(generic_channel::ReceiveError::Io(error)) => {
+                            record.note_channel_failed(channel, &error);
+                            break;
+                        },
                         Err(error) => Err(error),
                     };
                     match (received, scope.turned_away()) {
-                        (Ok(message), Some(why)) => {
+                        (Ok(mut message), Some(why)) => {
+                            // Only what was turned away because the process has ended: a
+                            // message over a bound that the close overtakes is counted.
+                            if why == PROCESS_HAS_ENDED &&
+                                late.as_ref()
+                                    .is_some_and(|late| late(&record, &mut message))
+                            {
+                                continue;
+                            }
                             // Read whole, so every descriptor of it is held by `message`. Refused
                             // whole: nothing of it is passed on, and what is owed for it is
                             // written by the process's writer.
@@ -240,4 +305,63 @@ where
         })
         .expect("a thread for the content process's own gate");
     sender
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use ipc_channel::ipc::IpcReceiver;
+    use serde::{Deserialize, Serialize};
+    use servo_base::generic_channel::{GenericSender, channel};
+    use servo_config::opts::{self, Opts};
+
+    use super::gate_late;
+    use crate::record::ProcessRecord;
+
+    #[derive(Deserialize, Serialize)]
+    enum Ask {
+        Plain(GenericSender<u32>),
+        /// Never answered into, whether the process is there or not.
+        Receiver(GenericSender<IpcReceiver<u32>>),
+    }
+
+    /// After the record is closed, a message is excused only if it was turned away because the
+    /// process has ended, not for another reason (#780).
+    #[test]
+    fn a_message_turned_away_for_another_reason_is_counted_after_the_close() {
+        opts::initialize_options(Opts {
+            multiprocess: true,
+            ..Default::default()
+        });
+        let record = ProcessRecord::quiet("turned away");
+        let (target, port) = channel::<Ask>().expect("a channel");
+        let gate = gate_late(
+            &record,
+            "test",
+            target,
+            |_, message| Some(message),
+            |_, _| true,
+        );
+        record.close();
+        gate.send(Ask::Plain(channel().expect("a channel").0))
+            .expect("the gate takes it");
+        gate.send(Ask::Receiver(channel().expect("a channel").0))
+            .expect("the gate takes it");
+        let began = Instant::now();
+        while record.refused() == 0 {
+            assert!(began.elapsed() < Duration::from_secs(10), "counted");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+        assert!(
+            record.refusals()[0].reason.contains("IpcReceiver"),
+            "{:?}",
+            record.refusals()
+        );
+        assert!(
+            port.try_recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing is passed on"
+        );
+    }
 }

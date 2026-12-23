@@ -40,6 +40,7 @@ use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PipelineNamespaceRequest;
 
 use crate::Refused;
+use crate::answers::PROCESS_HAS_ENDED;
 use crate::record::{NAMESPACE_RATE, NamespaceRate, ProcessRecord};
 
 pub const MEMORY_PROFILER: &str = "memory-profiler";
@@ -85,9 +86,10 @@ pub fn release_reporter_name(name: &str) {
 
 /// The constellation has collected the process that `record` stands for: take every reporter that
 /// the process registered out of the profiler, and let their names go. The record is closed
-/// first, so that a registration still on its way through the gate is refused and none is left
-/// behind. The names are let go after the profiler was told, so that a registration of the same
-/// name that follows reaches the profiler after the removal. A reporter of a process that is
+/// first, so that a registration still on its way through the gate is not passed on and none is
+/// left behind (it is not counted either, if the process had the right to it). The names are let
+/// go after the profiler was told, so that a registration of the same name that follows reaches
+/// the profiler after the removal. A reporter of a process that is
 /// gone answers nobody, and the profiler keeps its sender (a descriptor) until it is removed.
 /// The record remembers the names, for the process's own `UnregisterReporter` of each, which may
 /// not have been read yet.
@@ -169,6 +171,23 @@ fn name_may_be_made_by(record: &ProcessRecord, name: &str) -> Result<(), String>
     ))
 }
 
+/// A message of the memory profiler that was read after the record was closed, and turned away
+/// for the sender in it ([`crate::gate::Late`]). An honest one is a `RegisterReporter` of a name
+/// that the process may register: it was on its way when the process was collected. Its name is
+/// remembered, for the `UnregisterReporter` that follows it.
+pub(crate) fn late_memory(record: &ProcessRecord, message: &mut mem::ProfilerMsg) -> bool {
+    match message {
+        mem::ProfilerMsg::RegisterReporter(name, _) => {
+            name_may_be_made_by(record, name).is_ok() &&
+                !reporter_names().contains(name) &&
+                record.note_late_reporter(name)
+        },
+        mem::ProfilerMsg::UnregisterReporter(_) |
+        mem::ProfilerMsg::Exit |
+        mem::ProfilerMsg::Report(_) => check_memory(record, message).is_ok(),
+    }
+}
+
 /// What the rule would do with `message`, with nothing used up: [`memory_rule`] is what passes it
 /// on (or, for the late unregistration of a collected reporter, drops it without a refusal). A
 /// name stays taken after the process that registered it is lost, because its reporter stays in
@@ -222,6 +241,10 @@ pub fn memory_rule(
                     ))
                 } else if let Err(reason) = record.add_reporter(name) {
                     reporter_names().remove(name);
+                    // The process was collected between the gate's read and here.
+                    if record.note_late_reporter(name) {
+                        return None;
+                    }
                     Some(Refused::new("RegisterReporter", reason))
                 } else {
                     None
@@ -372,12 +395,8 @@ pub fn namespace_gate(
 ///   the gate has not read yet is bytes in the kernel's buffer of the channel, which cost the
 ///   first process nothing; the gate takes one at a time, so the descriptors it has are the ones
 ///   it holds (at most `most_held`) and the one it is looking at.
-///   **Not on Windows**: there the gate reads through the router, as in round 5. Reading the
-///   channel directly (round 6) made the Windows test `servo::multiprocess test_notify_crashed`
-///   fail on all four tries (the `ipc-channel` fork's receiver set panicked with "got
-///   notification for a receiver it doesn't know about", and the first page never loaded), and
-///   the cause was not found. So on Windows the router's queue is still unbounded (F32 in the
-///   design doc).
+///   (On Windows the handles of a request that has not been read are bounded by the `ipc-channel`
+///   fork: see [`gate_direct`](crate::gate_direct).)
 /// * If the process is gone while requests are held, they are dropped: nobody waits.
 pub fn namespace_gate_at(
     rate: NamespaceRate,
@@ -387,10 +406,7 @@ pub fn namespace_gate_at(
 ) -> GenericSender<PipelineNamespaceRequest> {
     let (sender, receiver) =
         generic_channel::channel().expect("a channel for the content process's own namespace gate");
-    #[cfg(windows)]
-    let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);
-    #[cfg(not(windows))]
     let answers = record.answers().channel(NAMESPACE);
     thread::Builder::new()
         .name(format!("Gate:{NAMESPACE}"))
@@ -418,21 +434,6 @@ pub fn namespace_gate_at(
                         Err(wait) => Some(wait.min(NAMESPACE_LOOK)),
                     },
                 };
-                // Windows: through the IPC router (see the doc of the function); elsewhere the
-                // gate reads the channel itself.
-                #[cfg(windows)]
-                let received = match look {
-                    None => match routed.recv() {
-                        Ok(received) => received,
-                        Err(_) => return,
-                    },
-                    Some(look) => match routed.recv_timeout(look) {
-                        Ok(received) => received,
-                        Err(error) if error.is_timeout() => continue,
-                        Err(_) => return,
-                    },
-                };
-                #[cfg(not(windows))]
                 let received = {
                     // The sender of the request is read inside the process's scope (F31): the
                     // constellation answers into one that never waits for the process.
@@ -441,6 +442,12 @@ pub fn namespace_gate_at(
                         None => match receiver.recv() {
                             Ok(received) => Ok(received),
                             Err(generic_channel::ReceiveError::Disconnected) => return,
+                            // The channel itself has failed: the end, as in the other gates
+                            // (`gate_direct`).
+                            Err(generic_channel::ReceiveError::Io(error)) => {
+                                record.note_channel_failed(NAMESPACE, &error);
+                                return;
+                            },
                             Err(error) => Err(error),
                         },
                         Some(look) => match receiver.try_recv_timeout(look) {
@@ -449,12 +456,20 @@ pub fn namespace_gate_at(
                             Err(generic_channel::TryReceiveError::ReceiveError(
                                 generic_channel::ReceiveError::Disconnected,
                             )) => return,
+                            Err(generic_channel::TryReceiveError::ReceiveError(
+                                generic_channel::ReceiveError::Io(error),
+                            )) => {
+                                record.note_channel_failed(NAMESPACE, &error);
+                                return;
+                            },
                             Err(generic_channel::TryReceiveError::ReceiveError(error)) => {
                                 Err(error)
                             },
                         },
                     };
                     match (received, scope.turned_away()) {
+                        // Late: every process may ask, and this one has ended.
+                        (Ok(_), Some(why)) if why == PROCESS_HAS_ENDED => return,
                         (Ok(request), Some(why)) => {
                             // Read whole; refused whole (the process has as many senders that
                             // the first process answers into as it may).

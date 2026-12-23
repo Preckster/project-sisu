@@ -443,6 +443,9 @@ pub struct ScriptThread {
     #[no_trace]
     privileged_urls: Vec<ServoUrl>,
 
+    /// Whether no proxy is set (XP12).
+    connection_is_direct: bool,
+
     #[cfg(feature = "devtools")]
     devtools_state: DevtoolsState,
 
@@ -1060,6 +1063,7 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
+                    connection_is_direct: state.connection_is_direct,
                     this: weak_script_thread.clone(),
                     #[cfg(feature = "devtools")]
                     devtools_state: Default::default(),
@@ -1077,6 +1081,27 @@ impl ScriptThread {
         SCRIPT_THREAD_ROOT.with(|root| {
             root.set(Some(Rc::as_ptr(script_thread)));
         });
+    }
+
+    /// Runs the tasks that are queued, and the tasks that they queue, as a turn of the event loop does but
+    /// without waiting for one, for `boa/test_window.rs`.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn run_tasks_for_a_test(&self, cx: &mut JSContext) {
+        loop {
+            let fully_active = self.get_fully_active_document_ids();
+            let Ok(message) = self.task_queue.take_tasks_and_recv(&fully_active) else {
+                return;
+            };
+            let _ = self.handle_message(cx, MixedMessage::FromScript(message));
+        }
+    }
+
+    /// What the constellation's `ExitPipeline` does here, for `boa/test_window.rs`: the page is gone.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn exit_page_for_a_test(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        let webview_id = document.expect("the page has a document").webview_id();
+        self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, DiscardBrowsingContext::Yes);
     }
 
     /// What the constellation's `ExitScriptThread` does here, for `boa/test_window.rs`: every pipeline exits and
@@ -4759,6 +4784,11 @@ impl ScriptThread {
             return;
         };
         document.event_handler().handle_refresh_cursor(cx);
+    }
+
+    /// Whether no proxy is set (XP12). Without a script thread to ask, the answer is no.
+    pub(crate) fn connection_is_direct() -> bool {
+        with_script_thread(|script_thread| script_thread.connection_is_direct)
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {

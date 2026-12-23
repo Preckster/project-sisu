@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>-webkit-line-clamp keeps absolutely positioned boxes of the content that it hides</title>
+<link rel="match" href="line-clamp-abspos-in-hidden-content-ref.html">
+<link rel="stylesheet" href="/fonts/ahem.css">
+<style>
+  .box { position: relative; width: 200px; height: 100px; }
+  .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; font: 20px/20px Ahem; }
+  .abspos { position: absolute; right: 0; bottom: 0; width: 50px; height: 50px; background: green; }
+</style>
+<!-- In a block that starts after the clamp point. -->
+<div class="box"><div class="clamp"><div>XX</div><div>XX<span class="abspos"></span></div></div></div>
+<!-- On a hidden line. -->
+<div class="box"><div class="clamp">XX<br><span>XX<span class="abspos"></span></span></div></div>

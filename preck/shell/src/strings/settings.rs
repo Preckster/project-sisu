@@ -15,8 +15,10 @@ pub const SEARCH_LABEL: &str = "Search settings";
 pub const SEARCH_ONE: &str = "1 setting matches \"{text}\".";
 pub const SEARCH_MANY: &str = "{n} settings match \"{text}\".";
 pub const SEARCH_NONE: &str = "No setting matches \"{text}\".";
-pub const FILTER_LEAVES: &str = "Show the settings that can send something from this computer";
+pub const FILTER_LEAVES: &str = "Only settings that can send something";
+pub const FILTER_SAYS: &str = "Show the settings that can send something from this computer";
 pub const FILTER_HEADING: &str = "Settings that can send something from this computer";
+pub const PRIVACY_PAGE_SAYS: &str = "What sites may store and see, and what is blocked.";
 pub const CAT_GENERAL: &str = "General";
 pub const CAT_PRIVACY: &str = "Privacy and protection";
 pub const CAT_SEARCH: &str = "Search";
@@ -76,12 +78,14 @@ pub const Q_UF_YES: &str = "Switch to User-friendly";
 pub const Q_PUT_BACK: &str =
     "These settings, which you changed by hand, will follow the mode again: {settings}.";
 pub const G_SETS: &str = "What this mode sets";
-pub const THIRD_SAYS: &str = "Decides whether a site shown inside another site, such as an embedded video, can keep cookies there.";
-pub const CLOSE_SAYS: &str = "Decides whether what sites have stored is deleted every time you close the browser, which signs you out of them.";
+pub const THIRD_SAYS: &str = "Whether an embedded site, like a video, can keep cookies there.";
+pub const CLOSE_SAYS: &str =
+    "Deleting them signs you out of every site except those you choose to keep.";
 pub const Q_CLOSE_HEADING: &str = "Delete cookies and site data at every close?";
 pub const Q_CLOSE_YES: &str = "Delete at every close";
-pub const HTTP_SAYS: &str =
-    "Decides whether a page without encryption opens at once or only after you agree.";
+pub const HTTP_SAYS: &str = "Opens at once, or only after you agree.";
+pub const THIRD_PARTITIONED_DRAWN: &str = "Kept apart per site";
+pub const HTTPS_ONLY_DRAWN: &str = "Ask first";
 pub const G_KEEP: &str = "Sites to keep";
 pub const KEEP_SAYS: &str = "Cookies and site data of these sites are kept when the rest is deleted at close; what other sites shown inside them have stored is not.";
 pub const KEEP_UNUSED: &str =
@@ -94,7 +98,7 @@ pub const ADD_BAD: &str = "\"{text}\" is not the name of a site.";
 pub const Q_KEEP_ALL_HEADING: &str = "Remove all {n} sites from \"Sites to keep\"?";
 pub const Q_KEEP_ALL_BODY: &str = "While cookies and site data are deleted at close, these sites will be signed out when you next close the browser.";
 pub const BLOCKING_NAME: &str = "Block ads and trackers";
-pub const BLOCKING_SAYS: &str = "Requests to known advertising and tracking services are not sent, except on the sites listed below.";
+pub const BLOCKING_SAYS: &str = "On every site, unless you turn it off for one in its site panel.";
 pub const OFFSITES_NAME: &str = "Sites where blocking is off";
 pub const OFFSITES_SAYS: &str = "On these sites nothing is blocked, so their advertising and tracking services are contacted; you turned blocking off for them in the panel of the site button.";
 pub const OFFSITES_EMPTY: &str = "Blocking is not off for any site.";
@@ -103,9 +107,8 @@ pub const Q_OFFSITES_ALL_HEADING: &str =
 pub const Q_OFFSITES_ALL_BODY: &str = "Blocking will be on again on these sites. Pages that are open follow this after they are reloaded.";
 pub const LISTS_FAILED: &str = "The lists could not be updated since {date}.";
 pub const G_CLEAR: &str = "Clear what has been stored";
-pub const CLEAR_NAME: &str = "Clear data";
-pub const CLEAR_SAYS: &str =
-    "Opens the form on the history page, where you choose the time and what to delete, now.";
+pub const CLEAR_NAME: &str = "Clear browsing data";
+pub const CLEAR_SAYS: &str = "History, cookies, cached files";
 pub const G_PERM: &str = "What sites may ask for";
 pub const PERM_ASK: &str = "Sites ask first";
 pub const PERM_BLOCK: &str = "No site may ask";
@@ -123,10 +126,29 @@ pub const Q_ANSWERS_ALL_BODY: &str =
     "Sites you blocked will be able to ask again, and sites you allowed will have to ask again.";
 pub const G_ENGINE: &str = "Search engine";
 pub const ENGINE_SAYS: &str = "What you type in the address field that is not an address is sent to this search engine when you press Enter.";
+/// The heading over light or dark and the text size.
+pub const COLOURS_AND_TEXT: &str = "Colours and text size";
 pub const THEME_NAME: &str = "Colours";
 pub const THEME_LIGHT: &str = "Light";
 pub const THEME_DARK: &str = "Dark";
-pub const THEME_SAYS: &str = "Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match.";
+pub const THEME_SAYS: &str =
+    "Sets the colours of the browser's own windows; web pages are not changed.";
+pub const THEME_KAAMOS: &str =
+    "Kaamos is dark only, so this choice does nothing while Kaamos is chosen.";
+pub const PALETTE_NAME: &str = "Palette";
+pub const PALETTE_SAYS: &str =
+    "Sets which palette the browser's own windows are drawn in; web pages are not told.";
+pub const PALETTE_FJORD: &str = "Fjord";
+pub const PALETTE_FJORD_SAYS: &str = "Cool slate greys with a clear blue. Calm and familiar.";
+pub const PALETTE_BIRCH: &str = "Birch";
+pub const PALETTE_BIRCH_SAYS: &str =
+    "Warm paper greys with a forest green. Soft and Nordic, easy on the eyes.";
+pub const PALETTE_AURORA: &str = "Aurora";
+pub const PALETTE_AURORA_SAYS: &str =
+    "Neutral greys with a violet accent. A little more playful and distinct.";
+pub const PALETTE_KAAMOS: &str = "Kaamos";
+pub const PALETTE_KAAMOS_SAYS: &str = "For OLED screens: true black with an ice blue. Named after the Finnish word for the polar night. Dark only.";
+pub const CONTRAST_THEME: &str = "Windows has a contrast theme on, so the system's colours are used. The palette is used again when the theme is off.";
 pub const TEXT_NAME: &str = "Text size of the browser's own windows";
 pub const TEXT_SAYS: &str = "Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages.";
 pub const BAR_NAME: &str = "Show the bookmarks bar";
