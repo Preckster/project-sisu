@@ -22,12 +22,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
 use js::context::JSContext;
+use js::conversions::{ConversionResult, FromJSValConvertible};
 use js::dom::{
     DomObject, DomRoot, MaybeUnreflectedDom, PAGE_WORLD, existing_wrapper, new_window_proxy_object,
     reuse_window_proxy, set_window_proxy_target, window_proxy_object, window_proxy_target,
 };
 use js::jsapi::JSObject;
-use js::conversions::{ConversionResult, FromJSValConvertible};
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::realm::AutoRealm;
 use js::rooted;
@@ -345,8 +345,14 @@ fn a_conversion_does_not_follow_the_proxy_of_a_window_of_another_origin() {
                 }
                 nothing_pending(cx);
                 let converted = DomRoot::<Window>::from_jsval(cx, value.handle(), ());
-                assert_eq!(matches!(converted, Ok(ConversionResult::Failure(_))), refused);
-                assert_eq!(matches!(converted, Ok(ConversionResult::Success(_))), !refused);
+                assert_eq!(
+                    matches!(converted, Ok(ConversionResult::Failure(_))),
+                    refused
+                );
+                assert_eq!(
+                    matches!(converted, Ok(ConversionResult::Success(_))),
+                    !refused
+                );
                 nothing_pending(cx);
                 // SAFETY: the proxy is rooted above.
                 unsafe {

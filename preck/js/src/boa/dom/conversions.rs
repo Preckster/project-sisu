@@ -49,13 +49,15 @@ impl<T: DomObject> FromJSValConvertible for DomRoot<T> {
     ) -> Result<ConversionResult<DomRoot<T>>, ()> {
         // SAFETY: a value that script passed holds live objects, as the callers promise on SpiderMonkey.
         let value = unsafe { from_jsval(value.get()) };
-        Ok(match value
-            .as_object()
-            .and_then(|object| unwrap_dom_of_script::<T>(cx, &object))
-        {
-            Some(root) => ConversionResult::Success(root),
-            None => ConversionResult::Failure(c"value is not an object".into()),
-        })
+        Ok(
+            match value
+                .as_object()
+                .and_then(|object| unwrap_dom_of_script::<T>(cx, &object))
+            {
+                Some(root) => ConversionResult::Success(root),
+                None => ConversionResult::Failure(c"value is not an object".into()),
+            },
+        )
     }
 }
 
