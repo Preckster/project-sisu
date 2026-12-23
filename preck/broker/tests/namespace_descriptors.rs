@@ -20,7 +20,7 @@
 //! because it counts the descriptors of the whole program, and so must be the only test that runs
 //! in it, and because it switches IPC on for the whole program.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -40,17 +40,14 @@ use servo_url::ServoUrl;
 /// engine's bound is [`preck_broker::MOST_ANSWER_CHANNELS`].
 const MOST_ANSWER_CHANNELS: usize = 256;
 
-fn descriptors() -> usize {
-    std::fs::read_dir("/proc/self/fd")
-        .expect("the descriptors of this program")
-        .count()
-}
+#[path = "support/open_handles.rs"]
+mod open_handles;
 
 /// The number of descriptors once it has stood still for 100 milliseconds (it settles at most 20
 /// seconds after the last answer).
 fn settled_descriptors() -> usize {
     let start = Instant::now();
-    let mut last = descriptors();
+    let mut last = open_handles::count();
     let mut since = Instant::now();
     while since.elapsed() < Duration::from_millis(100) {
         assert!(
@@ -58,7 +55,7 @@ fn settled_descriptors() -> usize {
             "the descriptors did not settle for 20 seconds"
         );
         thread::sleep(Duration::from_millis(10));
-        let now = descriptors();
+        let now = open_handles::count();
         if now != last {
             last = now;
             since = Instant::now();
@@ -143,12 +140,16 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
         let (peak, counting) = (Arc::clone(&peak), Arc::clone(&counting));
         thread::spawn(move || {
             while counting.load(Ordering::Relaxed) {
-                peak.fetch_max(descriptors(), Ordering::Relaxed);
+                peak.fetch_max(open_handles::count(), Ordering::Relaxed);
                 thread::sleep(Duration::from_micros(100));
             }
         })
     };
-    let burst = 2000;
+    let burst = if cfg!(windows) {
+        open_handles::FLOOD
+    } else {
+        2000
+    };
     for _ in 0..burst {
         gated
             .send(PipelineNamespaceRequest(reply.clone()))
@@ -170,8 +171,12 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     // by as many as the process may have open (`MOST_ANSWER_CHANNELS`, which no request is read
     // beyond). The burst is longer than all that together, so a gate that kept what it read would
     // show.
+    // On Windows also the handles of the requests that wait to be read (`UNREAD`; none on Linux).
+    let most_above =
+        3 * (MOST_HELD_NAMESPACE_REQUESTS + 1 + MOST_ANSWER_CHANNELS) + 16 + open_handles::UNREAD;
+    open_handles::report("namespace gate, held for the rate", before, peak, most_above);
     assert!(
-        peak <= before + 3 * (MOST_HELD_NAMESPACE_REQUESTS + 1 + MOST_ANSWER_CHANNELS) + 16,
+        peak <= before + most_above,
         "{burst} requests held for the rate: the first process had {before} descriptors, and \
          at most {peak} while they went through"
     );
@@ -190,5 +195,5 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
         .unwrap_or_else(|_| panic!("a request after the burst is answered"));
     assert_eq!(record.refused(), burst - MOST_HELD_NAMESPACE_REQUESTS);
     // The stand-in drops each way back after it has answered: they are let go a moment later.
-    wait_until("the descriptors are let go", || descriptors() <= before);
+    wait_until("the descriptors are let go", || open_handles::count() <= before);
 }

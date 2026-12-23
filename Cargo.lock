@@ -5535,7 +5535,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=dd1cb11512b88b3834ffc2491c3ad34d975176ee#dd1cb11512b88b3834ffc2491c3ad34d975176ee"
+source = "git+https://github.com/Preckster/ipc-channel?rev=00b8dbc130cf7c2a9abbf8658e4c996229f852e9#00b8dbc130cf7c2a9abbf8658e4c996229f852e9"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -8094,6 +8094,7 @@ dependencies = [
  "stylo_atoms",
  "uuid",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
