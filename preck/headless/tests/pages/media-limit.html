@@ -12,9 +12,9 @@
 <p id="out">waiting</p>
 <script>
   // Issue #661: each media element with something to load holds a player, with its decoders, and
-  // a content process may hold 16 of them. The page takes all of them, asks for one more, and
+  // a content process may hold 8 of them. The page takes all of them, asks for one more, and
   // then checks that a player is given back when an element is reset or thrown away.
-  var LIMIT = 16;
+  var LIMIT = 8;
   var out = document.getElementById("out");
 
   // A tenth of a second of silence as a WAV file.

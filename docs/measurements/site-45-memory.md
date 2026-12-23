@@ -69,9 +69,29 @@ on, the same loop goes on with `s.pause is not a function`, because the engine's
 So the front page does **not** open with this change. What is mended here is that it could take all
 the memory.
 
+## The site with the limit on players
+
+The front page as it is, release build, 1280x800:
+
+| Players at most | Memory limit of the run | What happens |
+| ---: | ---: | --- |
+| none | 4 GB | ended by the memory limit after about ten seconds |
+| 16 | 12 GB | levels off at 6.3 GB; 92 requests for a player are refused |
+| 8 | 4 GB | three runs of 60 seconds, no memory kill; 100 requests refused in each |
+
+With 8, the run's control group peaked at 3.1 to 3.2 GiB, and the largest resident memory seen for
+one process, in a separate run of 40 seconds, was 3.8 GB. That is close to the 4 GB of the run, and
+the page still ends in its own error. This is why the limit is 8 and not 16.
+
+With a script that stands in for the missing animation methods, and `dom_web_animations_enabled`
+on, the page stays up (heading and two videos present, peak 1.8 GB). The large picture area below
+the header stays empty.
+
+These runs were made before `IntersectionObserver` was switched on for every page (#656).
+
 ## What is mended
 
-- A content process holds at most **16 media players**. When all are taken, the garbage is
+- A content process holds at most **8 media players**. When all are taken, the garbage is
   collected once, which frees the players of elements that the page has dropped. When there is
   still no place, the element reports that its source cannot be used (an `error` event).
 - An element whose source cannot be played gives its player up, so that broken sources do not use
@@ -81,10 +101,10 @@ The test page is `preck/headless/tests/pages/media-limit.html`.
 
 What this does not do:
 
-- It bounds the number of players, not their size. 16 players of large videos are more than 3.6 GB.
-- The limit is per process, so the frames that share a process share the 16 places.
+- It bounds the number of players, not their size. Larger videos than this site's take more.
+- The limit is per process, so the frames that share a process share the 8 places.
 - An element with `preload="none"` still takes a player, as before.
-- A page with more than 16 media elements that have a source, all kept, plays only 16 of them.
+- A page with more than 8 media elements that have a source, all kept, plays only 8 of them.
   The others report an error and do not try again by themselves.
 - A page that goes on asking while all places are taken causes a collection for each request.
 
@@ -104,7 +124,7 @@ own content process would hold.
 | Median of 41 pages | 414 MB |
 | 9 in 10 are at or under | 697 MB |
 | The three largest | 868 MB, 996 MB, 1.5 GB |
-| Site 45 | 4 GB, ended by the limit |
+| Site 45, before the limit on players | 4 GB, ended by the limit |
 
 Sites 16, 20 and 31 ended before a figure was taken, and site 45 is left out of the first three
 rows. Site 37 ran into the time limit at 868 MB. Not measured: scrolling, signing in, playing

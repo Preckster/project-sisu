@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How many media players one content process may hold at the same time.
-const MEDIA_PLAYER_LIMIT: usize = 16;
+const MEDIA_PLAYER_LIMIT: usize = 8;
 
 static MEDIA_PLAYERS: AtomicUsize = AtomicUsize::new(0);
 
