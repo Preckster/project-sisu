@@ -124,6 +124,9 @@ pub enum RequestPurpose {
     /// The engine used a kept copy of a file and is fetching a fresh one in the
     /// background (stale-while-revalidate). The page asked once, and was answered.
     BackgroundRefresh,
+    /// The embedder asked for a file of its own accord, to download it or to go on with a
+    /// download (`NetworkManager::fetch_download`). No page causes this request.
+    OwnDownload,
 }
 
 /// A request [destination](https://fetch.spec.whatwg.org/#concept-request-destination)

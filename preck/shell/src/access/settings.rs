@@ -163,6 +163,9 @@ fn settings_item_node(item: &SettingsItem) -> Node {
             let mut node = named(Role::ComboBox);
             node.set_value(item.value.clone());
             node.set_expanded(open);
+            if item.disabled {
+                node.set_disabled();
+            }
             node
         },
         SettingsKind::Option { current, .. } => {
@@ -185,5 +188,40 @@ fn settings_item_node(item: &SettingsItem) -> Node {
         },
         SettingsKind::Dialog => named(Role::Dialog),
         SettingsKind::Group => named(Role::Group),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::describe::describe;
+    use crate::settings::keys::Keymap;
+    use crate::settings::page::{Facts, OpenAt, Page};
+    use crate::settings::profile::{Context, Profile};
+    use crate::settings::tree::Cat;
+
+    #[test]
+    fn a_greyed_choice_is_disabled_in_the_tree() {
+        for (palette, greyed) in [("fjord", false), ("kaamos", true)] {
+            let context = Context::model();
+            let profile = Profile::new(&context).with_own(&[("appearance.palette", palette)]);
+            let mut page = Page::open(
+                context,
+                Keymap::model(),
+                profile,
+                Facts::default(),
+                OpenAt::Menu,
+            );
+            page.show_category(Cat::Appearance);
+            let choice = describe(&page)
+                .into_iter()
+                .find(|item| item.name == crate::strings::settings::THEME_NAME)
+                .expect("the choice of light or dark");
+            assert_eq!(
+                settings_item_node(&choice).is_disabled(),
+                greyed,
+                "{palette}"
+            );
+        }
     }
 }

@@ -39,7 +39,7 @@ use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
 use webrender_api::ImageKey;
 
 use crate::Refused;
-use crate::gate::gate_direct_then;
+use crate::gate::gate_direct_inner;
 use crate::gpu::{MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, interpose};
 use crate::record::ProcessRecord;
 
@@ -122,11 +122,20 @@ fn admit(
     record: &Arc<ProcessRecord>,
     target: GenericSender<CanvasMsg>,
 ) -> GenericSender<CanvasMsg> {
-    gate_direct_then(record, CHANNEL, target, rule, |record, target| {
-        for id in record.take_canvases() {
-            let _ = target.send((CanvasId(id), CanvasCommand::Destroy));
-        }
-    })
+    gate_direct_inner(
+        record,
+        CHANNEL,
+        target,
+        rule,
+        |record, target| {
+            for id in record.take_canvases() {
+                let _ = target.send((CanvasId(id), CanvasCommand::Destroy));
+            }
+        },
+        || {},
+        None,
+        Some(Box::new(|record, message| check(record, message).is_ok())),
+    )
 }
 
 /// What the commands of one message do to the canvases that the process holds, worked out before
@@ -270,7 +279,9 @@ pub fn image_key_held(
     message: &'static str,
     key: ImageKey,
 ) -> Result<(), Refused> {
-    if record.holds_image_key(key) {
+    // A key that the process held until it ended is one that it had the right to name: the rule
+    // drops the message that comes late, and does not count it.
+    if record.holds_image_key(key) || record.held_image_key_at_end(key) {
         return Ok(());
     }
     Err(Refused::new(
@@ -280,6 +291,14 @@ pub fn image_key_held(
             PainterId::from(key.0)
         ),
     ))
+}
+
+fn names_an_image_key(command: &CanvasCommand) -> bool {
+    match command {
+        CanvasCommand::SetImageKey(_) => true,
+        CanvasCommand::ProcessBatchMessages(commands) => commands.iter().any(names_an_image_key),
+        _ => false,
+    }
 }
 
 fn command_name(command: &CanvasCommand) -> &'static str {
@@ -327,6 +346,8 @@ pub fn check(record: &ProcessRecord, message: &CanvasMsg) -> Result<(), Refused>
 /// close (it is the process's own sender: F31).
 pub fn rule(record: &Arc<ProcessRecord>, message: CanvasMsg) -> Option<CanvasMsg> {
     match plan(record, &message) {
+        // Late: the keys went with the process. Nothing is to be updated for it.
+        Ok(_) if record.is_closed() && names_an_image_key(&message.1) => None,
         Ok(plan) => {
             plan.commit(record);
             Some(message)

@@ -550,9 +550,9 @@ struct Held {
     namespaces_given: VecDeque<Instant>,
     /// The names of the memory reporters that the process registered (check 31).
     reporters: HashSet<String>,
-    /// The names that the collection of the process took out of `reporters`, and whose
-    /// `UnregisterReporter` the process may still have on its way (check 31). Nothing is added to
-    /// `reporters` after the collection, so this holds at most [`MOST_REPORTERS`].
+    /// The names that the collection of the process took out of `reporters`, and those of a
+    /// `RegisterReporter` that was read after it, whose `UnregisterReporter` the process may
+    /// still have on its way (check 31). It holds at most [`MOST_REPORTERS`].
     collected_reporters: HashSet<String>,
     /// How many font keys and font instance keys the font service has given the process
     /// (check 32).
@@ -1754,6 +1754,17 @@ impl ProcessRecord {
         let names: Vec<String> = held.reporters.drain().collect();
         held.collected_reporters.extend(names.iter().cloned());
         names
+    }
+
+    /// **Check 31.** A `RegisterReporter` for `name` that is read after the record was closed:
+    /// remember the name, so that its `UnregisterReporter` is dropped without a refusal. False if
+    /// the name is remembered already, or the process has [`MOST_REPORTERS`] names. Call it only
+    /// for a closed record, or after [`add_reporter`](ProcessRecord::add_reporter) has failed,
+    /// which for a record that is not closed means that it has as many as that.
+    pub(crate) fn note_late_reporter(&self, name: &str) -> bool {
+        let mut held = self.held();
+        held.reporters.len() + held.collected_reporters.len() < MOST_REPORTERS &&
+            held.collected_reporters.insert(name.to_owned())
     }
 
     /// Whether [`ProcessRecord::take_reporters`] took the reporter `name` out and the process

@@ -114,7 +114,7 @@ pub use crate::gamepad_delegate::{
     GamepadDelegate, GamepadHapticEffectRequest, GamepadHapticEffectRequestType,
 };
 pub use crate::geolocation_delegate::{
-    DefaultGeolocationDelegate, GeolocationDelegate, PositionRequest, PositionWatch,
+    DefaultGeolocationDelegate, GeolocationDelegate, PositionRequest, PositionWatch, unless_proxied,
 };
 pub use crate::network_manager::{CacheEntry, DownloadFetch, NetworkManager};
 #[cfg(feature = "multiprocess")]

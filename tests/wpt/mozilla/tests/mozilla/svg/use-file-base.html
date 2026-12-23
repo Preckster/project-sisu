@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>Icons from another file stay when the page gets another base URL</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; color: red; }
+  .aside { position: absolute; }
+  .later svg { color: #00aa00; }
+</style>
+<svg class="aside"><symbol id="here" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></symbol><symbol id="further" viewBox="0 0 10 10"><use href="resources/icons.svg#green"/></symbol></svg>
+
+<svg viewBox="0 0 10 10"><use href="resources/icons.svg#text-color"/></svg>
+<svg viewBox="0 0 10 10"><use xlink:href="resources/icons.svg#text-color"/></svg>
+<!-- By way of a third file, of another SVG of the page, and of the address of the page. -->
+<svg viewBox="0 0 10 10"><use href="resources/icons.svg#nested"/></svg>
+<svg viewBox="0 0 10 10"><use href="#further"/></svg>
+<svg viewBox="0 0 10 10"><use href="use-file-base.html#here"/></svg>
+<div id="added"></div>
+<script>
+  // The pictures have to be on the screen before the change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  window.onload = async () => {
+    await drawn();
+    const base = document.createElement("base");
+    base.href = "resources/another/";
+    document.head.append(base);
+    // Each picture is made again, with the files that are there.
+    document.body.className = "later";
+    document.getElementById("added").innerHTML =
+      '<svg viewBox="0 0 10 10"><use href="../icons.svg#text-color"/></svg>';
+    await drawn();
+    await drawn();
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>

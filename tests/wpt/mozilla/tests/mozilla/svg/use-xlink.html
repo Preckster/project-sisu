@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The use element of an inline SVG with xlink:href, with both attributes, and of a shape</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+</style>
+<svg class="sprite">
+  <symbol id="green" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol>
+  <symbol id="red" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol>
+  <symbol id="nested" viewBox="0 0 10 10"><use xlink:href="#green"/></symbol>
+  <defs><rect id="shape" width="10" height="10"/></defs>
+</svg>
+
+<svg viewBox="0 0 10 10"><use xlink:href="#green"/></svg>
+<svg viewBox="0 0 10 10"><use xlink:href="#nested"/></svg>
+<!-- With both attributes, href is the one that counts, also when it is empty. -->
+<svg viewBox="0 0 10 10"><use xlink:href="#red" href="#green"/></svg>
+<svg viewBox="0 0 10 10"><symbol id="here"><rect width="10" height="10" fill="#00aa00"/></symbol><use href="#here" xlink:href="#red"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="" xlink:href="#red"/></svg>
+<!-- A shape of another SVG is drawn where it is used, and not a second time by itself. -->
+<svg viewBox="0 0 10 10"><use fill="#00aa00" xlink:href="#shape"/></svg>
