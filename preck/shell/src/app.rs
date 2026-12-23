@@ -126,7 +126,7 @@ mod zoom;
 
 use self::chrome::{Chrome, ChromeMessage};
 use self::tabs::follow_pointer;
-use self::view::{command_button, field_ring, ring};
+use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
 use crate::{frame, title_bar_view};
 
