@@ -73,6 +73,7 @@ rustc-hash = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 rustls-platform-verifier = { workspace = true }
+rustls-webpki = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 servo-base = { workspace = true }
