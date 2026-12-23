@@ -115,23 +115,42 @@ An audio element decodes the picture of a video file too.
   the page has dropped. When there is still no place, the element reports that its source cannot be
   used (an `error` event).
 - A refused element loads again when it is told to play. When a person has just clicked and there is
-  still no place, it gets a player beyond the limit: one for each click.
+  still no place, it gets a player beyond the limit: one for each click. The place stays with the
+  element while its `<source>` children are tried.
 - An element whose source cannot be played gives its player up, also a `<source>` child, and so does
-  one whose playback ends in a network or decoding error.
+  one whose playback ends in a network or decoding error. After such an error the last picture
+  stays.
 
 On the front pages of target sites 1 to 45 (30 seconds each, nothing clicked or scrolled, a build
 that allowed 8 players in the whole process) only site 45 was refused a player, 100 times. So no
 other of these pages reached 8.
 
-The test page is `preck/headless/tests/pages/media-limit.html`.
+### Players that are taken back (issue #797)
+
+- When every place is taken, a player is taken back from an element that does not play: first one
+  that is paused or ended, out of view and used longest ago, then one that is still loading out of
+  view and was never told to play, then one that is paused in view. There is an error only when
+  none can be had.
+- The page is told nothing. Position, duration, ranges, volume, speed and the last picture stay.
+  A new player is made when the element is told to play or to seek; it asks for the resource again
+  and goes to the position before it sounds or shows anything.
+- An element keeps its player when the new one could not do that: a `MediaStream`, an element that
+  an `AudioContext` reads, a `blob:` address that was given up before the player was taken, an
+  endless stream, and a source without byte ranges once it is past its start.
+- An element with `preload="none"` takes no player and fetches nothing until it is told to play.
+- An element that nobody has told to play and that is out of view takes a player only until it has
+  its first picture. When every place is taken it waits, without an error.
+
+The test pages are `media-limit.html`, `media-feed.html`, `media-reclaim.html`,
+`media-reclaim-errors.html` and `media-click.html` in `preck/headless/tests/pages/`.
 
 What this does not do:
 
 - It bounds the number of players, not their size. Larger videos than this site's take more, and 16
   audio elements that are each given a large video take more than 4 GB.
-- A player is not taken back from an element that is paused or out of view. A page that keeps more
-  elements than the limit gets an error for the others until they are told to play.
-- An element with `preload="none"` still takes a player, as before.
+- The last picture of every element that gave its player back is kept in memory.
+- A short sound that was never played takes a moment longer to start the first time.
+- An element that is out of view in the page around its frame counts as in view.
 - A page that goes on asking while all places are taken causes a collection for each request.
 
 ## Proposal: a memory limit for a content process
