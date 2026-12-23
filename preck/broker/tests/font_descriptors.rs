@@ -25,7 +25,7 @@
 //! the two floods in turn, because it counts the descriptors of the whole program, and so must
 //! be the only test that runs in it; and because it switches IPC on for the whole program.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -46,13 +46,15 @@ use webrender_api::{FontKey, IdNamespace};
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
 
+#[path = "support/open_handles.rs"]
+mod open_handles;
+
+use open_handles::{FLOOD, UNREAD};
+
 /// How many senders that the first process answers into one of the process's gates may hold in
 /// these tests: a bound that is small enough for a flood to pass it without filling the
 /// descriptors of a test program (the engine's is [`preck_broker::MOST_ANSWER_CHANNELS`]).
 const MOST_ANSWER_CHANNELS: usize = 256;
-
-/// How many requests of a flood. The probes of the review used 3,000.
-const FLOOD: usize = 3000;
 
 /// How many descriptors above the count before the flood the peak may be. The request that the
 /// gate has in hand and its way back, the one that the thread that sends is making, and the ones
@@ -61,20 +63,15 @@ const FLOOD: usize = 3000;
 /// holds, the process's own, the way in and the way out, **for as many as
 /// [`MOST_ANSWER_CHANNELS`]**: a flood that is passed on to a service that does not read leaves the
 /// requests in the service's socket, each with its sender open in the first process. A flood kept
-/// by the router is `FLOOD` more, which is what this test is for.
-const MOST_ABOVE: usize = 3 * MOST_ANSWER_CHANNELS + 16;
-
-fn descriptors() -> usize {
-    std::fs::read_dir("/proc/self/fd")
-        .expect("the descriptors of this program")
-        .count()
-}
+/// by the router is `FLOOD` more, which is what this test is for. On Windows also the handles of the
+/// requests that wait ([`UNREAD`]; none on Linux).
+const MOST_ABOVE: usize = 3 * MOST_ANSWER_CHANNELS + 16 + UNREAD;
 
 /// The number of descriptors once it has stood still for 100 milliseconds (it settles at most 20
 /// seconds after the last answer).
 fn settled_descriptors() -> usize {
     let start = Instant::now();
-    let mut last = descriptors();
+    let mut last = open_handles::count();
     let mut since = Instant::now();
     while since.elapsed() < Duration::from_millis(100) {
         assert!(
@@ -82,7 +79,7 @@ fn settled_descriptors() -> usize {
             "the descriptors did not settle for 20 seconds"
         );
         thread::sleep(Duration::from_millis(10));
-        let now = descriptors();
+        let now = open_handles::count();
         if now != last {
             last = now;
             since = Instant::now();
@@ -119,7 +116,7 @@ impl Peak {
             let (peak, counting) = (Arc::clone(&peak), Arc::clone(&counting));
             thread::spawn(move || {
                 while counting.load(Ordering::Relaxed) {
-                    peak.fetch_max(descriptors(), Ordering::Relaxed);
+                    peak.fetch_max(open_handles::count(), Ordering::Relaxed);
                     thread::sleep(Duration::from_micros(100));
                 }
             })
@@ -192,6 +189,43 @@ fn check_32_a_stopped_font_gate_keeps_at_most_a_few_descriptors_of_the_first_pro
     stalled_service();
 }
 
+/// Refused requests, sent with `ask`, until the answers no longer fit into the way back that is
+/// never read, and the thread that writes them is stopped. The flood alone need not get there: on
+/// a machine where the gate is faster than that thread, most of the flood is turned away at the
+/// bound with no answer, and a pipe of Windows takes thousands of the answers that are left.
+fn fill_the_way_back(record: &ProcessRecord, ask: impl Fn()) {
+    // Fewer at once than the gate may hold, so that none of them is turned away.
+    const AT_ONCE: usize = MOST_ANSWER_CHANNELS / 4;
+    let start = Instant::now();
+    loop {
+        // Until the answers are all written, or none has been written for half a second.
+        let mut written = record.answers().written();
+        let mut since = Instant::now();
+        while record.answers().open_channels() > 0 {
+            if since.elapsed() > Duration::from_millis(500) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+            let now = record.answers().written();
+            if now != written {
+                written = now;
+                since = Instant::now();
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the way back that is never read is not full after {written} answers"
+        );
+        let refused = record.refused();
+        for _ in 0..AT_ONCE {
+            ask();
+        }
+        wait_until("the requests are refused", || {
+            record.refused() == refused + AT_ONCE
+        });
+    }
+}
+
 /// The gate stops in `answer_refusal`: the process asks for the keys of a window that it holds no
 /// page of, again and again, with a way back that it never reads. Each refusal is answered into
 /// it, and once the socket is full the answer waits.
@@ -226,6 +260,7 @@ fn unread_refusals() {
     // The way back that the process never reads: the one sender, sent again and again.
     let (never_read, unread) = channel::<FontKey>().expect("a channel");
     let (last_reply, last_answer) = channel::<FontKey>().expect("a channel");
+    let to_unread = never_read.clone();
     let (peak, flood) = flood_peak(before, {
         let gated = gated.clone();
         move || {
@@ -242,6 +277,7 @@ fn unread_refusals() {
             }
         }
     });
+    open_handles::report("font gate, refusals never read", before, peak, MOST_ABOVE);
     assert!(
         peak <= before + MOST_ABOVE,
         "{FLOOD} refused requests with a way back that is never read: the first process had \
@@ -267,9 +303,24 @@ fn unread_refusals() {
         thread::sleep(Duration::from_millis(5));
     }
     flood.join().expect("the thread that sends");
+    println!(
+        "font gate, refusals never read: {} answers written, {} requests turned away at the bound, \
+         {} senders open after the flood",
+        record.answers().written(),
+        record.answers().turned_away(),
+        record.answers().open_channels()
+    );
     // While the process holds the way back and never reads it, the answers wait in the first
     // process's queue and each holds the count of its sender: the process stays at its bound
     // (review of #511, round 2), and a request that comes then is turned away.
+    fill_the_way_back(&record, || {
+        gated
+            .send(SystemFontServiceMessage::GetFontKey(
+                foreign_painter,
+                to_unread.clone(),
+            ))
+            .expect("the gate takes it");
+    });
     assert!(
         record.answers().open_channels() > 0,
         "the answers that wait hold the count of their senders"
@@ -346,6 +397,12 @@ fn stalled_service() {
             let _ = gated.send(SystemFontServiceMessage::Ping);
         }
     });
+    open_handles::report(
+        "font gate, a service that does not read",
+        before,
+        peak,
+        MOST_ABOVE,
+    );
     assert!(
         peak <= before + MOST_ABOVE,
         "{FLOOD} requests for a service that does not read: the first process had {before} \

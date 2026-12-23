@@ -25,6 +25,7 @@ use crate::panel::Control;
 use crate::permission::Answer;
 use crate::permission::question::next_answer;
 use crate::sidebar::Entry;
+use crate::title_bar::WindowButton;
 
 /// A place of the question that a site's request brings up (rules PK3 and PK4 of
 /// `docs/design/ux/permission-prompts.md`): its sentence, where the keyboard lands, and its three
@@ -44,6 +45,9 @@ pub enum QuestionStop {
 pub enum Focus {
     /// The tab with this number.
     Tab(usize),
+    /// One of the window's three buttons, while it draws its own title bar: after the button
+    /// that opens a tab, which stands before them in the row.
+    Window(WindowButton),
     /// A button of the toolbar, by the command it sends.
     Button(Command),
     /// The site button, between Reload and the address field (section 9.1 of
@@ -132,6 +136,13 @@ impl Focus {
             .map(Focus::Tab)
             .chain([Focus::Button(Command::NewTab)])
             .chain(
+                state
+                    .window_buttons
+                    .map(|_| WindowButton::ALL.map(Focus::Window))
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
                 BUTTONS
                     .into_iter()
                     .filter(|command| state.enabled(*command))
@@ -209,9 +220,12 @@ impl Focus {
                     Focus::Page
                 }
             },
-            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star | Focus::Stop(_) => {
-                Focus::Address
-            },
+            Focus::Window(_) |
+            Focus::Button(_) |
+            Focus::Site |
+            Focus::Address |
+            Focus::Star |
+            Focus::Stop(_) => Focus::Address,
             // The bar has been closed under the field: the keyboard is in the page.
             Focus::Find => Focus::Page,
             // The label that stood beside the site button has gone: the keyboard is on the

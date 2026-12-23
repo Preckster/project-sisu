@@ -51,7 +51,13 @@ fn a_page_tree_hangs_from_the_graft_below_the_page_group() {
         .collect();
     assert_eq!(
         roles,
-        [Role::TabList, Role::Toolbar, Role::Group, Role::Status]
+        [
+            Role::TabList,
+            Role::TitleBar,
+            Role::Toolbar,
+            Role::Group,
+            Role::Status
+        ]
     );
     // The graft exists before the page's first tree: the engine's trees may follow at once.
     assert_eq!(

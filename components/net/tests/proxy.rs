@@ -378,6 +378,7 @@ fn context(config: ProxyConfig) -> FetchContext {
             CACertificates::Default,
             false,
             state.override_manager.clone(),
+            &config,
         ),
         config.clone(),
     );
