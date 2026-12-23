@@ -129,7 +129,11 @@
     reset.load();
     var again = answer(extra.element);
     extra.element.play().catch(function (error) {
-      if (out.textContent == "waiting") out.textContent = "media limit: FAIL play: " + error.name;
+      // AbortError: the pause below, or the end of the short sound, can come before the element
+      // is playing. A refused element is told apart by NotSupportedError.
+      if (error.name != "AbortError" && out.textContent == "waiting") {
+        out.textContent = "media limit: FAIL play: " + error.name;
+      }
     });
     expect("played after a place was freed", await again, "loaded");
     extra.element.pause();
