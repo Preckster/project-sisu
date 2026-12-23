@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A clamped box counts its hidden lines in scrollHeight, and floats do not make it taller</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 200px; font: 16px/20px monospace; }
+  .float { float: right; width: 30px; height: 100px; }
+</style>
+<div class="clamp" id="text">one<br>two<br>three<br>four<br>five</div>
+<div class="clamp" id="padded" style="padding: 5px 0">one<br>two<br>three<br>four<br>five</div>
+<div class="clamp" id="fits">one<br>two</div>
+<div class="clamp" id="hidden-float">one<br>two<br>three <span class="float"></span><br>four</div>
+<div class="clamp" id="kept-float">one<span class="float" style="height: 70px"></span><br>two<br>three</div>
+<script>
+const $ = id => document.getElementById(id);
+
+test(() => {
+  assert_equals($("fits").scrollHeight, $("fits").clientHeight);
+}, "A box with nothing hidden has nothing to scroll");
+
+test(() => {
+  assert_equals($("padded").clientHeight, 50);
+  assert_equals($("padded").scrollHeight, 110);
+}, "The padding comes after the hidden lines");
+
+test(() => {
+  assert_equals($("hidden-float").clientHeight, 40);
+  assert_greater_than($("hidden-float").scrollHeight, 40);
+}, "A float on a hidden line does not make the box taller");
+
+test(() => {
+  assert_equals($("kept-float").clientHeight, 40);
+  assert_equals($("kept-float").scrollHeight, 70);
+}, "A float on a kept line does not make the box taller");
+
+test(() => {
+  const box = $("text");
+  assert_equals(box.clientHeight, 40);
+  assert_equals(box.scrollHeight, 100);
+  // What a "show more" script does.
+  const button = document.createElement("button");
+  button.hidden = !(box.scrollHeight > box.clientHeight);
+  button.onclick = () => box.style.webkitLineClamp = "unset";
+  box.after(button);
+  assert_false(button.hidden);
+  button.click();
+  assert_equals(box.clientHeight, 100);
+  assert_equals(box.scrollHeight, 100);
+  box.style.webkitLineClamp = "";
+  assert_equals(box.clientHeight, 40);
+  assert_equals(box.scrollHeight, 100);
+}, "A show more script finds the hidden lines and can show them");
+</script>

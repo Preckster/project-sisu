@@ -574,6 +574,8 @@ impl BlockFormattingContext {
             };
         let mut flow_layout =
             layout_contents(positioning_context, sequential_layout_state.as_mut());
+        // Set when lines are hidden, to the block size that the content would have had.
+        let mut unclamped_block_size = None;
         if let Some(max_lines) = max_lines &&
             sequential_layout_state.as_ref().is_some_and(|state| {
                 state
@@ -582,6 +584,14 @@ impl BlockFormattingContext {
                     .is_some_and(LineClamp::has_too_many_lines)
             })
         {
+            let float_clearance = sequential_layout_state.as_ref().and_then(|state| {
+                state.calculate_clearance(Clear::Both, &CollapsedMargin::zero())
+            });
+            unclamped_block_size = Some(
+                flow_layout.content_block_size +
+                    flow_layout.collapsible_margins_in_children.end.solve() +
+                    float_clearance.unwrap_or_default(),
+            );
             positioning_context.truncate(&previous_positioning_context_len);
             let mut state = SequentialLayoutState::new(containing_block.inline_size());
             state.line_clamp = Some(LineClamp::clamping(max_lines));
@@ -596,10 +606,13 @@ impl BlockFormattingContext {
 
         // The content height of a BFC root should include any float participating in that BFC
         // (https://drafts.csswg.org/css2/#root-height), we implement this by imagining there is
-        // an element with `clear: both` after the actual contents.
-        let clearance = sequential_layout_state.and_then(|sequential_layout_state| {
-            sequential_layout_state.calculate_clearance(Clear::Both, &CollapsedMargin::zero())
-        });
+        // an element with `clear: both` after the actual contents. A box that hides lines ends
+        // after its last line instead, as in Firefox.
+        let clearance = sequential_layout_state
+            .filter(|_| unclamped_block_size.is_none())
+            .and_then(|sequential_layout_state| {
+                sequential_layout_state.calculate_clearance(Clear::Both, &CollapsedMargin::zero())
+            });
 
         let content_block_size = flow_layout.content_block_size +
             flow_layout.collapsible_margins_in_children.end.solve() +
@@ -629,6 +642,25 @@ impl BlockFormattingContext {
             _ => None,
         })()
         .unwrap_or(content_block_size);
+
+        // Scripts compare `scrollHeight` with `clientHeight` to find out whether to offer
+        // "show more", so the hidden lines count there.
+        if let Some(block_size) = unclamped_block_size {
+            let size = LogicalVec2 {
+                inline: containing_block.inline_size(),
+                block: block_size,
+            };
+            flow_layout.fragments.0.push(WithLogicalRect::new(
+                Fragment::Positioning(PositioningFragment::new_scrollable_space(
+                    containing_block.style.to_arc(),
+                    size.to_physical_size(containing_block.style.writing_mode),
+                )),
+                LogicalRect {
+                    start_corner: LogicalVec2::zero(),
+                    size,
+                },
+            ));
+        }
 
         let mut apply_align_content = || {
             // Don't handle `align-content` for table cells, since at this point we still
