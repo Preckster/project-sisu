@@ -1403,6 +1403,11 @@ impl ParserContext {
                 // Check variant without moving
                 match &error {
                     NetworkError::LoadCancelled => {
+                        script_thread.handle_page_load_cancelled(
+                            self.webview_id,
+                            self.pipeline_id,
+                            self.parent_info,
+                        );
                         return;
                     },
                     _ => {

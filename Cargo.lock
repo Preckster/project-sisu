@@ -5535,7 +5535,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=e1bdbca7e8d3b2ff608279b57295626c40ef7493#e1bdbca7e8d3b2ff608279b57295626c40ef7493"
+source = "git+https://github.com/Preckster/ipc-channel?rev=586e4cd9eff4d69ee2111c041e92b263f242026f#586e4cd9eff4d69ee2111c041e92b263f242026f"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -10573,6 +10573,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "rustls-webpki",
  "schannel",
  "sea-query",
  "sea-query-rusqlite",
