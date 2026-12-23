@@ -15,12 +15,13 @@ use std::sync::Arc;
 
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
-    BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestId, RequestMode,
+    BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestId, RequestMode, RequestPurpose,
 };
 use net_traits::response::ResponseInit;
+use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
-    ResourceFetchTiming, ResourceTimingType,
+    ResourceFetchTiming, ResourceTimingType, WebSocketNetworkEvent,
 };
 use servo_base::generic_channel::{
     AnswerJob, GenericCallback, LaterScope, SendError, StreamOf, forward_ipc_stream,
@@ -29,7 +30,7 @@ use servo_base::generic_channel::{
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
-use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
+use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_SENDER, MOST_WEBSOCKETS};
 use crate::orb::OpaqueResponseBlocking;
 use crate::record::{ProcessRecord, navigation_key};
 use crate::{Refused, files};
@@ -770,6 +771,9 @@ pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
                 ResourceFetchTiming::new(ResourceTimingType::Error),
             ));
         },
+        CoreResourceMsg::Fetch(_, FetchChannels::WebSocket { event_sender, .. }) => {
+            let _ = event_sender.send(WebSocketNetworkEvent::Fail);
+        },
         CoreResourceMsg::GetCookieStringForUrl(_, reply, _) => {
             let _ = reply.send(None);
         },
@@ -857,6 +861,44 @@ fn watching(
     })
 }
 
+/// Where the network answers a prefetch: a callback of the first process that drops what it is
+/// given, and holds the prefetch's place and descriptors as long as the network holds it. `None`
+/// drops the prefetch, which is only a hint, so this is not recorded as a refusal.
+fn prefetching(record: &ProcessRecord) -> Option<GenericCallback<FetchResponseMsg>> {
+    let slot = record.answers().prefetch_slot()?;
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_SENDER)
+        .ok()?;
+    GenericCallback::new(move |_| {
+        let _held = (&slot, &descriptors);
+    })
+    .ok()
+}
+
+/// Put a callback of the first process between the network and a WebSocket's events, to count
+/// the WebSocket for as long as the network holds it.
+fn websocket(
+    record: &ProcessRecord,
+    target: ProfileCallback<WebSocketNetworkEvent>,
+) -> Result<ProfileCallback<WebSocketNetworkEvent>, String> {
+    let slot = record
+        .answers()
+        .websocket_slot()
+        .ok_or_else(|| format!("it has {MOST_WEBSOCKETS} WebSockets open already"))?;
+    // The callback's channel, and the receiver of what the page sends.
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL + 1)?;
+    ProfileCallback::new(move |event: Result<WebSocketNetworkEvent, SendError>| {
+        let _held = (&slot, &descriptors);
+        if let Ok(event) = event {
+            let _ = target.send(event);
+        }
+    })
+    .map_err(|error| format!("its events could not be passed on ({error:?})"))
+}
+
 /// A request that is passed on is watched where its answer is read: a navigation, for the
 /// address that it was answered with (check 8), and a `no-cors` request, for what it may be
 /// answered with (check 12).
@@ -912,6 +954,44 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
                 },
             }
         },
+        // A prefetch carries no sender, so nothing has counted it. The network is given one of
+        // the first process's, which throws the answer away and holds what the request costs.
+        CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch) => {
+            let callback = prefetching(record)?;
+            Some(CoreResourceMsg::Fetch(
+                builder.purpose(RequestPurpose::ReadingAhead),
+                FetchChannels::ResponseMsg(callback),
+            ))
+        },
+        CoreResourceMsg::Fetch(
+            builder,
+            FetchChannels::WebSocket {
+                event_sender,
+                action_receiver,
+            },
+        ) => match websocket(record, event_sender.clone()) {
+            Ok(event_sender) => Some(CoreResourceMsg::Fetch(
+                builder,
+                FetchChannels::WebSocket {
+                    event_sender,
+                    action_receiver,
+                },
+            )),
+            Err(reason) => {
+                record.refuse(CHANNEL, "Fetch", reason.clone());
+                answer_refusal(
+                    CoreResourceMsg::Fetch(
+                        builder,
+                        FetchChannels::WebSocket {
+                            event_sender,
+                            action_receiver,
+                        },
+                    ),
+                    &reason,
+                );
+                None
+            },
+        },
         other => Some(other),
     }
 }
@@ -921,7 +1001,10 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
 fn note_passed(record: &ProcessRecord, message: &CoreResourceMsg) {
     match message {
         CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => {
-            record.note_request(builder.id)
+            record.note_request(builder.id);
+            if builder.keep_alive {
+                record.note_keepalive(builder.id);
+            }
         },
         CoreResourceMsg::NewCookieListener(id, ..) => {
             record.claim_cookie_listener(*id);

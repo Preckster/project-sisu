@@ -101,6 +101,7 @@ pub fn admit_resource_threads(
 ) -> ResourceThreads {
     // A request that the process may not have answered into (it has as many senders in flight as
     // it may) is answered with a network error, so that the page does not wait for ever.
+    record.cancel_at_close(resource_threads.core_thread.clone());
     ResourceThreads::new(gate_answering(
         record,
         resource::CHANNEL,

@@ -42,6 +42,35 @@ pub const GUARANTEED_DESCRIPTORS: usize = 768;
 /// What a process may hold above the shared half even when the others have left little.
 pub const LEAST_DESCRIPTORS: usize = 96;
 
+/// How many prefetches of one process are under way at once. A prefetch carries no sender, so
+/// nothing else counts it, and it is only a hint: what is over this is dropped. It is small, so
+/// that what a page reads ahead does not take the share of the requests that it then makes.
+pub const MOST_PREFETCHES: usize = 16;
+
+/// How many WebSockets one process has at once.
+pub const MOST_WEBSOCKETS: usize = 200;
+
+/// One of a bounded number of things that a process has at once, given back when dropped.
+#[derive(Debug)]
+pub(crate) struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    /// One more of those that `count` counts, unless there are `most`.
+    pub(crate) fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Slot> {
+        if count.fetch_add(1, Ordering::Relaxed) >= most {
+            count.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Slot(Arc::clone(count)))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// The descriptors of the first process that content processes may use, all of them together.
 #[derive(Debug)]
 pub struct DescriptorBudget {

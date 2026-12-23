@@ -19,6 +19,9 @@
   var query = new URLSearchParams(location.search);
   var total = Number(query.get("total") || 400);
   var delay = Number(query.get("delay") || 1500);
+  // `?load=images` asks with `<img>` elements (which is what #532's pages did), and
+  // `?load=keepalive` with `keepalive` fetches, which wait for their turn like the others.
+  var load = query.get("load");
   var fetched = 0;
   var failed = 0;
   function show() {
@@ -29,10 +32,20 @@
       window.parent.postMessage(document.getElementById("out").textContent, "*");
     }
   }
+  function arrived() { fetched++; show(); }
+  function lost() { failed++; show(); }
   for (var index = 0; index < total; index++) {
-    fetch("/data.json?delay=" + delay + "&n=" + index)
-      .then(function (response) { return response.json(); })
-      .then(function () { fetched++; show(); })
-      .catch(function () { failed++; show(); });
+    if (load === "images") {
+      var image = new Image();
+      image.onload = function () { (this.naturalWidth > 0 ? arrived : lost)(); };
+      image.onerror = lost;
+      image.src = "/cross-site/pixel.png?delay=" + delay + "&n=" + index;
+      document.body.appendChild(image);
+    } else {
+      fetch("/data.json?delay=" + delay + "&n=" + index, { keepalive: load === "keepalive" })
+        .then(function (response) { return response.json(); })
+        .then(arrived)
+        .catch(lost);
+    }
   }
 </script>

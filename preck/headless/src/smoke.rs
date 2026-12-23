@@ -102,15 +102,27 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
             &options.load,
         ));
         #[cfg(target_os = "linux")]
-        report(check_four_heavy_frames_of_other_sites(
+        report(check_heavy_frames_of_other_sites(
             &server,
             &options.pages_dir,
             &options.load,
+            "400 fetches",
+            "total=400",
+            [400; 4].as_slice(),
         ));
-        report(check_more_fetches_than_a_process_may_have(
+        #[cfg(target_os = "linux")]
+        report(check_heavy_frames_of_other_sites(
             &server,
+            &options.pages_dir,
             &options.load,
+            "1,500 images",
+            "load=images&total=1500&delay=500",
+            [1500; 3].as_slice(),
         ));
+        #[cfg(target_os = "linux")]
+        for result in check_heavy_pages(&server, &options.load) {
+            report(result);
+        }
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
@@ -1271,22 +1283,28 @@ fn check_first_process_raises_its_descriptor_limit(
     result
 }
 
-/// Four frames of other sites with 400 fetches in flight each, at once (issue #532): all content
-/// processes together take from one budget of descriptors of the first process, and four honest
+/// Several frames of other sites that are heavy at once (issue #532): all content
+/// processes together take from one budget of descriptors of the first process, and honest
 /// heavy pages must fit in it. Each frame is `gallery.html` on a loopback address of its own, so
 /// in a process of its own.
 #[cfg(target_os = "linux")]
-fn check_four_heavy_frames_of_other_sites(
+fn check_heavy_frames_of_other_sites(
     server: &Server,
     pages_dir: &Path,
     options: &LoadOptions,
+    what: &str,
+    query: &str,
+    totals: &[usize],
 ) -> CheckResult {
     let mut result = CheckResult {
-        name: "multi-process: four frames of other sites with 400 fetches each load at once"
-            .to_owned(),
+        name: format!(
+            "multi-process: {} frames of other sites with {what} each load at once",
+            totals.len()
+        ),
         problems: Vec::new(),
     };
-    let sites: Result<Vec<Server>> = (2..=5)
+    let sites: Result<Vec<Server>> = (2..)
+        .take(totals.len())
         .map(|host| Server::start_on(Ipv4Addr::new(127, 0, 0, host), pages_dir))
         .collect();
     let sites = match sites {
@@ -1298,7 +1316,7 @@ fn check_four_heavy_frames_of_other_sites(
             return result;
         },
     };
-    let frames: Vec<String> = sites.iter().map(|site| site.url("/gallery.html")).collect();
+    let frames: Vec<String> = sites.iter().map(|site| site.url(&format!("/gallery.html?{query}"))).collect();
     let url = server.url(&format!("/gallery-frames.html#{}", frames.join(",")));
     let mut run = match Run::start(options) {
         Ok(run) => run,
@@ -1309,9 +1327,9 @@ fn check_four_heavy_frames_of_other_sites(
             return result;
         },
     };
-    let all_say = |text: &str| text.matches("400 of 400 fetched, 0 failed").count() == 4;
-    // Each frame has 100 requests under way at a time, four rounds of 1.5 seconds.
-    let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
+    let all = format!("{0} of {0} fetched, 0 failed", totals[0]);
+    let all_say = |text: &str| text.matches(&all).count() == totals.len();
+    let page = collect_page_when(&mut run, &url, 20 * PAGE_PATIENCE, |page| {
         all_say(&page.text)
     });
     let content = run.content_processes();
@@ -1328,9 +1346,9 @@ fn check_four_heavy_frames_of_other_sites(
     }
     // The page's own process and one for each of the four sites.
     match content {
-        Ok(content) if content.len() >= 5 => {},
+        Ok(content) if content.len() > totals.len() => {},
         Ok(content) => result.problems.push(format!(
-            "the page and its four frames ran in {} content processes, not 5",
+            "the page and its frames ran in only {} content processes",
             content.len()
         )),
         Err(error) => result
@@ -1340,15 +1358,41 @@ fn check_four_heavy_frames_of_other_sites(
     result
 }
 
-/// A page that asks for 1,500 things at once (issue #532), which is more than the first process
-/// answers into for one process (1,024): all of them arrive, because the content process has at
-/// most 100 under way and the others wait in it.
-fn check_more_fetches_than_a_process_may_have(
-    server: &Server,
+/// Heavy pages (issue #532), each of which asks for more at once than the first process answers
+/// into for one process (1,024): all of it arrives, because the content process has at most 100
+/// requests under way and the others wait in it.
+#[cfg(target_os = "linux")]
+fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult> {
+    [
+        ("1,500 fetches", "total=1500&delay=500", 1500),
+        ("1,500 images", "load=images&total=1500&delay=500", 1500),
+        ("10,000 images", "load=images&total=10000&delay=50", 10000),
+        (
+            "1,500 keepalive fetches",
+            "load=keepalive&total=1500&delay=500",
+            1500,
+        ),
+    ]
+    .into_iter()
+    .map(|(what, query, total)| {
+        let name = format!("multi-process: a page of {what} at once loads them all");
+        let url = server.url(&format!("/gallery.html?{query}"));
+        check_all_arrive(options, name, &url, total, 1)
+    })
+    .collect()
+}
+
+/// Load `url` and wait until it says `frames` times that all `total` arrived.
+#[cfg(target_os = "linux")]
+fn check_all_arrive(
     options: &LoadOptions,
+    name: String,
+    url: &str,
+    total: usize,
+    frames: usize,
 ) -> CheckResult {
     let mut result = CheckResult {
-        name: "multi-process: a page of 1,500 fetches at once loads them all".to_owned(),
+        name,
         problems: Vec::new(),
     };
     let mut run = match Run::start(options) {
@@ -1360,17 +1404,15 @@ fn check_more_fetches_than_a_process_may_have(
             return result;
         },
     };
-    let url = server.url("/gallery.html?total=1500&delay=500");
-    let all = "1500 of 1500 fetched, 0 failed";
-    // 15 rounds of half a second, and the work of a debug build.
-    let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
-        page.text.contains(all)
-    });
+    let all = format!("{total} of {total} fetched, 0 failed");
+    let all_say = |text: &str| text.matches(&all).count() == frames;
+    // Up to 100 rounds, and the work of a debug build.
+    let page = collect_page_when(&mut run, url, 20 * PAGE_PATIENCE, |page| all_say(&page.text));
     run.finish();
     match page {
-        Ok(page) if page.text.contains(all) => {},
+        Ok(page) if all_say(&page.text) => {},
         Ok(page) => result.problems.push(format!(
-            "the page does not say that all its fetches arrived: {:?}",
+            "the page does not say that all arrived: {:?}",
             page.text.trim()
         )),
         Err(error) => result

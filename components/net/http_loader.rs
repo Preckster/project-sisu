@@ -789,7 +789,11 @@ fn obtain_response_setup_router_callback(
     sink: BodySink,
     fetch_terminated: UnboundedSender<bool>,
 ) -> Result<(), NetworkError> {
-    let (body_chan, body_port) = ipc::channel().unwrap();
+    // This process may have no descriptor left (#532).
+    let (body_chan, body_port) = ipc::channel().map_err(|error| {
+        warn!("No channel for a request body: {error}");
+        request_body_stream_closed_error("make a channel for the request body")
+    })?;
 
     {
         let mut lock = chunk_requester.lock();
@@ -826,7 +830,14 @@ fn obtain_response_setup_router_callback(
         body_port,
         Box::new(move |message| {
             info!("Received message");
-            let bytes = match message.unwrap() {
+            // The page's process writes this channel. What cannot be read (other bytes, or a
+            // chunk whose descriptor this process cannot take) ends the body as an error: a
+            // panic here would end the router, which every route of this process shares (#532).
+            let message = message.unwrap_or_else(|error| {
+                warn!("A chunk of a request body could not be read: {error:?}");
+                BodyChunkResponse::Error
+            });
+            let bytes = match message {
                 BodyChunkResponse::Chunk(bytes) => bytes,
                 BodyChunkResponse::Done => {
                     // Step 2.2.2. If fetchParams’s process request end-of-body is non-null,
@@ -2325,8 +2336,15 @@ async fn http_network_fetch(
                 fetch_terminated_sender,
             );
 
-            // This will only get the headers, the body is read later
-            let (response_stream, msg) = match response_future.await {
+            // This will only get the headers, the body is read later. A fetch that is cancelled
+            // meanwhile lets go of its connection now: a server need never send them, and the
+            // processes that were given up would keep their sockets (#532).
+            let cancelled = context.cancellation_listener.clone().cancellation_notified();
+            let response = tokio::select! {
+                response = response_future => response,
+                _ = cancelled => Err(NetworkError::LoadCancelled),
+            };
+            let (response_stream, msg) = match response {
                 Ok(wrapped_response) => wrapped_response,
                 Err(error) => return Response::network_error(error),
             };

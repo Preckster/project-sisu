@@ -21,11 +21,22 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::request::RequestId;
+use crate::request::{Destination, RequestBuilder, RequestId, RequestMode};
 
-/// How many requests a content process has under way at once. Those that a script or a page load
-/// waits for, and `keepalive` requests, do not count and do not wait.
+/// How many requests a content process has under way at once.
 pub const MOST_FETCHES_AT_ONCE: usize = 100;
+
+/// How many more may be under way for the requests that go ahead of the queue (see
+/// [`goes_ahead`]). Above that they wait too.
+pub const MOST_FETCHES_AHEAD: usize = 16;
+
+/// Whether a request goes ahead of the ones that wait: a navigation, and one that a script's
+/// thread stands still for (a synchronous `XMLHttpRequest`). `synchronous` alone does not say
+/// that: the fetches of a page's icons set it, and no thread waits for them.
+pub fn goes_ahead(request: &RequestBuilder) -> bool {
+    request.mode == RequestMode::Navigate ||
+        (request.synchronous && request.destination == Destination::None)
+}
 
 /// How long a request that has had no answer counts as under way.
 pub const MOST_WAIT_FOR_AN_ANSWER: Duration = Duration::from_secs(30);
@@ -35,6 +46,8 @@ pub struct Turns<T> {
     most: usize,
     /// Since when each has had no answer; `None` once it has had one.
     under_way: FxHashMap<RequestId, Option<Instant>>,
+    /// Those that go ahead of `waiting`.
+    ahead: VecDeque<(RequestId, T)>,
     waiting: VecDeque<(RequestId, T)>,
 }
 
@@ -43,17 +56,27 @@ impl<T> Turns<T> {
         Turns {
             most,
             under_way: FxHashMap::default(),
+            ahead: VecDeque::new(),
             waiting: VecDeque::new(),
         }
     }
 
-    /// `item` asks for a turn: it is given back if it may start now, and kept if not.
-    pub fn arrive(&mut self, id: RequestId, item: T, now: Instant) -> Option<T> {
-        if self.under_way.len() < self.most {
+    /// `item` asks for a turn: it is given back if it may start now, and kept if not. `ahead`
+    /// says that it goes before the others ([`goes_ahead`]).
+    pub fn arrive(&mut self, id: RequestId, item: T, ahead: bool, now: Instant) -> Option<T> {
+        let (most, queue) = if ahead {
+            (
+                self.most.saturating_add(MOST_FETCHES_AHEAD),
+                &mut self.ahead,
+            )
+        } else {
+            (self.most, &mut self.waiting)
+        };
+        if self.under_way.len() < most {
             self.under_way.insert(id, Some(now));
             return Some(item);
         }
-        self.waiting.push_back((id, item));
+        queue.push_back((id, item));
         None
     }
 
@@ -83,7 +106,7 @@ impl<T> Turns<T> {
 
     /// When [`expire`](Turns::expire) next has something to do: never while nothing waits.
     pub fn next_expiry(&self) -> Option<Instant> {
-        if self.waiting.is_empty() {
+        if self.ahead.is_empty() && self.waiting.is_empty() {
             return None;
         }
         let oldest = self.under_way.values().flatten().min()?;
@@ -92,8 +115,16 @@ impl<T> Turns<T> {
 
     fn start_waiting(&mut self, now: Instant) -> Vec<T> {
         let mut next = Vec::new();
-        while self.under_way.len() < self.most {
-            let Some((id, item)) = self.waiting.pop_front() else {
+        let most_ahead = self.most.saturating_add(MOST_FETCHES_AHEAD);
+        loop {
+            let queued = if self.under_way.len() < most_ahead && !self.ahead.is_empty() {
+                self.ahead.pop_front()
+            } else if self.under_way.len() < self.most {
+                self.waiting.pop_front()
+            } else {
+                None
+            };
+            let Some((id, item)) = queued else {
                 break;
             };
             self.under_way.insert(id, Some(now));
@@ -104,14 +135,18 @@ impl<T> Turns<T> {
 
     /// Take those of `ids` that still wait out of the queue.
     pub fn leave(&mut self, ids: &[RequestId]) -> Vec<(RequestId, T)> {
-        if self.waiting.is_empty() {
+        if self.ahead.is_empty() && self.waiting.is_empty() {
             return Vec::new();
         }
         let ids: FxHashSet<&RequestId> = ids.iter().collect();
-        let (left, waiting) = std::mem::take(&mut self.waiting)
-            .into_iter()
-            .partition(|(id, _)| ids.contains(id));
-        self.waiting = waiting;
-        Vec::from(left)
+        let mut left = Vec::new();
+        for queue in [&mut self.ahead, &mut self.waiting] {
+            let (leaving, staying): (VecDeque<_>, VecDeque<_>) = std::mem::take(queue)
+                .into_iter()
+                .partition(|(id, _)| ids.contains(id));
+            left.extend(leaving);
+            *queue = staying;
+        }
+        left
     }
 }

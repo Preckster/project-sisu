@@ -181,6 +181,9 @@ pub const ANNOUNCE_PASSES_VARIABLE: &str = "PRECK_BROKER_ANNOUNCE";
 /// a short time each).
 pub const MOST_REQUESTS: usize = 65_536;
 
+/// How long the `keepalive` requests of a process that has ended may go on.
+pub const KEEPALIVE_AFTER_CLOSE: Duration = Duration::from_secs(30);
+
 /// How many file tokens a record remembers that the process was given. A token that is never
 /// revoked (the one that a transfer disowns) is forgotten when this many newer ones were given.
 pub const MOST_FILE_TOKENS: usize = 65_536;
@@ -532,6 +535,10 @@ struct Held {
     /// (check 19).
     requests: VecDeque<RequestId>,
     request_set: HashSet<RequestId>,
+    /// Those of them that are `keepalive`, which may outlive the process for a moment.
+    keepalive_requests: HashSet<RequestId>,
+    /// Where the requests went, so that they are cancelled when the process ends.
+    network: Option<GenericSender<CoreResourceMsg>>,
     /// The tokens of files that the first process gave the process (check 24).
     file_tokens: FileTokens,
     /// The gates for the tokens of this process, made when the first one is given.
@@ -1741,6 +1748,7 @@ impl ProcessRecord {
         self.process_id_known.notify_all();
         self.answers.close();
         COOKIE_LISTENERS.release_all(self.owner);
+        self.cancel_requests();
         // The gates of the canvas, WebGL and GL player threads end with the process, and let go
         // of what the process still held (checks 33 to 35).
         self.close_gpu();
@@ -1762,6 +1770,57 @@ impl ProcessRecord {
             let Some(oldest) = held.requests.pop_front()
         {
             held.request_set.remove(&oldest);
+            held.keepalive_requests.remove(&oldest);
+        }
+    }
+
+    /// The request `id`, which [`note_request`](ProcessRecord::note_request) has noted, is a
+    /// `keepalive` one.
+    pub(crate) fn note_keepalive(&self, id: RequestId) {
+        self.held().keepalive_requests.insert(id);
+    }
+
+    /// `network` is where the process's requests are passed on to. When the record is closed,
+    /// those that were passed on are cancelled there: the network would keep them, and their
+    /// descriptors, for as long as their servers do, and the next process would start with a
+    /// share of its own.
+    pub fn cancel_at_close(&self, network: GenericSender<CoreResourceMsg>) {
+        self.held().network = Some(network);
+    }
+
+    /// A `Cancel` for a request that has ended does nothing, so all that are remembered are
+    /// named. The `keepalive` ones have [`KEEPALIVE_AFTER_CLOSE`] to be sent.
+    fn cancel_requests(&self) {
+        let (network, now, later) = {
+            let mut held = self.held();
+            let Some(network) = held.network.take() else {
+                return;
+            };
+            let (later, now): (Vec<RequestId>, Vec<RequestId>) = held
+                .requests
+                .iter()
+                .partition(|id| held.keepalive_requests.contains(id));
+            (network, now, later)
+        };
+        // A network that is gone has no request left.
+        if !now.is_empty() {
+            let _ = network.send(CoreResourceMsg::Cancel(now));
+        }
+        if later.is_empty() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name(format!("Gate:keepalive:{}", self.label))
+            .spawn(move || {
+                std::thread::sleep(KEEPALIVE_AFTER_CLOSE);
+                let _ = network.send(CoreResourceMsg::Cancel(later));
+            });
+        if let Err(error) = spawned {
+            eprintln!(
+                "preck-broker: content process {}: no thread to cancel its keepalive requests: \
+                 {error}",
+                self.label
+            );
         }
     }
 

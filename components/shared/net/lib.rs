@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use crate::response::RedirectTaint;
 pub use crate::turns::MOST_FETCHES_AT_ONCE;
-use crate::turns::Turns;
+use crate::turns::{Turns, goes_ahead};
 
 /// Identifies a pending asynchronous cookie operation initiated by the embedder.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -1054,19 +1054,9 @@ impl FetchThread {
                         callback,
                         core_resource_thread,
                     };
-                    // What a script or a page load waits for does not wait behind others, a
-                    // `keepalive` request must be sent although its page is going away, and a
-                    // request whose body its reader paces (a download) may be paused for ever.
-                    let builder = &fetch.request_builder;
-                    let now = if builder.synchronous ||
-                        builder.keep_alive ||
-                        builder.backpressure_mode != request::BackpressureMode::Disabled ||
-                        builder.mode == request::RequestMode::Navigate
-                    {
-                        Some(fetch)
-                    } else {
-                        self.turns.arrive(builder.id, fetch, Instant::now())
-                    };
+                    let id = fetch.request_builder.id;
+                    let ahead = goes_ahead(&fetch.request_builder);
+                    let now = self.turns.arrive(id, fetch, ahead, Instant::now());
                     if let Some(fetch) = now &&
                         !self.start(fetch)
                     {

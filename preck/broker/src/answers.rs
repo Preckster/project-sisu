@@ -67,6 +67,7 @@ use servo_base::generic_channel::{
 
 use crate::budget::{
     DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget, HeldDescriptors,
+    MOST_PREFETCHES, MOST_WEBSOCKETS, Slot,
 };
 
 /// How many senders that a content process wrote the first process may answer into at once, at
@@ -150,6 +151,9 @@ struct Counters {
     /// Descriptors that the first process holds for the process, out of the budget of all
     /// content processes.
     descriptors: Arc<AtomicUsize>,
+    /// Prefetches and WebSockets that are under way.
+    prefetches: Arc<AtomicUsize>,
+    websockets: Arc<AtomicUsize>,
 }
 
 /// Counts a sender that the process wrote until the first process lets go of it and nothing is
@@ -342,6 +346,16 @@ impl Answers {
     /// not.
     pub(crate) fn hold_descriptors(&self, cost: usize) -> Result<HeldDescriptors, String> {
         self.budget.take(&self.counters.descriptors, cost)
+    }
+
+    /// A place for one more prefetch of this process (see [`crate::budget::MOST_PREFETCHES`]).
+    pub(crate) fn prefetch_slot(&self) -> Option<Slot> {
+        Slot::take(&self.counters.prefetches, MOST_PREFETCHES)
+    }
+
+    /// A place for one more WebSocket of this process.
+    pub(crate) fn websocket_slot(&self) -> Option<Slot> {
+        Slot::take(&self.counters.websockets, MOST_WEBSOCKETS)
     }
 
     /// Descriptors that the first process holds for this process, as the budget counts them.

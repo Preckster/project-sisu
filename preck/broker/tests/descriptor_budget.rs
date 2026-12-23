@@ -13,22 +13,30 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use embedder_traits::{EmbedderMsg, EventLoopWaker};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
-use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
+use net_traits::{
+    CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads, WebSocketDomAction,
+    WebSocketNetworkEvent,
+};
 use paint_api::PaintMessage;
+use profile_traits::generic_callback::GenericCallback as ProfileCallback;
+use profile_traits::time::ProfilerChan;
 use preck_broker::{
-    AnswerBounds, DESCRIPTORS_OF_A_PROCESS, DescriptorBudget, GUARANTEED_DESCRIPTORS,
-    MOST_PENDING_REPLIES, ProcessRecord, gate, gate_answering, paint, resource,
+    AnswerBounds, DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget,
+    GUARANTEED_DESCRIPTORS, MOST_PREFETCHES, MOST_WEBSOCKETS,
+    MOST_PENDING_REPLIES, ProcessRecord, admit_with, gate, gate_answering, paint, resource,
 };
 use servo_base::generic_channel::{
-    GenericCallback, GenericReceiver, GenericSender, channel, use_ipc,
+    GenericCallback, GenericReceiver, GenericSender, channel, lazy_callback, use_ipc,
 };
 use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
 use webrender_api::ImageKey;
 
 #[path = "support/descriptor_limit.rs"]
@@ -334,4 +342,234 @@ fn check_532_what_fifty_processes_wait_for_is_in_the_budget() {
     });
     drop(processes);
     wait_until("the processes to be given back", || budget.used() == 0);
+}
+
+/// A process that holds the page at [`own_url`], its gate to the network with the rules of the
+/// network, and the network's end.
+fn with_the_rules(
+    label: &str,
+    budget: &Arc<DescriptorBudget>,
+) -> (
+    Arc<ProcessRecord>,
+    GenericSender<CoreResourceMsg>,
+    GenericSender<CoreResourceMsg>,
+    GenericReceiver<CoreResourceMsg>,
+) {
+    let record = ProcessRecord::quiet_with_budget(
+        label,
+        AnswerBounds::with_channels(1024),
+        Arc::clone(budget),
+    );
+    record.hold_url(&own_url());
+    let (target, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = gate_answering(
+        &record,
+        resource::CHANNEL,
+        target.clone(),
+        resource::rule,
+        resource::turned_away,
+    );
+    (record, gate, target, port)
+}
+
+fn request() -> RequestBuilder {
+    let own = own_url();
+    RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(own.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(own.origin())
+    .mode(RequestMode::CorsMode)
+}
+
+/// A prefetch carries no sender. The first process gives the network one of its own, so that it
+/// is counted, and passes on only a few at once.
+#[test]
+fn check_532_prefetches_are_counted_and_bounded() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let (record, gate, _target, port) = with_the_rules("reads-ahead", &budget);
+    let prefetch = || CoreResourceMsg::Fetch(request(), FetchChannels::Prefetch);
+    for _ in 0..5000 {
+        gate.send(prefetch()).expect("the gate takes it");
+    }
+    let mut held = Vec::new();
+    while let Ok(message) = port.try_recv_timeout(Duration::from_secs(2)) {
+        assert!(matches!(
+            message,
+            CoreResourceMsg::Fetch(_, FetchChannels::ResponseMsg(_))
+        ));
+        held.push(message);
+    }
+    assert_eq!(held.len(), MOST_PREFETCHES);
+    assert_eq!(
+        record.answers().descriptors(),
+        MOST_PREFETCHES * DESCRIPTORS_OF_A_SENDER
+    );
+    // A dropped prefetch is a hint that was not taken, and no refusal.
+    assert_eq!(record.refused(), 0);
+    drop(held);
+    wait_until("the prefetches to be given back", || {
+        budget.used() == DESCRIPTORS_OF_A_PROCESS
+    });
+    gate.send(prefetch()).expect("the gate takes it");
+    assert!(port.try_recv_timeout(Duration::from_secs(10)).is_ok());
+}
+
+#[test]
+fn check_532_websockets_are_bounded() {
+    let _one = ipc();
+    let budget = DescriptorBudget::unlimited();
+    let (record, gate, _target, port) = with_the_rules("sockets", &budget);
+    let mut held = Vec::new();
+    let mut events = Vec::new();
+    for _ in 0..MOST_WEBSOCKETS + 1 {
+        let (event_sender, event_receiver) =
+            ProfileCallback::<WebSocketNetworkEvent>::new_blocking(ProfilerChan(None))
+                .expect("a callback");
+        let (_to_network, action_receiver) = lazy_callback::<WebSocketDomAction>();
+        let message = CoreResourceMsg::Fetch(
+            request().mode(RequestMode::WebSocket {
+                protocols: Vec::new(),
+                original_url: own_url(),
+            }),
+            FetchChannels::WebSocket {
+                event_sender,
+                action_receiver,
+            },
+        );
+        gate.send(message).expect("the gate takes it");
+        events.push(event_receiver);
+        if held.len() < MOST_WEBSOCKETS {
+            held.push(
+                port.try_recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|_| panic!("the WebSocket was not passed on")),
+            );
+        }
+    }
+    wait_until("the one too many to be refused", || record.refused() == 1);
+    assert!(port.try_recv().is_err());
+    assert!(matches!(
+        events[MOST_WEBSOCKETS].recv(),
+        Ok(WebSocketNetworkEvent::Fail)
+    ));
+}
+
+/// The requests of a process that has ended are cancelled, so that it cannot fill the budget,
+/// end, and come back to a share of its own.
+#[test]
+fn check_532_the_requests_of_a_process_that_ended_are_cancelled() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let (record, gate, target, port) = with_the_rules("ended", &budget);
+    record.cancel_at_close(target);
+    let (callback, _answers) =
+        GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+    let mut ids = Vec::new();
+    for index in 0..10 {
+        let builder = request().keep_alive(index == 0);
+        ids.push(builder.id);
+        gate.send(CoreResourceMsg::Fetch(
+            builder,
+            FetchChannels::ResponseMsg(callback.clone()),
+        ))
+        .expect("the gate takes it");
+        port.try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("the request was not passed on"));
+    }
+    record.close();
+    let Ok(CoreResourceMsg::Cancel(cancelled)) = port.try_recv_timeout(Duration::from_secs(10))
+    else {
+        panic!("nothing was cancelled");
+    };
+    // The `keepalive` request has a moment more.
+    assert_eq!(cancelled, ids[1..]);
+}
+
+/// A waker that wakes nothing: `admit_with` needs one for the process's way to the embedder.
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(NoWaker)
+    }
+
+    fn wake(&self) {}
+}
+
+/// [`DESCRIPTORS_OF_A_PROCESS`] is what `admit` really takes, gates and their threads.
+#[test]
+fn check_532_a_process_takes_no_more_at_its_start_than_it_is_charged() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let resource_threads = ResourceThreads::new(channel().expect("a channel").0);
+    let storage_threads = StorageThreads::new(
+        channel().expect("a channel").0,
+        channel().expect("a channel").0,
+        channel().expect("a channel").0,
+        channel().expect("a channel").0,
+    );
+    let (embedder, _port) = crossbeam_channel::unbounded::<EmbedderMsg>();
+    let before = descriptors();
+    let admitted = admit_with(
+        ProcessRecord::quiet_with_budget(
+            "one",
+            AnswerBounds::with_channels(1024),
+            Arc::clone(&budget),
+        ),
+        &resource_threads,
+        &storage_threads,
+        embedder,
+        Box::new(NoWaker),
+    );
+    let grown = descriptors().saturating_sub(before);
+    assert_eq!(budget.used(), DESCRIPTORS_OF_A_PROCESS);
+    assert!(grown <= DESCRIPTORS_OF_A_PROCESS, "{grown} descriptors more");
+    drop(admitted);
+}
+
+/// `admit` tells the record where its requests go, so that a process that ends takes them with it.
+#[test]
+fn check_532_an_admitted_process_takes_its_requests_with_it() {
+    let _one = ipc();
+    let (core, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let storage_threads = StorageThreads::new(
+        channel().expect("a channel").0,
+        channel().expect("a channel").0,
+        channel().expect("a channel").0,
+        channel().expect("a channel").0,
+    );
+    let (embedder, _embedder_port) = crossbeam_channel::unbounded::<EmbedderMsg>();
+    let admitted = admit_with(
+        ProcessRecord::quiet_with_budget(
+            "admitted",
+            AnswerBounds::with_channels(8),
+            DescriptorBudget::for_limit(8192),
+        ),
+        &ResourceThreads::new(core),
+        &storage_threads,
+        embedder,
+        Box::new(NoWaker),
+    );
+    admitted.record.hold_url(&own_url());
+    let (callback, _answers) =
+        GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+    let builder = request();
+    let id = builder.id;
+    admitted
+        .resource_threads
+        .core_thread
+        .send(CoreResourceMsg::Fetch(
+            builder,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .expect("the gate takes it");
+    port.try_recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("the request was not passed on"));
+    admitted.record.close();
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(10)),
+        Ok(CoreResourceMsg::Cancel(ids)) if ids == [id]
+    ));
 }

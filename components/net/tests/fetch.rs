@@ -30,6 +30,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use ipc_channel::ipc;
+use ipc_channel::router::ROUTER;
 use mime::{self, Mime};
 use net::async_runtime::spawn_blocking_task;
 use net::connector::CACertificates;
@@ -1967,4 +1968,83 @@ fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
     );
     drop(context);
     writer.join().unwrap();
+}
+
+/// #532: the page's process writes the chunks of a request's body. What cannot be read as a
+/// chunk ends that request, and the router, which every route of this process shares, goes on.
+#[test]
+fn test_a_body_chunk_that_cannot_be_read_ends_the_request_and_not_the_router() {
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, url) = make_server(handler);
+    let (body_sender, body_receiver) = ipc::channel::<BodyChunkRequest>().unwrap();
+    let writer = thread::spawn(move || {
+        let Ok(BodyChunkRequest::Connect(sender)) = body_receiver.recv() else {
+            panic!("expected the sender for the body");
+        };
+        sender.to_opaque().to::<u32>().send(u32::MAX).unwrap();
+        // Open until the network lets go of it.
+        while body_receiver.recv().is_ok() {}
+    });
+    let request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .method(Method::POST)
+        .body(Some(RequestBody::new(body_sender, BodySource::Object, None)))
+        .destination(Destination::Document)
+        .origin(mock_origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .policy_container(Default::default())
+        .build();
+    let response = fetch(request, None);
+    assert!(response.is_network_error(), "{response:?}");
+
+    let (sender, receiver) = ipc::channel::<u32>().unwrap();
+    let (passed_on, arrived) = unbounded();
+    ROUTER.add_typed_route(
+        receiver,
+        Box::new(move |message| {
+            let _ = passed_on.send(message.unwrap());
+        }),
+    );
+    sender.send(7).unwrap();
+    assert_eq!(arrived.recv_timeout(Duration::from_secs(5)), Ok(7));
+    drop(writer);
+    let _ = server.close();
+}
+
+/// #532: a fetch that is cancelled lets go of a server that has not answered, so that the
+/// requests of a process that was given up do not keep their connections.
+#[test]
+fn test_a_cancelled_fetch_does_not_wait_for_the_answer() {
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            thread::sleep(Duration::from_secs(5));
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, url) = make_server(handler);
+    let request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .destination(Destination::Document)
+        .origin(mock_origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .policy_container(Default::default())
+        .build();
+    let mut context = new_fetch_context(None, None, None);
+    let listener = context.cancellation_listener.clone();
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        listener.cancel();
+    });
+    let started = Instant::now();
+    let response = fetch_with_context(request, &mut context);
+    assert!(response.is_network_error(), "{response:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    canceller.join().unwrap();
+    let _ = server.close();
 }
