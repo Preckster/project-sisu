@@ -28,10 +28,10 @@ use paint_api::PaintMessage;
 use pixels::SharedSnapshot;
 use preck_broker::constellation::Message;
 use preck_broker::{
-    AnswerBounds, MOST_REPORTERS, ProcessRecord, admit_font_service, admit_gl_players,
-    admit_memory_profiler, admit_namespace_requests, admit_resource_threads,
-    admit_script_to_constellation, admit_storage_threads, admit_webgl,
-    admit_worker_script_to_constellation, constellation, paint, profilers, webxr,
+    AnswerBounds, MOST_REPORTERS, ProcessRecord, admit_font_service, admit_memory_profiler,
+    admit_namespace_requests, admit_resource_threads, admit_script_to_constellation,
+    admit_storage_threads, admit_webgl, admit_worker_script_to_constellation, constellation, paint,
+    profilers, webxr,
 };
 use profile_traits::mem::{self, Reporter};
 use servo_base::generic_channel::{
