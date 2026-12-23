@@ -1002,7 +1002,14 @@ impl App {
                     // The field took the keyboard from a click on itself: the panel is closed,
                     // and the keyboard is not taken back to the site button (rule SK3).
                     self.site.close_panel();
+                    // At rest the field shows a shorter text than the one it holds, so a press
+                    // that gives it the keyboard selects the whole address, which can then be
+                    // read and copied (section 3.1 of the address field).
+                    let came = self.focus != Focus::Address;
                     self.focus = Focus::Address;
+                    if came {
+                        return operation::select_all(ADDRESS_ID);
+                    }
                 } else if self.focus == Focus::Address {
                     self.focus = Focus::Page;
                     self.suggestions = None;
