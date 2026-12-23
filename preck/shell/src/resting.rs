@@ -47,13 +47,16 @@ pub struct Resting {
     name: String,
     /// The dot after the name, if the host was written with one, and the port. Never cut.
     port: String,
-    /// The path, the query and the fragment. Cut first.
+    /// The path, the query and the fragment. Cut first. Of a `file:` or `about:` address: what
+    /// comes before the query.
     rest: String,
+    /// The query and the fragment of a `file:` or `about:` address.
+    tail: String,
     /// A `file:` address is cut in the middle (D12.5).
     file: bool,
-    /// The strong piece is drawn in the regular face: a page of our own has no site name to
-    /// tell apart from the rest.
-    regular: bool,
+    /// A page of our own, which is cut at its end and nowhere else (D12.6). Its strong piece is
+    /// drawn in the regular face: it has no site name to tell apart from the rest.
+    about: bool,
 }
 
 /// Whether the field shows its resting form: not while it has the keyboard, and not while it
@@ -78,8 +81,9 @@ pub fn resting(address: &str) -> Resting {
         "http" | "https" => of_a_site(&url, address).unwrap_or_else(|| plain(url.as_str())),
         // D11.
         "about" => Resting {
-            name: url.as_str().to_owned(),
-            regular: true,
+            name: start(&url[..Position::AfterPath], LONGEST).to_owned(),
+            rest: url[Position::AfterPath..].to_owned(),
+            about: true,
             ..Resting::default()
         },
         "data" => Resting {
@@ -104,7 +108,8 @@ pub fn resting(address: &str) -> Resting {
             }
         },
         "file" => Resting {
-            rest: url.as_str().to_owned(),
+            rest: url[..Position::AfterPath].to_owned(),
+            tail: url[Position::AfterPath..].to_owned(),
             file: true,
             ..Resting::default()
         },
@@ -190,7 +195,7 @@ fn middle_cut(text: &str, keep: usize) -> String {
 impl Resting {
     /// Whether the strong piece is drawn in the regular face. It keeps the strong colour.
     pub fn is_regular(&self) -> bool {
-        self.regular
+        self.about
     }
 
     /// The whole resting form.
@@ -198,7 +203,12 @@ impl Resting {
         Shown {
             before: format!("{}{}", self.lead, self.front),
             strong: self.name.clone(),
-            after: format!("{}{}", self.port, start(&self.rest, LONGEST)),
+            after: format!(
+                "{}{}{}",
+                self.port,
+                start(&self.rest, LONGEST),
+                start(&self.tail, LONGEST)
+            ),
         }
     }
 
@@ -212,6 +222,9 @@ impl Resting {
         }
         if self.file {
             return self.cut_file(fits);
+        }
+        if self.about {
+            return self.cut_about(fits);
         }
         // D12.1: the end. At least the slash and the mark stay, or else the next step.
         let rest = start(&self.rest, LONGEST);
@@ -263,26 +276,80 @@ impl Resting {
             strong: format!("{}{suffix}", middle_cut(first, keep)),
             after: self.port.clone(),
         };
-        let keep = largest(first.chars().count(), |keep| fits(&named(keep))).unwrap_or(0);
-        named(keep.max(2))
+        if first.chars().count() > 2 && fits(&named(2)) {
+            let keep = largest(first.chars().count(), |keep| fits(&named(keep))).unwrap_or(0);
+            return named(keep.max(2));
+        }
+        // The suffix alone is wider than the field: the name is cut as one, so that its end is
+        // still seen and the cut is marked.
+        let as_one = |keep: usize| Shown {
+            before: before.clone(),
+            strong: middle_cut(&self.name, keep),
+            after: self.port.clone(),
+        };
+        let keep = largest(self.name.chars().count(), |keep| fits(&as_one(keep))).unwrap_or(0);
+        as_one(keep.max(2))
     }
 
-    /// D12.5: a `file:` address keeps `file:///` and the name of the file.
+    /// D12.6: an `about:` address is cut at its end only, and always begins with `about:`.
+    /// Whoever wrote it chose every letter after that, so no part of it may stand for the rest.
+    fn cut_about(&self, fits: impl Fn(&Shown) -> bool) -> Shown {
+        let rest = start(&self.rest, LONGEST);
+        let name = self.name.chars().count();
+        let ending = |count: usize| {
+            if count < name {
+                Shown {
+                    strong: format!("{}{CUT}", start(&self.name, count)),
+                    ..Shown::default()
+                }
+            } else {
+                Shown {
+                    strong: self.name.clone(),
+                    after: format!("{}{CUT}", start(rest, count - name)),
+                    ..Shown::default()
+                }
+            }
+        };
+        let least = "about:".len();
+        let total = name + rest.chars().count();
+        let kept = largest(total, |count| fits(&ending(count.max(least))));
+        ending(kept.unwrap_or(0).max(least))
+    }
+
+    /// D12.5: a `file:` address keeps `file:///` and the name of the file. The query and the
+    /// fragment are no part of that name, so they are cut before it is.
     fn cut_file(&self, fits: impl Fn(&Shown) -> bool) -> Shown {
         let shown = |after: String| Shown {
             after,
             ..Shown::default()
         };
-        let lead = start(&self.rest, "file:///".len());
+        let tail = start(&self.tail, LONGEST);
+        let tailed = |count: usize| shown(format!("{}{}{CUT}", self.rest, start(tail, count)));
+        if let Some(count) = largest(tail.chars().count(), |count| fits(&tailed(count))) {
+            return tailed(count);
+        }
+        let mark = if tail.is_empty() { "" } else { CUT };
+        // A file on another machine has two slashes, and the machine's name is one of the
+        // folders, so that it is never shown short without the mark.
+        let slashes = if self.rest.starts_with("file:///") {
+            "file:///"
+        } else {
+            "file://"
+        };
+        let lead = start(&self.rest, slashes.len());
         let path = &self.rest[lead.len()..];
         let slash = path.trim_end_matches('/').rfind('/').unwrap_or(0);
         let (folders, file) = path.split_at(slash);
         let folders = start(folders, LONGEST);
-        let kept = |count: usize| shown(format!("{lead}{}{CUT}{file}", start(folders, count)));
+        let kept = |count: usize| {
+            let folders = start(folders, count);
+            shown(format!("{lead}{folders}{CUT}{file}{mark}"))
+        };
         if let Some(count) = largest(folders.chars().count(), |count| fits(&kept(count))) {
             return kept(count);
         }
-        let named = |keep: usize| shown(format!("{lead}{}", middle_cut(file, keep)));
+        let gone = if folders.is_empty() { "" } else { CUT };
+        let named = |keep: usize| shown(format!("{lead}{gone}{}{mark}", middle_cut(file, keep)));
         let keep = largest(file.chars().count(), |keep| fits(&named(keep))).unwrap_or(0);
         named(keep)
     }
@@ -469,9 +536,116 @@ mod tests {
     }
 
     #[test]
+    fn a_suffix_wider_than_the_field_still_shows_its_end_and_the_mark() {
+        let address = format!("http://{}.{}end/", "a".repeat(24), "x".repeat(57));
+        for width in 8..80 {
+            let shown = drawn(&address, width);
+            assert!(shown.chars().count() <= width, "{width}: {shown}");
+            assert!(shown.contains(CUT), "{width}: {shown}");
+            assert!(shown.ends_with("end"), "{width}: {shown}");
+        }
+    }
+
+    #[test]
     fn a_file_keeps_its_scheme_and_its_name() {
         let address = "file:///home/ana/notes/2026/address-field/drafts/second/draft.html";
         assert_eq!(cut(address, 30), "[]file:///home/ana/n…/draft.html");
+    }
+
+    /// What is drawn at `width`, as one text.
+    fn drawn(address: &str, width: usize) -> String {
+        cut(address, width).replace(['[', ']'], "")
+    }
+
+    /// Whether `shown` is the beginning of `whole`, with the mark of a cut or without.
+    fn cut_at_the_end_only(shown: &str, whole: &str) -> bool {
+        whole.starts_with(shown.strip_suffix(CUT).unwrap_or(shown))
+    }
+
+    #[test]
+    fn a_page_of_ours_is_cut_at_its_end_only() {
+        let x = "x".repeat(60);
+        for address in [
+            format!("about:blank#{x}.example.com/login?{}", "y".repeat(200)),
+            format!("about:blank#{x}.example.com/login"),
+            format!("about:{x}.example.com/login"),
+            format!("about:blank?{x}.example.com/login"),
+        ] {
+            for width in 7..140 {
+                let shown = drawn(&address, width);
+                assert!(shown.starts_with("about:"), "{width}: {shown}");
+                assert!(shown.chars().count() <= width, "{width}: {shown}");
+                assert!(cut_at_the_end_only(&shown, &address), "{width}: {shown}");
+            }
+        }
+        assert_eq!(cut("about:blank#abcdefgh", 16), "[about:blank]#abc…");
+        assert_eq!(cut("about:blank", 9), "[about:bl…]");
+        assert_eq!(cut("about:blank", 2), "[about:…]");
+    }
+
+    #[test]
+    fn the_query_and_fragment_of_a_page_of_ours_are_dim() {
+        assert_eq!(whole("about:blank?a#b"), parts("", "about:blank", "?a#b"));
+    }
+
+    #[test]
+    fn a_blob_is_never_cut_into_another_site() {
+        let x = "x".repeat(60);
+        for address in [
+            format!("blob:https://{x}.evil.test/example.com"),
+            "blob:null/example.com".to_owned(),
+            format!("blob:ftp://{x}.example.com/login"),
+        ] {
+            for width in 24..100 {
+                let shown = drawn(&address, width);
+                assert!(shown.starts_with("blob:"), "{width}: {shown}");
+                assert!(!shown.contains("example.com"), "{width}: {shown}");
+                assert!(shown.chars().count() <= width, "{width}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn data_and_a_viewed_source_are_cut_at_their_end_only() {
+        let x = "x".repeat(60);
+        let source = format!("view-source:https://{x}.example.com/login");
+        let data = format!("data:text/html,{x}.example.com/login");
+        for width in 24..100 {
+            let shown = drawn(&source, width);
+            assert!(cut_at_the_end_only(&shown, &source), "{width}: {shown}");
+            assert!(shown.starts_with("view-source:"), "{width}: {shown}");
+            assert!(shown.chars().count() <= width, "{width}: {shown}");
+            assert_eq!(drawn(&data, width), "data:text/html,…", "{width}");
+        }
+        assert_eq!(drawn(&data, 9), "data:tex…");
+    }
+
+    #[test]
+    fn a_fragment_is_never_taken_for_the_name_of_a_file() {
+        let address = "file:///home/ana/notes/draft.html#/a/b.example.com/login";
+        assert_eq!(
+            cut(address, 48),
+            "[]file:///home/ana/notes/draft.html#/a/b.example.…"
+        );
+        assert_eq!(cut(address, 30), "[]file:///home/ana/…/draft.html…");
+        assert_eq!(cut(address, 20), "[]file:///…/draf…html…");
+        let query = "file:///draft.html?/x.example.com";
+        assert_eq!(cut(query, 22), "[]file:///draft.html?/x…");
+    }
+
+    #[test]
+    fn a_file_on_another_machine_never_shows_part_of_its_name_without_the_mark() {
+        let address = "file://bank.example.com/share/a-long-name-of-a-file.html";
+        for width in 12..56 {
+            let shown = drawn(address, width);
+            assert!(shown.starts_with("file://"), "{width}: {shown}");
+            assert!(shown.contains(CUT), "{width}: {shown}");
+            let host = shown["file://".len()..].split(['/', '…']).next().unwrap();
+            assert!(
+                host == "bank.example.com" || shown.contains(&format!("{host}{CUT}")),
+                "{width}: {shown}"
+            );
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@
 
 use iced::advanced::text::{Paragraph as _, Renderer as _, Shaping, Text, Wrapping};
 use iced::advanced::widget::{Tree, tree};
-use iced::advanced::{Layout, Widget, layout, mouse, renderer};
+use iced::advanced::{Layout, Renderer as _, Widget, layout, mouse, renderer};
 use iced::alignment::Vertical;
 use iced::widget::text::LineHeight;
 use iced::{Color, Element, Fill, Font, Length, Point, Rectangle, Renderer, Size, Theme};
@@ -131,20 +131,27 @@ impl<M> Widget<M, Theme, Renderer> for RestingText {
         let colours = [self.dim, style.text_color, self.dim];
         let mut x = bounds.x;
         let pieces = &tree.state.downcast_ref::<Fitted>().pieces;
-        for (((word, width), font), colour) in pieces.iter().zip(faces(&self.address)).zip(colours)
-        {
-            if !word.is_empty() {
-                renderer.fill_text(
-                    // A size without an end is lost in the renderer: all but the first
-                    // letter goes missing.
-                    run(word.clone(), font, Size::new(width.ceil(), height())),
-                    Point::new(x, bounds.y),
-                    colour,
-                    clip,
-                );
+        // A layer of its own: the clip of a text alone does not hold it, and no text may cover
+        // what stands after the field. The software renderer puts no mask on a text whose own
+        // clip lies inside the layer, so the text's clip is made a little larger than the layer.
+        let loose = clip.expand(1.0);
+        renderer.with_layer(clip, |renderer| {
+            for (((word, width), font), colour) in
+                pieces.iter().zip(faces(&self.address)).zip(colours)
+            {
+                if !word.is_empty() {
+                    renderer.fill_text(
+                        // A size without an end is lost in the renderer: all but the first
+                        // letter goes missing.
+                        run(word.clone(), font, Size::new(width.ceil(), height())),
+                        Point::new(x, bounds.y),
+                        colour,
+                        loose,
+                    );
+                }
+                x += width;
             }
-            x += width;
-        }
+        });
     }
 }
 

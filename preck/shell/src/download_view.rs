@@ -109,6 +109,16 @@ pub fn narrow_words(bar: &Bar) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_owned())
 }
 
+/// The room that the line takes under the words. Without a line there is none, and the words
+/// stand in the middle of the button.
+fn line_room(bar: &Bar) -> f32 {
+    if bar.running {
+        look::DOWNLOADS_LINE_BOTTOM + LINE_HEIGHT
+    } else {
+        0.0
+    }
+}
+
 /// The downloads button, after the address field: its words and, near its lower edge, the line
 /// that fills. `narrow` leaves the words out.
 pub fn button_of<'a, M: Clone + 'a>(
@@ -139,7 +149,7 @@ pub fn button_of<'a, M: Clone + 'a>(
         .padding(iced::Padding {
             left: look::DOWNLOADS_PADDING,
             right: look::DOWNLOADS_PADDING,
-            bottom: look::DOWNLOADS_LINE_BOTTOM + LINE_HEIGHT,
+            bottom: line_room(bar),
             top: 0.0,
         })
         .style(paint.button())
@@ -347,6 +357,13 @@ mod tests {
             running,
             panel: None,
         }
+    }
+
+    #[test]
+    fn only_a_running_download_keeps_room_for_the_line() {
+        assert_eq!(line_room(&bar(false, false, None)), 0.0);
+        assert_eq!(line_room(&bar(false, true, None)), 0.0);
+        assert!(line_room(&bar(true, false, None)) > 0.0);
     }
 
     /// Rule D12 of the address field: in a narrow window the words of the button go first, and

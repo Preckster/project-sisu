@@ -120,8 +120,9 @@ What the site button shows for each of these is for #75.
 1. The end is cut first: the fragment, the query and the path go, from the right. The host and the port are never cut from the right.
 2. If the host, the port and `/…` do not fit, everything after the port is left out, and labels are taken from the front of the host, one whole label at a time, with `…` in their place: `…session.login.evil.test`. Both the URL Standard and Chromium's guidelines ask for the front to go first, so that `example.com.evil.test` can never be shown as `example.com.…`.[1][2]
 3. The site name stays whole.[1]
-4. Only if the site name alone does not fit is its first label cut, in the middle, keeping its beginning, its end and the public suffix: `not-really-ex…ation-centre.com`. Cutting at either end would show a different name with nothing to say so.
-5. A `file:` address is cut in the middle, keeping `file:///` and the name of the file.
+4. Only if the site name alone does not fit is its first label cut, in the middle, keeping its beginning, its end and the public suffix: `not-really-ex…ation-centre.com`. Cutting at either end would show a different name with nothing to say so. If the public suffix alone is wider than the field, the whole name is cut in its middle, so that its end is still seen.
+5. A `file:` address is cut in the middle, keeping `file:///` and the name of the file. Its query and fragment are cut first: they are no part of the name.
+6. An `about:` address is cut at its end only and always begins with `about:`; its query and fragment are dim. Whoever wrote it chose the letters after the scheme, so no later part of it may stand for the whole.
 
 **The field's width (the second part of D12).** The field is kept at least 24 characters wide, which is about 200 pixels, down to the least width of the window, which is 600 pixels; the window is not made narrower than that. When the room is short, things give way in this order, and nothing else does:
 
