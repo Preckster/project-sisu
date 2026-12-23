@@ -525,9 +525,10 @@ struct Held {
     answers: VecDeque<Answer>,
     /// The pipelines that the constellation has put into this process and has not closed.
     pipelines: HashMap<PipelineId, HeldPipeline>,
-    /// The ones that it closed lately, with their web views and when, the oldest first. One that
-    /// was closed longer than [`RELEASED_GRACE`] ago is not one any more.
-    released: VecDeque<(PipelineId, WebViewId, Instant)>,
+    /// The ones that it closed lately, with their web views, when, and whether each was a page at
+    /// the top of its web view (not an iframe), the oldest first. One that was closed longer than
+    /// [`RELEASED_GRACE`] ago is not one any more.
+    released: VecDeque<(PipelineId, WebViewId, Instant, bool)>,
     /// The namespace of the pipeline and browsing context numbers that the process makes for
     /// itself, for the iframes of its own pages. No other process has it.
     own_namespace: Option<u32>,
@@ -859,18 +860,19 @@ impl ProcessRecord {
             // readers either.
             let now = Instant::now();
             held.released
-                .retain(|(.., at)| now.saturating_duration_since(*at) <= RELEASED_GRACE);
+                .retain(|(_, _, at, _)| now.saturating_duration_since(*at) <= RELEASED_GRACE);
             if held.released.len() >= MOST_RELEASED_PIPELINES {
                 held.released.pop_front();
             }
-            held.released.push_back((pipeline, gone.webview_id, when));
+            held.released
+                .push_back((pipeline, gone.webview_id, when, !gone.is_frame));
         }
     }
 
     /// The pipelines of `held` that were closed within [`RELEASED_GRACE`] before now.
     fn recently_released(held: &Held) -> impl Iterator<Item = (PipelineId, WebViewId)> + '_ {
         let now = Instant::now();
-        held.released.iter().filter_map(move |(id, view, at)| {
+        held.released.iter().filter_map(move |(id, view, at, _)| {
             (now.saturating_duration_since(*at) <= RELEASED_GRACE).then_some((*id, *view))
         })
     }
@@ -920,6 +922,20 @@ impl ProcessRecord {
             info.webview_id == webview &&
                 matches!(info.standing, Standing::Waiting | Standing::Active(_))
         })
+    }
+
+    /// Whether the process holds a page at the top of `webview` that another page took the place
+    /// of, or held one that was closed within [`RELEASED_GRACE`]. Such a page's title, icon or
+    /// load status may have been on its way when it lost the tab (check 26).
+    pub(crate) fn spoke_for_the_top_of(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        let now = Instant::now();
+        held.pipelines
+            .values()
+            .any(|info| info.webview_id == webview && info.standing == Standing::Left) ||
+            held.released.iter().any(|(_, view, at, top)| {
+                *top && *view == webview && now.saturating_duration_since(*at) <= RELEASED_GRACE
+            })
     }
 
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the
