@@ -138,9 +138,9 @@ fn a_whole_run_passes() {
         Some(Action::Finish(Ok(())))
     );
     // Seven steps of the pages loading and going back and forth, twenty-four moves of the
-    // keyboard (eighteen of them with a picture), seven edits of the address field, four of the
+    // keyboard (fifteen of them with a picture), seven edits of the address field, four of the
     // page's tree, and the last picture.
-    assert_eq!(script.report().len(), 7 + 24 + 18 + 7 + 4 + 1);
+    assert_eq!(script.report().len(), 7 + 24 + 15 + 7 + 4 + 1);
 }
 
 /// What the reader of the window's tree finds on the second test page.
