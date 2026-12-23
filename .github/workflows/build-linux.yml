@@ -931,7 +931,7 @@ jobs:
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
-          for page in scripts handlers; do
+          for page in scripts handlers handler-order; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
             for mode in plain ban; do

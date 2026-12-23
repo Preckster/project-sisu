@@ -6,15 +6,16 @@
      file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
      What build-check-handlers.html shows. The last number of an `onerror` line is the count of its arguments; the
-     `1` behind the file name is the line, which Servo does not yet take from an attribute (its TODO 9604). -->
+     `true` behind the file name says that there is a line: Servo does not yet take it from the attribute (its TODO
+     9604), and the two engines count it differently. -->
 <title>Build check</title><pre id="log">function onclick 1
-b b 1 build-check-handlers.html click
+button b 1 build-check-handlers.html click
 read back true
 set by script
 set as an attribute by button
 removed null
-onerror string build-check-handlers.html 1 number object 5
+onerror string build-check-handlers.html true number object 5
 bad null
-onerror string build-check-handlers.html 1 number object 5
+onerror string build-check-handlers.html true number object 5
 load load
 </pre>
