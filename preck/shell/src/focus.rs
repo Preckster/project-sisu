@@ -1194,7 +1194,7 @@ mod tests {
         let order = Focus::order(&with_sidebar());
         let at = order
             .iter()
-            .position(|focus| *focus == Focus::Button(Command::OpenSettings))
+            .position(|focus| *focus == Focus::MenuButton)
             .unwrap();
         let side = &order[at + 1..order.len() - 1];
         assert_eq!(side.len(), 10);
