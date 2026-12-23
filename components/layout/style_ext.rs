@@ -1268,7 +1268,7 @@ impl ComputedValuesExt for ComputedValues {
     fn webkit_line_clamp(&self) -> Option<u32> {
         let box_style = self.get_box();
         if box_style.original_display.inside() != stylo::DisplayInside::WebkitBox ||
-            self.get_xul().clone__moz_box_orient() != BoxOrient::Vertical
+            box_style.clone__moz_box_orient() != BoxOrient::Vertical
         {
             return None;
         }
