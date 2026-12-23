@@ -247,25 +247,43 @@ fn test_distrusted_certificate_is_not_taken_as_a_root() {
 
 /// A certificate that is in one of the system's stores until this is dropped.
 #[cfg(windows)]
-struct Stored(Option<schannel::cert_context::CertContext>);
+struct Stored {
+    open: fn(&str) -> std::io::Result<schannel::cert_store::CertStore>,
+    name: &'static str,
+    certificate: CertificateDer<'static>,
+}
 
 #[cfg(windows)]
 impl Stored {
-    fn new(mut store: schannel::cert_store::CertStore, pem: &[u8]) -> Self {
-        let context = schannel::cert_context::CertContext::new(&certificate(pem)).unwrap();
-        let stored = store
+    fn new(
+        open: fn(&str) -> std::io::Result<schannel::cert_store::CertStore>,
+        name: &'static str,
+        pem: &[u8],
+    ) -> Self {
+        let certificate = certificate(pem);
+        let context = schannel::cert_context::CertContext::new(&certificate).unwrap();
+        open(name)
+            .unwrap()
             .add_cert(&context, schannel::cert_store::CertAdd::ReplaceExisting)
             .unwrap();
-        Stored(Some(stored))
+        Stored {
+            open,
+            name,
+            certificate,
+        }
     }
 }
 
 #[cfg(windows)]
 impl Drop for Stored {
     fn drop(&mut self) {
-        if let Some(context) = self.0.take() {
-            context.delete().unwrap();
-        }
+        // Deleting the context that adding returned reports success and removes nothing, so the
+        // certificate is found in the store opened anew.
+        let store = (self.open)(self.name).unwrap();
+        let stored = store
+            .certs()
+            .find(|stored| stored.to_der() == self.certificate.as_ref());
+        stored.unwrap().delete().unwrap();
     }
 }
 
@@ -286,30 +304,24 @@ fn test_certificate_in_the_disallowed_store_is_refused() {
             CACertificates::Override(Vec::new()),
         ))
     };
-    let _root = Stored::new(CertStore::open_local_machine("Root").unwrap(), D_ROOT);
+    let _root = Stored::new(CertStore::open_local_machine, "Root", D_ROOT);
     // The verifier that connections without added certificates share reads the stores once in a
     // process, and each test has its own, so it reads them here.
-    let distrusted = Stored::new(
-        CertStore::open_local_machine("Disallowed").unwrap(),
-        D_INTERMEDIATE,
-    );
+    let distrusted = Stored::new(CertStore::open_local_machine, "Disallowed", D_INTERMEDIATE);
     assert!(!accepts(verifier_of(
         VerifierChoice::BuiltInAndLocalRoots,
         CACertificates::Default,
     )));
     drop(distrusted);
     assert!(accepted());
-    for store in [
-        CertStore::open_local_machine("Disallowed").unwrap(),
-        CertStore::open_current_user("Disallowed").unwrap(),
-    ] {
-        let distrusted = Stored::new(store, D_INTERMEDIATE);
+    for open in [CertStore::open_local_machine, CertStore::open_current_user] {
+        let distrusted = Stored::new(open, "Disallowed", D_INTERMEDIATE);
         assert!(!accepted());
         drop(distrusted);
         assert!(accepted());
     }
     // In `ROOT` and `Disallowed` at once.
-    let distrusted = Stored::new(CertStore::open_local_machine("Disallowed").unwrap(), D_ROOT);
+    let distrusted = Stored::new(CertStore::open_local_machine, "Disallowed", D_ROOT);
     assert!(!accepted());
     drop(distrusted);
     assert!(accepted());
