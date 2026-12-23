@@ -591,6 +591,9 @@ pub struct Constellation<STF, SWF> {
     /// A list of URLs that can access privileged internal APIs.
     pub(crate) privileged_urls: Vec<ServoUrl>,
 
+    /// Whether no proxy is set, which every content process is told (XP12).
+    pub(crate) connection_is_direct: bool,
+
     /// The [`ImageCacheFactory`] to use for all `ScriptThread`s when we are running in
     /// single-process mode. In multi-process mode, each process will create its own
     /// [`ImageCacheFactoryImpl`].
@@ -666,6 +669,9 @@ pub struct InitialConstellationState {
 
     /// A list of URLs that can access privileged internal APIs.
     pub privileged_urls: Vec<ServoUrl>,
+
+    /// Whether no proxy is set.
+    pub connection_is_direct: bool,
 
     /// The async runtime.
     pub async_runtime: Box<dyn AsyncRuntime>,
@@ -839,6 +845,7 @@ where
                     async_runtime: state.async_runtime,
                     event_loop_join_handles: Default::default(),
                     privileged_urls: state.privileged_urls,
+                    connection_is_direct: state.connection_is_direct,
                     image_cache_factory: Arc::new(ImageCacheFactoryImpl::new(
                         state.image_codec.clone(),
                         broken_image_icon_data,

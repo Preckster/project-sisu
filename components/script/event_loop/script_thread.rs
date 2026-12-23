@@ -443,6 +443,9 @@ pub struct ScriptThread {
     #[no_trace]
     privileged_urls: Vec<ServoUrl>,
 
+    /// Whether no proxy is set (XP12).
+    connection_is_direct: bool,
+
     #[cfg(feature = "devtools")]
     devtools_state: DevtoolsState,
 
@@ -1060,6 +1063,7 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
+                    connection_is_direct: state.connection_is_direct,
                     this: weak_script_thread.clone(),
                     #[cfg(feature = "devtools")]
                     devtools_state: Default::default(),
@@ -4780,6 +4784,11 @@ impl ScriptThread {
             return;
         };
         document.event_handler().handle_refresh_cursor(cx);
+    }
+
+    /// Whether no proxy is set (XP12). Without a script thread to ask, the answer is no.
+    pub(crate) fn connection_is_direct() -> bool {
+        with_script_thread(|script_thread| script_thread.connection_is_direct)
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {
