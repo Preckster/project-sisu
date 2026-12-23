@@ -45,6 +45,28 @@ pub fn opens(item: &Item) -> bool {
     item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
 }
 
+/// Whether a press anywhere on the row of an item is a press of its control: the row that opens,
+/// and the row of a switch, whose own drawing is lower than the smallest press area. A button of
+/// the row ("Put back") takes its own press first.
+pub fn pressable(head: &Item) -> bool {
+    opens(head) || matches!(head.kind, Kind::Switch { .. })
+}
+
+/// Whether a row begins with a line of text that names its setting. A line that is a stop of the
+/// keyboard (the version) is said by itself.
+pub fn named_by_text(row: &[Item]) -> bool {
+    row.len() > 1 && row[0].kind == Kind::Text && row[0].stop.is_none()
+}
+
+/// The name in such a line, and what stands with it (the folder, the place), which the line
+/// keeps apart by two spaces.
+pub fn name_and_rest(line: &str) -> (&str, Option<&str>) {
+    match line.split_once("  ") {
+        Some((name, rest)) => (name, Some(rest)),
+        None => (line, None),
+    }
+}
+
 /// Whether what a row holds stands under one another: a list and its entries, or a field.
 pub fn stacked(row: &[Item]) -> bool {
     row.iter()
@@ -139,7 +161,7 @@ mod tests {
                 Block::Alone(1),
                 Block::Card(vec![2..5, 5..7]),
                 Block::Alone(7),
-                Block::Card(vec![8..9]),
+                Block::Card(std::iter::once(8..9).collect()),
             ]
         );
     }
@@ -154,9 +176,9 @@ mod tests {
         assert_eq!(
             blocks(&items),
             [
-                Block::Card(vec![0..1]),
+                Block::Card(std::iter::once(0..1).collect()),
                 Block::Alone(1),
-                Block::Card(vec![2..3]),
+                Block::Card(std::iter::once(2..3).collect()),
             ]
         );
     }
@@ -180,7 +202,7 @@ mod tests {
                 Block::Alone(0),
                 Block::Card(vec![1..2, 2..3]),
                 Block::Alone(3),
-                Block::Card(vec![4..5]),
+                Block::Card(std::iter::once(4..5).collect()),
             ]
         );
     }
@@ -203,7 +225,13 @@ mod tests {
             let mut button = main(1, Kind::Button);
             button.stop = Some(stop);
             let items = [main(1, Kind::Switch { on: true }), button];
-            assert_eq!(blocks(&items), [Block::Card(vec![0..1]), Block::Alone(1)]);
+            assert_eq!(
+                blocks(&items),
+                [
+                    Block::Card(std::iter::once(0..1).collect()),
+                    Block::Alone(1)
+                ]
+            );
         }
     }
 
@@ -218,6 +246,35 @@ mod tests {
             blocks(&items),
             [Block::Alone(0), Block::Alone(1), Block::Alone(2)]
         );
+    }
+
+    #[test]
+    fn the_row_of_a_switch_and_the_row_that_opens_are_pressed_as_a_whole() {
+        assert!(pressable(&main(1, Kind::Switch { on: true })));
+        let mut opening = main(1, Kind::Button);
+        opening.stop = Some(Stop::Thing("clear data"));
+        assert!(pressable(&opening));
+        assert!(!pressable(&main(1, Kind::Choice { open: false })));
+        assert!(!pressable(&main(1, Kind::Text)));
+    }
+
+    #[test]
+    fn a_line_of_text_that_heads_a_row_is_its_name() {
+        let row = [main(1, Kind::Text), main(2, Kind::Button)];
+        assert!(named_by_text(&row));
+        assert!(!named_by_text(&row[..1]), "a line by itself");
+        assert!(!named_by_text(&[
+            main(1, Kind::Switch { on: true }),
+            main(2, Kind::Text)
+        ]));
+        let mut version = main(1, Kind::Text);
+        version.stop = Some(Stop::Thing("the version"));
+        assert!(!named_by_text(&[version, main(2, Kind::Text)]));
+        assert_eq!(
+            name_and_rest("Your place  No place chosen"),
+            ("Your place", Some("No place chosen"))
+        );
+        assert_eq!(name_and_rest("Search engine"), ("Search engine", None));
     }
 
     #[test]

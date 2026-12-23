@@ -831,6 +831,15 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --test typing_page
 
+      # The search field of the settings page holds a long text in one line, inside the field, with
+      # its end in view (issue #548). The field is laid out as the window lays it out; no display
+      # and no engine are needed.
+      - name: A long text in the search field of Settings (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-shell --test settings_search_field
+
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,
       # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
       # tests/unit/script/glue.rs make a real Window for about:blank in a script thread of their own,

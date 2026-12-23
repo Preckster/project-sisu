@@ -11,9 +11,11 @@
 
 use std::ops::Range;
 
+use iced::widget::scrollable::{Direction, Scrollbar};
+use iced::widget::text::LineHeight;
 use iced::widget::{
-    Id, Space, button, checkbox, column, container, mouse_area, radio, row, scrollable, text,
-    toggler,
+    Container, Id, Space, button, checkbox, column, container, mouse_area, radio, row, scrollable,
+    text, toggler,
 };
 use iced::{Element, Fill, Padding};
 
@@ -56,6 +58,30 @@ pub fn drawn(item: &Item) -> bool {
 
 fn indent(depth: u8) -> f32 {
     f32::from(depth.saturating_sub(1)) * look::GAP * 3.0
+}
+
+/// The search field: one line that does not wrap, cut off at the edges of the field, with its
+/// end, where the caret is, in view.
+pub fn search_field<'a, M: 'a>(paint: Paint, words: String, scale: f32) -> Container<'a, M> {
+    // The line is as high as the field: the software renderer repaints the box of a line of
+    // text when it changes, and left marks of the caret above a lower one.
+    let words = text(words)
+        .size(look::TEXT)
+        .line_height(LineHeight::Absolute(look::TARGET.into()));
+    let line = scrollable(words)
+        .direction(Direction::Horizontal(Scrollbar::hidden()))
+        .anchor_right()
+        .width(Fill);
+    container(
+        row![Picture::new(Icon::Search, look::ICON_FIELD, scale), line]
+            .spacing(look::GAP)
+            .align_y(iced::Center),
+    )
+    .padding([0.0, look::BUTTON_SIDE])
+    .height(look::TARGET)
+    .align_y(iced::Center)
+    .width(Fill)
+    .style(paint.panel())
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
@@ -109,19 +135,7 @@ fn item<'a, M: Clone + 'a>(
                 item.value.clone()
             };
             let caret = if keyboard { "|" } else { "" };
-            let field = container(
-                row![
-                    Picture::new(Icon::Search, look::ICON_FIELD, around.scale),
-                    text(format!("{shown}{caret}")).size(look::TEXT)
-                ]
-                .spacing(look::GAP)
-                .align_y(iced::Center),
-            )
-            .padding([0.0, look::BUTTON_SIDE])
-            .height(look::TARGET)
-            .align_y(iced::Center)
-            .width(Fill)
-            .style(paint.panel());
+            let field = search_field(paint, format!("{shown}{caret}"), around.scale);
             stop(
                 paint,
                 mouse_area(field).on_press(press(item.act.clone())),
@@ -176,23 +190,30 @@ fn item<'a, M: Clone + 'a>(
                 keyboard,
             )
         },
-        Kind::Switch { on } => stop(
-            paint,
-            // The knob's place says the state; the word is in the accessibility tree.
-            toggler(on)
-                .size(look::SWITCH_HEIGHT)
-                .style(paint.switch())
-                .on_toggle({
-                    let act = item.act.clone();
-                    move |_| press(act.clone())
-                }),
-            keyboard,
-        ),
+        // The word stands beside the switch, so that colour and the knob's place are not the
+        // only sign (rule EE7). The whole row can be pressed (`cards::pressable`).
+        Kind::Switch { on } => row![
+            text(item.value.clone()).size(look::TEXT),
+            stop(
+                paint,
+                toggler(on)
+                    .size(look::SWITCH_HEIGHT)
+                    .style(paint.switch())
+                    .on_toggle({
+                        let act = item.act.clone();
+                        move |_| press(act.clone())
+                    }),
+                keyboard,
+            )
+        ]
+        .spacing(look::GAP)
+        .align_y(iced::Center)
+        .into(),
         Kind::Choice { .. } => stop(
             paint,
             button(
                 row![
-                    text(item.value.clone()).size(look::TEXT).width(Fill),
+                    text(item.label.clone()).size(look::TEXT).width(Fill),
                     Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
                 ]
                 .spacing(look::GAP)
@@ -315,7 +336,7 @@ fn cards_of<'a, M: Clone + 'a>(
                     let line = container(row_of(paint, items, range, &mut widgets))
                         .padding([look::ROW_PAD, look::ROW_SIDE])
                         .width(Fill);
-                    card = card.push(if cards::opens(head) {
+                    card = card.push(if cards::pressable(head) {
                         Element::from(mouse_area(line).on_press(send(head.act.clone())))
                     } else {
                         line.into()
@@ -348,11 +369,33 @@ fn row_of<'a, M: Clone + 'a>(
     range: Range<usize>,
     widgets: &mut [Option<Element<'a, M>>],
 ) -> Element<'a, M> {
+    let head = range.start;
+    // A row that begins with a line of text begins with the name of a setting: it is drawn as
+    // the other names are, and what the line holds besides stands quiet under it.
+    if cards::named_by_text(&items[range.clone()]) {
+        let (name, rest) = cards::name_and_rest(&items[head].name);
+        let mut drawn = column![text(name.to_owned()).size(look::TEXT).font(fonts::BOLD)]
+            .spacing(look::LINE_GAP);
+        if let Some(rest) = rest {
+            drawn = drawn.push(said(paint, rest.to_owned()));
+        }
+        widgets[head] = Some(container(drawn).id(item_id(head)).into());
+    }
     if cards::stacked(&items[range.clone()]) {
-        let under: Vec<Element<'a, M>> = range.filter_map(|at| widgets[at].take()).collect();
+        let under: Vec<Element<'a, M>> = range
+            .filter_map(|at| {
+                let widget = widgets[at].take()?;
+                Some(
+                    if at > head && matches!(items[at].kind, Kind::Text | Kind::Status) {
+                        container(widget).style(paint.quiet(true)).into()
+                    } else {
+                        widget
+                    },
+                )
+            })
+            .collect();
         return column(under).spacing(look::GAP).width(Fill).into();
     }
-    let head = range.start;
     let mut left = column![].spacing(look::LINE_GAP).width(Fill);
     let mut right = column![].spacing(look::GAP).align_x(iced::Right);
     let mut marks: Vec<Element<'a, M>> = Vec::new();

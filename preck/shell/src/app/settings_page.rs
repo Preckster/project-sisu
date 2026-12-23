@@ -277,7 +277,7 @@ impl App {
         if pressed.contains(&settings_window::LICENCES) {
             self.open_licences();
         }
-        // "Clear data" opens the form on the history page (rule CL1 of the history page).
+        // "Clear browsing data" opens the form on the history page (rule CL1 of the history page).
         if pressed.contains(&settings_window::CLEAR_DATA) {
             return self.open_clearing();
         }

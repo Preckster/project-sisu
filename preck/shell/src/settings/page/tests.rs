@@ -519,6 +519,48 @@ fn a_build_that_does_not_show_a_thing_has_no_stop_for_it() {
     assert!(p.shown().is_empty());
 }
 
+/// `main-window.md`, section 7, "Words": the closed list is drawn with the design's shorter
+/// words, and the full phrase is what a screen reader is told and what the open list offers.
+#[test]
+fn a_closed_list_is_drawn_shorter_and_told_in_full() {
+    for (mode, name, drawn, told) in [
+        (
+            Mode::PrivacyFirst,
+            "Pages without encryption",
+            "Ask first",
+            "Tried with encryption first; opened without it only after you agree",
+        ),
+        (
+            Mode::UserFriendly,
+            "Cookies of a site shown inside another site",
+            "Kept apart per site",
+            "Kept apart for each site it is shown in",
+        ),
+    ] {
+        let mut p = page(fresh().in_mode(mode), OpenAt::Menu);
+        p.show_category(Cat::Privacy);
+        let items = crate::settings::describe::describe(&p);
+        let list = items.iter().find(|item| item.name == name).unwrap();
+        assert_eq!(list.label, drawn);
+        assert_eq!(list.value, told);
+    }
+}
+
+#[test]
+fn the_filter_button_is_described_by_its_long_sentence() {
+    let p = page(fresh(), OpenAt::Menu);
+    let items = crate::settings::describe::describe(&p);
+    let filter = items
+        .iter()
+        .find(|item| item.stop == Some(Stop::Filter))
+        .unwrap();
+    assert_eq!(filter.name, "Only settings that can send something");
+    assert_eq!(
+        filter.description,
+        ["Show the settings that can send something from this computer"]
+    );
+}
+
 #[test]
 fn only_privacy_has_a_sentence_under_its_heading() {
     for (cat, sentences) in [

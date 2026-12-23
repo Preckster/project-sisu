@@ -171,6 +171,7 @@ pub fn describe(page: &Page) -> Vec<Item> {
     items.push(
         Item::new(1, Region::Top, Kind::Button, words::FILTER_LEAVES).with(|item| {
             item.stop = Some(Stop::Filter);
+            item.description = vec![words::FILTER_SAYS.to_owned()];
             item.act = Act::Press(Stop::Filter);
             item.value = if page.leaves { words::ON } else { words::OFF }.to_owned();
         }),
@@ -539,8 +540,10 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
             let value = page.value(entry.id);
             let open = page.open && page.focus == stop;
             let now = page.context.words_of(entry, &value);
+            let short = drawn_value(entry.id, &value).unwrap_or(&now).to_owned();
             items.push(
                 Item::new(depth, region, Kind::Choice { open }, name.clone()).with(|item| {
+                    item.label = short;
                     item.value = now;
                     item.description = {
                         let mut all = description.clone();
@@ -677,6 +680,17 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
         },
         Control::List => list_items(page, entry, items, depth, &description, &lines),
         Control::Keys => keys_items(page, entry, items, depth, &description),
+    }
+}
+
+/// The shorter words that the closed list shows for a value, where the design has them
+/// (`main-window.md`, section 7, "Words"). The entry of the open list and what a screen reader
+/// is told keep the full phrase.
+fn drawn_value(id: &str, stored: &str) -> Option<&'static str> {
+    match (id, stored) {
+        ("cookies.third_party", "partitioned") => Some(words::THIRD_PARTITIONED_DRAWN),
+        ("connections.https_only", "on") => Some(words::HTTPS_ONLY_DRAWN),
+        _ => None,
     }
 }
 

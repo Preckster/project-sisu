@@ -16,6 +16,7 @@ pub const SEARCH_ONE: &str = "1 setting matches \"{text}\".";
 pub const SEARCH_MANY: &str = "{n} settings match \"{text}\".";
 pub const SEARCH_NONE: &str = "No setting matches \"{text}\".";
 pub const FILTER_LEAVES: &str = "Only settings that can send something";
+pub const FILTER_SAYS: &str = "Show the settings that can send something from this computer";
 pub const FILTER_HEADING: &str = "Settings that can send something from this computer";
 pub const PRIVACY_PAGE_SAYS: &str = "What sites may store and see, and what is blocked.";
 pub const CAT_GENERAL: &str = "General";
@@ -77,12 +78,14 @@ pub const Q_UF_YES: &str = "Switch to User-friendly";
 pub const Q_PUT_BACK: &str =
     "These settings, which you changed by hand, will follow the mode again: {settings}.";
 pub const G_SETS: &str = "What this mode sets";
-pub const THIRD_SAYS: &str = "Decides whether a site shown inside another site, such as an embedded video, can keep cookies there.";
-pub const CLOSE_SAYS: &str = "Decides whether what sites have stored is deleted every time you close the browser, which signs you out of them.";
+pub const THIRD_SAYS: &str = "Whether an embedded site, like a video, can keep cookies there.";
+pub const CLOSE_SAYS: &str =
+    "Deleting them signs you out of every site except those you choose to keep.";
 pub const Q_CLOSE_HEADING: &str = "Delete cookies and site data at every close?";
 pub const Q_CLOSE_YES: &str = "Delete at every close";
-pub const HTTP_SAYS: &str =
-    "Decides whether a page without encryption opens at once or only after you agree.";
+pub const HTTP_SAYS: &str = "Opens at once, or only after you agree.";
+pub const THIRD_PARTITIONED_DRAWN: &str = "Kept apart per site";
+pub const HTTPS_ONLY_DRAWN: &str = "Ask first";
 pub const G_KEEP: &str = "Sites to keep";
 pub const KEEP_SAYS: &str = "Cookies and site data of these sites are kept when the rest is deleted at close; what other sites shown inside them have stored is not.";
 pub const KEEP_UNUSED: &str =
@@ -95,7 +98,7 @@ pub const ADD_BAD: &str = "\"{text}\" is not the name of a site.";
 pub const Q_KEEP_ALL_HEADING: &str = "Remove all {n} sites from \"Sites to keep\"?";
 pub const Q_KEEP_ALL_BODY: &str = "While cookies and site data are deleted at close, these sites will be signed out when you next close the browser.";
 pub const BLOCKING_NAME: &str = "Block ads and trackers";
-pub const BLOCKING_SAYS: &str = "Requests to known advertising and tracking services are not sent, except on the sites listed below.";
+pub const BLOCKING_SAYS: &str = "On every site, unless you turn it off for one in its site panel.";
 pub const OFFSITES_NAME: &str = "Sites where blocking is off";
 pub const OFFSITES_SAYS: &str = "On these sites nothing is blocked, so their advertising and tracking services are contacted; you turned blocking off for them in the panel of the site button.";
 pub const OFFSITES_EMPTY: &str = "Blocking is not off for any site.";
@@ -104,9 +107,8 @@ pub const Q_OFFSITES_ALL_HEADING: &str =
 pub const Q_OFFSITES_ALL_BODY: &str = "Blocking will be on again on these sites. Pages that are open follow this after they are reloaded.";
 pub const LISTS_FAILED: &str = "The lists could not be updated since {date}.";
 pub const G_CLEAR: &str = "Clear what has been stored";
-pub const CLEAR_NAME: &str = "Clear data";
-pub const CLEAR_SAYS: &str =
-    "Opens the form on the history page, where you choose the time and what to delete, now.";
+pub const CLEAR_NAME: &str = "Clear browsing data";
+pub const CLEAR_SAYS: &str = "History, cookies, cached files";
 pub const G_PERM: &str = "What sites may ask for";
 pub const PERM_ASK: &str = "Sites ask first";
 pub const PERM_BLOCK: &str = "No site may ask";

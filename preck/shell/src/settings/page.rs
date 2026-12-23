@@ -30,7 +30,7 @@ pub enum Stop {
     Filter,
     /// The list of categories: one stop (rule EO3).
     Categories,
-    /// "Put all settings back", under the list of categories.
+    /// "Put all settings back", at the end of General.
     PutAllBack,
     /// "Undo", after a putting back (rule ER8).
     Undo,
