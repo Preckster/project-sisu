@@ -329,8 +329,7 @@ impl SVGSVGElement {
             .map_err(|_| ())?
             .into();
         let document = self.owner_document();
-        let definitions =
-            definitions_from_files.into_source(|url| document.loaded_svg_file(url));
+        let definitions = definitions_from_files.into_source(|url| document.loaded_svg_file(url));
         const END: &str = "</svg>";
         if !definitions.is_empty() && xml_source.ends_with(END) {
             xml_source.truncate(xml_source.len() - END.len());

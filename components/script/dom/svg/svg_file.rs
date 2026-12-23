@@ -22,10 +22,10 @@ use std::mem;
 use std::rc::Rc;
 
 use bytes::Bytes;
+use data_url::mime::Mime;
 use encoding_rs::{Encoding, UTF_8};
 use html5ever::LocalName;
 use js::context::JSContext;
-use data_url::mime::Mime;
 use net_traits::image_cache::CorsStatus;
 use net_traits::request::{CorsSettings, Destination, RequestId};
 use net_traits::{FetchMetadata, Metadata, NetworkError, ResourceFetchTiming};
@@ -190,7 +190,8 @@ impl SvgFile {
         node.attributes()
             .filter(|attribute| match attribute.namespace() {
                 None => {
-                    attribute.name() != "id" && !attribute.name().to_ascii_lowercase().starts_with("on")
+                    attribute.name() != "id" &&
+                        !attribute.name().to_ascii_lowercase().starts_with("on")
                 },
                 Some(XLINK_NAMESPACE) => attribute.name() == "href" && !has_href,
                 Some(_) => false,
