@@ -798,6 +798,10 @@ The tests of `preck/broker/tests/display_list.rs`. The content process in them i
 | a content process may send `DisplayListReceived` | `a_content_process_may_not_send_what_the_first_process_makes` |
 | a list that does not arrive is not counted as a refusal | the two tests of the first row that name the missing part |
 
+**Figures** (a release build of the test, 300 lists of each size, medians; before the change and after it). The time that the stand-in for the window's thread is busy with taking a list's data: 20 kB 12 µs and 47 ns, 500 kB 150 µs and 66 ns, 5 MB 2.8 ms and 130 ns. From the sender to that thread: 53 µs and 59 µs, 214 µs and 239 µs, 2.89 ms and 2.84 ms.
+
+**The smoke test** of `preck-headless`, on 4 processors, the build before the change beside the build after it: with nothing else running, 6 of 6 runs passed with each; with 8 busy loops on the same processors, 11 of 12 passed before (one page failed) and 12 of 12 after.
+
 ### 4.2 One arm at a time
 
 A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 14 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:
