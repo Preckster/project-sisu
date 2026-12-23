@@ -15,6 +15,10 @@ use rustc_hash::FxHashMap;
 /// The most bytes of a response that are kept for one document.
 pub const HELD_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
+/// What each held message counts on top of its bytes: the message itself and the task that feeds
+/// it. Without this a response that comes a byte at a time would be kept by the million.
+pub const HELD_MESSAGE_COST: usize = 1024;
+
 /// What is held for each document `K`: messages `M` in the order of their arrival.
 pub struct HeldResponses<K, M>(FxHashMap<K, (VecDeque<M>, usize)>);
 
@@ -26,9 +30,10 @@ impl<K, M> Default for HeldResponses<K, M> {
 
 impl<K: Eq + Hash, M> HeldResponses<K, M> {
     /// Keeps a message that carries `bytes` bytes of the response. Returns `false` if that makes
-    /// more than the limit: then nothing is kept for this document any more.
+    /// more than the limit, counting [`HELD_MESSAGE_COST`] for each message: then nothing is kept
+    /// for this document any more.
     pub fn push(&mut self, key: K, message: M, bytes: usize) -> bool {
-        let held = self.bytes(&key) + bytes;
+        let held = self.counted(&key) + bytes + HELD_MESSAGE_COST;
         if held > HELD_RESPONSE_LIMIT {
             self.0.remove(&key);
             return false;
@@ -44,7 +49,7 @@ impl<K: Eq + Hash, M> HeldResponses<K, M> {
     pub fn pop(&mut self, key: &K, size: impl Fn(&M) -> usize) -> Option<M> {
         let (messages, held) = self.0.get_mut(key)?;
         let message = messages.pop_front()?;
-        *held -= size(&message);
+        *held -= size(&message) + HELD_MESSAGE_COST;
         if messages.is_empty() {
             self.0.remove(key);
         }
@@ -56,8 +61,8 @@ impl<K: Eq + Hash, M> HeldResponses<K, M> {
         self.0.remove(key);
     }
 
-    /// The bytes of the response that are held for a document.
-    pub fn bytes(&self, key: &K) -> usize {
+    /// What is held for a document, as counted against the limit.
+    pub fn counted(&self, key: &K) -> usize {
         self.0.get(key).map_or(0, |(_, held)| *held)
     }
 }

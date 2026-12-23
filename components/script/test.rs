@@ -268,7 +268,9 @@ pub mod text_input {
 }
 
 pub mod held_responses {
-    pub use crate::event_loop::held_responses::{HELD_RESPONSE_LIMIT, HeldResponses};
+    pub use crate::event_loop::held_responses::{
+        HELD_MESSAGE_COST, HELD_RESPONSE_LIMIT, HeldResponses,
+    };
 }
 
 pub mod encoding_detection {

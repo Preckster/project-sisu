@@ -1654,11 +1654,7 @@ impl ScriptThread {
     /// [`HELD_RESPONSE_LIMIT`](crate::event_loop::held_responses::HELD_RESPONSE_LIMIT) the fetch
     /// is cancelled instead, and the page is loaded again when it is shown (`DiscardLeftPage`).
     fn hold_navigation_response(&self, pipeline_id: PipelineId, message: FetchResponseMsg) {
-        // Only a chunk carries bytes, so only a chunk can be one too many.
-        let chunk_of = match &message {
-            FetchResponseMsg::ProcessResponseChunk(request_id, _) => Some(*request_id),
-            _ => None,
-        };
+        let request_id = message.request_id();
         let bytes = response_bytes(&message);
         let kept = self
             .held_responses
@@ -1677,9 +1673,7 @@ impl ScriptThread {
                 })
             }))
         } else {
-            if let Some(request_id) = chunk_of {
-                cancel_async_fetch(vec![request_id], &self.resource_threads.core_thread);
-            }
+            cancel_async_fetch(vec![request_id], &self.resource_threads.core_thread);
             self.incomplete_parser_contexts
                 .0
                 .borrow_mut()

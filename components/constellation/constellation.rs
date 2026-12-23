@@ -7011,12 +7011,19 @@ where
         };
         let top = left_page_to_discard(
             pipeline_id,
+            webview_id,
+            |id| self.pipelines.get(&id).map(|pipeline| pipeline.webview_id),
             |id| context_of(id)?.parent_pipeline_id,
             |id| context_of(id).map(|context| context.pipeline_id),
             webview
                 .pending_changes
                 .iter()
                 .map(|change| change.new_pipeline_id),
+            |id| {
+                self.pipelines
+                    .get(&id)
+                    .is_some_and(|pipeline| pipeline.load_data.method.as_str() == "GET")
+            },
         );
         if let Some(top) = top {
             self.handle_discard_document(webview_id, top);
