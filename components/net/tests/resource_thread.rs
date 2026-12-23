@@ -291,7 +291,11 @@ fn test_end_of_private_session_drops_the_private_state() {
     );
     let threads = ResourceThreads::new(private_thread);
     let url = ServoUrl::parse("http://example.com/").unwrap();
-    let kept = || threads.cookies_for_url(url.clone(), CookieSource::HTTP).len();
+    let kept = || {
+        threads
+            .cookies_for_url(url.clone(), CookieSource::HTTP)
+            .len()
+    };
     threads.set_cookie_for_url(
         url.clone(),
         cookie::Cookie::new("kept", "private"),
