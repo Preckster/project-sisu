@@ -435,7 +435,11 @@ pub fn page<'a, M: Clone + 'a>(
                 search = search.extend(field.take());
                 top = top.push(search.push(widget));
             },
-            Region::Top => top = top.push(widget),
+            // A line that is no stop keeps the edge of those that are.
+            Region::Top => {
+                let ring = look::RING_WIDTH + look::RING_GAP;
+                top = top.push(container(widget).padding([0.0, ring]));
+            },
             Region::Side => categories.push(widget),
             Region::Main => main[index] = Some(widget),
         }
@@ -473,6 +477,10 @@ pub fn page<'a, M: Clone + 'a>(
         );
     }
     let main = scrollable(main).id(MAIN_ID).width(Fill).height(Fill);
+    // The room of the page is half round the column and half round what is
+    // in it. A stop of the keyboard has the room of its ring besides.
+    let half = look::PAGE_PADDING / 2.0;
+    let ring = look::RING_WIDTH + look::RING_GAP;
     let top = container(top)
         .padding([0.0, half - ring])
         .max_width(look::PAGE_COLUMN * 1.5);

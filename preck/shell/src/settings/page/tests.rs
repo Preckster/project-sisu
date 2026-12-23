@@ -535,3 +535,20 @@ fn only_privacy_has_a_sentence_under_its_heading() {
         assert_eq!(heading.description, sentences);
     }
 }
+
+#[test]
+fn put_all_settings_back_ends_general_and_nothing_else() {
+    let general = || page(fresh(), OpenAt::Menu);
+    assert!(general().stops().contains(&Stop::PutAllBack));
+    assert!(
+        !page(fresh(), OpenAt::ChangeMode)
+            .stops()
+            .contains(&Stop::PutAllBack)
+    );
+    let mut searching = general();
+    searching.text = "zoom".to_owned();
+    assert!(!searching.puts_all_back_here());
+    let mut filtered = general();
+    filtered.leaves = true;
+    assert!(!filtered.puts_all_back_here());
+}
