@@ -933,7 +933,8 @@ The page test of the requests that the content blocker could miss (issue #787, `
 A server on the loopback address says what reached it.
 A page sends a beacon, a `keepalive` request, both kinds of policy report (`report-uri` and `report-to`), a notification with an icon, a picture and a badge, and the requests of a dedicated and of a shared worker to another host that the one made-up rule stops: with blocking switched off for the site each arrives, and with it on none does, each is put to the blocker with the page's address (under `no-referrer`) and its kind, and each stop is counted for the page.
 A download that the window asks for itself is not stopped.
-Then a tab is closed with a beacon on the way, which the server then sends on to the other host, and with a shared worker that a second tab goes on using: the beacon and the worker's next request are stopped with the closed page as their source and counted for no other tab, and arrive where blocking is off.
+Then a tab is closed with a beacon on the way, which the server then sends on to the other host, with a beacon each of a frame of another site and of a sandboxed frame on the way, and with a shared worker that a second tab goes on using: the beacons and the worker's next request are stopped with the closed page as their source, which is also the page the switch is asked about, and counted for no other tab, and arrive where blocking is off;
+when the history is cleared after the tab was closed, the frames' beacons are stopped with no known page as their source.
 It needs no display and runs on Linux only, like the test below.
 
 #### `cargo test -p preck-shell --test blocker_page`
