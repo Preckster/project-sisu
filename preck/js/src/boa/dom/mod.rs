@@ -168,12 +168,13 @@ pub use self::weak::{
     DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
 };
 pub(crate) use self::window_proxy::outer_object;
+pub use self::window_proxy::{
+    WindowAccessCheck, check_window_access, is_window_proxy, new_window_proxy_object,
+    reuse_window_proxy, set_window_access_check, set_window_proxy_target, window_proxy_object,
+    window_proxy_target,
+};
 #[cfg(target_pointer_width = "64")]
 pub(crate) use self::window_proxy::{is_unreachable_window_proxy, proxied_global};
-pub use self::window_proxy::{
-    WindowAccessCheck, check_window_access, is_window_proxy, new_window_proxy_object, reuse_window_proxy,
-    set_window_access_check, set_window_proxy_target, window_proxy_object, window_proxy_target,
-};
 pub use self::world::{
     ContextAccess, install_world, set_world_document, set_world_exposure,
     set_world_interface_object, set_world_principals, set_world_prototype,

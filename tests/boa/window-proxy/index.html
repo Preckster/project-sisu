@@ -111,20 +111,22 @@ async function frames_() {
     customElements.define("x-planted", Planted);
   });
   const refusals = () => reports.filter(name => name === "SecurityError").length;
+  // A failing line says which errors this page was told of.
+  const told = (name, ok) => say(ok ? name : name + " [" + reports + "]", ok);
   window.addEventListener("ping2", o);
   window.dispatchEvent(new Event("ping2"));
   window.removeEventListener("ping2", o);
-  say("another origin: a listener object", refusals() === 1);
+  told("another origin: a listener object", refusals() === 1);
   await Promise.resolve();
   window.addEventListener("ping3", o);
   await nextTask();
   window.dispatchEvent(new Event("ping3"));
   window.removeEventListener("ping3", o);
-  say("another origin: a listener object added by a job", refusals() === 2);
+  told("another origin: a listener object added by a job", refusals() === 2);
   other.addEventListener("load", o, { once: true });
   other.src = otherAddress + "?again";
   await loaded(other);
-  say("another origin: a listener object that the browser calls", refusals() === 3 && reports.length === 3);
+  told("another origin: a listener object that the browser calls", refusals() === 3 && reports.length === 3);
   console.log("W625 DONE");
 }
 frames_().catch(e => console.log("W625 FAIL " + e));

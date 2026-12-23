@@ -9,6 +9,8 @@
 <meta charset="utf-8">
 <script>
 var theirs = 1;
+// What this page's listener objects throw is that page's error: an object of its realm must not arrive here.
+addEventListener("error", () => console.log("W625 FAIL frame was told of an error of the other origin"));
 function theirFunction() { return 2; }
 function handleEvent() { console.log("W625 FAIL frame handleEvent was called for the other origin"); }
 function acceptNode() { console.log("W625 FAIL frame acceptNode was called for the other origin"); return 1; }

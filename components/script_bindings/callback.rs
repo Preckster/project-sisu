@@ -170,7 +170,9 @@ pub(crate) unsafe fn create_callback_rooted<D: DomTypes, T: HasCallbackHolder<D 
 ) -> RootedCallback<T> {
     unsafe {
         RootedCallback::from_parts(cx, obj, callback, |obj| {
-            obj.callback_holder_mut().init_callback(callback)
+            obj.callback_holder_mut().init_callback(callback);
+            #[cfg(not(feature = "spidermonkey"))]
+            obj.callback_holder_mut().set_giver_of_window_proxy(cx);
         })
     }
 }
