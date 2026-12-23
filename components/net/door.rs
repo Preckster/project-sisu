@@ -321,12 +321,6 @@ impl ProxyConfig {
         self
     }
 
-    /// Whether no scheme has a proxy, or is refused. Everything that would leave around a proxy
-    /// asks this (section 2 of the design).
-    pub fn is_direct(&self) -> bool {
-        self.plain == Route::Direct && self.secure == Route::Direct
-    }
-
     /// The configuration that the preferences and, in the mode `system`, the environment name.
     pub fn from_preferences() -> Self {
         // One reading of the three, so that a change never gives the address of one setting
