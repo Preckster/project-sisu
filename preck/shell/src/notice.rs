@@ -190,11 +190,7 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
                 which: Which::Failure(page.kind),
                 heading: page.heading.clone(),
                 sentences: vec![page.happened.clone(), page.to_try.clone()],
-                under: if open {
-                    page.details
-                } else {
-                    Vec::new()
-                },
+                under: if open { page.details } else { Vec::new() },
                 // "Details" is there only where the engine said something, and it is then the
                 // only button that opens anything.
                 open: open && buttons.contains(&Action::Details),
