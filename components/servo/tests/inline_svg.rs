@@ -19,15 +19,17 @@ use crate::common::{ServoTest, evaluate_javascript};
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
-/// Keeps the color of one pixel of the SVG in each frame.
+/// Keeps the color of one pixel of the SVG in each frame: 50 pixels from the left and from the top.
 #[derive(Default)]
 struct FrameColors(RefCell<Vec<[u8; 4]>>);
 
 impl WebViewDelegate for FrameColors {
     fn notify_new_frame_ready(&self, webview: WebView) {
         webview.paint();
+        let size = webview.rendering_context().size();
         let pixel = DeviceIntRect::from_origin_and_size(
-            DeviceIntPoint::new(50, 50),
+            // `read_to_image` counts from the bottom, as OpenGL does.
+            DeviceIntPoint::new(50, size.height as i32 - 50),
             DeviceIntSize::new(1, 1),
         );
         let image = webview
