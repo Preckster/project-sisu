@@ -20,6 +20,7 @@ use crate::bookmarks::describe::Kind;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::paint::Paint;
+use crate::settings_view::caret_line;
 use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
@@ -56,8 +57,8 @@ fn field<'a, M: Clone + 'a>(paint: Paint, item: &Item, keyboard: bool, press: M)
         item.value.clone()
     };
     let caret = if keyboard { "|" } else { "" };
-    let body = container(text(format!("{shown}{caret}")).size(look::TEXT))
-        .padding(look::PANEL_PADDING)
+    let body = container(caret_line(format!("{shown}{caret}")))
+        .padding([0.0, look::PANEL_PADDING])
         .width(Fill)
         .style(paint.panel());
     stop(paint, mouse_area(body).on_press(press), keyboard)
