@@ -68,27 +68,21 @@ STARTING_TOKEN_KEEPS_ITS_PRIVILEGES = [
         LOCKDOWN,
         "    let filtered = filtered(&own, &deny_only, &also_checked)?;\n",
         "    let filtered = if shape == Shape::AccessOfThisProcess {\n"
-        "        let copy = copy_of(&own, TokenPrimary)?;\n"
         "        let mut made = ptr::null_mut();\n"
         "        // SAFETY: a broken version for a test; the list is valid for its count.\n"
         "        #[allow(unsafe_code)]\n"
         "        let ok = unsafe {\n"
         "            CreateRestrictedToken(\n"
-        "                copy.as_raw_handle(), 0, 0, ptr::null(), 0, ptr::null(),\n"
+        "                own.as_raw_handle(), 0, 0, ptr::null(), 0, ptr::null(),\n"
         "                also_checked.len() as u32, also_checked.as_ptr(), &mut made,\n"
         "            )\n"
         "        };\n"
         "        assert!(ok != 0);\n"
         "        owned(made)\n"
         "    } else {\n"
-        "        filtered(&own, &deny_only, &also_checked)?\n"
+        "        self::filtered(&own, &deny_only, &also_checked)?\n"
         "    };\n",
     ),
-]
-# The name `filtered` is taken by the value in the replacement above, so the function is called by its path.
-STARTING_TOKEN_KEEPS_ITS_PRIVILEGES = [
-    (path, old, new.replace("        filtered(&own", "        self::filtered(&own"))
-    for path, old, new in STARTING_TOKEN_KEEPS_ITS_PRIVILEGES
 ]
 AN_INHERITABLE_PROCESS_HANDLE_MORE = [
     (
@@ -252,9 +246,8 @@ def empty_page() -> None:
         ("crown", ["cargo", "install", "--path", "support/crown", "--locked"]),
         ("mach-build", ["cmd", "/c", r".\mach build --media-stack dummy --use-crown --locked"]),
     ]:
-        os.environ["RUSTFLAGS"] = "" if name == "crown" else "-D warnings"
-        if name == "crown":
-            del os.environ["RUSTFLAGS"]
+        if name == "mach-build":
+            os.environ["RUSTFLAGS"] = "-D warnings"
         started = time.monotonic()
         code, output = run(name, command, 9000)
         say(f"{name}: exit code {code} after {(time.monotonic() - started) / 60:.0f} minutes")
