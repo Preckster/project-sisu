@@ -155,6 +155,8 @@ pub mod fonts;
 #[cfg(feature = "window")]
 pub mod history_view;
 #[cfg(feature = "window")]
+pub mod list_view;
+#[cfg(feature = "window")]
 pub mod keys;
 #[cfg(feature = "window")]
 pub mod menu_view;
@@ -166,6 +168,8 @@ pub mod notification_view;
 pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod popup;
 #[cfg(feature = "window")]
 pub mod press_watch;
 #[cfg(feature = "window")]

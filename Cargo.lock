@@ -8253,6 +8253,7 @@ dependencies = [
  "euclid",
  "iced",
  "image",
+ "jiff 1.0.3",
  "preck-blocker",
  "psl",
  "resvg",

@@ -12,6 +12,8 @@
 //! The window holds one of these from the start, whether or not a tab shows the page: it is what
 //! a finished load, the command and the address field's suggestions ask.
 
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::clear::{Data, Form, Range, Request};
@@ -20,6 +22,14 @@ use crate::strings::history as words;
 
 /// The most rows the page draws (rule HI4).
 pub const MAX_ROWS: usize = 200;
+
+/// The words over the rows of one day.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Day {
+    pub heading: String,
+    /// The date, beside "Today" and "Yesterday".
+    pub date: Option<String>,
+}
 
 /// A place the keyboard can be on the page.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -38,6 +48,10 @@ pub enum Stop {
     Open(String),
     Delete(String),
     DeleteSite(String),
+    /// The three dots of a row, which open its menu.
+    More(String),
+    /// "Open in a new tab" of that menu.
+    NewTab(String),
 }
 
 /// The keys the page takes. Text arrives through [`Page::text`] and [`Page::backspace`].
@@ -70,6 +84,12 @@ pub struct Page {
     /// The time the page is drawn for, in seconds since 1 January 1970: what "3 hours ago" is
     /// counted from. The window sets it before it describes the page.
     pub now: u64,
+    /// The time zone that the days and the clock times of the list are told in. The window sets
+    /// the system's; nothing of it is sent.
+    pub zone: TimeZone,
+    /// The address of the row whose menu is open.
+    pub menu: Option<String>,
+    open_new: Option<String>,
     changed: bool,
     open: Option<String>,
     clear: Option<Request>,
@@ -87,6 +107,9 @@ impl Page {
             keeping: true,
             form: None,
             now: 0,
+            zone: TimeZone::UTC,
+            menu: None,
+            open_new: None,
             changed: false,
             open: None,
             clear: None,
@@ -104,6 +127,7 @@ impl Page {
         self.removed = None;
         self.line = None;
         self.form = None;
+        self.menu = None;
         self.focus = Stop::Search;
     }
 
@@ -124,6 +148,11 @@ impl Page {
     /// The address of the page that was pressed, once.
     pub fn take_open(&mut self) -> Option<String> {
         self.open.take()
+    }
+
+    /// The address to open in a new tab, once.
+    pub fn take_new_tab(&mut self) -> Option<String> {
+        self.open_new.take()
     }
 
     /// Whether the history changed since this was last asked, so that it is written.
@@ -170,9 +199,46 @@ impl Page {
         found
     }
 
-    /// How long ago the page was last visited, in words.
-    pub fn ago(&self, entry: &Entry) -> String {
-        words::ago(self.now.saturating_sub(entry.last()))
+    /// The clock time of the latest visit, "14:05".
+    pub fn time_of(&self, entry: &Entry) -> String {
+        self.local(entry.last()).strftime("%H:%M").to_string()
+    }
+
+    /// The day of the latest visit, as the heading over its rows: "Today" and "Yesterday" with
+    /// the date beside them, and any other day by its date alone.
+    pub fn day_of(&self, entry: &Entry) -> Day {
+        let day = self.local(entry.last()).date();
+        let today = self.local(self.now).date();
+        let date = if day.year() == today.year() {
+            day.strftime("%A %-d %B").to_string()
+        } else {
+            day.strftime("%A %-d %B %Y").to_string()
+        };
+        let word = if day == today {
+            Some(words::TODAY)
+        } else if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
+            Some(words::YESTERDAY)
+        } else {
+            None
+        };
+        match word {
+            Some(word) => Day {
+                heading: word.to_owned(),
+                date: Some(date),
+            },
+            None => Day {
+                heading: date,
+                date: None,
+            },
+        }
+    }
+
+    fn local(&self, seconds: u64) -> Zoned {
+        i64::try_from(seconds)
+            .ok()
+            .and_then(|seconds| Timestamp::from_second(seconds).ok())
+            .unwrap_or(Timestamp::UNIX_EPOCH)
+            .to_zoned(self.zone.clone())
     }
 
     /// Every stop of the keyboard, in the order of Tab.
@@ -188,10 +254,11 @@ impl Page {
         }
         for entry in self.rows() {
             stops.push(Stop::Open(entry.url.clone()));
-            stops.push(Stop::Delete(entry.url.clone()));
-            if !entry.site().is_empty() {
-                stops.push(Stop::DeleteSite(entry.url.clone()));
+            stops.push(Stop::More(entry.url.clone()));
+            if self.menu.as_ref() == Some(&entry.url) {
+                stops.extend(menu_stops(&entry.url, &entry.site()));
             }
+            stops.push(Stop::Delete(entry.url.clone()));
         }
         stops
     }
@@ -233,6 +300,7 @@ impl Page {
                     (at + order.len() - 1) % order.len()
                 };
                 self.focus = order[next].clone();
+                self.close_menu_if_left();
                 true
             },
             Key::Up | Key::Down => {
@@ -240,7 +308,10 @@ impl Page {
                 true
             },
             Key::Escape => {
-                if self.form.is_some() && self.focus != Stop::Search {
+                if let Some(url) = self.menu.take() {
+                    self.focus = Stop::More(url);
+                    true
+                } else if self.form.is_some() && self.focus != Stop::Search {
                     self.close_form();
                     true
                 } else if self.focus == Stop::Search && !self.search.is_empty() {
@@ -280,6 +351,18 @@ impl Page {
             self.focus = form[next].clone();
             return;
         }
+        if let Some(url) = self.menu.clone() {
+            let items = menu_stops(&url, &site_of(&url));
+            if let Some(at) = items.iter().position(|stop| *stop == self.focus) {
+                let next = if down {
+                    (at + 1).min(items.len() - 1)
+                } else {
+                    at.saturating_sub(1)
+                };
+                self.focus = items[next].clone();
+                return;
+            }
+        }
         let opens: Vec<Stop> = self
             .stops()
             .into_iter()
@@ -297,6 +380,26 @@ impl Page {
         };
         if let Some(stop) = next {
             self.focus = stop;
+            self.close_menu_if_left();
+        }
+    }
+
+    /// Closes the menu of a row when the keyboard is no longer on the row's dots or in the menu.
+    fn close_menu_if_left(&mut self) {
+        let Some(url) = &self.menu else {
+            return;
+        };
+        let inside = self.focus == Stop::More(url.clone()) ||
+            menu_stops(url, &site_of(url)).contains(&self.focus);
+        if !inside {
+            self.menu = None;
+        }
+    }
+
+    /// A press outside the open menu closes it and does nothing else.
+    pub fn close_menu(&mut self) {
+        if let Some(url) = self.menu.take() {
+            self.focus = Stop::More(url);
         }
     }
 
@@ -307,6 +410,7 @@ impl Page {
             return;
         }
         self.search.push_str(&typed);
+        self.menu = None;
     }
 
     /// Backspace in the search field: takes away the last character as a person sees it.
@@ -328,6 +432,7 @@ impl Page {
         if stop != Stop::Search {
             self.activate(stop);
         }
+        self.close_menu_if_left();
     }
 
     fn activate(&mut self, stop: Stop) {
@@ -338,6 +443,7 @@ impl Page {
                     self.close_form();
                 } else {
                     self.form = Some(Form::default());
+                    self.menu = None;
                     self.line = None;
                     self.focus = Stop::Range(Range::LastHour);
                 }
@@ -356,6 +462,17 @@ impl Page {
             Stop::ClearYes => self.clear_now(),
             Stop::ClearCancel => self.close_form(),
             Stop::Open(url) => self.open = Some(url),
+            Stop::NewTab(url) => {
+                self.menu = None;
+                self.focus = Stop::More(url.clone());
+                self.open_new = Some(url);
+            },
+            Stop::More(url) => {
+                if self.menu.take().as_ref() != Some(&url) {
+                    self.focus = Stop::NewTab(url.clone());
+                    self.menu = Some(url);
+                }
+            },
             Stop::Delete(url) => {
                 let place = self.rows().iter().position(|entry| entry.url == url);
                 let Some(gone) = self.history.remove(&url) else {
@@ -363,6 +480,7 @@ impl Page {
                 };
                 self.line = Some(words::deleted(gone.name()));
                 self.removed = Some(vec![gone]);
+                self.menu = None;
                 self.changed = true;
                 self.go_to_row(place);
             },
@@ -378,6 +496,7 @@ impl Page {
                 }
                 self.line = Some(words::deleted_site(&site, gone.len()));
                 self.removed = Some(gone);
+                self.menu = None;
                 self.changed = true;
                 self.go_to_row(place);
             },
@@ -438,6 +557,16 @@ impl Page {
     }
 }
 
+/// The entries of the menu of a row, in their order. A file has no site, so its menu has no
+/// "Delete all from this site".
+pub fn menu_stops(url: &str, site: &str) -> Vec<Stop> {
+    let mut stops = vec![Stop::NewTab(url.to_owned())];
+    if !site.is_empty() {
+        stops.push(Stop::DeleteSite(url.to_owned()));
+    }
+    stops
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,16 +608,45 @@ mod tests {
         assert_eq!(page.search, "exampl");
     }
 
+    // `NOW` is Friday 15 January 2027, 08:00 in UTC.
     #[test]
-    fn the_page_says_how_long_ago_each_was_visited() {
-        let page = page();
-        let ago: Vec<String> = page.rows().iter().map(|entry| page.ago(entry)).collect();
+    fn each_row_has_its_clock_time_in_the_zone_of_the_page() {
+        let mut page = page();
+        let times = |page: &Page| -> Vec<String> {
+            page.rows().iter().map(|entry| page.time_of(entry)).collect()
+        };
+        assert_eq!(times(&page), ["07:59", "07:59", "07:50", "06:00"]);
+        page.zone = TimeZone::fixed(jiff::tz::offset(2));
+        assert_eq!(times(&page), ["09:59", "09:59", "09:50", "08:00"]);
+    }
+
+    #[test]
+    fn a_day_is_today_yesterday_or_its_date_with_the_year_when_it_is_another() {
+        let mut page = Page::new(History::default(), None);
+        page.now = NOW;
+        for (number, ago) in [0, 86_400, 2 * 86_400, 20 * 86_400].into_iter().enumerate() {
+            page.visit(&format!("https://d.test/{number}"), None, NOW - ago);
+        }
+        let days: Vec<(String, Option<String>)> = page
+            .rows()
+            .iter()
+            .map(|entry| page.day_of(entry))
+            .map(|day| (day.heading, day.date))
+            .collect();
+        let day = |heading: &str, date: Option<&str>| (heading.to_owned(), date.map(str::to_owned));
         assert_eq!(
-            ago,
-            ["Just now", "1 minute ago", "10 minutes ago", "2 hours ago"]
+            days,
+            [
+                day("Today", Some("Friday 15 January")),
+                day("Yesterday", Some("Thursday 14 January")),
+                day("Wednesday 13 January", None),
+                day("Saturday 26 December 2026", None),
+            ]
         );
-        assert_eq!(words::ago(86_400 * 3), "3 days ago");
-        assert_eq!(words::ago(86_400), "1 day ago");
+        // Midnight is the zone's: nine hours west it is still Thursday.
+        page.zone = TimeZone::fixed(jiff::tz::offset(-9));
+        let first = page.day_of(page.rows()[0]);
+        assert_eq!(first.date.as_deref(), Some("Thursday 14 January"));
     }
 
     #[test]
@@ -534,7 +692,9 @@ mod tests {
     #[test]
     fn deleting_a_site_takes_every_page_of_the_host_without_www_and_the_line_counts_them() {
         let mut page = page();
+        page.click(Stop::More("https://example.org/a".to_owned()));
         page.click(Stop::DeleteSite("https://example.org/a".to_owned()));
+        assert_eq!(page.menu, None);
         assert_eq!(page.line.as_deref(), Some("Deleted 2 pages of example.org"));
         assert_eq!(page.history.len(), 2);
         assert!(page.stops().contains(&Stop::Undo));
@@ -546,9 +706,79 @@ mod tests {
     fn a_file_has_no_site_to_delete_all_from() {
         let mut page = page();
         let file = "file:///tmp/local.html".to_owned();
+        page.click(Stop::More(file.clone()));
+        assert!(page.stops().contains(&Stop::NewTab(file.clone())));
         assert!(!page.stops().contains(&Stop::DeleteSite(file.clone())));
         page.click(Stop::DeleteSite(file));
         assert_eq!(page.history.len(), 4);
+    }
+
+    const BOOK: &str = "https://doc.rust-lang.org/book/";
+    const A: &str = "https://example.org/a";
+
+    #[test]
+    fn the_dots_open_one_menu_with_the_keyboard_in_it_and_close_it_again() {
+        let mut page = page();
+        assert!(!page.stops().contains(&Stop::NewTab(A.to_owned())));
+        page.click(Stop::More(A.to_owned()));
+        assert_eq!(page.focus, Stop::NewTab(A.to_owned()));
+        // Up and Down stay in the menu.
+        page.press(Key::Up);
+        assert_eq!(page.focus, Stop::NewTab(A.to_owned()));
+        page.press(Key::Down);
+        assert_eq!(page.focus, Stop::DeleteSite(A.to_owned()));
+        page.press(Key::Down);
+        assert_eq!(page.focus, Stop::DeleteSite(A.to_owned()));
+        // Escape closes it and goes back to the dots.
+        assert!(page.press(Key::Escape));
+        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(A.to_owned())));
+        // Enter opens it, and Enter on the dots closes it.
+        page.press(Key::Enter);
+        page.press(Key::ShiftTab);
+        assert_eq!(page.focus, Stop::More(A.to_owned()));
+        assert!(page.menu.is_some(), "on the dots the menu stays");
+        page.press(Key::Enter);
+        assert_eq!(page.menu, None);
+        // Another row's dots take the menu over.
+        page.click(Stop::More(A.to_owned()));
+        page.click(Stop::More(BOOK.to_owned()));
+        assert_eq!(page.menu.as_deref(), Some(BOOK));
+    }
+
+    #[test]
+    fn leaving_the_menu_closes_it() {
+        let mut page = page();
+        // Tab past its last entry.
+        page.click(Stop::More(A.to_owned()));
+        page.press(Key::Tab);
+        assert!(page.menu.is_some());
+        page.press(Key::Tab);
+        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::Delete(A.to_owned())));
+        // A press elsewhere on the page.
+        page.click(Stop::More(A.to_owned()));
+        page.click(Stop::Search);
+        assert_eq!(page.menu, None);
+        // Typing in the search field, and a press outside the menu.
+        page.click(Stop::More(A.to_owned()));
+        page.close_menu();
+        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(A.to_owned())));
+        page.click(Stop::More(A.to_owned()));
+        page.open();
+        assert_eq!(page.menu, None);
+        page.click(Stop::More(A.to_owned()));
+        page.click(Stop::ClearOpen);
+        assert_eq!(page.menu, None);
+    }
+
+    #[test]
+    fn open_in_a_new_tab_is_handed_over_once_and_closes_the_menu() {
+        let mut page = page();
+        page.click(Stop::More(A.to_owned()));
+        page.press(Key::Enter);
+        assert_eq!(page.take_new_tab().as_deref(), Some(A));
+        assert_eq!(page.take_new_tab(), None);
+        assert_eq!(page.take_open(), None);
+        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(A.to_owned())));
     }
 
     #[test]
@@ -568,13 +798,19 @@ mod tests {
         page.press(Key::ShiftTab);
         assert_eq!(
             page.focus,
-            Stop::DeleteSite("https://doc.rust-lang.org/book/".to_owned())
+            Stop::Delete("https://doc.rust-lang.org/book/".to_owned())
+        );
+        page.press(Key::ShiftTab);
+        assert_eq!(
+            page.focus,
+            Stop::More("https://doc.rust-lang.org/book/".to_owned())
         );
         page.press(Key::Tab);
+        page.press(Key::Tab);
         assert_eq!(page.focus, Stop::Search);
-        // The file's row has two buttons and the others have three; the search field and the
-        // button that opens the form come first.
-        assert_eq!(page.stops().len(), 2 + 2 + 3 * 3);
+        // Every row has its name, the dots and the cross; the search field and the button that
+        // opens the form come first.
+        assert_eq!(page.stops().len(), 2 + 4 * 3);
     }
 
     /// Ticks a box of the form, as a click does.
