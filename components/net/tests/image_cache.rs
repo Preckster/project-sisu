@@ -737,7 +737,7 @@ fn test_svg_that_is_too_large_when_unpacked_is_broken() {
         )
     };
     assert!(is_svg_shown(&svg(1024 * 1024)));
-    assert!(!is_svg_shown(&svg(64 * 1024 * 1024)));
+    assert!(!is_svg_shown(&svg(32 * 1024 * 1024)));
 }
 
 #[test]

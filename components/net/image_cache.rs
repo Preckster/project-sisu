@@ -55,7 +55,7 @@ const MAX_SVG_DEPTH: u32 = 500;
 ///
 /// `usvg` needs many times the size of the source in memory. The figures are in
 /// `docs/measurements/svg-image-limits.md`.
-const MAX_SVG_SOURCE: usize = 64 * 1024 * 1024;
+const MAX_SVG_SOURCE: usize = 32 * 1024 * 1024;
 
 thread_local! {
     pub static SUPPRESS_ABORT_IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
