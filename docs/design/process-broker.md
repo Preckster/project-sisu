@@ -848,6 +848,32 @@ The note is the record's own, holds 1,024 answers (`MOST_KEPT_ANSWERS`, the olde
 | Servo's `Cache.put()` on top, with the gate as it was before | nothing: `preck-broker` compiles |
 | The same, with this gate | `preck-broker` does not compile: the two new fields are not named |
 
+### 4.1t The routes of the first process's router (#835)
+
+The first process reads many channels on one thread, `router-proxy`, and `ipc-channel`'s router catches no panic: a callback that panics ends the thread, and every route with it. A content process writes some of these channels itself. Two callbacks panicked on bytes that do not deserialize (`message.expect`, `message.unwrap`). Both now end their own channel only: the WebSocket is closed as failed, the request fails with a network error. The message is counted against the process as `(unreadable)` on `resource`, like one that a gate cannot read. Neither channel passes a gate, so `resource::rule` writes into every request whom the network tells (`RequestBuilder::unreadable_report`, a number that stands for the process's record). It writes over what the process put there.
+
+A request body that is collected before it is sent is not sent at all when it is not whole. This also ends a wait that had no end: the network looped for ever on a body whose channel the process closed without saying that it was done. A body that is streamed (no known length) has already begun; the server sees it end, and the page gets the network error.
+
+**Every callback on a router of the first process**, and who can write into its channel:
+
+| Callback | Who writes | On a message that cannot be read |
+| --- | --- | --- |
+| A WebSocket's actions (`websocket_loader.rs`, `CallbackSetter::set_callback`) | **the content process** | the WebSocket fails; counted |
+| A request body's chunks (`http_loader.rs`) | **the content process** | the request fails; counted |
+| Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | logged and dropped, not counted; `paint::rule` has no `unwrap`, `expect`, index or assertion |
+| A storage connection, towards the backend (`storage/connection.rs`) | **the content process** | logged and dropped, not counted |
+| The developer tools' channel (`script_to_devtools_callback`) | **the content process** | logged and dropped, not counted |
+| A shared worker manager's lifeline (`constellation/sharedworker.rs`) | **the worker's process** | the message is not looked at |
+| `route_preserving_errors` (`generic_channel/mod.rs`: the constellation's receivers, the storage threads and others) | some of them a content process | the error is passed on as a value; the constellation logs it (`handle_request`), painting too (`servo.rs`) |
+| Painting's own channel (`servo.rs`) | the first process; a service worker manager (F21) | passed on as a value, painting logs it |
+| The routes of a process's own router (`answers.rs`) | the first process (the network, the gates' answers) | dropped |
+| `watching` (`resource.rs`), the answer of the window to a permission question (`embedder.rs`), the callbacks of WebXR (`webxr.rs`, registry) and geolocation (`geolocation_delegate.rs`), downloads (`network_manager.rs`) | the first process | not passed on, or answered "not now" |
+| The memory reporters (`profile/mem.rs`, both) | the first process (`unwrap`) | cannot happen from a content process: the sending end does not leave the first process |
+| The fetch thread's answers (`shared/net/lib.rs`) | the network (`unwrap`) | the same |
+| A request body made from a string (`create_request_body_with_content`) | the network (`unwrap`); used by content processes only | the same |
+
+**Should the router also survive a panic in a callback?** As a second line of defence, **yes**, in our `ipc-channel` fork and as a change of its own: catch the panic, drop that one route and never call its callback again, and log it. For: the table above is only as good as the last reading of it, every merge of Servo may add an `unwrap`, and the cost of one that is missed is every page. Against: a callback that panicked may have left a lock poisoned or a count wrong, and a router that goes on can hide the fault from a test. It does not replace the handling here: a dropped route would neither fail the WebSocket nor count the message. Not built here.
+
 ### 4.2 One arm at a time
 
 A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 15 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:
@@ -1146,6 +1172,7 @@ These are the follow-ups. The ticket asks that the unchecked messages are filed 
 | F44 | **Done for Linux and Windows by #687** (the topic `untrusted-message` of our ipc-channel fork). A message with a bad block or a false length could end the process that receives it: a content process could panic a thread of the first process with a block that could not be mapped, end the first process with `SIGBUS` by shrinking a block while painting copied it, or abort it with a false length. Now a block is sealed to its size when it is made (`F_SEAL_SHRINK`, `F_SEAL_GROW`, `F_SEAL_SEAL`), one that arrives without the seals is refused before anything reads it, and a message has at most 1 GiB of data and 2 GiB of shared memory. A refused message is one that does not read, for every reader of the first process. On Windows a region must be committed for the length that the message states, the same bounds are checked before anything is allocated, and a message that cannot be taken is an error of that message and not of the whole set of receivers. **Not done:** macOS; a process that announces more data and never sends it still keeps the reader waiting: the router (every route) waits (section 6.0). | Check: `check_f44_an_image_whose_block_is_shrunk_is_refused_and_the_first_process_lives` (`preck/broker/tests/shared_blocks.rs`), and the tests of the fork (`src/platform/unix/untrusted_tests.rs`). The checks of the Windows back end of the fork run on Windows only. |
 | F46 | **Done by #716 (check 12, section 4.1s).** An answer that the network kept (a preload) was given to a later request of another mode, and the gate filtered only `no-cors` requests. Now the answer to every request that is no navigation is filtered, a navigation that names a kept answer is refused, and a process can neither name nor replace an answer that was kept for another one. | A taken-over process could read a page of another site, fetched with the user's cookies. |
 | F47 | **The tab that a request names** (found by #678, by reading). `RequestBuilder::target_webview_id` says which tab a request is for, and no rule compares it with the tabs that the process holds. The window is told of the request, and asked about it, for that tab; for a navigation whose server asks for a password, so is the question for the password. To do: refuse a tab that the process holds no page of, after a look at which honest requests name none or another. | A taken-over process can have its requests counted for another site's tab, and its server's question for a password asked there. |
+| F48 | **Done by #835 (section 4.1t).** A content process could write bytes that do not deserialize into a WebSocket's channel of actions or the channel of a request body. The callback panicked on the first process's router, which is one thread for every process. | A taken-over process could stop every route of the first process. |
 
 ### 6.0 Where the first process waits for a process to write (#558)
 
