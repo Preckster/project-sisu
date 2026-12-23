@@ -7,6 +7,8 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
@@ -22,14 +24,14 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use image::RgbaImage;
 use itertools::Itertools;
-use net::test_util::{make_body, make_server, replace_host_table};
+use net::test_util::{Server, make_body, make_server, replace_host_table};
 use servo::JSValue::Boolean;
 use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
     CreateNewWebViewRequest, Cursor, EmbedderControl, InputEvent, InputMethodType, JSValue,
-    LoadStatus, MouseButton, MouseLeftViewportEvent, MouseMoveEvent, PrefValue, RenderingContext,
-    Scroll, SimpleDialog, Theme, WebView, WebViewBuilder, WebViewDelegate, WebViewPoint,
-    WebViewVector,
+    LoadStatus, MouseButton, MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, PrefValue,
+    RenderingContext, Scroll, SimpleDialog, Theme, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewPoint, WebViewVector,
 };
 use servo_base::generic_channel::GenericCallback;
 use servo_config::prefs::Preferences;
@@ -1532,6 +1534,9 @@ fn kept_preload_bytes(servo_test: &ServoTest) -> usize {
 #[test]
 fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
     const SIZE: usize = 100_000;
+    // For the whole test, and before the runner ends it after 20 seconds (`.config/nextest.toml`),
+    // so that a failure shows its own message.
+    let deadline = Instant::now() + Duration::from_secs(15);
     let servo_test = ServoTest::new();
     let handler =
         move |request: HyperRequest<Incoming>,
@@ -1553,7 +1558,6 @@ fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
     servo_test.spin(move || !delegate.load_status_changed.get());
 
     // The answer comes on its own time, after the page has loaded or before.
-    let deadline = Instant::now() + Duration::from_secs(30);
     while kept_preload_bytes(&servo_test) < SIZE {
         assert!(Instant::now() < deadline, "the preload was not kept");
     }
@@ -1564,7 +1568,6 @@ fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
         "document.querySelector('iframe').remove(); true",
     );
     assert_eq!(removed, Ok(Boolean(true)));
-    let deadline = Instant::now() + Duration::from_secs(30);
     while kept_preload_bytes(&servo_test) > 0 {
         assert!(
             Instant::now() < deadline,
@@ -1573,4 +1576,329 @@ fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
     }
 
     let _ = server.close();
+}
+
+/// A server that keeps every request open until the test answers it.
+struct HeldServer {
+    port: u16,
+    requests: Arc<Mutex<Vec<(String, Option<TcpStream>)>>>,
+}
+
+impl HeldServer {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("Could not bind a listener");
+        let port = listener.local_addr().expect("No local address").port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let accepted = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let accepted = accepted.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(&stream);
+                    let mut request_line = String::new();
+                    if reader.read_line(&mut request_line).is_err() {
+                        return;
+                    }
+                    let mut header = String::new();
+                    while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+                        header.clear();
+                    }
+                    if let Some(path) = request_line.split(' ').nth(1) {
+                        accepted
+                            .lock()
+                            .unwrap()
+                            .push((path.to_owned(), Some(stream)));
+                    }
+                });
+            }
+        });
+        Self { port, requests }
+    }
+
+    fn url(&self, path: &str) -> Url {
+        Url::parse(&format!("http://127.0.0.1:{}{path}", self.port)).unwrap()
+    }
+
+    fn requests_for(&self, path: &str) -> usize {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(requested, _)| requested == path)
+            .count()
+    }
+
+    fn wait_for_requests(&self, servo_test: &ServoTest, path: &str, count: usize) {
+        spin_for(servo_test, path, || self.requests_for(path) >= count);
+    }
+
+    /// Answer the requests for `path` that are still open.
+    fn answer(&self, path: &str, body: &str) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested != path {
+                continue;
+            }
+            if let Some(mut stream) = stream.take() {
+                // The browser may have given the request up.
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                     Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        }
+    }
+}
+
+/// A server that answers every request at once with an empty page, and notes the paths.
+fn page_server() -> (Server, Url, Arc<Mutex<Vec<String>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let noted = requests.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            noted.lock().unwrap().push(request.uri().path().to_owned());
+            response.headers_mut().insert(
+                hyper::header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html"),
+            );
+            *response.body_mut() = make_body(b"<!DOCTYPE html><title>page</title>".to_vec());
+        },
+    );
+    (server, url.url().into_url(), requests)
+}
+
+/// Spin until `done`, and fail rather than hang if that never comes.
+fn spin_for(servo_test: &ServoTest, what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    servo_test.spin(move || {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "gave up waiting for {what}"
+        );
+        !done()
+    });
+}
+
+/// Give what must not happen the time to happen.
+fn spin_a_while(servo_test: &ServoTest) {
+    let start = Instant::now();
+    servo_test.spin(move || start.elapsed() < Duration::from_secs(2));
+}
+
+fn wait_for_page(servo_test: &ServoTest, webview: &WebView, url: &Url) {
+    spin_for(servo_test, url.as_str(), || {
+        webview.url().as_ref() == Some(url) && webview.load_status() == LoadStatus::Complete
+    });
+}
+
+/// The path of the address shown, and the length of the history.
+fn shown_and_history_length(servo_test: &ServoTest, webview: &WebView) -> (String, f64) {
+    let path = webview
+        .url()
+        .map_or_else(String::new, |url| url.path().into());
+    match evaluate_javascript(servo_test, webview.clone(), "history.length") {
+        Ok(JSValue::Number(length)) => (path, length),
+        other => panic!("history.length gave {other:?}"),
+    }
+}
+
+#[test]
+fn test_typed_load_replaces_a_page_that_never_answers() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let typed = url.join("/c").unwrap();
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(first.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &first);
+
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    webview.load(typed.clone());
+    wait_for_page(&servo_test, &webview, &typed);
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/c".into(), 2.0)
+    );
+
+    // The page that was pending answers late: it must change nothing, nor even be made.
+    slow.answer("/b", "<!DOCTYPE html><img src='/from-b'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-b"), 0);
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/c".into(), 2.0)
+    );
+
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &first);
+    assert!(!webview.can_go_back());
+    server.close();
+}
+
+#[test]
+fn test_typed_load_replaces_the_first_page_of_a_new_tab() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let typed = url.join("/c").unwrap();
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .private(true)
+        .url(slow.url("/b"))
+        .build();
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    webview.resize(PhysicalSize::new(300, 200));
+    webview.load(typed.clone());
+    wait_for_page(&servo_test, &webview, &typed);
+
+    slow.answer("/b", "<!DOCTYPE html><img src='/from-b'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-b"), 0);
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/c".into(), 1.0)
+    );
+    assert!(!webview.can_go_back());
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), "innerWidth"),
+        Ok(JSValue::Number(300.0))
+    );
+
+    // The tab is still private: an ordinary tab does not see its cookie.
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.cookie = 'kind=private'; document.cookie"
+        ),
+        Ok(JSValue::String("kind=private".into()))
+    );
+    let ordinary = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(typed.clone())
+        .build();
+    wait_for_page(&servo_test, &ordinary, &typed);
+    assert_eq!(
+        evaluate_javascript(&servo_test, ordinary, "document.cookie"),
+        Ok(JSValue::String(String::new()))
+    );
+    server.close();
+}
+
+/// Lets every navigation go, and notes its path.
+struct NavigationAsked(RefCell<Vec<String>>);
+
+impl WebViewDelegate for NavigationAsked {
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        self.0.borrow_mut().push(request.url.path().to_owned());
+        request.allow();
+    }
+}
+
+#[test]
+fn test_load_of_a_page_does_not_replace_a_pending_page() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let first = url.join("/a").unwrap();
+
+    let delegate = Rc::new(NavigationAsked(RefCell::default()));
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(first.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &first);
+
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "location.href = '/d'");
+    spin_for(&servo_test, "the page's navigation", || {
+        delegate.0.borrow().iter().any(|path| path == "/d")
+    });
+    spin_a_while(&servo_test);
+
+    slow.answer("/b", "<!DOCTYPE html><title>b</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    assert!(!requests.lock().unwrap().iter().any(|path| path == "/d"));
+    server.close();
+}
+
+/// A traversal that has to load a document again moves the history before the document is there.
+/// An address typed meanwhile follows the entry that the history is on.
+#[test]
+fn test_typed_load_replaces_a_traversal_that_never_answers() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        // No document of the history is kept, so that going back loads it again.
+        preferences.session_history_max_length = 0;
+        builder.preferences(preferences)
+    });
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let second = url.join("/c").unwrap();
+    let typed = url.join("/e").unwrap();
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(slow.url("/a"))
+        .build();
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    webview.load(typed.clone());
+    wait_for_page(&servo_test, &webview, &typed);
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/e".into(), 2.0)
+    );
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a", 3);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    assert!(!webview.can_go_back());
+    server.close();
+}
+
+#[test]
+fn test_screenshot_asked_for_while_a_page_is_pending_shows_the_typed_page() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let red = Url::parse("data:text/html,<body style='background: rgb(255, 0, 0)'>").unwrap();
+    let green = Url::parse("data:text/html,<body style='background: rgb(0, 255, 0)'>").unwrap();
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(red.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &red);
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+
+    let screenshot = Rc::new(RefCell::new(None));
+    let result = screenshot.clone();
+    webview.take_screenshot(None, move |image| *result.borrow_mut() = Some(image));
+    spin_a_while(&servo_test);
+    assert!(screenshot.borrow().is_none());
+
+    webview.load(green);
+    spin_for(&servo_test, "the screenshot", || {
+        screenshot.borrow().is_some()
+    });
+    let image = screenshot.take().unwrap().expect("No screenshot");
+    assert_eq!(image.get_pixel(10, 10).0, [0, 255, 0, 255]);
 }
