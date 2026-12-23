@@ -48,6 +48,7 @@ fn state() -> State {
         title: "Page one - Preck".to_owned(),
         tabs: vec!["Page one".to_owned()],
         active_tab: 0,
+        groups: Vec::new(),
         can_go_back: true,
         can_go_forward: false,
         can_reload: true,
@@ -344,4 +345,42 @@ fn page_of_ours(failure: &LoadFailure, bare: bool, open: bool) -> State {
         page_tree: page_tree(true, false),
         ..state()
     }
+}
+
+#[test]
+fn a_group_is_said_in_words_and_a_folded_tab_is_not_in_the_tree() {
+    let grouped = |folded| State {
+        tabs: vec!["One".to_owned(), "Two".to_owned()],
+        groups: vec![GroupFact {
+            id: 3,
+            name: "Research".to_owned(),
+            folded,
+            first: 1,
+            count: 1,
+        }],
+        ..state()
+    };
+    let nodes = |folded| -> HashMap<NodeId, Node> {
+        build(&grouped(folded), &layout())
+            .nodes
+            .into_iter()
+            .collect()
+    };
+    let label = node_of(Focus::Group(3));
+    let tab = node_of(Focus::Tab(1));
+    let open = nodes(false);
+    assert_eq!(open[&label].label(), Some("Tab group Research, 1 tab"));
+    assert_eq!(open[&label].is_expanded(), Some(true));
+    assert!(open[&label].supports_action(Action::Collapse));
+    assert_eq!(open[&tab].label(), Some("Two, in group Research"));
+    assert_eq!(
+        open[&TAB_LIST].children(),
+        [node_of(Focus::Tab(0)), label, tab, NEW_TAB]
+    );
+    let folded = nodes(true);
+    assert_eq!(folded[&label].is_expanded(), Some(false));
+    assert!(folded[&label].supports_action(Action::Expand));
+    assert!(!folded.contains_key(&tab));
+    assert_eq!(folded[&TAB_LIST].size_of_set(), Some(1));
+    assert_eq!(focus_of(label, 2), Some(Focus::Group(3)));
 }

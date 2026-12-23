@@ -25,6 +25,7 @@ use crate::panel::Control;
 use crate::permission::Answer;
 use crate::permission::question::next_answer;
 use crate::sidebar::Entry;
+use crate::tab::group::GroupId;
 use crate::title_bar::WindowButton;
 
 /// A place of the question that a site's request brings up (rules PK3 and PK4 of
@@ -45,6 +46,9 @@ pub enum QuestionStop {
 pub enum Focus {
     /// The tab with this number.
     Tab(usize),
+    /// The label of a group of tabs, before the group's tabs in the order of Tab (rule GR8 of
+    /// `docs/design/ux/tab-groups.md`).
+    Group(GroupId),
     /// One of the window's three buttons, while it draws its own title bar: after the button
     /// that opens a tab, which stands before them in the row.
     Window(WindowButton),
@@ -133,7 +137,16 @@ impl Focus {
             return (0..screen.stops().len()).map(Focus::Download).collect();
         }
         (0..state.tabs.len())
-            .map(Focus::Tab)
+            .flat_map(|index| {
+                let label = state
+                    .groups
+                    .iter()
+                    .find(|group| group.first == index)
+                    .map(|group| Focus::Group(group.id));
+                // A folded tab is out of the way (rule GR9).
+                let tab = (!state.is_folded_away(index)).then_some(Focus::Tab(index));
+                label.into_iter().chain(tab)
+            })
             .chain([Focus::Button(Command::NewTab)])
             .chain(
                 state
@@ -205,7 +218,7 @@ impl Focus {
             return self;
         }
         match self {
-            Focus::Tab(_) => order
+            Focus::Tab(_) | Focus::Group(_) => order
                 .iter()
                 .rev()
                 .find(|focus| matches!(focus, Focus::Tab(_)))
@@ -391,6 +404,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
             Focus::Page | Focus::Stop(_) if state.notification.is_some() => Focus::Notification,
             // With a line shown, F6 goes toolbar, line, page (rule NK6).
             Focus::Tab(_) |
+            Focus::Group(_) |
             Focus::Button(_) |
             Focus::Site |
             Focus::Address |
@@ -402,6 +416,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
             },
             // From the interface to the page it goes through the find bar, if one is open.
             Focus::Tab(_) |
+            Focus::Group(_) |
             Focus::Button(_) |
             Focus::Site |
             Focus::Address |
@@ -454,6 +469,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::GroupFact;
     use crate::commands::{Key, Shortcut};
     use crate::download_page::Bar;
     use crate::panel::{Facts, Panel, View};
@@ -1265,5 +1281,42 @@ mod tests {
         let entry = Focus::Side(Entry::History);
         assert_eq!(entry.settled(&with_sidebar()), entry);
         assert_eq!(entry.settled(&state()), Focus::Page);
+    }
+
+    /// Three tabs, the last two in a group.
+    fn grouped(folded: bool) -> State {
+        State {
+            tabs: vec!["One".to_owned(), "Two".to_owned(), "Three".to_owned()],
+            groups: vec![GroupFact {
+                id: 7,
+                name: "Research".to_owned(),
+                folded,
+                first: 1,
+                count: 2,
+            }],
+            ..state()
+        }
+    }
+
+    #[test]
+    fn a_label_is_before_its_tabs_and_tab_does_not_stop_on_a_folded_one() {
+        let row = |folded| -> Vec<Focus> {
+            Focus::order(&grouped(folded))
+                .into_iter()
+                .take_while(|focus| *focus != Focus::Button(Command::NewTab))
+                .collect()
+        };
+        assert_eq!(
+            row(false),
+            [Focus::Tab(0), Focus::Group(7), Focus::Tab(1), Focus::Tab(2)]
+        );
+        assert_eq!(row(true), [Focus::Tab(0), Focus::Group(7)]);
+        // A folded tab that had the keyboard gives it up, and a label that is gone too.
+        assert_eq!(Focus::Tab(2).settled(&grouped(true)), Focus::Tab(0));
+        assert_eq!(Focus::Group(7).settled(&grouped(true)), Focus::Group(7));
+        assert!(matches!(
+            Focus::Group(8).settled(&grouped(false)),
+            Focus::Tab(_)
+        ));
     }
 }

@@ -316,6 +316,11 @@ def measure_colours(data: dict[str, Any]) -> tuple[list[str], list[str]]:
     for table in GROUPS:
         for name, (text, band) in data[table].items():
             pairs.append((table, name, text, band))
+    # The words of a tab in a group are read on the group's band.
+    for palette in PALETTES:
+        table = "groups-light" if palette.endswith("-light") else "groups-dark"
+        for name, (_, band) in data[table].items():
+            pairs.append((palette, f"text_on_{name}_band", data[palette]["text"], band))
     for where, key, first, second in pairs:
         ground = parse_colour(second)
         text = parse_colour(first)
@@ -324,6 +329,18 @@ def measure_colours(data: dict[str, Any]) -> tuple[list[str], list[str]]:
         lines.append(verdict_line(where, key, f"{first} on {second}", found, TEXT_RATIO))
         if found < TEXT_RATIO:
             failures.append(f"{where}: {key}: {first} on {second} is {found:.2f} to 1, and {TEXT_RATIO} is needed")
+    # The ring of the keyboard, which is the accent, between two things on a band.
+    for palette in PALETTES:
+        table = "groups-light" if palette.endswith("-light") else "groups-dark"
+        for name, (_, band) in data[table].items():
+            ring = data[palette]["accent"]
+            ground = parse_colour(band)
+            colour = parse_colour(ring)
+            assert ground and colour  # `structure` has said so
+            found = ratio(opaque(colour, ground[:3]), ground[:3])
+            lines.append(verdict_line(palette, f"ring_on_{name}_band", f"{ring} on {band}", found, EDGE_RATIO))
+            if found < EDGE_RATIO:
+                failures.append(f"{palette}: ring_on_{name}_band: {ring} on {band} is {found:.2f} to 1, and {EDGE_RATIO} is needed")
     return lines, failures
 
 

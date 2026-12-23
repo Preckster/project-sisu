@@ -89,14 +89,15 @@ use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, Row as Suggested};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
+use crate::tab::group::GroupId;
 use crate::tab::saved::SavedTabs;
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
-use crate::tab_row::{Hand, Row as TabRow};
+use crate::tab_row::Hand;
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
-    licences, limit, look, menu_view, notice_view, notification_view, question_view, report_view,
-    settings_view, sidebar_view, site_view, start_view, strings, tab_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, group_view, history,
+    history_view, licences, limit, look, menu_view, notice_view, notification_view, question_view,
+    report_view, settings_view, sidebar_view, site_view, start_view, strings, tab_view,
 };
 
 mod address;
@@ -165,6 +166,7 @@ const STATUS_ID: &str = "status";
 /// The parts whose place is asked for, each with the id it has in Iced.
 fn surveyed_parts(
     tabs: usize,
+    groups: impl Iterator<Item = GroupId>,
     panel: Option<&crate::panel::Panel>,
     settings: usize,
 ) -> Vec<(widget::Id, Part)> {
@@ -191,6 +193,9 @@ fn surveyed_parts(
     }
     for index in 0..tabs {
         parts.push((tab_view::tab_id(index), Part::Tab(index)));
+    }
+    for group in groups {
+        parts.push((group_view::label_id(group), Part::Group(group)));
     }
     for index in 0..settings {
         parts.push((settings_view::item_id(index), Part::Settings(index)));
@@ -260,7 +265,7 @@ impl Survey {
                     None => 0.0,
                 };
                 let moved_x = match part {
-                    Part::Tab(_) => self.tab_scroll,
+                    Part::Tab(_) | Part::Group(_) => self.tab_scroll,
                     _ => 0.0,
                 };
                 self.found.parts.insert(
@@ -537,6 +542,8 @@ enum Message {
     TabsMoved(Point),
     /// The left button was pressed on a tab: it is shown, and a drag may begin.
     TabsPressed,
+    /// The left button was let go over the row of tabs.
+    TabsReleased,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
     /// The pointer left the row of tabs.
@@ -722,6 +729,10 @@ struct App {
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
     /// middle click and a drag).
     tabs_pointer: Option<f32>,
+    /// The label of a group that the left button was pressed on and not yet let go.
+    label_pressed: Option<GroupId>,
+    /// What the status says of the groups of tabs, until the next key or press.
+    tabs_said: Option<String>,
     /// The window's own title bar, while it has one.
     chrome: Option<Chrome>,
     /// The left button, and the tab it holds while it is down: perhaps being dragged.
@@ -915,9 +926,13 @@ impl App {
             Message::Chord(chord) => self.chord(chord),
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
+            Message::TabsReleased => self.tabs_released(),
             Message::TabsMiddle => self.tabs_middle(),
             // The pointer is no longer followed: `follow_pointer` has done that.
-            Message::TabsLeft => Task::none(),
+            Message::TabsLeft => {
+                self.label_pressed = None;
+                Task::none()
+            },
             Message::Chrome(message) => self.chrome_message(message),
             Message::PointerReleased => {
                 self.hand.release();
@@ -979,6 +994,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.tabs_said = None;
                 self.key(shortcut)
             },
             Message::PageKey(event) => {

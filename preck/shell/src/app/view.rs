@@ -56,6 +56,7 @@ impl App {
         let outside = close_menu
             .clone()
             .or_else(|| state.question.is_some().then_some(Message::OutsideQuestion));
+        let groups = self.group_labels();
         let tab_row = watch(
             tab_view::tab_row(
                 paint,
@@ -70,12 +71,17 @@ impl App {
                     scale: self.pixel_scale(),
                     marks: &self.tab_marks(),
                     pointed: self.pointed_tab(),
+                    groups: &groups,
+                    label_keyboard: match focus {
+                        Focus::Group(id) => Some(id),
+                        _ => None,
+                    },
                 },
-                &self.tab_geometry(),
+                &self.tab_strip(&groups),
                 &tab_view::Handlers {
                     moved: Message::TabsMoved,
                     pressed: Message::TabsPressed,
-                    released: Message::PointerReleased,
+                    released: Message::TabsReleased,
                     middle: Message::TabsMiddle,
                     left: Message::TabsLeft,
                     close: Message::CloseTab,

@@ -69,6 +69,26 @@ pub const GROUP_PURPLE: &str = "Purple";
 pub const GROUP_PINK: &str = "Pink";
 pub const GROUP_TEAL: &str = "Teal";
 
+/// The name of a group's label for a screen reader (rule GR13).
+pub fn group_label_name(name: &str, count: usize) -> String {
+    let tabs = if count == 1 { "tab" } else { "tabs" };
+    format!("Tab group {name}, {count} {tabs}")
+}
+
+/// The name of a tab that is in a group (rule GR13).
+pub fn tab_in_group(label: &str, group: &str) -> String {
+    format!("{label}, in group {group}")
+}
+
+/// What the status says when a group was folded or opened (rule GR13).
+pub fn group_folded(name: &str, folded: bool) -> String {
+    let done = if folded { "folded" } else { "opened" };
+    format!("Tab group {name} {done}.")
+}
+
+/// What the status says when a group cannot fold (rule GR8).
+pub const GROUP_CANNOT_FOLD: &str = "Every tab is in this group, so it cannot be folded.";
+
 /// The label of the command that goes to the tab with this number (1 to 8).
 pub fn go_to_tab(number: u8) -> &'static str {
     match number {
