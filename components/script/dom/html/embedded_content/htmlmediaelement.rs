@@ -79,7 +79,7 @@ use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::embedded_content::media_elements::media_frame_renderer::MediaFrameRenderer;
-use crate::dom::html::embedded_content::media_player_slot::MediaPlayerSlot;
+use crate::dom::html::embedded_content::media_player_slot::{MediaPlayerKind, MediaPlayerSlot};
 use crate::dom::html::htmlaudioelement::HTMLAudioElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlsourceelement::HTMLSourceElement;
@@ -217,6 +217,9 @@ pub(crate) struct HTMLMediaElement {
     #[ignore_malloc_size_of = "servo_media"]
     #[no_trace]
     player: DomRefCell<Option<Arc<Mutex<dyn Player>>>>,
+    /// The last load got no player because too many were held (issue #661). The element asks
+    /// again when it is told to play.
+    refused_a_player: Cell<bool>,
     #[conditional_malloc_size_of]
     #[no_trace]
     video_renderer: Arc<Mutex<MediaFrameRenderer>>,
@@ -424,6 +427,7 @@ impl HTMLMediaElement {
             pending_play_promises: Default::default(),
             in_flight_play_promises_queue: Default::default(),
             player: Default::default(),
+            refused_a_player: Cell::new(false),
             video_renderer: Arc::new(Mutex::new(MediaFrameRenderer::new(
                 document.webview_id(),
                 document.window().paint_api().clone(),
@@ -1481,6 +1485,9 @@ impl HTMLMediaElement {
 
         *self.source_children_pointer.borrow_mut() = None;
 
+        // The source that failed last needs its player no more (issue #661).
+        self.reset_media_player(cx.no_gc());
+
         // Step 9.children.18. Waiting: Set the element's networkState attribute to the
         // NETWORK_NO_SOURCE value.
         self.network_state.set(NetworkState::NoSource);
@@ -1627,7 +1634,8 @@ impl HTMLMediaElement {
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
     fn resource_fetch_algorithm(&self, cx: &mut JSContext, resource: Resource) {
         let Some(slot) = self.take_media_player_slot(cx) else {
-            warn!("Not loading media: this process holds as many media players as it may");
+            warn!("Not loading media: this page holds as many media players as it may");
+            self.refused_a_player.set(true);
             self.resource_selection_algorithm_failure_steps(cx);
             return;
         };
@@ -1923,6 +1931,8 @@ impl HTMLMediaElement {
         // Step 8. Set the playbackRate attribute to the value of the defaultPlaybackRate attribute.
         self.playback_rate.set(self.default_playback_rate.get());
 
+        self.refused_a_player.set(false);
+
         // Step 9. Set the error attribute to null and the can autoplay flag to true.
         self.error.set(None);
         self.autoplaying.set(true);
@@ -2096,6 +2106,10 @@ impl HTMLMediaElement {
         // the load event.
         self.delay_load_event(cx, false);
 
+        // The resource is given up, and its player with it (issue #661). Before the event, so
+        // that a listener finds the place free.
+        self.reset_media_player(cx.no_gc());
+
         // Step 5. Fire an event named error at the media element.
         self.upcast::<EventTarget>().fire_event(cx, atom!("error"));
 
@@ -2246,13 +2260,33 @@ impl HTMLMediaElement {
             .map(|player| player.lock().unwrap().get_id())
     }
 
-    /// A place for one more media player in this process. When there is none, the garbage is
-    /// collected first: elements that the page has dropped still hold their players until then.
+    /// A place for one more media player. When there is none, the garbage is collected first:
+    /// elements that the page has dropped still hold their players until then.
     fn take_media_player_slot(&self, cx: &mut JSContext) -> Option<MediaPlayerSlot> {
-        MediaPlayerSlot::take().or_else(|| {
-            self.owner_window().gc(cx);
-            MediaPlayerSlot::take()
-        })
+        let kind = match self.media_type_id() {
+            HTMLMediaElementTypeId::HTMLAudioElement => MediaPlayerKind::Audio,
+            HTMLMediaElementTypeId::HTMLVideoElement => MediaPlayerKind::Video,
+        };
+        MediaPlayerSlot::take(kind)
+            .or_else(|| {
+                self.owner_window().gc(cx);
+                MediaPlayerSlot::take(kind)
+            })
+            .or_else(|| self.take_media_player_slot_for_a_person(kind))
+    }
+
+    /// What a person asks to play is played, however many players are held. One click gives one
+    /// such player: the activation is used up, so a script cannot take more with it.
+    fn take_media_player_slot_for_a_person(
+        &self,
+        kind: MediaPlayerKind,
+    ) -> Option<MediaPlayerSlot> {
+        let window = self.owner_window();
+        if self.Paused() || !window.has_transient_activation() {
+            return None;
+        }
+        window.consume_user_activation();
+        Some(MediaPlayerSlot::take_beyond_the_limit(kind))
     }
 
     fn create_media_player(&self, resource: &Resource, slot: MediaPlayerSlot) -> Result<(), ()> {
@@ -3438,6 +3472,12 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
 
         // TODO Step 1. If the media element is not allowed to play, then return a promise rejected
         // with a "NotAllowedError" DOMException.
+
+        // An element that was refused a player loads again when it is told to play, by a person
+        // or by a script (issue #661). This also takes its error away.
+        if self.refused_a_player.get() {
+            self.media_element_load_algorithm(cx);
+        }
 
         // Step 2. If the media element's error attribute is not null and its code is
         // MEDIA_ERR_SRC_NOT_SUPPORTED, then return a promise rejected with a "NotSupportedError"

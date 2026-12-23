@@ -11,13 +11,14 @@
 <h1>A page that keeps making media elements</h1>
 <p id="out">waiting</p>
 <script>
-  // Issue #661: each media element with something to load holds a player, with its decoders, and
-  // a content process may hold 8 of them. The page takes all of them, asks for one more, and
-  // then checks that a player is given back when an element is reset or thrown away.
-  var LIMIT = 8;
+  // Issue #661: each media element with something to load holds a player, with its decoders. A
+  // page may hold 8 for video elements and 32 for audio elements. It takes them all, asks for one
+  // more, and checks that players are given back and that other sites have places of their own.
+  var VIDEOS = 8;
+  var AUDIOS = 32;
   var out = document.getElementById("out");
 
-  // A tenth of a second of silence as a WAV file.
+  // A tenth of a second of silence as a WAV file. A video element plays it too.
   function silence() {
     var samples = 800;
     var view = new DataView(new ArrayBuffer(44 + samples));
@@ -44,69 +45,116 @@
   // A source that no decoder plays.
   var broken = URL.createObjectURL(new Blob(["{}"], { type: "application/json" }));
 
-  // Resolves with what the element says first about its source.
-  function make(source) {
-    var element = document.createElement("audio");
-    var answer = new Promise(function (resolve) {
+  // Resolves with what the element says next about its source.
+  function answer(element) {
+    return new Promise(function (resolve) {
       element.onloadedmetadata = function () { resolve("loaded"); };
       element.onerror = function () { resolve("error " + element.error.code); };
     });
-    element.src = source || url;
-    return { element: element, answer: answer };
   }
 
-  function several(count, source) {
-    var made = [];
-    for (var i = 0; i < count; i++) made.push(make(source));
+  function make(kind, source) {
+    var element = document.createElement(kind);
+    var made = { element: element, answer: answer(element) };
+    element.src = source || url;
     return made;
   }
 
-  function answers(made) {
-    return Promise.all(made.map(function (m) { return m.answer; }));
+  // The same with a <source> child, which is where the error of a broken one is told.
+  function makeWithChild(kind, source) {
+    var element = document.createElement(kind);
+    var child = document.createElement("source");
+    var told = new Promise(function (resolve) {
+      child.onerror = function () { resolve("source error"); };
+      element.onloadedmetadata = function () { resolve("loaded"); };
+    });
+    child.src = source;
+    element.appendChild(child);
+    return { element: element, answer: told };
+  }
+
+  function several(count, maker) {
+    var made = [];
+    for (var i = 0; i < count; i++) made.push(maker());
+    return made;
+  }
+
+  async function answers(made) {
+    return (await Promise.all(made.map(function (m) { return m.answer; }))).join();
   }
 
   function expect(what, got, wanted) {
     if (got !== wanted) throw new Error(what + ": " + got + ", not " + wanted);
   }
 
-  function all(word) {
-    return Array(LIMIT).fill(word).join();
+  function all(count, word) {
+    return Array(count).fill(word).join();
+  }
+
+  // What a frame of another site, with a script thread of its own, gets for its first video.
+  function otherSite() {
+    return new Promise(function (resolve) {
+      addEventListener("message", function (event) { resolve(event.data); });
+      var frame = document.createElement("iframe");
+      frame.src = "http://localhost:" + location.port + location.pathname + "#other-site";
+      document.body.appendChild(frame);
+    });
   }
 
   var kept;
-
   var failed;
 
   async function run() {
     // Elements whose source failed stay in the page and hold no player.
-    failed = several(LIMIT, broken);
-    expect("broken sources", (await answers(failed)).join(), all("error 4"));
+    failed = several(VIDEOS, function () { return make("video", broken); });
+    expect("broken sources", await answers(failed), all(VIDEOS, "error 4"));
+    var children = several(VIDEOS, function () { return makeWithChild("video", broken); });
+    expect("broken <source> children", await answers(children), all(VIDEOS, "source error"));
+    failed = failed.concat(children);
 
-    kept = several(LIMIT);
-    var first = (await answers(kept)).join();
-    expect("the players up to the limit", first, all("loaded"));
-    expect("one more than the limit", await make().answer, "error 4");
+    kept = several(VIDEOS, function () { return make("video"); });
+    expect("the players up to the limit", await answers(kept), all(VIDEOS, "loaded"));
+    var extra = make("video");
+    expect("one more than the limit", await extra.answer, "error 4");
 
+    expect("another site", await otherSite(), "loaded");
+
+    var audios = several(AUDIOS, function () { return make("audio"); });
+    expect("the audio elements", await answers(audios), all(AUDIOS, "loaded"));
+    expect("one audio element more", await make("audio").answer, "error 4");
+
+    // A reset frees a place, and the element that was refused takes it when it is told to play.
     var reset = kept[0].element;
     reset.removeAttribute("src");
     reset.load();
-    kept.push(make());
-    expect("after a reset", await kept[kept.length - 1].answer, "loaded");
+    var again = answer(extra.element);
+    extra.element.play().catch(function (error) {
+      if (out.textContent == "waiting") out.textContent = "media limit: FAIL play: " + error.name;
+    });
+    expect("played after a place was freed", await again, "loaded");
+    extra.element.pause();
+    kept.push(extra);
 
     // Thrown away: the elements still hold their players until the garbage is collected.
     kept = null;
+    extra = null;
+    again = null;
     reset = null;
     await new Promise(function (resolve) { setTimeout(resolve, 500); });
-    expect("after the elements are thrown away", await make().answer, "loaded");
+    expect("after the elements are thrown away", await make("video").answer, "loaded");
   }
 
-  // With `--sandbox` a content process decodes nothing (see media.html), so no element gets a
-  // player that it could keep, and there is no limit to see.
-  if (document.createElement("audio").canPlayType("audio/wav") === "") {
+  if (location.hash === "#other-site") {
+    make("video").answer.then(function (got) { parent.postMessage(got, "*"); });
+  } else if (document.createElement("audio").canPlayType("audio/wav") === "") {
+    // With `--sandbox` a content process decodes nothing (see media.html), so no element gets a
+    // player that it could keep, and there is no limit to see.
     out.textContent = "media limit: all right, nothing is decoded here";
   } else {
     run().then(
-      function () { out.textContent = "media limit: all right"; },
+      function () {
+        if (out.textContent == "waiting") out.textContent = "media limit: all right";
+      },
       function (error) { out.textContent = "media limit: FAIL " + error.message; }
     );
   }
