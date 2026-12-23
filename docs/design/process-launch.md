@@ -115,6 +115,20 @@ child: payload received
 
 and the child must answer on one of the channels that it was sent. A second test, `a_lockdown_that_fails_in_the_child_stops_the_payload`, makes `enter` fail, and requires the log to end at `child: enter`: the payload was never serialised, and the error says "could not lock itself down" with the reason.
 
+### 3.1 What a child writes
+
+A child is given no standard stream of the first process (issue #936): with them, a child that has been taken over could write to the terminal or the log as if it were the first process, read them, and cut the log. Standard input is nothing (`/dev/null`; on Windows none). Standard output and standard error are each a pipe of the child's own. On Linux every other descriptor that the first process was started with is closed when the child's program starts. On Windows a child has no console, and the first process's standard handles are made not inheritable.
+
+The first process reads each pipe on a thread of its own and passes what comes to its own stream of the same kind, a line at a time, marked with the process: `[content 4242] ...`, `[worker 4300] ...`, `[media 4301] ...`. A line that does not begin with such a mark is the first process's own. What a child writes is read with limits (`preck/process/src/output.rs`):
+
+- a line of more than 16 KiB is passed on in marked pieces;
+- control characters other than a tab are written out (`\x1b`);
+- after 8 MiB, and then more than 1 MiB a second, what a child writes is left out, and a line says how many lines that were. The pipe is read all the same.
+
+A line is passed on when it is whole, so a child that stops in the middle of one holds up nobody; what it had written of it follows when it has ended. When the first process collects a child, and when the engine shuts down, it waits up to a second for what is still in the pipes. Output that is still on its way when the first process is killed is lost.
+
+The tests are in `preck/process/tests/output.rs` and `output.rs`.
+
 ## 4. How `gaol` goes
 
 `gaol` is removed from `Cargo.toml` (the workspace), `components/constellation/Cargo.toml` and `components/servo/Cargo.toml`, and so from `Cargo.lock`. What it did, and what replaces each part:

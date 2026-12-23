@@ -46,7 +46,8 @@ pub(crate) fn before_spawn(command: &mut Command) {
         rlim_max: limit,
     });
     // SAFETY: the closure runs in the child between `fork` and `exec`. It calls only `prctl`,
-    // `getppid` and `setrlimit`, which are async-signal-safe, and it allocates nothing.
+    // `getppid`, the system call `close_range` and `setrlimit`, which are async-signal-safe,
+    // and it allocates nothing.
     #[allow(unsafe_code)]
     unsafe {
         command.pre_exec(move || {
@@ -62,6 +63,15 @@ pub(crate) fn before_spawn(command: &mut Command) {
                     "the process that starts content processes has ended",
                 ));
             }
+            // Nothing but the three standard streams is left open in the child's program (issue
+            // #936): a descriptor that whoever started this process left open, to its terminal
+            // or its log, would else be the child's too. A kernel before 5.11 cannot do this.
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            );
             // Hard limit as well as soft: a child that has been taken over cannot raise it.
             if let Some(limit) = &descriptors &&
                 libc::setrlimit(libc::RLIMIT_NOFILE, limit) == -1

@@ -1,0 +1,356 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What a child writes (issue #936).
+//!
+//! A child is given no handle to the first process's standard streams: it could write to the
+//! terminal or the log as if it were the first process, and on some systems read what is typed.
+//! It gets a pipe of its own for standard output and one for standard error, and nothing for
+//! standard input. The first process reads each pipe on a thread of its own and passes what
+//! comes on to its own stream of the same kind, a line at a time, each line marked with the
+//! process that wrote it: `[content 4242] ...`, `[worker 4300] ...` or `[media 4301] ...`.
+//!
+//! What a child writes is not to be trusted, so it is read with limits:
+//!
+//! * a line of more than [`LONGEST_LINE`] bytes is passed on in pieces, each marked;
+//! * control characters other than a tab are written out (`\x1b`), so that a child cannot move
+//!   the cursor of a terminal, or make a line that looks like one of another process;
+//! * a child that writes more than [`BURST`] bytes, and then more than [`PER_SECOND`] bytes a
+//!   second, has the rest left out, and a line says how many lines that was. Its pipe is read
+//!   all the same, so it is not held up, and it cannot fill a log or keep the others waiting.
+//!
+//! A line is passed on only when it is whole (or too long, or the child has ended), so a child
+//! that stops in the middle of one keeps nobody else from writing.
+
+use std::fmt::Write as _;
+use std::io::{self, Read, Write};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::kind::ChildKind;
+
+/// The most bytes of a line that are kept before it is passed on as it is.
+const LONGEST_LINE: usize = 16 * 1024;
+
+/// What a child may write at once before the limit by time holds.
+const BURST: u64 = 8 * 1024 * 1024;
+
+/// What a child may go on writing every second, once it has used [`BURST`].
+const PER_SECOND: u64 = 1024 * 1024;
+
+/// How long the launcher waits, when it collects a child that has ended, for what the child
+/// wrote to be passed on. The pipe closes with the child, so this takes no time unless the
+/// first process's own output is stuck, or something that the child started holds the pipe.
+pub(crate) const DRAIN: Duration = Duration::from_secs(1);
+
+/// How many readers have not yet come to the end of their pipe.
+static READING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Wait, for at most `limit`, until everything that the children have written has been passed
+/// on. A pipe ends when its child does, so the first process calls this as it shuts down, after
+/// its children were told to end: what one wrote last is not lost with this process.
+pub fn drain_child_output(limit: Duration) {
+    let (count, done) = &READING;
+    let guard = count.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(
+        done.wait_timeout_while(guard, limit, |count| *count > 0)
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+}
+
+/// One of the readers in [`READING`], for as long as this lives.
+struct Reading;
+
+impl Reading {
+    fn start() -> Reading {
+        *READING.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Reading
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        *READING.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        READING.1.notify_all();
+    }
+}
+
+/// The readers of one child's pipes.
+#[derive(Debug)]
+pub(crate) struct Output {
+    /// Closes when both readers have ended.
+    ended: Receiver<()>,
+}
+
+impl Output {
+    /// Pass on what comes out of `output` and `error` to this process's standard output and
+    /// standard error, marked as written by process `pid`.
+    pub(crate) fn forward(
+        kind: ChildKind,
+        pid: u32,
+        output: impl Read + Send + 'static,
+        error: impl Read + Send + 'static,
+    ) -> io::Result<Output> {
+        let (ends, ended) = channel();
+        let mark = mark(kind, pid);
+        // One allowance for the child, not one for each of its streams.
+        let allowance = Arc::new(Mutex::new(Allowance::new(
+            BURST,
+            PER_SECOND,
+            Instant::now(),
+        )));
+        read_on_a_thread(&mark, output, io::stdout(), &allowance, ends.clone())?;
+        read_on_a_thread(&mark, error, io::stderr(), &allowance, ends)?;
+        Ok(Output { ended })
+    }
+
+    /// Wait, for at most `limit`, until all that the child wrote has been passed on.
+    pub(crate) fn wait(&self, limit: Duration) {
+        // Nothing is ever sent: the channel disconnects when both readers have dropped their
+        // ends of it.
+        let ended = self.ended.recv_timeout(limit);
+        debug_assert!(!matches!(ended, Ok(())));
+        if ended == Err(RecvTimeoutError::Timeout) {
+            log::warn!("Not all output of a child process could be passed on in time");
+        }
+    }
+}
+
+fn mark(kind: ChildKind, pid: u32) -> String {
+    let kind = match kind {
+        ChildKind::Content => "content",
+        ChildKind::Worker => "worker",
+        ChildKind::Media => "media",
+    };
+    format!("[{kind} {pid}] ")
+}
+
+fn read_on_a_thread(
+    mark: &str,
+    pipe: impl Read + Send + 'static,
+    to: impl Write + Send + 'static,
+    allowance: &Arc<Mutex<Allowance>>,
+    ends: Sender<()>,
+) -> io::Result<()> {
+    let mark = mark.to_owned();
+    let allowance = allowance.clone();
+    let reading = Reading::start();
+    thread::Builder::new()
+        .name("ChildOutput".to_owned())
+        .spawn(move || {
+            pass_on(&mark, pipe, to, &allowance);
+            drop((reading, ends));
+        })?;
+    Ok(())
+}
+
+/// Read `pipe` to its end and write it to `to`, as the module's documentation says.
+fn pass_on(mark: &str, mut pipe: impl Read, to: impl Write, allowance: &Mutex<Allowance>) {
+    let mut passing = Passing {
+        mark,
+        to,
+        allowance,
+        left_out: 0,
+    };
+    let mut buffer = [0; 4096];
+    let mut line = Vec::new();
+    loop {
+        let read = match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        for &byte in &buffer[..read] {
+            if byte == b'\n' {
+                passing.line(line.strip_suffix(b"\r").unwrap_or(&line));
+                line.clear();
+                continue;
+            }
+            // Cut before the first byte of a character, not inside one.
+            let continues = byte & 0xc0 == 0x80;
+            if line.len() >= LONGEST_LINE && (!continues || line.len() >= LONGEST_LINE + 3) {
+                passing.line(&line);
+                line.clear();
+            }
+            line.push(byte);
+        }
+    }
+    if !line.is_empty() {
+        passing.line(&line);
+    }
+    passing.say_what_was_left_out();
+}
+
+/// Where the lines of one pipe go.
+struct Passing<'a, W: Write> {
+    mark: &'a str,
+    to: W,
+    allowance: &'a Mutex<Allowance>,
+    /// The lines that were left out since the last one that was passed on.
+    left_out: u64,
+}
+
+impl<W: Write> Passing<'_, W> {
+    fn line(&mut self, line: &[u8]) {
+        let allowed = self
+            .allowance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take((self.mark.len() + line.len() + 1) as u64, Instant::now());
+        if !allowed {
+            self.left_out += 1;
+            return;
+        }
+        self.say_what_was_left_out();
+        // In one write, so that no other line comes between the mark and the text. An error is
+        // that nobody reads the first process's output; the child's pipe is read all the same.
+        let _ = self.to.write_all(marked(self.mark, line).as_bytes());
+    }
+
+    fn say_what_was_left_out(&mut self) {
+        if self.left_out > 0 {
+            let line = format!(
+                "{}preck-process: {} lines of this process's output were left out: it wrote \
+                 more than is passed on\n",
+                self.mark, self.left_out
+            );
+            let _ = self.to.write_all(line.as_bytes());
+            self.left_out = 0;
+        }
+    }
+}
+
+/// `line` with the mark before it and a newline after it, with nothing in it that is more than
+/// text.
+fn marked(mark: &str, line: &[u8]) -> String {
+    let mut marked = String::with_capacity(mark.len() + line.len() + 1);
+    marked.push_str(mark);
+    for character in String::from_utf8_lossy(line).chars() {
+        if character == '\t' || !character.is_control() {
+            marked.push(character);
+        } else {
+            let _ = write!(marked, "\\x{:02x}", u32::from(character));
+        }
+    }
+    marked.push('\n');
+    marked
+}
+
+/// How many bytes a child may still write.
+struct Allowance {
+    left: u64,
+    most: u64,
+    per_second: u64,
+    counted_to: Instant,
+}
+
+impl Allowance {
+    fn new(most: u64, per_second: u64, now: Instant) -> Allowance {
+        Allowance {
+            left: most,
+            most,
+            per_second,
+            counted_to: now,
+        }
+    }
+
+    /// Whether `bytes` may be written at `now`; if so, they are taken.
+    fn take(&mut self, bytes: u64, now: Instant) -> bool {
+        let passed = now.saturating_duration_since(self.counted_to);
+        let gained = (passed.as_micros() * u128::from(self.per_second) / 1_000_000) as u64;
+        // Time that has not yet made a byte is not counted, so that it is not lost.
+        if gained > 0 {
+            self.left = self.left.saturating_add(gained).min(self.most);
+            self.counted_to = now;
+        }
+        match self.left.checked_sub(bytes) {
+            Some(left) => {
+                self.left = left;
+                true
+            },
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn passed_on(input: &[u8], most: u64) -> String {
+        let mut written = Vec::new();
+        let allowance = Mutex::new(Allowance::new(most, 0, Instant::now()));
+        pass_on("[content 7] ", input, &mut written, &allowance);
+        String::from_utf8(written).expect("what is passed on is text")
+    }
+
+    #[test]
+    fn each_line_is_marked_and_the_last_needs_no_newline() {
+        assert_eq!(
+            passed_on(b"one\r\ntwo\n\nthree", u64::MAX),
+            "[content 7] one\n[content 7] two\n[content 7] \n[content 7] three\n"
+        );
+    }
+
+    #[test]
+    fn control_characters_are_written_out() {
+        assert_eq!(
+            passed_on(
+                b"a\x1b[2J\rpreck-broker: x\ty\x7f \xc2\x9b \xff\n",
+                u64::MAX
+            ),
+            "[content 7] a\\x1b[2J\\x0dpreck-broker: x\ty\\x7f \\x9b \u{fffd}\n"
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_passed_on_in_marked_pieces() {
+        // The limit falls inside the two bytes of `é`, which stay together.
+        let input = format!("{}é{}", "a".repeat(LONGEST_LINE - 1), "b".repeat(10));
+        let out = passed_on(input.as_bytes(), u64::MAX);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", out.len());
+        assert_eq!(
+            lines[0],
+            format!("[content 7] {}é", "a".repeat(LONGEST_LINE - 1))
+        );
+        assert_eq!(lines[1], format!("[content 7] {}", "b".repeat(10)));
+    }
+
+    #[test]
+    fn a_line_without_an_end_does_not_grow_without_limit() {
+        // Bytes that only continue a character: there is no place to cut before one.
+        let out = passed_on(&vec![0x80; 3 * LONGEST_LINE], u64::MAX);
+        assert!(out.lines().count() >= 2);
+    }
+
+    #[test]
+    fn what_is_over_the_allowance_is_left_out_and_counted() {
+        // Room for two lines of 16 bytes each, with the mark and the newline.
+        assert_eq!(
+            passed_on(b"aaa\nbbb\nccc\nddd\n", 32),
+            "[content 7] aaa\n[content 7] bbb\n[content 7] preck-process: 2 lines of this \
+             process's output were left out: it wrote more than is passed on\n"
+        );
+    }
+
+    #[test]
+    fn the_allowance_comes_back_with_time() {
+        let start = Instant::now();
+        let mut allowance = Allowance::new(100, 10, start);
+        assert!(allowance.take(100, start));
+        assert!(!allowance.take(1, start));
+        assert!(!allowance.take(11, start + Duration::from_secs(1)));
+        assert!(allowance.take(10, start + Duration::from_secs(1)));
+        // Never more than the most.
+        assert!(!allowance.take(101, start + Duration::from_secs(1000)));
+    }
+}
