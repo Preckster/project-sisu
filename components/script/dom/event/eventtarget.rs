@@ -176,16 +176,21 @@ impl js::gc::Rootable for InlineEventListener {}
 /// Get a compiled representation of this event handler, compiling it from its
 /// raw source if necessary.
 /// <https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler>
+///
+/// Compiling reports the error of an attribute that is no function body, which runs the page's `onerror`, and that
+/// may set, change or remove this very handler. So neither the listener map nor the entry is borrowed while it runs.
 fn get_compiled_handler(
     cx: &mut JSContext,
-    inline_listener: &RefCell<InlineEventListener>,
+    entry: &RefCell<EventListenerEntry>,
     owner: &EventTarget,
     ty: &Atom,
 ) -> Option<CommonEventHandler> {
-    rooted!(&in(cx) let listener = mem::replace(
-        &mut *inline_listener.borrow_mut(),
-        InlineEventListener::Null,
-    ));
+    rooted!(&in(cx) let listener = match entry.borrow().listener {
+        EventListenerType::Inline(ref inline) => {
+            mem::replace(&mut *inline.borrow_mut(), InlineEventListener::Null)
+        },
+        EventListenerType::Additive(_) => return None,
+    });
     rooted!(&in(cx) let mut compiled = match &*listener {
         InlineEventListener::Null => None,
         InlineEventListener::Uncompiled(handler) => {
@@ -193,8 +198,11 @@ fn get_compiled_handler(
         },
         InlineEventListener::Compiled(handler) => Some(handler.clone()),
     });
-    if let Some(ref compiled) = *compiled {
-        *inline_listener.borrow_mut() = InlineEventListener::Compiled(compiled.clone());
+    // After a failure nothing is written back: what `onerror` has set in the meantime stays.
+    if let Some(ref compiled) = *compiled &&
+        let EventListenerType::Inline(ref inline) = entry.borrow().listener
+    {
+        *inline.borrow_mut() = InlineEventListener::Compiled(compiled.clone());
     }
     compiled.take()
 }
@@ -209,22 +217,6 @@ enum EventListenerType {
 impl js::gc::Rootable for EventListenerType {}
 
 impl EventListenerType {
-    fn get_compiled_listener(
-        &self,
-        cx: &mut JSContext,
-        owner: &EventTarget,
-        ty: &Atom,
-    ) -> Option<CompiledEventListener> {
-        match *self {
-            EventListenerType::Inline(ref inline) => {
-                get_compiled_handler(cx, inline, owner, ty).map(CompiledEventListener::Handler)
-            },
-            EventListenerType::Additive(ref listener) => {
-                Some(CompiledEventListener::Listener(listener.clone()))
-            },
-        }
-    }
-
     fn matches_additive(&self, callback: &EventListener) -> bool {
         matches!(self, Self::Additive(listener) if &**listener == callback)
     }
@@ -405,12 +397,15 @@ impl EventListenerEntry {
 
     /// <https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler>
     pub(crate) fn get_compiled_listener(
-        &self,
         cx: &mut JSContext,
+        entry: &RefCell<Self>,
         owner: &EventTarget,
         ty: &Atom,
     ) -> Option<CompiledEventListener> {
-        self.listener.get_compiled_listener(cx, owner, ty)
+        if let EventListenerType::Additive(ref listener) = entry.borrow().listener {
+            return Some(CompiledEventListener::Listener(listener.clone()));
+        }
+        get_compiled_handler(cx, entry, owner, ty).map(CompiledEventListener::Handler)
     }
 
     fn matches_additive(&self, phase: ListenerPhase, callback: &EventListener) -> bool {
@@ -454,15 +449,12 @@ impl EventListeners {
         owner: &EventTarget,
         ty: &Atom,
     ) -> Option<CommonEventHandler> {
-        for entry in &self.0 {
-            if let EventListenerType::Inline(ref inline) = entry.borrow().listener {
-                // Step 1.1-1.8 and Step 2
-                return get_compiled_handler(cx, inline, owner, ty);
-            }
-        }
-
-        // Step 2
-        None
+        let entry = self
+            .0
+            .iter()
+            .find(|entry| matches!(entry.borrow().listener, EventListenerType::Inline(_)))?;
+        // Step 1.1-1.8 and Step 2
+        get_compiled_handler(cx, entry, owner, ty)
     }
 
     fn has_listeners(&self) -> bool {
@@ -669,11 +661,9 @@ impl EventTarget {
         cx: &mut JSContext,
         ty: &Atom,
     ) -> Option<CommonEventHandler> {
-        let handlers = self.handlers.borrow();
-        handlers
-            .as_ref()?
-            .get(ty)
-            .and_then(|entry| entry.get_inline_listener(cx, self, ty))
+        // A copy of the list, so that `handlers` is not borrowed while the handler is compiled.
+        rooted!(&in(cx) let listeners = self.get_listeners_for(ty));
+        listeners.get_inline_listener(cx, self, ty)
     }
 
     /// Store the raw uncompiled event handler for on-demand compilation later.
@@ -867,12 +857,13 @@ impl EventTarget {
         // Step 3.9, subsection Scope steps 1-6
         let scopechain = js::rust::EnvironmentChain::new(cx, SupportUnscopables::Yes);
 
+        // `CompileFunction` takes the chain with the innermost scope first: the element, its form, the document.
         if let Some(element) = element {
-            scopechain.append(document.reflector().get_jsobject().get());
+            scopechain.append(element.reflector().get_jsobject().get());
             if let Some(form_owner) = form_owner {
                 scopechain.append(form_owner.reflector().get_jsobject().get());
             }
-            scopechain.append(element.reflector().get_jsobject().get());
+            scopechain.append(document.reflector().get_jsobject().get());
         }
 
         rooted!(&in(cx) let mut handler = unsafe {

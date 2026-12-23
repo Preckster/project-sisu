@@ -115,6 +115,16 @@ side_narrow_gap = 6.0
 side_narrow_top = 16.0
 side_narrow_edge = 22.0
 side_narrow_below = 760.0
+# The settings page: the room inside a row of a card and between its two sides, the width
+# of a list that opens, the height of a switch, the room over and under the heading of a
+# group, and the circle of a choice between two.
+row_pad = 11.0
+row_side = 14.0
+choice_width = 200.0
+switch_height = 22.0
+group_top = 14.0
+group_bottom = 2.0
+radio_size = 18.0
 panel_max_height = 460.0
 # The panels that open from the toolbar (the site's, the downloads, a notification), the card of
 # a question, the find bar's field and count, and the button of the downloads with its line.
@@ -130,6 +140,8 @@ icon_new_tab = 16.0
 icon_tab = 14.0
 icon_star = 16.0
 icon_site = 15.0
+# The sides of the icons in the field and on the rows and lists of Settings.
+icon_field = 15.0
 # Back and Forward, Reload, and the button of the downloads when it has no share to show.
 icon_history = 17.0
 icon_reload = 16.0

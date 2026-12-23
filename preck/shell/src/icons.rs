@@ -78,6 +78,9 @@ icons! {
     Keyboard => "keyboard",
     Accessibility => "person-wheelchair-mobility",
     About => "info",
+    Filter => "funnel",
+    Opens => "chevron-right",
+    OpensDown => "chevron-down",
 }
 
 impl From<Shape> for Icon {

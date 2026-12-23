@@ -1,0 +1,277 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Which items of `describe.rs` stand together on the page (rule EL2 of
+//! `docs/design/ux/settings.md`): a card holds the rows under one heading, and a row holds one
+//! setting with its sentence, its lines and its control. The list of items is not changed, so
+//! the accessibility tree and the order of reading are as they were.
+
+use std::ops::Range;
+
+use super::describe::{Item, Kind, Region};
+use super::page::Stop;
+
+/// A part of the category, by the places of its items in the list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Block {
+    /// A heading, or a line that belongs to no setting.
+    Alone(usize),
+    /// A card: one range of items for each of its rows.
+    Card(Vec<Range<usize>>),
+}
+
+/// Whether an item stands outside the cards.
+fn alone(item: &Item) -> bool {
+    match item.kind {
+        Kind::ModeGroup => true,
+        // A line of the page, or what is said under the two modes.
+        Kind::Status => item.depth == 1,
+        Kind::Heading(_) => item.depth == 1,
+        // "Put all settings back", "Undo" and the button under the results of a search.
+        Kind::Button => matches!(
+            item.stop,
+            Some(Stop::PutAllBack | Stop::Undo | Stop::FoundButton)
+        ),
+        _ => false,
+    }
+}
+
+/// Whether the button of an item is a row of its own: it is drawn as the chevron at the end of
+/// the row, and the whole row can be pressed.
+pub fn opens(item: &Item) -> bool {
+    item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
+}
+
+/// Whether a row begins with a line of text that names its setting. A line that is a stop of the
+/// keyboard (the version) is said by itself.
+pub fn named_by_text(row: &[Item]) -> bool {
+    row.len() > 1 && row[0].kind == Kind::Text && row[0].stop.is_none()
+}
+
+/// The name in such a line, and what stands with it (the folder, the place), which the line
+/// keeps apart by two spaces.
+pub fn name_and_rest(line: &str) -> (&str, Option<&str>) {
+    match line.split_once("  ") {
+        Some((name, rest)) => (name, Some(rest)),
+        None => (line, None),
+    }
+}
+
+/// Whether what a row holds stands under one another: a list and its entries, or a field.
+pub fn stacked(row: &[Item]) -> bool {
+    row.iter()
+        .any(|item| matches!(item.kind, Kind::List | Kind::Row | Kind::Field))
+}
+
+/// The parts of the category (the items of `Region::Main`), in their order. A setting begins at
+/// an item of depth one, and what is deeper belongs to it. A question is not put on cards: its
+/// items are each on their own.
+pub fn blocks(items: &[Item]) -> Vec<Block> {
+    let main = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.region == Region::Main);
+    let question = items.iter().any(|item| item.kind == Kind::Dialog);
+    let mut blocks: Vec<Block> = Vec::new();
+    // Whether the last block is a card that the next row may join.
+    let mut open = false;
+    for (index, item) in main {
+        // What is said after a switch of the mode is of both modes, and so of neither row.
+        let after_the_modes = item.kind == Kind::Status &&
+            matches!(blocks.last(), Some(Block::Card(rows))
+            if open && rows.last().is_some_and(|row| {
+                matches!(items[row.start].kind, Kind::Mode { .. })
+            }));
+        if question || alone(item) || after_the_modes {
+            blocks.push(Block::Alone(index));
+            open = false;
+            continue;
+        }
+        match blocks.last_mut() {
+            Some(Block::Card(rows)) if open => match rows.last_mut() {
+                Some(row) if item.depth > 1 && !matches!(item.kind, Kind::Mode { .. }) => {
+                    row.end = index + 1
+                },
+                _ => rows.push(index..index + 1),
+            },
+            _ => {
+                #[allow(clippy::single_range_in_vec_init)]
+                let first_row = vec![index..index + 1];
+                blocks.push(Block::Card(first_row));
+                open = true;
+            },
+        }
+    }
+    blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::describe::Act;
+
+    fn item(depth: u8, region: Region, kind: Kind) -> Item {
+        Item {
+            depth,
+            region,
+            kind,
+            name: String::new(),
+            label: String::new(),
+            description: Vec::new(),
+            value: String::new(),
+            stop: None,
+            inside: None,
+            act: Act::None,
+            place: None,
+            changed: false,
+            fixed: false,
+        }
+    }
+
+    fn main(depth: u8, kind: Kind) -> Item {
+        item(depth, Region::Main, kind)
+    }
+
+    #[test]
+    fn a_card_has_a_row_for_each_setting_and_ends_at_a_heading() {
+        let items = [
+            item(1, Region::Top, Kind::Search),
+            main(1, Kind::Heading(2)),
+            main(1, Kind::Switch { on: true }),
+            main(2, Kind::Text),
+            main(2, Kind::Status),
+            main(1, Kind::Choice { open: false }),
+            main(2, Kind::Button),
+            main(1, Kind::Heading(3)),
+            main(1, Kind::Text),
+        ];
+        assert_eq!(
+            blocks(&items),
+            [
+                Block::Alone(1),
+                Block::Card(vec![2..5, 5..7]),
+                Block::Alone(7),
+                Block::Card(std::iter::once(8..9).collect()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_status_of_the_page_stands_outside_the_cards() {
+        let items = [
+            main(1, Kind::Switch { on: false }),
+            main(1, Kind::Status),
+            main(1, Kind::Switch { on: false }),
+        ];
+        assert_eq!(
+            blocks(&items),
+            [
+                Block::Card(std::iter::once(0..1).collect()),
+                Block::Alone(1),
+                Block::Card(std::iter::once(2..3).collect()),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_mode_has_a_row_and_what_is_said_after_stands_under_the_card() {
+        let mode = Kind::Mode {
+            chosen: false,
+            moved: false,
+        };
+        let items = [
+            main(1, Kind::ModeGroup),
+            main(2, mode),
+            main(2, mode),
+            main(2, Kind::Status),
+            main(1, Kind::Switch { on: true }),
+        ];
+        assert_eq!(
+            blocks(&items),
+            [
+                Block::Alone(0),
+                Block::Card(vec![1..2, 2..3]),
+                Block::Alone(3),
+                Block::Card(std::iter::once(4..5).collect()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_with_a_list_or_a_field_is_not_in_two_columns() {
+        for kind in [Kind::List, Kind::Row, Kind::Field] {
+            assert!(stacked(&[main(1, Kind::Text), main(2, kind)]), "{kind:?}");
+        }
+        assert!(!stacked(&[
+            main(1, Kind::Switch { on: true }),
+            main(2, Kind::Text),
+            main(2, Kind::Button),
+        ]));
+    }
+
+    #[test]
+    fn the_button_that_puts_all_back_is_on_no_card() {
+        for stop in [Stop::PutAllBack, Stop::Undo, Stop::FoundButton] {
+            let mut button = main(1, Kind::Button);
+            button.stop = Some(stop);
+            let items = [main(1, Kind::Switch { on: true }), button];
+            assert_eq!(
+                blocks(&items),
+                [
+                    Block::Card(std::iter::once(0..1).collect()),
+                    Block::Alone(1)
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_has_no_card() {
+        let items = [
+            main(1, Kind::Dialog),
+            main(2, Kind::Text),
+            main(2, Kind::Button),
+        ];
+        assert_eq!(
+            blocks(&items),
+            [Block::Alone(0), Block::Alone(1), Block::Alone(2)]
+        );
+    }
+
+    #[test]
+    fn a_line_of_text_that_heads_a_row_is_its_name() {
+        let row = [main(1, Kind::Text), main(2, Kind::Button)];
+        assert!(named_by_text(&row));
+        assert!(!named_by_text(&row[..1]), "a line by itself");
+        assert!(!named_by_text(&[
+            main(1, Kind::Switch { on: true }),
+            main(2, Kind::Text)
+        ]));
+        let mut version = main(1, Kind::Text);
+        version.stop = Some(Stop::Thing("the version"));
+        assert!(!named_by_text(&[version, main(2, Kind::Text)]));
+        assert_eq!(
+            name_and_rest("Your place  No place chosen"),
+            ("Your place", Some("No place chosen"))
+        );
+        assert_eq!(name_and_rest("Search engine"), ("Search engine", None));
+    }
+
+    #[test]
+    fn only_the_button_of_a_setting_opens_with_its_whole_row() {
+        let button = |depth, stop| {
+            let mut button = main(depth, Kind::Button);
+            button.stop = Some(stop);
+            button
+        };
+        assert!(opens(&button(1, Stop::Thing("clear data"))));
+        assert!(!opens(&button(2, Stop::Thing("clear data"))));
+        assert!(!opens(&button(1, Stop::PutAllBack)));
+        let mut switch = main(1, Kind::Switch { on: true });
+        switch.stop = Some(Stop::Thing("downloads.ask"));
+        assert!(!opens(&switch));
+    }
+}

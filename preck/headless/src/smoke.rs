@@ -94,6 +94,14 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_frame_of_another_site_loads(&server, &options.load));
     report(check_page_left_while_frames_load(&server, &options.load));
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
+    for (first, mid) in [
+        ("same", "same"),
+        ("same", "other"),
+        ("other", "same"),
+        ("other", "other"),
+    ] {
+        report(check_back_over_a_frame(&server, first, mid, &options.load));
+    }
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
@@ -1009,6 +1017,63 @@ fn check_page_left_while_frames_load(server: &Server, options: &LoadOptions) -> 
             "expected {wanted:?}, got {:?}; the log ends:\n{log}",
             text.map(|text| text.trim().to_owned())
         )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// Back over a frame whose first page has to be loaded again, in a new process where no other page
+/// keeps the old one: `contentWindow` and `contentDocument` are those of the frame that is shown,
+/// before, during and after that load (issue #740). `first` and `mid` say whether the first page
+/// and the later ones are of the page's own origin (`same`) or of another site (`other`).
+fn check_back_over_a_frame(
+    server: &Server,
+    first: &str,
+    mid: &str,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!("frames: Back over a frame, first page {first}, later pages {mid}"),
+        problems: Vec::new(),
+    };
+    let url = server.url(&format!("/back-frames.html?first={first}&mid={mid}"));
+    let document = |which: &str, page: &'static str| {
+        if which == "same" { page } else { "hidden" }
+    };
+    let wanted = format!(
+        "back frame: before answer 1, document {}; during answer 3, document {}; after answer 1, \
+         document {}.",
+        document(first, "1"),
+        document(mid, "3"),
+        document(first, "1"),
+    );
+    let mut options = options.clone();
+    // One step of history is kept, so that going back two steps loads the page again.
+    options
+        .shell
+        .preferences
+        .push("session_history_max_length=1".to_owned());
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(&options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains(&wanted) => {},
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
