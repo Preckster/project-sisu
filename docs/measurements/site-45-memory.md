@@ -81,7 +81,9 @@ The front page as it is, release build, 1280x800:
 
 With 8, the run's control group peaked at 3.1 to 3.2 GiB, and the largest resident memory seen for
 one process, in a separate run of 40 seconds, was 3.8 GB. That is close to the 4 GB of the run, and
-the page still ends in its own error. This is why the limit is 8 and not 16.
+the page still ends in its own error. This is why the limit for videos is 8 and not 16. These runs
+counted the players for the whole process. For this page, one site and nobody clicking, that is the
+same count as for each script thread.
 
 With a script that stands in for the missing animation methods, and `dom_web_animations_enabled`
 on, the page stays up (heading and two videos present, peak 1.8 GB). The large picture area below
@@ -89,23 +91,47 @@ the header stays empty.
 
 These runs were made before `IntersectionObserver` was switched on for every page (#656).
 
+## What elements cost
+
+Peak memory of one process with N kept elements that have a source and do not play: release build of
+`dev` without a limit, under 4 GB, 25 seconds. "Sound" is a WAV file of a tenth of a second, "small
+video" is the web platform tests' `movie_300.mp4` (2.8 MB), "large video" is the site's file.
+
+| Element and source | 1 | 8 | 16 | 32 | 64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `audio`, sound | 203 MB | 208 MB | 212 MB | 221 MB | 238 MB |
+| `audio`, small video | 228 MB | 397 MB | 597 MB | 950 MB | 1.6 GB |
+| `audio`, large video | 527 MB | 2.8 GB | over 4 GB | over 4 GB | over 4 GB |
+| `video`, small video | 239 MB | 479 MB | 751 MB | 1.3 GB | 2.3 GB |
+
+An audio element decodes the picture of a video file too.
+
 ## What is mended
 
-- A content process holds at most **8 media players**. When all are taken, the garbage is
-  collected once, which frees the players of elements that the page has dropped. When there is
-  still no place, the element reports that its source cannot be used (an `error` event).
-- An element whose source cannot be played gives its player up, so that broken sources do not use
-  up the places.
+- Each script thread, that is each site of a tab, holds at most **8 media players for video elements
+  and 16 for audio elements**. A page cannot use up the places of another site. A page with frames of
+  several sites gets the limit for each.
+- When the places are taken, the garbage is collected once, which frees the players of elements that
+  the page has dropped. When there is still no place, the element reports that its source cannot be
+  used (an `error` event).
+- A refused element loads again when it is told to play. When a person has just clicked and there is
+  still no place, it gets a player beyond the limit: one for each click.
+- An element whose source cannot be played gives its player up, also a `<source>` child, and so does
+  one whose playback ends in a network or decoding error.
+
+On the front pages of target sites 1 to 45 (30 seconds each, nothing clicked or scrolled, a build
+that allowed 8 players in the whole process) only site 45 was refused a player, 100 times. So no
+other of these pages reached 8.
 
 The test page is `preck/headless/tests/pages/media-limit.html`.
 
 What this does not do:
 
-- It bounds the number of players, not their size. Larger videos than this site's take more.
-- The limit is per process, so the frames that share a process share the 8 places.
+- It bounds the number of players, not their size. Larger videos than this site's take more, and 16
+  audio elements that are each given a large video take more than 4 GB.
+- A player is not taken back from an element that is paused or out of view. A page that keeps more
+  elements than the limit gets an error for the others until they are told to play.
 - An element with `preload="none"` still takes a player, as before.
-- A page with more than 8 media elements that have a source, all kept, plays only 8 of them.
-  The others report an error and do not try again by themselves.
 - A page that goes on asking while all places are taken causes a collection for each request.
 
 ## Proposal: a memory limit for a content process

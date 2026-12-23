@@ -12,10 +12,10 @@
 <p id="out">waiting</p>
 <script>
   // Issue #661: each media element with something to load holds a player, with its decoders. A
-  // page may hold 8 for video elements and 32 for audio elements. It takes them all, asks for one
+  // page may hold 8 for video elements and 16 for audio elements. It takes them all, asks for one
   // more, and checks that players are given back and that other sites have places of their own.
   var VIDEOS = 8;
-  var AUDIOS = 32;
+  var AUDIOS = 16;
   var out = document.getElementById("out");
 
   // A tenth of a second of silence as a WAV file. A video element plays it too.

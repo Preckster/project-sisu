@@ -21,9 +21,10 @@ use std::thread::LocalKey;
 /// How many video elements may hold a player at the same time.
 const VIDEO_PLAYER_LIMIT: usize = 8;
 
-/// How many audio elements may hold a player at the same time. An audio element decodes no
-/// picture, so its player is much smaller, and pages make a dozen short sounds ahead of time.
-const AUDIO_PLAYER_LIMIT: usize = 32;
+/// How many audio elements may hold a player at the same time. The player of a sound is small, and
+/// pages make a dozen short sounds ahead of time. It is not higher because an audio element with a
+/// video file as its source holds as much memory as a video element does.
+const AUDIO_PLAYER_LIMIT: usize = 16;
 
 thread_local! {
     static VIDEO_PLAYERS: Cell<usize> = const { Cell::new(0) };
