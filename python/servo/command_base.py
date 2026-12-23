@@ -843,11 +843,20 @@ class CommandBase(object):
             if self.config["build"]["dom-backtrace"]:
                 features.append("js_backtrace")
             args += ["--features", " ".join(features)]
-        elif self.features and command == "rustc":
-            # `mach build` of one package (`-p`) leaves the engine's features alone: that package may not
-            # have them. The features that the person asked for with `--features` are passed on as they are,
-            # for example `./mach build -p preck-shell --features media-gstreamer` (docs/building.md). The
-            # test commands, which also name packages, are left as they were.
+        elif self.features and command in ("rustc", "test", "nextest", "bench", "llvm-cov"):
+            # `mach build` of one package (`-p`) and `mach test-unit`, which names every package, leave the
+            # engine's features alone: a package may not have them. The features that the person asked for
+            # with `--features` are passed on as they are, for example
+            # `./mach build -p preck-shell --features media-gstreamer` (docs/building.md). Cargo ends with
+            # an error when none of the named packages has one of them.
+            if use_boa and command != "rustc":
+                # The default features stay on here, and with both engines on the tests would be SpiderMonkey's.
+                print(
+                    "Error: `./mach test-unit` does not test the Boa build. Use Cargo for one package:\n"
+                    "  cargo test -p <package> --no-default-features --features boa\n"
+                    "docs/checks.md lists the commands of the Boa tests."
+                )
+                sys.exit(1)
             args += ["--features", " ".join(self.features)]
 
         if with_debug_assertions or self.config["build"]["debug-assertions"]:
