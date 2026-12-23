@@ -1277,6 +1277,92 @@ fn record_of(webview: WebViewId, pages: &[(PipelineId, bool)]) -> Arc<ProcessRec
     record
 }
 
+/// Whether the rule drops the message `name` for the window `webview`: it does not pass it on,
+/// and does not count a refusal.
+fn dropped(record: &Arc<ProcessRecord>, name: &str, webview: WebViewId, page: PipelineId) -> bool {
+    let before = record.refused();
+    let passed = embedder::rule(record, message(name, webview, page));
+    passed.is_none() && record.refused() == before
+}
+
+/// Check 26, a late message (issue #695): a page sends its load status, the next page takes the
+/// tab, and the first process reads the message then. It is not passed on and not counted.
+#[test]
+fn check_26_a_late_load_status_of_a_page_that_lost_the_tab_is_dropped_and_not_counted() {
+    let world = world();
+    let (webview, page, next) = (world.webview, world.page, pipeline(1, 10));
+    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+        // The next page is in the same process: its messages are the tab's, so what comes from
+        // the process is passed on, as before.
+        let same = record_of(webview, &[(page, false), (next, false)]);
+        same.activate_top_level(page, Epoch(1));
+        same.activate_top_level(next, Epoch(2));
+        assert!(
+            embedder::rule(&same, message(name, webview, page)).is_some(),
+            "{name}: the process still has the tab"
+        );
+
+        // The next page is in another process, and the constellation keeps the old one in the
+        // session history.
+        let left = record_of(webview, &[(page, false)]);
+        left.activate_top_level(page, Epoch(1));
+        assert!(
+            embedder::rule(&left, message(name, webview, page)).is_some(),
+            "{name}: in time"
+        );
+        left.leave_top_level(page);
+        assert!(dropped(&left, name, webview, page), "{name}: left");
+        // And then closes it.
+        left.release_pipeline(page);
+        assert!(dropped(&left, name, webview, page), "{name}: left, closed");
+
+        // The next page is in another process, and the old one is closed at once: the first,
+        // empty page of a window, or one whose navigation was not finished.
+        let closed = record_of(webview, &[(page, false)]);
+        closed.release_pipeline(page);
+        assert!(dropped(&closed, name, webview, page), "{name}: closed");
+
+        // A process that never had the tab is refused: it held an iframe of it, also one that
+        // was closed just now.
+        let frame = record_of(webview, &[(world.frame, true)]);
+        for closed_too in [false, true] {
+            if closed_too {
+                frame.release_pipeline(world.frame);
+            }
+            let before = frame.refused();
+            assert!(embedder::rule(&frame, message(name, webview, page)).is_none());
+            assert_eq!(frame.refused(), before + 1, "{name}: an iframe");
+        }
+        // And so is one that had the tab longer than the grace ago.
+        let long_ago = record_of(webview, &[(page, false), (world.frame, true)]);
+        long_ago.release_pipeline_at(page, Instant::now() - Duration::from_secs(11));
+        let before = long_ago.refused();
+        assert!(embedder::rule(&long_ago, message(name, webview, page)).is_none());
+        assert_eq!(long_ago.refused(), before + 1, "{name}: long ago");
+
+        // Having had one window's tab says nothing about another window, of which the process
+        // holds an iframe: with the page left, and with it closed.
+        let (other, frame_there) = (world.second_webview, pipeline(1, 20));
+        let two = record_of(webview, &[(page, false)]);
+        two.hold_pipeline_as(
+            frame_there,
+            other,
+            &url("http://www.own.example/frame.html"),
+            true,
+        );
+        two.activate_top_level(page, Epoch(1));
+        two.leave_top_level(page);
+        for closed_too in [false, true] {
+            if closed_too {
+                two.release_pipeline(page);
+            }
+            let before = two.refused();
+            assert!(embedder::rule(&two, message(name, other, frame_there)).is_none());
+            assert_eq!(two.refused(), before + 1, "{name}: another window");
+        }
+    }
+}
+
 /// Check 26, the accessibility tree: `accessibility_of_the_active_page` in `src/embedder.rs`, and
 /// what the constellation tells the record (`ProcessRecord::activate_top_level` and
 /// `leave_top_level`, from `set_frame_tree_for_webview`).
@@ -1371,6 +1457,10 @@ fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_l
     let (webview, page, frame) = (world.webview, world.page, world.frame);
     let (next, third) = (pipeline(1, 10), pipeline(1, 11));
     let top = |record: &ProcessRecord, name: &str| says(record, &message(name, webview, page));
+    // Since issue #695 a process that had the tab a moment ago is not refused: the message is
+    // dropped.
+    let late =
+        |record: &Arc<ProcessRecord>, name: &'static str| dropped(record, name, webview, page);
     for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
         // A page at the top whose navigation has started and that is not yet the window's page
         // (the load status `Started` comes before that), and one that is.
@@ -1402,18 +1492,14 @@ fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_l
         );
         // The next page is closed: what is left is a page of the history and an iframe.
         history.release_pipeline(next);
-        let reason = top(&history, name).expect_err(&format!("{name}: a page in the history"));
-        assert!(
-            reason.contains("page there that is the window's page"),
-            "{reason}"
-        );
+        assert!(late(&history, name), "{name}: a page in the history");
 
         // A page that the constellation closed, in its grace and after it, and a page that it
         // says it left.
         let closed = record_of(webview, &[(page, false)]);
         closed.activate_top_level(page, Epoch(1));
         closed.release_pipeline(page);
-        assert!(top(&closed, name).is_err(), "{name}: closed, in the grace");
+        assert!(late(&closed, name), "{name}: closed, in the grace");
         let closed_long_ago = record_of(webview, &[(page, false)]);
         closed_long_ago.activate_top_level(page, Epoch(1));
         closed_long_ago.release_pipeline_at(page, Instant::now() - Duration::from_secs(11));
@@ -1427,7 +1513,7 @@ fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_l
             "{name}: the third page is still loading"
         );
         left.release_pipeline(third);
-        assert!(top(&left, name).is_err(), "{name}: left");
+        assert!(late(&left, name), "{name}: left");
 
         // A window that the process holds no page of is refused first, as before.
         let elsewhere = says(

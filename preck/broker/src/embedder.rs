@@ -190,12 +190,16 @@ fn first_process_only(message: &'static str) -> Result<(), Refused> {
 /// page took the place of (it is in the session history, and a taken-over process would keep the
 /// old tab's name on screen), nor one that was closed (the window rule names it for a few seconds
 /// after it was closed, `RELEASED_GRACE`; this one not at all).
+///
+/// **A late message is not a refusal.** A page sends these, and the next page may take the tab
+/// before the first process has read them. A process that holds a page that was left, or that
+/// held one that was closed within `RELEASED_GRACE`, is not refused: [`rule`] drops the message.
 fn top_page_held(
     record: &ProcessRecord,
     message: &'static str,
     webview: WebViewId,
 ) -> Result<(), Refused> {
-    if record.speaks_for_the_top_of(webview) {
+    if record.speaks_for_the_top_of(webview) || record.spoke_for_the_top_of(webview) {
         return Ok(());
     }
     Err(Refused::new(
@@ -623,9 +627,22 @@ fn watch_the_answer(
     .expect("Failed to create the channel for the window's answer")
 }
 
-/// Check `message` and pass it on, or refuse it, record the refusal and answer it.
+/// Whether `message`, which [`check`] let by, comes too late to be passed on: it sets the tab's
+/// title, icon or load status, and no page of the process has the tab now (check 26).
+fn too_late(record: &ProcessRecord, message: &EmbedderMsg) -> bool {
+    match message {
+        EmbedderMsg::ChangePageTitle(webview, _) |
+        EmbedderMsg::SetFavicon(webview, _) |
+        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => !record.speaks_for_the_top_of(*webview),
+        _ => false,
+    }
+}
+
+/// Check `message` and pass it on, drop it if it comes too late, or refuse it, record the refusal
+/// and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<EmbedderMsg> {
     match check(record, &message) {
+        Ok(()) if too_late(record, &message) => None,
         Ok(()) => Some(match message {
             EmbedderMsg::RequestPermission(webview, feature, source, callback) => {
                 EmbedderMsg::RequestPermission(

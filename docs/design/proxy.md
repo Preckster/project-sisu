@@ -6,7 +6,7 @@
 
 # Design: proxy settings
 
-- **Status:** a specification. Of section 8, steps 2 to 5 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582)); what section 1 measured is from before them
+- **Status:** a specification. Of section 8, steps 2 to 5 and 7 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582), [#583](https://github.com/Preckster/project-sisu/issues/583)); what section 1 measured is from before them
 - **Date:** 22 December 2026
 - **Issue:** [#539](https://github.com/Preckster/project-sisu/issues/539), part 1
 - **Builds on:** [settings](ux/settings.md) (the group "Network" of General is its half of this design) and [own requests](own-requests.md), rules UR2 and UC7
@@ -62,7 +62,7 @@ A part of the engine that asks whether "the connection is direct" (XP10 to XP16)
 
 **XP1. One door.** One module of `components/net` opens every connection to another computer and makes every name lookup: the HTTP connector and WebSocket call it, and nothing else in the engine opens a socket. It is the only code that reads the configuration.
 
-**XP2. No fallback.** While the configuration is not `Direct`, a failure of the proxy (not there, refuses, wrong password, broken answer) fails the request. Nothing is tried another way, then or later.
+**XP2. No fallback.** While the configuration is not `Direct`, a failure of the proxy (not there, refuses, wrong password, broken answer) fails the request. Nothing is tried another way, then or later. A proxy that does not open the tunnel (`CONNECT` or SOCKS5) within the time limit of a connection (`network_connection_timeout`, 15 seconds) fails the request too. An `http:` request that an HTTP proxy forwards needs no tunnel, and waits for the proxy as it would for a server.
 
 **XP3. What cannot be read is `Refuse`.** An unknown scheme, a missing host, a port out of range, system settings that cannot be read or that need what the browser cannot do: all give `Refuse`, never `Direct`. An address in an environment variable or in the system's settings that names no scheme (`host:3128`) is an HTTP proxy, as it is read today.
 
@@ -88,7 +88,7 @@ The same holds for the window's own settings file. **A file that is there and ca
 
 **XP13. GStreamer does not use the network.** The criterion: **nothing that media can reach may open a connection or listen.** At start, the registry keeps only the plugins on a written list and drops every other one, so a plugin that a later GStreamer adds does not slip in. A plugin goes on the list when its elements open no connection; an element of a listed plugin that does is dropped by name. That rules out, among others, the adaptive streaming demuxers, `soup`, `curl`, `neon`, RTSP, RTMP, SRT, RIST, RFB, SDP, UDP and TCP. No URI handler for a network protocol remains. The one exception is what WebRTC itself needs to send (the plugin `nice`), which only `RTCPeerConnection` reaches and XP12 closes. The browser then does not say that it can play the types it lost. This holds **with and without a proxy**, because of M9. Media gets its bytes from `servosrc`, which the engine feeds. The test starts the browser, walks the registry and fails on a plugin that is not on the list and on any URI handler of a network protocol.
 
-**XP14. Certificates are checked without fetching anything.** While the connection is not direct, on Windows and macOS the engine's own verifier is used with the built-in roots and the roots the system holds locally (so a workplace's root still works). No revocation request and no fetch of a missing certificate is made. On Linux nothing changes. The cost: a revoked certificate is not noticed, and a site that sends an incomplete chain fails.
+**XP14. Certificates are checked without fetching anything.** While the connection is not direct, on Windows and macOS the engine's own verifier is used with the built-in roots and the roots the system holds locally (so a workplace's root still works). No revocation request and no fetch of a missing certificate is made. On Linux nothing changes. The cost: a revoked certificate is not noticed, and a site that sends an incomplete chain fails. The system's roots are read once in a run (`verifier_for` and `local_roots` in `components/net/connector.rs`), so a root that is installed while the browser runs is seen after a restart. Only the `ROOT` store is read on Windows: an intermediate certificate that the system holds is not used, and neither is the system's list of certificates that it distrusts.
 
 **XP15. The system is not asked where the computer is** while the connection is not direct: the system's location service sends on its own, outside any proxy of ours. A place the person chose is still given to sites they allow.
 

@@ -6,7 +6,9 @@
      file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
      The stubs of the Boa build that script can reach (issue #631, decision D6 of ../milestone-5.md): each throws a
-     NotSupportedError that names the milestone, and the page goes on. On the Boa build it must show what
+     NotSupportedError that names the milestone, and the page goes on. The last three lines are of issue #705: a
+     worklet, the shared memory that a page does not have, and FinalizationRegistry, which works. On the Boa build it
+     must show what
      build-check-stubs-expected.html shows; a milestone that ports one of them changes both. It needs an origin
      (IndexedDB, service workers), so check-page.sh serves it, with the preferences that it names. `reftest-wait`
      holds the picture back until the last line is there. -->
@@ -62,6 +64,23 @@ function store() {
     });
 }
 
+// What the callback of a FinalizationRegistry is given, once the garbage that this makes has started a collection.
+function collected() {
+    return new Promise(resolve => {
+        const registry = new FinalizationRegistry(resolve);
+        (() => registry.register({}, "called"))();
+        let rounds = 0;
+        (function litter() {
+            for (let i = 0; i < 10000; i++)
+                ({ i });
+            if (++rounds < 500)
+                setTimeout(litter, 0);
+            else
+                resolve("not called");
+        })();
+    });
+}
+
 (async () => {
     await attempt("structuredClone", () => structuredClone({ a: 1 }));
     await attempt("MessagePort.postMessage", () => new MessageChannel().port1.postMessage("a"));
@@ -86,6 +105,9 @@ function store() {
     await attempt("module Worker", () => new Worker(source, { type: "module" }));
     await attempt("SharedWorker", () => new SharedWorker("build-check-scripts.js"));
     await attempt("serviceWorker.register", () => navigator.serviceWorker.register("build-check-scripts.js"));
+    await attempt("CSS.paintWorklet", () => CSS.paintWorklet);
+    log("Atomics: " + typeof Atomics + ", SharedArrayBuffer: " + typeof SharedArrayBuffer);
+    log("the callback of a FinalizationRegistry: " + await collected());
     setTimeout(() => {
         log("the page goes on: 6 x 7 = " + 6 * 7);
         document.documentElement.classList.remove("reftest-wait");
