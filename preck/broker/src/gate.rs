@@ -136,6 +136,63 @@ where
         |_, _| {},
         || {},
         Some(turned_away),
+        None,
+    )
+}
+
+/// [`gate_answering`] and [`gate_late`] together.
+pub(crate) fn gate_answering_late<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    turned_away: TurnedAway<T>,
+    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        Some(turned_away),
+        Some(Box::new(late)),
+    )
+}
+
+/// Whether a message that was read after the record was closed, and was turned away because a
+/// sender in it can no longer be answered into, is one that the process had the right to send: it
+/// is then an honest message that comes late, dropped and not counted. It is the pure check of the
+/// channel's rule; the message is dropped whatever it says (`&mut` for a check that needs the
+/// message rewritten first).
+pub(crate) type Late<T> = Box<dyn Fn(&ProcessRecord, &mut T) -> bool + Send>;
+
+/// [`gate`], with `late` for the messages that are read after the record is closed ([`Late`]).
+pub(crate) fn gate_late<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        None,
+        Some(Box::new(late)),
     )
 }
 
@@ -158,10 +215,12 @@ where
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
-    gate_direct_inner(record, channel, target, rule, finish, passed, None)
+    gate_direct_inner(record, channel, target, rule, finish, passed, None, None)
 }
 
-fn gate_direct_inner<T, R, F, N>(
+// Each is a part of the gate that only some gates have.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gate_direct_inner<T, R, F, N>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
     target: GenericSender<T>,
@@ -169,6 +228,7 @@ fn gate_direct_inner<T, R, F, N>(
     finish: F,
     passed: N,
     turned_away: Option<TurnedAway<T>>,
+    late: Option<Late<T>>,
 ) -> GenericSender<T>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
@@ -202,7 +262,13 @@ where
                         Err(error) => Err(error),
                     };
                     match (received, scope.turned_away()) {
-                        (Ok(message), Some(why)) => {
+                        (Ok(mut message), Some(why)) => {
+                            if record.answers().is_closed() &&
+                                late.as_ref()
+                                    .is_some_and(|late| late(&record, &mut message))
+                            {
+                                continue;
+                            }
                             // Read whole, so every descriptor of it is held by `message`. Refused
                             // whole: nothing of it is passed on, and what is owed for it is
                             // written by the process's writer.

@@ -61,7 +61,7 @@ use servo_base::id::PipelineId;
 use webxr_api::{Error, Quitter, Registry, RegistryMsg, SessionMode};
 
 use crate::Refused;
-use crate::gate::gate_direct_notify;
+use crate::gate::gate_direct_inner;
 use crate::gpu::PendingReply;
 use crate::record::{ProcessRecord, WRITE_WINDOW};
 
@@ -697,11 +697,15 @@ where
     F: Fn() -> Prefs + Send + 'static,
 {
     let shared = Shared::default();
+    let prefs = Arc::new(Mutex::new(prefs));
+    let prefs_late = Arc::clone(&prefs);
+    let prefs = move || (prefs.lock().unwrap_or_else(PoisonError::into_inner))();
+    let for_late = shared.clone();
     let for_rule = shared.clone();
     let for_finish = shared.clone();
     let wake = registry.clone();
     let wake_at_the_end = registry.clone();
-    let gate = gate_direct_notify(
+    let gate = gate_direct_inner(
         record,
         CHANNEL,
         registry.sender(),
@@ -723,6 +727,18 @@ where
             }
         },
         move || wake.wake(),
+        None,
+        Some(Box::new(move |record, message| {
+            let prefs = (prefs_late.lock().unwrap_or_else(PoisonError::into_inner))();
+            check(
+                record,
+                &mut for_late.state(),
+                prefs,
+                Instant::now(),
+                message,
+            )
+            .is_ok()
+        })),
     );
     (Registry::for_process(gate), shared)
 }

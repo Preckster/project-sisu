@@ -359,6 +359,12 @@ impl Answers {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// Whether the process is gone ([`close`](Answers::close)): every sender that is read from
+    /// now on is turned away.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+
     /// The bounds that this process's answers are under.
     pub fn bounds(&self) -> AnswerBounds {
         self.bounds

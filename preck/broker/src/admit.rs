@@ -23,7 +23,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_answering, gate_direct};
+use crate::gate::{gate, gate_answering_late, gate_late};
 use crate::record::ProcessRecord;
 use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
@@ -101,12 +101,13 @@ pub fn admit_resource_threads(
 ) -> ResourceThreads {
     // A request that the process may not have answered into (it has as many senders in flight as
     // it may) is answered with a network error, so that the page does not wait for ever.
-    ResourceThreads::new(gate_answering(
+    ResourceThreads::new(gate_answering_late(
         record,
         resource::CHANNEL,
         resource_threads.core_thread.clone(),
         resource::rule,
         resource::turned_away,
+        |record, message| resource::check(record, message).is_ok(),
     ))
 }
 
@@ -115,32 +116,36 @@ pub fn admit_storage_threads(
     record: &Arc<ProcessRecord>,
     storage_threads: &StorageThreads,
 ) -> StorageThreads {
-    let client_storage = gate(
+    let client_storage = gate_late(
         record,
         storage::CLIENT_STORAGE,
         storage_threads.sender(),
         storage::client_storage_rule,
+        |record, message| storage::check_client_storage(record, message).is_ok(),
     );
     record.set_client_storage_gate(client_storage.clone());
     StorageThreads::new(
         client_storage,
-        gate(
+        gate_late(
             record,
             storage::INDEXED_DB,
             storage_threads.sender(),
             storage::indexed_db_rule,
+            |record, message| storage::check_indexed_db(record, message).is_ok(),
         ),
-        gate(
+        gate_late(
             record,
             storage::WEB_STORAGE,
             storage_threads.sender(),
             storage::web_storage_rule,
+            |record, message| storage::check_web_storage(record, message).is_ok(),
         ),
-        gate(
+        gate_late(
             record,
             storage::CACHE_STORAGE,
             storage_threads.sender(),
             storage::cache_storage_rule,
+            |record, message| storage::check_cache_storage(record, message).is_ok(),
         ),
     )
 }
@@ -152,7 +157,13 @@ pub fn admit_script_to_constellation(
     record: &Arc<ProcessRecord>,
     target: ScriptToConstellationSender,
 ) -> ScriptToConstellationSender {
-    gate(record, constellation::CHANNEL, target, constellation::rule)
+    gate_late(
+        record,
+        constellation::CHANNEL,
+        target,
+        constellation::rule,
+        constellation::late,
+    )
 }
 
 /// The channel to the constellation of a worker's manager process (check 37): what it sends passes
@@ -161,11 +172,14 @@ pub fn admit_worker_script_to_constellation(
     record: &Arc<ProcessRecord>,
     target: ScriptToConstellationSender,
 ) -> ScriptToConstellationSender {
-    gate(
+    gate_late(
         record,
         constellation::CHANNEL,
         target,
         constellation::worker_rule,
+        |record, message| {
+            constellation::worker_may_send(&message.2) && constellation::late(record, message)
+        },
     )
 }
 
@@ -186,11 +200,12 @@ pub fn admit_memory_profiler(
     record: &Arc<ProcessRecord>,
     target: &mem::ProfilerChan,
 ) -> mem::ProfilerChan {
-    mem::ProfilerChan(gate(
+    mem::ProfilerChan(gate_late(
         record,
         profilers::MEMORY_PROFILER,
         target.0.clone(),
         profilers::memory_rule,
+        profilers::late_memory,
     ))
 }
 
@@ -201,11 +216,12 @@ pub fn admit_time_profiler(
     target: &time::ProfilerChan,
 ) -> time::ProfilerChan {
     time::ProfilerChan(target.0.as_ref().map(|target| {
-        gate(
+        gate_late(
             record,
             profilers::TIME_PROFILER,
             target.clone(),
             profilers::time_rule,
+            |record, message| profilers::check_time(record, message).is_ok(),
         )
     }))
 }
@@ -231,11 +247,12 @@ pub fn admit_font_service(
     record: &Arc<ProcessRecord>,
     target: &SystemFontServiceProxySender,
 ) -> SystemFontServiceProxySender {
-    SystemFontServiceProxySender(gate_direct(
+    SystemFontServiceProxySender(gate_late(
         record,
         fonts::CHANNEL,
         target.0.clone(),
         fonts::rule,
+        |record, message| fonts::check(record, message).is_ok(),
     ))
 }
 
