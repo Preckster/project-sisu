@@ -26,7 +26,7 @@ impl MediaPlayerSlot {
     /// `None` when the process already holds as many media players as it may.
     pub(crate) fn take() -> Option<Self> {
         MEDIA_PLAYERS
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 (count < MEDIA_PLAYER_LIMIT).then_some(count + 1)
             })
             .ok()
