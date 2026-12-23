@@ -16,6 +16,7 @@ use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use uuid::Uuid;
 
+use crate::dom::animation::Animation;
 use crate::dom::bindings::root::{Dom, MutNullableDom};
 use crate::dom::bindings::trace::HashMapTracedValues;
 use crate::dom::bindings::weakref::WeakRef;
