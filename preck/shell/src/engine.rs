@@ -36,10 +36,11 @@ use servo::{
     NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest, PixelFormat,
     PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate, SoftwareRenderingContext,
     StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WheelDelta, WheelEvent, WheelMode,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::closed_tabs::ClosedTabs;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
@@ -50,6 +51,7 @@ use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Rou
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
+use crate::switch::WindowKind;
 
 mod clear;
 mod find;
@@ -368,13 +370,21 @@ struct Delegate(Rc<Shared>, Option<Hook>);
 
 /// The requests that no open tab is there for: a page whose tab has been closed can still have a
 /// beacon, a report or a request of a shared worker on the way. The blocker is asked about them
-/// too (issue #787). There is no page on screen for which a stop would be counted.
-struct NoTab(Option<Hook>);
+/// too (issue #787). There is no page on screen for which a stop would be counted. The page of
+/// the closed tab is remembered for them (`crate::closed_tabs`): a frame of another site does
+/// not know it.
+struct NoTab(Option<Hook>, Rc<RefCell<ClosedTabs<WebViewId>>>);
 
 impl ServoDelegate for NoTab {
     fn load_web_resource(&self, load: WebResourceLoad) {
         if let Some(hook) = &self.0 {
-            hook.intercept(load, None);
+            let tab = load.request().webview_id.and_then(|id| {
+                self.1
+                    .borrow_mut()
+                    .page_of(&id, Instant::now())
+                    .map(str::to_owned)
+            });
+            hook.intercept(load, tab.as_deref());
         }
     }
 }
@@ -404,13 +414,17 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
         PixelFormat::BGRA8 => {
             let mut pixels = image.unmultiply_data();
             pixels
-                .chunks_exact_mut(4)
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
                 .for_each(|pixel| pixel.swap(0, 2));
             pixels
         },
         PixelFormat::RGB8 => image
             .data()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
         PixelFormat::K8 => image
@@ -420,7 +434,9 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
             .collect(),
         PixelFormat::KA8 => image
             .data()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
             .collect(),
     };
@@ -847,6 +863,8 @@ pub struct Engine {
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
     blocker: Option<Hook>,
+    /// The pages of the tabs that have been closed, for the blocker.
+    closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
     /// What every page is given when it is made: the scale, the zoom, and whether the page of the
     /// window has the keyboard.
     scale: Cell<f32>,
@@ -934,7 +952,8 @@ impl Engine {
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
-        servo.set_delegate(Rc::new(NoTab(blocker.clone())));
+        let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
+        servo.set_delegate(Rc::new(NoTab(blocker.clone(), closed.clone())));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [
@@ -955,6 +974,7 @@ impl Engine {
             servo,
             context,
             blocker,
+            closed,
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
@@ -1035,7 +1055,17 @@ impl Engine {
         }
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.
-        drop(self.views.remove(index));
+        let view = self.views.remove(index);
+        // What it sent may still be on the way. There are no private windows yet.
+        if let Some(url) = view.webview.url() {
+            self.closed.borrow_mut().remember(
+                view.webview.id(),
+                url.to_string(),
+                WindowKind::Ordinary,
+                Instant::now(),
+            );
+        }
+        drop(view);
         if index < self.active {
             self.active -= 1;
         }

@@ -823,16 +823,20 @@ mod strings {
 }
 
 /// Get a `DomRoot<T>` for a DOM object accessible from a `HandleValue`: the DOM object that the wrapper stands
-/// for, if the value is a wrapper whose prototype id says that it is a `T` or derived from one.
+/// for, if the value is a wrapper whose prototype id says that it is a `T` or derived from one. A window proxy
+/// whose window the current realm may not reach is none, and no exception is left pending.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
 #[cfg(not(feature = "spidermonkey"))]
 #[allow(clippy::result_unit_err)]
-pub fn root_from_handlevalue<T>(_cx: &mut JSContext, v: HandleValue) -> Result<DomRoot<T>, ()>
+pub fn root_from_handlevalue<T>(cx: &mut JSContext, v: HandleValue) -> Result<DomRoot<T>, ()>
 where
     T: js::dom::DomObject,
 {
     let value = js::dom::interface::value_of(v);
-    js::dom::unwrap_dom_value::<T>(&value).ok_or(())
+    value
+        .as_object()
+        .and_then(|object| js::dom::unwrap_dom_of_script::<T>(cx, &object))
+        .ok_or(())
 }
 
 /// Get a `*const T` for a DOM object accessible from a `HandleValue`, as [`root_from_handlevalue`] finds it.
@@ -881,7 +885,9 @@ mod objects {
 
     use js::dom::interface::JsObject;
     use js::dom::proxy::proxy_target;
-    use js::dom::{DomObject as EngineDomObject, Reflector, unwrap_dom};
+    use js::dom::{
+        DomObject as EngineDomObject, Reflector, is_window_proxy, unwrap_dom, unwrap_dom_of_script,
+    };
     use js::interop::pointer_to_object;
 
     use super::*;
@@ -896,7 +902,9 @@ mod objects {
     }
 
     /// The DOM object that `object` is the wrapper of, or the proxy in front of the wrapper of, as the start of
-    /// every DOM object (a reflector), whatever its interface is.
+    /// every DOM object (a reflector), whatever its interface is. It asks no realm, so it is for what reads the
+    /// interface or the address only (`private_from_object`, `get_dom_class`), never for the conversion of a
+    /// value that script gave, which `unwrap_dom_of_script` is for.
     fn dom_object_of(object: &JsObject) -> Option<DomRoot<Reflector<()>>> {
         unwrap_dom::<Reflector<()>>(object)
     }
@@ -933,6 +941,8 @@ mod objects {
     ///
     /// Returns Err(()) if `obj` is not a wrapper of a DOM object that is a `T` or derived from one, by its
     /// prototype id. The pointer is good for as long as the wrapper is alive.
+    /// A window proxy is none: there is no context to ask which realm follows it (SpiderMonkey's static unwrap
+    /// refuses a wrapper too).
     ///
     /// # Safety
     /// `obj` must point to a valid, non-null JSObject.
@@ -943,26 +953,31 @@ mod objects {
     {
         // SAFETY: as for the caller.
         let object = unsafe { object_at(obj) }.ok_or(())?;
+        if is_window_proxy(obj) {
+            return Err(());
+        }
         let root = unwrap_dom::<T>(&object).ok_or(())?;
         Ok(&*root as *const T)
     }
 
-    /// Get a `*const T` for a DOM object accessible from a `JSObject`. There is no security wrapper to unwrap
-    /// first, so it is [`native_from_object_static`].
+    /// Get a `*const T` for a DOM object accessible from a `JSObject`. A window proxy is followed only if the
+    /// current realm may reach its window.
     ///
     /// # Safety
     /// obj must point to a valid, non-null JS object.
     /// cx must point to a valid, non-null JS context.
     #[allow(clippy::result_unit_err)]
     pub unsafe fn native_from_object<T>(
-        _cx: &mut JSContext,
+        cx: &mut JSContext,
         obj: *mut JSObject,
     ) -> Result<*const T, ()>
     where
         T: DomObject + IDLInterface + EngineDomObject,
     {
         // SAFETY: as for the caller.
-        unsafe { native_from_object_static(obj) }
+        let object = unsafe { object_at(obj) }.ok_or(())?;
+        let root = unwrap_dom_of_script::<T>(cx, &object).ok_or(())?;
+        Ok(&*root as *const T)
     }
 
     /// Get a `DomRoot<T>` for the given DOM object, checking if the object is of the correct type.
@@ -974,7 +989,7 @@ mod objects {
     /// cx must point to a valid, non-null JS context.
     #[allow(clippy::result_unit_err)]
     pub unsafe fn root_from_object<T>(
-        _cx: &mut JSContext,
+        cx: &mut JSContext,
         obj: *mut JSObject,
     ) -> Result<DomRoot<T>, ()>
     where
@@ -982,7 +997,7 @@ mod objects {
     {
         // SAFETY: as for the caller.
         let object = unsafe { object_at(obj) }.ok_or(())?;
-        unwrap_dom::<T>(&object).ok_or(())
+        unwrap_dom_of_script::<T>(cx, &object).ok_or(())
     }
 
     /// What `get_dom_class` finds on Boa. SpiderMonkey's `DOMClass` is a table in the class of an object, with

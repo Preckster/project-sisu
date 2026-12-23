@@ -1234,6 +1234,11 @@ jobs:
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
 
+      # A retry keeps a run green, so the tests that needed one are named (issue #879).
+      - name: Name the tests that passed only on a retry (etc\ci\flaky_tests.py)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: python etc/ci/flaky_tests.py target/nextest/ci/junit.xml
+
       - name: Remove the test root (XP14)
         if: ${{ always() && env.PRECK_TEST_ROOT_THUMBPRINT != '' }}
         run: Remove-Item "Cert:\LocalMachine\Root\$env:PRECK_TEST_ROOT_THUMBPRINT"
