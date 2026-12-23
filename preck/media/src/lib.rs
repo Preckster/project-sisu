@@ -23,7 +23,7 @@ pub mod rules;
 mod server;
 
 pub use crate::protocol::{Event, FromMedia, TimeRanges, ToMedia, TypeTable};
-pub use crate::proxy::{RemoteBackend, Timeouts};
+pub use crate::proxy::{Channels, RemoteBackend, Starter, Timeouts};
 pub use crate::rules::Refusals;
 pub use crate::server::serve;
 
