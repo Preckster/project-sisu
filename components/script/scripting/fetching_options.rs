@@ -2,6 +2,11 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+#[cfg(feature = "boa")]
+use std::cell::RefCell;
+#[cfg(feature = "boa")]
+use std::rc::Rc;
+
 use js::context::JSContext;
 #[cfg(feature = "spidermonkey")]
 use js::jsval::UndefinedValue;
@@ -127,29 +132,9 @@ impl BaseScript {
     }
 }
 
-/// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
-///
-/// On Boa there is no running script to ask yet: a timer is set by script, which is milestone 5.
-#[cfg(not(feature = "spidermonkey"))]
-pub(crate) fn active_script_fetch_info(_cx: &mut JSContext) -> Option<BaseScript> {
-    js::boa_stub!(
-        "the script that is running, for a timer's fetch options",
-        "5"
-    )
-}
-
-#[cfg(feature = "spidermonkey")]
-#[expect(unsafe_code)]
-/// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
-pub(crate) fn active_script_fetch_info(cx: &mut JSContext) -> Option<BaseScript> {
-    rooted!(&in(cx) let mut value = UndefinedValue());
-    unsafe { JS_GetScriptedCallerPrivate(cx, value.handle_mut()) };
-
-    // Step 7. Let initiating script be the active script.
-    let initiating_script = unsafe { module_script_from_reference_private(value.handle()) }?;
-
-    // Step 9.8.4. If initiating script is not null, then:
-
+/// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>, step 9.8.4: what a timer whose handler
+/// is a string keeps of the script that sets it.
+fn kept_for_a_timer(initiating_script: &BaseScript) -> BaseScript {
     // Step 9.8.4.1. Set fetch options to a script fetch options whose
     let fetch_options = ScriptFetchOptions {
         // cryptographic nonce is initiating script's fetch options's cryptographic nonce,
@@ -170,5 +155,47 @@ pub(crate) fn active_script_fetch_info(cx: &mut JSContext) -> Option<BaseScript>
     // Step 9.8.4.2. Set base URL to initiating script's base URL.
     let base_url = initiating_script.base_url.clone();
 
-    Some(BaseScript::new(base_url, fetch_options))
+    BaseScript::new(base_url, fetch_options)
+}
+
+// Boa has nothing like SpiderMonkey's private value of a script that a function can be asked for, so the classic
+// scripts that are running are listed here. A function that is called after its script has run (a listener, a
+// timer's function, a promise's reaction) therefore has no script: a timer that it sets gets the defaults.
+#[cfg(feature = "boa")]
+thread_local! {
+    static RUNNING_SCRIPTS: RefCell<Vec<Rc<BaseScript>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Calls `run` with `script` as the script that is running.
+#[cfg(feature = "boa")]
+pub(crate) fn while_running<R>(script: Rc<BaseScript>, run: impl FnOnce() -> R) -> R {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            RUNNING_SCRIPTS.with_borrow_mut(Vec::pop);
+        }
+    }
+    RUNNING_SCRIPTS.with_borrow_mut(|running| running.push(script));
+    let _leave = Leave;
+    run()
+}
+
+/// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
+#[cfg(feature = "boa")]
+pub(crate) fn active_script_fetch_info(_cx: &mut JSContext) -> Option<BaseScript> {
+    // Step 7. Let initiating script be the active script.
+    RUNNING_SCRIPTS.with_borrow(|running| running.last().map(|script| kept_for_a_timer(script)))
+}
+
+#[cfg(feature = "spidermonkey")]
+#[expect(unsafe_code)]
+/// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
+pub(crate) fn active_script_fetch_info(cx: &mut JSContext) -> Option<BaseScript> {
+    rooted!(&in(cx) let mut value = UndefinedValue());
+    unsafe { JS_GetScriptedCallerPrivate(cx, value.handle_mut()) };
+
+    // Step 7. Let initiating script be the active script.
+    let initiating_script = unsafe { module_script_from_reference_private(value.handle()) }?;
+
+    Some(kept_for_a_timer(initiating_script))
 }

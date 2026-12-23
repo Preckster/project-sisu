@@ -71,6 +71,7 @@ use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::HistoryStateId;
 use servo_config::pref;
+use servo_url::origin::Scheme;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::mpsc::{
@@ -85,8 +86,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CertificateErrorOverrideManager, HandshakeCutOff, ServoClient, TlsHandshakeInfo,
-    create_tls_config,
+    CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, ServoClient,
+    TlsHandshakeInfo, create_tls_config,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -99,6 +100,7 @@ use crate::devtools::{
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
+use crate::door::{ProxyConfig, Refusal};
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::FetchParams;
@@ -140,6 +142,8 @@ pub struct HttpState {
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
     pub client: ServoClient,
+    /// For the connections that `client` does not make: WebSocket.
+    pub proxy: StdArc<ProxyConfig>,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 }
@@ -743,12 +747,23 @@ async fn obtain_response(
         })
         .map_err(move |error| {
             warn!("network error: {error:?}");
-            let mut causes = std::iter::successors(
-                Some(&error as &(dyn std::error::Error + 'static)),
-                |cause| cause.source(),
-            );
-            if causes.any(|cause| cause.is::<HandshakeCutOff>()) {
+            let causes = || {
+                std::iter::successors(
+                    Some(&error as &(dyn std::error::Error + 'static)),
+                    |cause| cause.source(),
+                )
+            };
+            if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
+            }
+            // hyper says no more than that the connection failed. Why the door refused it is
+            // for the person to read. `source()` of a `ConnectionError` skips its own error.
+            let refusal = causes().find_map(|cause| match cause.downcast_ref() {
+                Some(ConnectionError::ProxyError(inner)) => inner.downcast_ref::<Refusal>(),
+                _ => None,
+            });
+            if let Some(refusal) = refusal {
+                return NetworkError::HttpError(refusal.to_string());
             }
             NetworkError::from_hyper_error(
                 &error,
@@ -2167,7 +2182,7 @@ fn cross_origin_resource_policy_internal_check(
                 // origin’s scheme is "https" or response’s URL’s scheme is not "https"
                 if let Origin::Origin(request_origin) = origin &&
                     is_schemelessy_same_site(request_origin, &response_url.origin()) &&
-                    (request_origin.scheme() == Some("https") ||
+                    (request_origin.scheme() == Some(&Scheme::Https) ||
                         response_url.scheme() != "https")
                 {
                     return CrossOriginResourcePolicy::Allowed;
@@ -2989,13 +3004,15 @@ pub fn serialize_origin(origin: &ImmutableOrigin) -> headers::Origin {
         ImmutableOrigin::Tuple(scheme, host, port) => {
             // Note: This must be kept in sync with `Origin::ascii_serialization()`, which does not
             // use the port number when a default port is used.
-            let port = match (scheme.as_ref(), port) {
-                ("http" | "ws", 80) | ("https" | "wss", 443) | ("ftp", 21) => None,
+            let port = match (scheme, port) {
+                (Scheme::Http | Scheme::Ws, 80) |
+                (Scheme::Https | Scheme::Wss, 443) |
+                (Scheme::Ftp, 21) => None,
                 _ => Some(*port),
             };
 
             // TODO: Ensure that hyper/servo don't disagree about valid origin headers
-            headers::Origin::try_from_parts(scheme, &host.to_string(), port)
+            headers::Origin::try_from_parts(scheme.as_str(), &host.to_string(), port)
                 .unwrap_or(headers::Origin::NULL)
         },
     }
@@ -3037,7 +3054,7 @@ fn append_a_request_origin_header(request: &mut Request) {
                     // If request’s origin is a tuple origin, its scheme is "https", and
                     // request’s current URL’s scheme is not "https", then set serializedOrigin to `null`.
                     if let ImmutableOrigin::Tuple(scheme, _, _) = &request_origin &&
-                        scheme == "https" &&
+                        scheme == &Scheme::Https &&
                         request.current_url().scheme() != "https"
                     {
                         serialized_origin = headers::Origin::NULL;

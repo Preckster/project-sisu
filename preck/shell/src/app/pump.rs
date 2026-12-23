@@ -156,7 +156,12 @@ impl App {
         script.see_tabs(tab_facts, self.tabs.active_index(), self.remembered.clone());
         script.see_notification(self.notifications.shown().is_some());
         script.see_field(&self.tabs.active().address, self.access.caret);
-        match script.poll(&self.tabs.active().page, self.frames, self.redraws, focus) {
+        let action = script.poll(&self.tabs.active().page, self.frames, self.redraws, focus);
+        // Said before the action is done, which may be what hangs.
+        if let Some(step) = script.step() {
+            limit::step(&step);
+        }
+        match action {
             Some(action) => Task::batch([moved, self.perform(action)]),
             None => moved,
         }
@@ -258,9 +263,11 @@ impl App {
                 }
                 if passed && self.options.stats && self.frame.is_some() {
                     // Time some redraws of the whole window first; the report comes after.
+                    limit::step("timing redraws of the window");
                     return self.bench_round(Bench::default(), None);
                 }
                 self.print_stats();
+                limit::step("closing the window and the engine");
                 exit()
             },
         }
@@ -281,6 +288,7 @@ impl App {
         }
         if bench.rounds >= BENCH_ROUNDS {
             self.print_stats();
+            limit::step("closing the window and the engine");
             return exit();
         }
         bench.started = Some(Instant::now());

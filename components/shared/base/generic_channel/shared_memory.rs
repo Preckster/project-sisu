@@ -11,7 +11,7 @@ use malloc_size_of::MallocSizeOf;
 use serde::de::VariantAccess;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::generic_channel::use_ipc;
+use crate::generic_channel::{answers, use_ipc};
 
 #[derive(Clone)]
 pub struct GenericSharedMemory(GenericSharedMemoryVariant);
@@ -163,6 +163,8 @@ impl Serialize for GenericSharedMemory {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match &self.0 {
             GenericSharedMemoryVariant::Ipc(memory) => {
+                // A measure of an answer counts the region by its length (see `answer_size`).
+                answers::note_region(memory.len());
                 s.serialize_newtype_variant("GenericSharedMemory", 0, "Ipc", memory)
             },
             GenericSharedMemoryVariant::InProcess(arc) => {

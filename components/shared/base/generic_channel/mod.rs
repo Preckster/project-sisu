@@ -17,9 +17,15 @@ use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, SerDeError};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
-use serde::de::VariantAccess;
+use serde::de::{DeserializeOwned, VariantAccess};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod answers;
+pub use answers::{
+    ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
+    LaterScope, StreamOf, answer_size, forward_ipc_stream, proxy_ipc_sender, proxy_ipc_stream,
+    read_answers_through,
+};
 mod callback;
 pub use callback::GenericCallback;
 mod lazy_callback;
@@ -142,11 +148,27 @@ impl<T: Serialize> Serialize for GenericSender<T> {
     }
 }
 
+impl<T: Serialize + DeserializeOwned + Send + 'static> GenericSender<T> {
+    /// For a sender that a thread of the first process read **without** a scope (a gate that
+    /// reads through the IPC router, as the paint gate does, whose timing the page depends on):
+    /// the sender that the first process answers into instead, which never waits for the
+    /// process (F31, [`proxy_ipc_sender`]). A sender that is not between processes is itself.
+    pub fn proxied(self, scope: &std::sync::Arc<dyn AnswerScope>) -> Result<Self, String> {
+        match self.0 {
+            GenericSenderVariants::Ipc(sender) => proxy_ipc_sender(scope, sender)
+                .map(|sender| GenericSender(GenericSenderVariants::Ipc(sender))),
+            other @ GenericSenderVariants::Crossbeam(_) => Ok(GenericSender(other)),
+        }
+    }
+}
+
 struct GenericSenderVisitor<T> {
     marker: PhantomData<T>,
 }
 
-impl<'de, T: Serialize + Deserialize<'de>> serde::de::Visitor<'de> for GenericSenderVisitor<T> {
+impl<'de, T: Serialize + DeserializeOwned + Send + 'static> serde::de::Visitor<'de>
+    for GenericSenderVisitor<T>
+{
     type Value = GenericSenderVariants<T>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
@@ -166,9 +188,14 @@ impl<'de, T: Serialize + Deserialize<'de>> serde::de::Visitor<'de> for GenericSe
         let (variant_name, variant_data): (GenericSenderVariantNames, _) = data.variant()?;
 
         match variant_name {
-            GenericSenderVariantNames::Ipc => variant_data
-                .newtype_variant::<ipc_channel::ipc::IpcSender<T>>()
-                .map(|sender| GenericSenderVariants::Ipc(sender)),
+            GenericSenderVariantNames::Ipc => {
+                let sender = variant_data.newtype_variant::<ipc_channel::ipc::IpcSender<T>>()?;
+                // A thread of the first process that reads a content process's messages answers
+                // into a sender of its own instead of the one the process wrote (F31).
+                answers::intercept(sender)
+                    .map(GenericSenderVariants::Ipc)
+                    .map_err(serde::de::Error::custom)
+            },
             GenericSenderVariantNames::Crossbeam => {
                 if use_ipc() {
                     return Err(serde::de::Error::custom(
@@ -187,7 +214,7 @@ impl<'de, T: Serialize + Deserialize<'de>> serde::de::Visitor<'de> for GenericSe
     }
 }
 
-impl<'a, T: Serialize + Deserialize<'a>> Deserialize<'a> for GenericSender<T> {
+impl<'a, T: Serialize + DeserializeOwned + Send + 'static> Deserialize<'a> for GenericSender<T> {
     fn deserialize<D>(d: D) -> Result<GenericSender<T>, D::Error>
     where
         D: Deserializer<'a>,
@@ -563,6 +590,12 @@ where
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match &self.0 {
             GenericReceiverVariants::Ipc(receiver) => {
+                if answers::measuring() {
+                    // Serializing a receiver takes its descriptor out of it. The answer that is
+                    // being measured is sent afterwards, so a measure serializes the place of the
+                    // descriptor (an index, as in the message) and leaves the receiver as it is.
+                    return s.serialize_newtype_variant("GenericReceiver", 0, "Ipc", &0usize);
+                }
                 s.serialize_newtype_variant("GenericReceiver", 0, "Ipc", receiver)
             },
             GenericReceiverVariants::Crossbeam(receiver) => {

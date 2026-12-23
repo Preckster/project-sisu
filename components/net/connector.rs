@@ -8,22 +8,18 @@ use std::convert::TryFrom;
 use std::error::Error;
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
 use std::{fmt, io};
 
+use futures::Future;
 use futures::task::{Context, Poll};
-use futures::{Future, TryFutureExt};
-use http::uri::{Authority, Uri as Destination};
+use http::uri::Uri as Destination;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Bytes;
 use hyper::rt::Executor;
 use hyper_rustls::{HttpsConnector as HyperRustlsHttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::proxy::Tunnel;
-use hyper_util::client::legacy::connect::{
-    Connected, Connection, HttpConnector as HyperHttpConnector,
-};
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::client::legacy::connect::{Connected, Connection};
+use hyper_util::rt::TokioTimer;
 use log::warn;
 use parking_lot::Mutex;
 use rustls::client::danger::ServerCertVerifier;
@@ -32,11 +28,10 @@ use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use servo_config::pref;
-use tokio::net::TcpStream;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
-use crate::hosts::replace_host;
+use crate::door::{Door, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
 
@@ -44,62 +39,6 @@ pub const BUF_SIZE: usize = 32768;
 pub const ALPN_H2: &str = "h2";
 
 const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
-
-#[derive(Clone)]
-pub struct ServoHttpConnector {
-    inner: HyperHttpConnector,
-}
-
-impl ServoHttpConnector {
-    fn new() -> ServoHttpConnector {
-        let mut inner = HyperHttpConnector::new();
-        inner.enforce_http(false);
-        inner.set_happy_eyeballs_timeout(None);
-        inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
-        ServoHttpConnector { inner }
-    }
-}
-
-impl Service<Destination> for ServoHttpConnector {
-    type Response = TokioIo<TcpStream>;
-    type Error = ConnectionError;
-    type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
-
-    fn call(&mut self, dest: Destination) -> Self::Future {
-        // Perform host replacement when making the actual TCP connection.
-        let mut new_dest = dest.clone();
-        let mut parts = dest.into_parts();
-
-        if let Some(auth) = parts.authority {
-            let host = auth.host();
-            let host = replace_host(host);
-
-            let authority = if let Some(port) = auth.port() {
-                format!("{}:{}", host, port.as_str())
-            } else {
-                (*host).to_string()
-            };
-
-            if let Ok(authority) = Authority::from_maybe_shared(authority) {
-                parts.authority = Some(authority);
-                if let Ok(dest) = Destination::from_parts(parts) {
-                    new_dest = dest
-                }
-            }
-        }
-
-        Box::pin(
-            self.inner
-                .call(new_dest)
-                .map_err(|error| ConnectionError::HttpError(BoxError::from(error))),
-        )
-    }
-
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Ok(()).into()
-    }
-}
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -352,7 +291,6 @@ fn is_cut_off_in_handshake(error: &BoxError) -> bool {
         })
 }
 
-pub type Connector = InstrumentedConnector<ServoHttpConnector>;
 pub type TlsConfig = ClientConfig;
 
 #[derive(Clone, Debug, Default)]
@@ -645,7 +583,7 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
 pub type BoxedBody = BoxBody<Bytes, hyper::Error>;
 
 #[derive(Debug)]
-/// The error type for the MaybeProxyConnector
+/// The error type of the door (`door.rs`).
 pub enum ConnectionError {
     HttpError(BoxError),
     // It looks like currently the type is not exported.
@@ -667,73 +605,15 @@ impl std::error::Error for ConnectionError {
     }
 }
 
-#[derive(Clone)]
-/// A proxy connector. This will automatically open a proxy connection if the uri matches the proxy uri.
-/// Also respects 'no_proxy'.
-pub struct ProxyConnector {
-    /// A client without proxy for `no_proxy` matches.
-    client: ServoHttpConnector,
-    /// Matcher to see if we should forward to the proxy or not.
-    matcher: std::sync::Arc<hyper_util::client::proxy::matcher::Matcher>,
-}
+pub type ServoClient = Client<InstrumentedConnector<Door>, BoxedBody>;
 
-impl ProxyConnector {
-    fn new() -> Self {
-        let matcher_builder = hyper_util::client::proxy::matcher::Matcher::builder()
-            .http(servo_config::pref!(network_http_proxy_uri))
-            .https(servo_config::pref!(network_https_proxy_uri))
-            .no(servo_config::pref!(network_http_no_proxy));
-        ProxyConnector {
-            client: ServoHttpConnector::new(),
-            matcher: std::sync::Arc::new(matcher_builder.build()),
-        }
-    }
-}
-
-// Just forward everything to the inner type except that we modify the errors returned.
-impl Service<Destination> for ProxyConnector {
-    type Response = TokioIo<TcpStream>;
-    type Error = ConnectionError;
-    type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.client
-            .poll_ready(cx)
-            .map_err(|error| ConnectionError::ProxyError(BoxError::from(error)))
-    }
-
-    fn call(&mut self, req: Destination) -> Self::Future {
-        match self.matcher.intercept(&req) {
-            Some(intercept) => {
-                let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
-                let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-                    tunnel.with_auth(auth.clone())
-                } else {
-                    tunnel
-                }
-                .call(req)
-                .map_err(|error| ConnectionError::ProxyError(BoxError::from(error)));
-                Box::pin(final_tunnel)
-            },
-            None => Box::pin(
-                self.client
-                    .call(req)
-                    .map_err(|error| ConnectionError::ProxyError(BoxError::from(error))),
-            ),
-        }
-    }
-}
-
-pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
-
-pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
+pub fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(ProxyConnector::new());
+        .wrap_connector(Door::new(proxy));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)

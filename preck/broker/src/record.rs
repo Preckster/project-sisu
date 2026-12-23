@@ -29,10 +29,12 @@ use servo_base::id::{
     BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
     ScriptEventLoopId, WebViewId,
 };
+use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 
+use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
@@ -424,6 +426,21 @@ impl Refusal {
     }
 }
 
+/// Whether the scheme of an origin is written in a way that the first process never writes it:
+/// as [`Scheme::Other`] with the text of a scheme that has a variant of its own (`https`), in
+/// whatever case. Such an origin is not equal to the real one of the same address, though both
+/// read the same as text and have the same site: a map of the first process that is kept by
+/// origin would have a second entry for it, and a rule about the scheme would not see it.
+/// `Scheme::from` makes the real one for every address.
+fn has_a_misspelt_scheme(origin: &ImmutableOrigin) -> bool {
+    match origin.scheme() {
+        Some(Scheme::Other(text)) => {
+            !matches!(Scheme::from(text.to_ascii_lowercase()), Scheme::Other(_))
+        },
+        _ => false,
+    }
+}
+
 /// The site of an origin: the registrable domain of its host, or the host if it is not a domain.
 /// An opaque origin has none.
 fn site_of_origin(origin: &ImmutableOrigin) -> Option<Host> {
@@ -543,13 +560,19 @@ pub struct ProcessRecord {
     /// Whether the first message that passes on each channel is written to standard error
     /// ([`announce_passes`](ProcessRecord::announce_passes)).
     announce: std::sync::atomic::AtomicBool,
+    /// The scope that the gates read the process's messages in, so that the first process
+    /// answers into the senders that the process wrote without waiting for the process (F31,
+    /// `crate::answers`).
+    answers: Arc<Answers>,
 }
 
 impl ProcessRecord {
     /// A record for the content process that `label` names. It holds nothing yet.
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
+        let label = label.into();
         Arc::new(ProcessRecord {
-            label: label.into(),
+            answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
+            label,
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
@@ -565,8 +588,19 @@ impl ProcessRecord {
 
     /// A record whose refusals are kept and counted but not written to standard error.
     pub fn quiet(label: impl Into<String>) -> Arc<ProcessRecord> {
+        ProcessRecord::quiet_with_answer_bounds(label, AnswerBounds::default())
+    }
+
+    /// [`quiet`](ProcessRecord::quiet), with other bounds on the answers that the first process
+    /// may owe the process than the engine's (F31): for a test that fills them.
+    pub fn quiet_with_answer_bounds(
+        label: impl Into<String>,
+        bounds: AnswerBounds,
+    ) -> Arc<ProcessRecord> {
+        let label = label.into();
         Arc::new(ProcessRecord {
-            label: label.into(),
+            answers: Arc::new(Answers::new(&label, false, bounds)),
+            label,
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
@@ -588,6 +622,13 @@ impl ProcessRecord {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// The scope that a gate reads this process's messages in (F31, [`crate::answers`]), and
+    /// what it counts: the senders that the first process answers into, and the answers that wait
+    /// for the process to read.
+    pub fn answers(&self) -> &Arc<Answers> {
+        &self.answers
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -1242,8 +1283,13 @@ impl ProcessRecord {
         }
     }
 
-    /// The same for an origin. An opaque origin names no site, so it is held.
+    /// The same for an origin. An opaque origin names no site, so it is held. An origin whose
+    /// scheme is misspelt (`Other("https")`) is no origin of any address, so it is never held,
+    /// whatever its site.
     pub fn holds_site_of_origin(&self, origin: &ImmutableOrigin) -> bool {
+        if has_a_misspelt_scheme(origin) {
+            return false;
+        }
         match site_of_origin(origin) {
             Some(site) => self.held().sites.contains(&site),
             None => true,
@@ -1675,6 +1721,7 @@ impl ProcessRecord {
             held.token_gates = None;
         }
         self.process_id_known.notify_all();
+        self.answers.close();
         COOKIE_LISTENERS.release_all(self.owner);
         // The gates of the canvas, WebGL and GL player threads end with the process, and let go
         // of what the process still held (checks 33 to 35).
@@ -1900,6 +1947,26 @@ mod tests {
         assert!(record.holds_site_of_origin(&url("https://x.a.example:8443/").origin()));
         assert!(!record.holds_site_of_origin(&url("http://b.example/").origin()));
         assert!(record.holds_site_of_origin(&ImmutableOrigin::new_opaque()));
+    }
+
+    /// The scheme of an origin is an enum with a variant for any other text, so a process can
+    /// write `https` in two ways that are not equal. Only the way that an address gives is held.
+    #[test]
+    fn an_origin_whose_scheme_is_misspelt_is_not_held() {
+        let record = ProcessRecord::quiet("test");
+        record.hold_url(&url("https://a.example/"));
+        let with =
+            |scheme| ImmutableOrigin::Tuple(scheme, Host::Domain("a.example".to_owned()), 443);
+        assert_eq!(with(Scheme::Https), url("https://a.example/").origin());
+        assert!(record.holds_site_of_origin(&with(Scheme::Https)));
+        for text in ["http", "https", "file", "ftp", "ws", "wss", "HTTPS", "Http"] {
+            let misspelt = with(Scheme::Other(text.to_owned()));
+            assert_ne!(misspelt, with(Scheme::from(text.to_ascii_lowercase())));
+            assert!(!record.holds_site_of_origin(&misspelt), "{text}");
+        }
+        // A scheme that has no variant of its own is another scheme, and goes by its site.
+        let own_scheme = with(Scheme::Other("app".to_owned()));
+        assert!(record.holds_site_of_origin(&own_scheme));
     }
 
     #[test]

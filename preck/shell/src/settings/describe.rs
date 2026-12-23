@@ -990,6 +990,15 @@ pub fn has_keyboard(page: &Page, item: &Item) -> bool {
     }
 }
 
+/// The item on the screen that has the keyboard, to be brought into view. The list of
+/// categories has the keyboard with the chosen category but is not drawn itself, so it is the
+/// category's row.
+pub fn drawn_keyboard(page: &Page, items: &[Item]) -> Option<usize> {
+    items
+        .iter()
+        .position(|item| item.kind != Kind::Categories && has_keyboard(page, item))
+}
+
 /// The names of the controls of the page, which the check of the Windows tree reads: the settings
 /// of the build in the category that is shown. Used by the self-check.
 pub fn control_names(items: &[Item]) -> Vec<String> {
@@ -1053,6 +1062,17 @@ mod tests {
             .find(|item| item.kind == Kind::Categories)
             .expect("a list");
         assert_eq!(list.name, "Categories");
+    }
+
+    #[test]
+    fn with_the_keyboard_on_the_categories_the_chosen_row_is_brought_into_view() {
+        let mut p = page(Profile::new(&Context::model()), OpenAt::Menu);
+        p.focus_stop(Stop::Categories);
+        p.show_category(Cat::About);
+        let items = describe(&p);
+        let at = drawn_keyboard(&p, &items).expect("a row");
+        assert!(matches!(items[at].kind, Kind::Category { selected: true }));
+        assert_eq!(items[at].name, "About");
     }
 
     #[test]

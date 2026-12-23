@@ -516,7 +516,11 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         let Some(slot_element) = self.element.downcast::<HTMLSlotElement>() else {
             return &[];
         };
-        assigned_nodes_for_style(slot_element.unsafe_get())
+        // SAFETY: Stylo and the selector engine call this during a reflow, for which the script
+        // thread waits, and do not keep the row after it. The slot element holds handles to the
+        // nodes, so they stay alive.
+        let assigned_nodes = unsafe { slot_element.unsafe_get().assigned_nodes_for_layout() };
+        ServoDangerousStyleNode::from_layout_slice(assigned_nodes)
     }
 
     fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
@@ -560,6 +564,10 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
                 Some(PseudoElement::Before | PseudoElement::After | PseudoElement::Marker),
             ) && old.get_list().quotes != new.get_list().quotes
             {
+                return true;
+            }
+
+            if old.get_writing_mode() != new.get_writing_mode() {
                 return true;
             }
 
@@ -622,8 +630,7 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         };
 
         let text_shaping_needs_recollect = || {
-            if !old.writing_mode_equals(new) ||
-                !old.direction_equals(new) ||
+            if !old.direction_equals(new) ||
                 !old.unicode_bidi_equals(new) ||
                 !old.text_orientation_equals(new)
             {
@@ -944,40 +951,4 @@ impl<'dom> ::selectors::Element for ServoDangerousStyleElement<'dom> {
 
         has_state
     }
-}
-
-/// The nodes assigned to `slot` as the row of `ServoDangerousStyleNode` that Stylo's
-/// `slotted_nodes` returns (SpiderMonkey).
-///
-/// On SpiderMonkey a `Slottable` (a `Dom<Node>`) is a pointer to the `Node`, so the slot's row of
-/// them is read as the row of `ServoDangerousStyleNode` as it is.
-#[cfg(feature = "spidermonkey")]
-fn assigned_nodes_for_style(slot: &HTMLSlotElement) -> &[ServoDangerousStyleNode<'_>] {
-    let assigned_nodes = slot.assigned_nodes();
-
-    // SAFETY:
-    // Self::ConcreteNode (aka ServoDangerousStyleNode) and Slottable are guaranteed to
-    // have the same layout and alignment as ptr::NonNull<T>. Lifetimes are not an issue
-    // because the slottables are being kept alive by the slot element.
-    unsafe {
-        slice::from_raw_parts(
-            assigned_nodes.as_ptr() as *const ServoDangerousStyleNode,
-            assigned_nodes.len(),
-        )
-    }
-}
-
-/// The nodes assigned to `slot` as the row of `ServoDangerousStyleNode` that Stylo's
-/// `slotted_nodes` returns (Boa).
-///
-/// On Boa a `Slottable` is a `Gc` handle to the collector's allocation, 16 bytes before the
-/// `Node`: that row read as `ServoDangerousStyleNode` is a row of `&Node` to the headers
-/// (undefined behaviour, issue 540). The slot keeps a row of references of its own for
-/// layout, which is changed where its `assigned_nodes` is.
-#[cfg(not(feature = "spidermonkey"))]
-fn assigned_nodes_for_style(slot: &HTMLSlotElement) -> &[ServoDangerousStyleNode<'_>] {
-    // SAFETY: layout runs while script does not, and the nodes are kept alive by the slot
-    // element, which holds their handles.
-    let assigned_nodes = unsafe { slot.assigned_nodes_for_layout() };
-    ServoDangerousStyleNode::from_layout_slice(assigned_nodes)
 }

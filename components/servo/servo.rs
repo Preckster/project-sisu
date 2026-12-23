@@ -30,6 +30,7 @@ use net_traits::ResourceThreads;
 use paint::{InitialPaintState, Paint};
 pub use paint_api::rendering_context::RenderingContext;
 use paint_api::{CrossProcessPaintApi, PaintMessage, PaintProxy};
+use pixels::{DefaultImageCodec, ImageCodec};
 use profile::{mem as profile_mem, time as profile_time};
 use profile_traits::mem::MemoryReportResult;
 #[cfg(feature = "multiprocess")]
@@ -73,6 +74,8 @@ use storage::{DataDirectory, new_storage_threads};
 use storage_traits::StorageThreads;
 #[cfg(feature = "multiprocess")]
 use style::global_style_data::StyleThreadPool;
+use vedro_sql::Provider;
+use vedro_sqlite::SqliteProvider;
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
 
@@ -241,7 +244,9 @@ struct ServoInner {
     site_data_manager: SiteDataManager,
     /// The [`DataDirectory`] that tracks the target of persistent storage. This serves to keep
     /// temporary directories alive in the case that storage is not meant to persist.
-    _storage_directory: DataDirectory,
+    storage_directory: DataDirectory,
+    /// The SQL implementation used for storage.
+    sql_provider: Arc<dyn Provider>,
     /// The [`DataDirectory`] that tracks the target caches. This serves to keep temporary
     /// directories alive in the case that caches are not meant to persist.
     _cache_directory: DataDirectory,
@@ -1081,6 +1086,11 @@ impl Servo {
         let js_engine_setup = if !opts.multiprocess {
             Some(script::init())
         } else {
+            // The first process answers into channels for every content process, and each costs
+            // it descriptors: the 1,024 that it inherits are too few (#511). Content processes
+            // raise their own limit in `script::init`.
+            #[cfg(feature = "multiprocess")]
+            preck_process::raise_own_limit();
             None
         };
 
@@ -1149,6 +1159,7 @@ impl Servo {
             async_runtime,
             public_storage_threads.clone(),
             private_storage_threads.clone(),
+            builder.image_decoder,
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
@@ -1172,7 +1183,11 @@ impl Servo {
                 public_storage_threads,
                 private_storage_threads,
             ),
-            _storage_directory: storage_directory,
+            storage_directory,
+            // TODO: Let embedders choose the SQL implementation used for storage,
+            // for example OpenHarmony's RDB, with a `ServoBuilder::sql_provider`
+            // method. SQLite is the default.
+            sql_provider: Arc::new(SqliteProvider),
             _cache_directory: cache_directory,
             _private_storage_directory: private_storage_directory,
             javascript_evaluator: Rc::new(RefCell::new(JavaScriptEvaluator::new(
@@ -1214,6 +1229,16 @@ impl Servo {
     ///   - Maybe update the rendered `Paint` output, but *without* swapping buffers.
     pub fn spin_event_loop(&self) {
         self.0.spin_event_loop();
+    }
+
+    /// Runs the conformance checks of the SQL implementation used for storage on a
+    /// separate thread and logs the results. Call it once logging is set up (for
+    /// example after [`Servo::setup_logging`]), otherwise the results are lost.
+    pub fn check_storage_sql_conformance(&self) {
+        storage::check_sql_conformance(
+            self.0.storage_directory.path(),
+            self.0.sql_provider.clone(),
+        );
     }
 
     pub fn setup_logging(&self) {
@@ -1382,6 +1407,7 @@ fn create_constellation(
     async_runtime: Box<dyn net_traits::AsyncRuntime>,
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
+    image_codec: Arc<dyn ImageCodec>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1424,6 +1450,7 @@ fn create_constellation(
         async_runtime,
         privileged_urls,
         wake_lock_provider: Box::new(DefaultWakeLockDelegate),
+        image_codec,
     };
 
     let layout_factory = Arc::new(LayoutFactoryImpl());
@@ -1494,13 +1521,28 @@ fn init_media_in_content_process() {
     }
 }
 
+/// Parameters used to initialize a new content process in multiprocess mode.
+#[cfg(feature = "multiprocess")]
+pub struct ContentProcessParameters {
+    pub image_decoder: Arc<dyn ImageCodec>,
+}
+
+#[cfg(feature = "multiprocess")]
+impl Default for ContentProcessParameters {
+    fn default() -> Self {
+        Self {
+            image_decoder: Arc::new(DefaultImageCodec),
+        }
+    }
+}
+
 /// Content process entry point.
 ///
 /// The first thing it does is [`preck_process::enter`], which connects to the process that started
 /// this one, enters the lockdown if there is one, and only then receives the options, the
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
 #[cfg(feature = "multiprocess")]
-pub fn run_content_process(token: String) {
+pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
     let bootstrap = preck_process::enter::<UnprivilegedContent>(token)
         .expect("Failed to start this process as a content process.");
     opts::initialize_options(bootstrap.payload().opts());
@@ -1539,6 +1581,7 @@ pub fn run_content_process(token: String) {
                 new_event_loop_info.initial_script_state,
                 layout_factory,
                 Arc::new(ImageCacheFactoryImpl::new(
+                    parameters.image_decoder,
                     new_event_loop_info.broken_image_icon_data,
                 )),
                 background_hang_monitor_register,
@@ -1560,6 +1603,7 @@ pub fn run_content_process(token: String) {
             // Without the join, this process would end as soon as the manager's thread started.
             content
                 .start::<ServiceWorkerManager>(Arc::new(ImageCacheFactoryImpl::new(
+                    parameters.image_decoder,
                     resources::read_bytes(resources::Resource::BrokenImageIcon),
                 )))
                 .join()
@@ -1570,6 +1614,7 @@ pub fn run_content_process(token: String) {
             init_media_in_content_process();
             content
                 .start::<script::ScriptThread>(Arc::new(ImageCacheFactoryImpl::new(
+                    parameters.image_decoder,
                     resources::read_bytes(resources::Resource::BrokenImageIcon),
                 )))
                 .join()
@@ -1595,6 +1640,7 @@ pub struct ServoBuilder {
     preferences: Option<Box<Preferences>>,
     event_loop_waker: Box<dyn EventLoopWaker>,
     protocol_registry: ProtocolRegistry,
+    image_decoder: Arc<dyn ImageCodec>,
 }
 
 impl Default for ServoBuilder {
@@ -1604,6 +1650,7 @@ impl Default for ServoBuilder {
             preferences: Default::default(),
             event_loop_waker: Box::new(DefaultEventLoopWaker),
             protocol_registry: Default::default(),
+            image_decoder: Arc::new(DefaultImageCodec),
         }
     }
 }
@@ -1630,6 +1677,13 @@ impl ServoBuilder {
 
     pub fn protocol_registry(mut self, protocol_registry: ProtocolRegistry) -> Self {
         self.protocol_registry = protocol_registry;
+        self
+    }
+
+    /// Override the default image encoder and decoder used in Servo. Note that in multiprocess
+    /// mode, you must also pass the same encoder in [`ContentProcessParameters`].
+    pub fn image_decoder(mut self, image_decoder: Arc<dyn ImageCodec>) -> Self {
+        self.image_decoder = image_decoder;
         self
     }
 }

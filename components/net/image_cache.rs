@@ -20,12 +20,16 @@ use net_traits::image_cache::{
     FontResolver, Image, ImageCache, ImageCacheFactory, ImageCacheResponseCallback,
     ImageCacheResponseMessage, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable,
     ImageResponse, PendingImageId, RasterizationCompleteResponse, RasterizationResult, VectorImage,
+    VectorImageNaturalSize,
 };
 use net_traits::request::CorsSettings;
 use net_traits::{FetchResponseMsg, Metadata, NetworkError};
 use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use parking_lot::Mutex;
-use pixels::{CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, load_from_memory};
+use pixels::{
+    CorsStatus, DecodedRasterImage, ImageCodec, ImageFrame, ImageMetadata, PixelFormat,
+    RasterImage, load_from_memory,
+};
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
 use resvg::tiny_skia;
@@ -85,18 +89,94 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 // Helper functions.
 // ======================================================================
 
+/// Parse an SVG document, and find out which natural dimensions it has.
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
-) -> Result<usvg::Tree, &'static str> {
-    usvg::Tree::from_data(bytes, &usvg_options)
+) -> Result<(usvg::Tree, VectorImageNaturalSize), &'static str> {
+    parse_svg_tree(bytes, &usvg_options)
         .inspect_err(|error| {
             warn!("Error when parsing SVG data: {error}");
         })
         .map_err(|_| "Not a valid SVG document")
 }
 
+fn parse_svg_tree(
+    bytes: &[u8],
+    usvg_options: &usvg::Options,
+) -> Result<(usvg::Tree, VectorImageNaturalSize), usvg::Error> {
+    // `usvg` decompresses these itself and does not hand out the document, so the size of the
+    // tree has to do.
+    const GZIP_MAGIC_NUMBER: &[u8] = &[0x1f, 0x8b];
+    if bytes.starts_with(GZIP_MAGIC_NUMBER) {
+        let svg_tree = usvg::Tree::from_data(bytes, usvg_options)?;
+        let natural_size = natural_size_of_svg_tree(&svg_tree);
+        return Ok((svg_tree, natural_size));
+    }
+
+    // This is what `usvg::Tree::from_data` does as well.
+    let text = std::str::from_utf8(bytes).map_err(|_| usvg::Error::NotAnUtf8Str)?;
+    let parsing_options = usvg::roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = usvg::roxmltree::Document::parse_with_options(text, parsing_options)
+        .map_err(usvg::Error::ParsingFailed)?;
+    let svg_tree = usvg::Tree::from_xmltree(&document, usvg_options)?;
+    let natural_size = natural_size_of_svg_document(&document, &svg_tree);
+    Ok((svg_tree, natural_size))
+}
+
+fn natural_size_of_svg_tree(svg_tree: &usvg::Tree) -> VectorImageNaturalSize {
+    let size = svg_tree.size();
+    VectorImageNaturalSize {
+        width: Some(size.width()),
+        height: Some(size.height()),
+        ratio: Some(size.width() / size.height()),
+    }
+}
+
+/// Find out which natural dimensions the given SVG document has. The size of the
+/// [`usvg::Tree`] does not tell this, because `usvg` makes up a size for a document
+/// that does not specify one.
+///
+/// <https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS>
+fn natural_size_of_svg_document(
+    document: &usvg::roxmltree::Document,
+    svg_tree: &usvg::Tree,
+) -> VectorImageNaturalSize {
+    let root = document.root_element();
+    let is_absolute = |name: &str| {
+        root.attribute(name).is_some_and(|value| {
+            let value = value.trim();
+            value.starts_with(|character: char| {
+                character.is_ascii_digit() || matches!(character, '.' | '+')
+            }) && !value.ends_with('%')
+        })
+    };
+    let (has_width, has_height) = (is_absolute("width"), is_absolute("height"));
+    if has_width && has_height {
+        return natural_size_of_svg_tree(svg_tree);
+    }
+
+    let ratio = root.attribute("viewBox").and_then(|view_box| {
+        let mut numbers = view_box
+            .split(|character: char| character.is_ascii_whitespace() || character == ',')
+            .filter(|number| !number.is_empty())
+            .map(|number| number.parse::<f32>().ok());
+        let (width, height) = (numbers.nth(2)??, numbers.next()??);
+        (width > 0.0 && height > 0.0).then_some(width / height)
+    });
+    let size = svg_tree.size();
+    VectorImageNaturalSize {
+        width: has_width.then_some(size.width()),
+        height: has_height.then_some(size.height()),
+        ratio,
+    }
+}
+
 fn decode_bytes_sync(
+    image_decoder: &dyn ImageCodec,
     key: LoadKey,
     bytes: &[u8],
     cors: CorsStatus,
@@ -114,14 +194,15 @@ fn decode_bytes_sync(
     let image = if is_svg_document {
         parse_svg_document_in_memory(bytes, usvg_options)
             .ok()
-            .map(|svg_tree| {
-                DecodedImage::Vector(VectorImageData {
+            .map(|(svg_tree, natural_size)| {
+                RasterOrVectorImage::Vector(VectorImageData {
+                    natural_size,
                     svg_tree: Arc::new(svg_tree),
                     cors_status: cors,
                 })
             })
     } else {
-        load_from_memory(bytes, cors).map(DecodedImage::Raster)
+        load_from_memory(image_decoder, bytes, cors).map(RasterOrVectorImage::Raster)
     };
 
     DecoderMsg { key, image }
@@ -252,6 +333,7 @@ impl CompletedLoad {
 struct VectorImageData {
     #[conditional_malloc_size_of]
     svg_tree: Arc<usvg::Tree>,
+    natural_size: VectorImageNaturalSize,
     cors_status: CorsStatus,
 }
 
@@ -261,7 +343,7 @@ impl std::fmt::Debug for VectorImageData {
     }
 }
 
-enum DecodedImage {
+enum RasterOrVectorImage {
     Raster(RasterImage),
     Vector(VectorImageData),
 }
@@ -269,7 +351,7 @@ enum DecodedImage {
 /// Message that the decoder worker threads send to the image cache.
 struct DecoderMsg {
     key: LoadKey,
-    image: Option<DecodedImage>,
+    image: Option<RasterOrVectorImage>,
 }
 
 #[derive(MallocSizeOf)]
@@ -700,6 +782,7 @@ impl ImageCacheStore {
                     id: key,
                     svg_id: None,
                     metadata,
+                    natural_size: vector_image.natural_size,
                     cors_status: vector_image.cors_status,
                     load_time: pending_load.response_end,
                 };
@@ -795,11 +878,11 @@ impl ImageCacheStore {
     fn handle_decoder(&mut self, msg: DecoderMsg) {
         let image = match msg.image {
             None => LoadResult::FailedToLoadOrDecode,
-            Some(DecodedImage::Raster(raster_image)) => {
+            Some(RasterOrVectorImage::Raster(raster_image)) => {
                 self.load_image_with_keycache(PendingKey::RasterImage((msg.key, raster_image)));
                 return;
             },
-            Some(DecodedImage::Vector(vector_image_data)) => {
+            Some(RasterOrVectorImage::Vector(vector_image_data)) => {
                 LoadResult::LoadedVectorImage(vector_image_data)
             },
         };
@@ -812,16 +895,23 @@ pub struct ImageCacheFactoryImpl {
     broken_image_icon_data: Arc<ResourceBytes>,
     /// Thread pool for image decoding
     thread_pool: Arc<ThreadPool>,
+    /// The image codec to use for image caches created with this factory.
+    image_decoder: Arc<dyn ImageCodec>,
 }
 
 impl ImageCacheFactoryImpl {
-    pub fn new(broken_image_icon_data: ResourceBytes) -> Self {
+    pub fn new(image_decoder: Arc<dyn ImageCodec>, broken_image_icon_data: ResourceBytes) -> Self {
         debug!("Creating new ImageCacheFactoryImpl");
 
         Self {
             broken_image_icon_data: Arc::new(broken_image_icon_data),
             thread_pool: ThreadPool::global(),
+            image_decoder,
         }
+    }
+
+    pub fn codec(&self) -> Arc<dyn ImageCodec> {
+        self.image_decoder.clone()
     }
 }
 
@@ -875,6 +965,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
             thread_pool: self.thread_pool.clone(),
             usvg_options: Arc::new(opt),
             usvg_font_resolver: font_resolver.clone(),
+            image_codec: self.image_decoder.clone(),
         })
     }
 }
@@ -895,6 +986,8 @@ pub struct ImageCacheImpl {
     ///
     /// This is only used inside `usvg::Options` but is here so we can measure it.
     usvg_font_resolver: Arc<dyn FontResolver>,
+    /// The [`ImageCodec`] instance we will use to decode and encode images.
+    image_codec: Arc<dyn ImageCodec>,
 }
 
 impl ImageCache for ImageCacheImpl {
@@ -1330,8 +1423,10 @@ impl ImageCache for ImageCacheImpl {
 
                         let local_store = self.store.clone();
                         let usvg_options = self.usvg_options.clone();
+                        let image_decoder = self.image_codec.clone();
                         self.thread_pool.spawn(move || {
                             let msg = decode_bytes_sync(
+                                image_decoder.as_ref(),
                                 key,
                                 &bytes,
                                 cors_status,
@@ -1383,10 +1478,17 @@ impl ImageCache for ImageCacheImpl {
             .broken_image_icon_image
             .get_or_init(|| {
                 let mut image = load_from_memory(
+                    self.image_codec.as_ref(),
                     self.broken_image_icon_data.as_ref().as_ref(),
                     CorsStatus::Unsafe,
                 )
-                .or_else(|| load_from_memory(FALLBACK_RIPPY, CorsStatus::Unsafe))?;
+                .or_else(|| {
+                    load_from_memory(
+                        self.image_codec.as_ref(),
+                        FALLBACK_RIPPY,
+                        CorsStatus::Unsafe,
+                    )
+                })?;
                 let image_key = store
                     .paint_api
                     .generate_image_key_blocking(store.webview_id)
@@ -1395,6 +1497,17 @@ impl ImageCache for ImageCacheImpl {
                 Some(Arc::new(image))
             })
             .clone()
+    }
+
+    fn decode_image(&self, buffer: &[u8]) -> Option<DecodedRasterImage> {
+        if buffer.is_empty() {
+            return None;
+        }
+        self.image_codec.decode_image(buffer)
+    }
+
+    fn codec(&self) -> Arc<dyn ImageCodec> {
+        self.image_codec.clone()
     }
 }
 

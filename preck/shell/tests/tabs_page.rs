@@ -34,6 +34,15 @@ use preck_shell::switch::Blocker as SwitchBlocker;
 use preck_shell::tab::{Content, Tab, Tabs};
 use url::Url;
 
+/// A picture of one red pixel, the icon that the first page names.
+const RED_ICON: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
 fn serve(listener: TcpListener) {
     for stream in listener.incoming().flatten() {
         thread::spawn(move || answer(stream));
@@ -59,8 +68,21 @@ fn answer(mut stream: TcpStream) {
     }
     // The second page has a tracker on it, so that what the site button counts can be told to
     // belong to one tab.
+    if path == "/red.png" {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            RED_ICON.len()
+        );
+        let _ = stream.write_all(RED_ICON);
+        return;
+    }
     let (status, kind, body) = match path.as_str() {
-        "/one" => ("200 OK", "text/html", page("tab one", "")),
+        "/one" => (
+            "200 OK",
+            "text/html",
+            page("tab one", "<link rel=\"icon\" href=\"/red.png\">"),
+        ),
         "/two" => (
             "200 OK",
             "text/html",
@@ -197,6 +219,15 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         &["tab one", "tab two", "tab three"],
     );
 
+    // Each tab has the icon of its own page and of no other (issue #546), with its colours in
+    // the order that the window draws them.
+    let pixels = |engine: &Engine, index| {
+        let icon = engine.page_of(index).and_then(|page| page.icon);
+        icon.map(|icon| icon.0.rgba.clone())
+    };
+    assert_eq!(pixels(&engine, 0), Some(vec![255, 0, 0, 255]));
+    assert_eq!(pixels(&engine, 2), None);
+
     // 2. Each tab has the page of its own: switching shows another, and the first is where it was.
     for (place, title) in [
         (1, "tab two"),
@@ -259,6 +290,17 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         &["tab one", "tab two", "tab three"],
     );
     assert_eq!(tabs.active_index(), 0, "the tab that was shown still is");
+
+    // A new page of the same site that names no icon does not keep the old one.
+    engine.load(Url::parse(&address("three")).unwrap());
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab three", "tab two", "tab three"],
+    );
+    assert_eq!(pixels(&engine, 0), None);
 
     // 6. The addresses of the tabs are written for the next start, in the order of the row, and
     // a start that reads the profile again finds all three.

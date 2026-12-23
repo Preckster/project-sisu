@@ -22,7 +22,7 @@ use webrender_api::ImageKey;
 
 use crate::Refused;
 use crate::gpu::interpose;
-use crate::record::ProcessRecord;
+use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
@@ -163,7 +163,21 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         },
         PaintMessage::AddFont(named, ..) => painter(record, "AddFont", *named),
         PaintMessage::AddSystemFont(named, _, _) => painter(record, "AddSystemFont", *named),
-        PaintMessage::AddFontInstance(named, ..) => painter(record, "AddFontInstance", *named),
+        // The variations are read by the glyph rasteriser of the first process: as few as the
+        // font service takes (check 32).
+        PaintMessage::AddFontInstance(named, .., variations) => {
+            painter(record, "AddFontInstance", *named)?;
+            if variations.len() > MOST_FONT_VARIATIONS {
+                return Err(Refused::new(
+                    "AddFontInstance",
+                    format!(
+                        "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
+                        variations.len()
+                    ),
+                ));
+            }
+            Ok(())
+        },
         PaintMessage::RemoveFonts(named, ..) => painter(record, "RemoveFonts", *named),
     }
 }
@@ -202,6 +216,24 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
+                    None
+                },
+            }
+        },
+        PaintMessage::GenerateFontKeys(first, second, reply, painter) => {
+            // The message was read by the router, not inside the scope: the answer is written
+            // by painting, a thread that serves every page, so it goes through the first
+            // process's own sender (F31).
+            let scope = record.answers().scope_of(CHANNEL);
+            match reply.proxied(&scope) {
+                Ok(reply) => {
+                    record.note_passed(CHANNEL);
+                    Some(PaintMessage::GenerateFontKeys(
+                        first, second, reply, painter,
+                    ))
+                },
+                Err(reason) => {
+                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
                     None
                 },
             }

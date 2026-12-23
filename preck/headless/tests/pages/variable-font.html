@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+  One font file for all weights (issue #665). variable-font.ttf is the subset of Open Sans of
+  components/fonts/tests/support/open-sans-variable (SIL OFL 1.1, variable-font-OFL.txt).
+-->
+<meta charset="utf-8">
+<title>Variable font</title>
+<style>
+  @font-face {
+    font-family: "Variable";
+    src: url("variable-font.ttf");
+    font-weight: 300 800;
+  }
+  body { margin: 0; }
+  /* A large capital I: its stem is much wider at weight 800 than at 300. The pixel rule of
+     variable-font.expect is in the part that only the wide stem covers. */
+  #stem { position: absolute; left: 0; top: 0; font: 800 200px/200px "Variable"; color: #000; }
+  .width { font-family: "Variable"; font-size: 40px; white-space: nowrap; }
+  #result { position: absolute; top: 300px; }
+</style>
+<div id="stem">I</div>
+<div style="position: absolute; top: 220px">
+  <span class="width" id="light" style="font-weight: 300">Hamburg</span>
+  <span class="width" id="bold" style="font-weight: 800">Hamburg</span>
+</div>
+<p id="result">variable font: waiting</p>
+<script>
+  document.fonts.ready.then(() => {
+    const width = (id) => document.getElementById(id).getBoundingClientRect().width;
+    document.getElementById("result").textContent =
+      "variable font: " + (width("bold") > width("light") * 1.05 ? "bolder is wider" : "one weight only");
+  });
+</script>

@@ -30,11 +30,11 @@ use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
-    EventLoopWaker, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus,
-    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
-    Notification, PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo,
-    ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
-    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
+    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
+    RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId,
+    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -44,6 +44,7 @@ use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 
@@ -171,6 +172,8 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
+    /// The site's icon, and the site that it was given for.
+    icon: RefCell<Option<(SiteIcon, Site)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
     permissions: RefCell<Vec<PermissionAsk>>,
@@ -360,6 +363,54 @@ impl Shared {
 /// goes to the blocker, if there is one (issue #248, BQ1).
 struct Delegate(Rc<Shared>, Option<Hook>);
 
+/// What says which site an address is of, for its icon: the scheme, the host and the port.
+type Site = (String, Option<String>, Option<u16>);
+
+fn site_of(url: &Url) -> Option<Site> {
+    Some((
+        url.scheme().to_owned(),
+        url.host_str().map(str::to_owned),
+        url.port_or_known_default(),
+    ))
+}
+
+/// The kept icon, if the page is still on the site that it was given for.
+fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
+    let site = url.and_then(site_of);
+    kept.filter(|(_, of)| site.as_ref() == Some(of))
+        .map(|(icon, _)| icon.clone())
+}
+
+/// The engine's picture as the window keeps it.
+fn site_icon(image: &Image) -> Option<SiteIcon> {
+    let rgba: Vec<u8> = match image.format {
+        PixelFormat::RGBA8 => image.unmultiply_data(),
+        PixelFormat::BGRA8 => {
+            let mut pixels = image.unmultiply_data();
+            pixels
+                .chunks_exact_mut(4)
+                .for_each(|pixel| pixel.swap(0, 2));
+            pixels
+        },
+        PixelFormat::RGB8 => image
+            .data()
+            .chunks_exact(3)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect(),
+        PixelFormat::K8 => image
+            .data()
+            .iter()
+            .flat_map(|&grey| [grey, grey, grey, 255])
+            .collect(),
+        PixelFormat::KA8 => image
+            .data()
+            .chunks_exact(2)
+            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
+            .collect(),
+    };
+    SiteIcon::new(image.width, image.height, &rgba)
+}
+
 impl WebViewDelegate for Delegate {
     fn notify_accessibility_tree_update(&self, _webview: WebView, update: TreeUpdate) {
         self.0.tree_updates.borrow_mut().push(update);
@@ -377,6 +428,15 @@ impl WebViewDelegate for Delegate {
         *self.0.title.borrow_mut() = title;
         self.0.changed();
         read_failure(&self.0, &webview);
+    }
+
+    /// The engine has the icon of the tab's own page (never a frame's). It asks the page's own
+    /// site for it, with or without this window.
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let icon = webview.favicon().and_then(|image| site_icon(&image));
+        let site = self.0.url.borrow().as_ref().and_then(site_of);
+        *self.0.icon.borrow_mut() = icon.zip(site);
+        self.0.changed();
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
@@ -714,7 +774,17 @@ impl View {
             crashed: self.shared.crashed.borrow().clone(),
             failure: self.shared.failure.borrow().clone(),
             reading_failure: self.reading_failure(),
+            icon: self.icon(),
         }
+    }
+
+    /// The icon, while the tab is on the site that it was given for: a move through the
+    /// history can change the site without a new document being announced.
+    fn icon(&self) -> Option<SiteIcon> {
+        icon_on(
+            self.shared.icon.borrow().as_ref(),
+            self.shared.url.borrow().as_ref(),
+        )
     }
 
     /// Whether the page that finished loading has the title of one of the engine's pages for a
@@ -817,6 +887,8 @@ impl Engine {
             "dom_geolocation_enabled",
             // A page reads the clipboard only through the window (issue #334): `ClipboardGate`.
             "dom_async_clipboard_enabled",
+            // Sites stay empty without it (issue #656). `preck-headless` switches it on too.
+            "dom_intersection_observer_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -1460,4 +1532,27 @@ pub struct Step {
     pub replaced: Option<bool>,
     /// What happened to each request of the round, in order.
     pub outcomes: Vec<Outcome>,
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn an_icon_stands_only_on_the_site_that_it_was_given_for() {
+        let url = |address: &str| Url::parse(address).expect("an address");
+        let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
+        let site = site_of(&url("https://example.org/one")).expect("a site");
+        let kept = (icon.clone(), site);
+        let on = |address: &str| icon_on(Some(&kept), Some(&url(address)));
+        assert_eq!(on("https://example.org:443/two"), Some(icon));
+        for other in [
+            "http://example.org/one",
+            "https://example.com/one",
+            "https://example.org:8443/one",
+        ] {
+            assert_eq!(on(other), None, "{other}");
+        }
+        assert_eq!(icon_on(Some(&kept), None), None);
+    }
 }

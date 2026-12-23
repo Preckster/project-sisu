@@ -72,10 +72,18 @@ pub fn set(preferences: Preferences) {
         "layout.css.font-variations.enabled",
         preferences.layout_css_font_variations_enabled
     );
+    stylo_static_prefs::set_pref!(
+        "layout.css.masking.enabled",
+        preferences.layout_css_masking_enabled
+    );
     // The `display: math` CSS value is part of the same experimental MathML feature
     // as the `MathMLElement` interface, so a single pref enables both.
     stylo_static_prefs::set_pref!(
         "layout.css.display-math.enabled",
+        preferences.mathml_core_enabled
+    );
+    stylo_static_prefs::set_pref!(
+        "layout.css.math-properties.enabled",
         preferences.mathml_core_enabled
     );
     stylo_static_prefs::set_pref!(
@@ -392,6 +400,8 @@ pub struct Preferences {
     pub layout_css_ellipse_corners_enabled: bool,
     // feature: Variable fonts | #38800 | Web/CSS/Guides/Fonts/Variable_fonts
     pub layout_css_font_variations_enabled: bool,
+    /// Enable the `mask-image` property and the properties that go with it.
+    pub layout_css_masking_enabled: bool,
     pub layout_css_webkit_text_fill_color_enabled: bool,
     // feature: CSS writing modes | #2560 | Web/CSS/Guides/Writing_modes
     pub layout_css_writing_mode_enabled: bool,
@@ -440,14 +450,16 @@ pub struct Preferences {
     pub network_http_disk_cache_enabled: bool,
     /// Maximum size of the disk cache file in bytes.
     pub network_http_disk_cache_size: u64,
-    /// A url for a http proxy. We treat an empty string as no proxy.
-    pub network_http_proxy_uri: String,
-    /// A url for a https proxy. We treat an empty string as no proxy.
-    pub network_https_proxy_uri: String,
-    /// The domains for which we will not have a proxy. No effect if `network_http_proxy_uri` is not set.
-    /// The exact behavior is given by
-    /// <https://docs.rs/hyper-util/latest/hyper_util/client/proxy/matcher/struct.Builder.html#method.no>
-    pub network_http_no_proxy: String,
+    /// Which proxy is used (`docs/design/proxy.md`, section 2): `none`, `manual`, `system` (the
+    /// usual value) or `refuse`. A value that is not known refuses every request. Only the first
+    /// process reads this and the two below (`components/net/door.rs`). Empty, the built-in value,
+    /// is `system`.
+    pub network_proxy_mode: String,
+    /// The proxy of the mode `manual`: `[http://][user@]host[:port]`, never with a password.
+    pub network_proxy_url: String,
+    /// The destinations of the mode `manual` that do not use the proxy, separated by commas:
+    /// host names, addresses and ranges of addresses.
+    pub network_proxy_bypass: String,
     /// The weight of the http memory cache
     /// Notice that this is not equal to the number of different urls in the cache.
     pub network_http_cache_size: u64,
@@ -652,7 +664,8 @@ impl Preferences {
             layout_css_columns_enabled: false,
             layout_css_container_queries_enabled: false,
             layout_css_ellipse_corners_enabled: false,
-            layout_css_font_variations_enabled: false,
+            layout_css_font_variations_enabled: true,
+            layout_css_masking_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
             layout_style_sharing_cache_enabled: true,
@@ -670,9 +683,9 @@ impl Preferences {
             network_http_cache_enabled: true,
             network_http_disk_cache_enabled: false,
             network_http_disk_cache_size: 1024 * 1024 * 100, // Roughly 100MB
-            network_http_proxy_uri: String::new(),
-            network_https_proxy_uri: String::new(),
-            network_http_no_proxy: String::new(),
+            network_proxy_mode: String::new(),
+            network_proxy_url: String::new(),
+            network_proxy_bypass: String::new(),
             network_http_cache_size: 5000,
             network_local_directory_listing_enabled: true,
             network_use_webpki_roots: false,
@@ -738,19 +751,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let mut preferences = Self::const_default();
         preferences.user_agent = UserAgentPlatform::default().to_user_agent_string();
-        if let Ok(proxy_uri) = std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY"))
-        {
-            preferences.network_http_proxy_uri = proxy_uri;
-        }
-        if let Ok(proxy_uri) =
-            std::env::var("https_proxy").or_else(|_| std::env::var("HTTPS_PROXY"))
-        {
-            preferences.network_https_proxy_uri = proxy_uri;
-        }
-        if let Ok(no_proxy) = std::env::var("no_proxy").or_else(|_| std::env::var("NO_PROXY")) {
-            preferences.network_http_no_proxy = no_proxy
-        }
-
+        preferences.network_proxy_mode = "system".into();
         preferences.embedder_name = "unknown-servo-embedder".into();
 
         preferences
@@ -837,16 +838,26 @@ pub const PRODUCT_TOKEN: &str = "UnnamedBrowser";
 /// it is. The version is kept at a recent release of Firefox and moves with it.
 pub const FIREFOX_COMPATIBILITY_VERSION: Option<&str> = Some("153.0");
 
+/// The second compatibility token (issue #658): some servers, Microsoft's among them,
+/// refuse a string that names Firefox without it. The date is the frozen one that
+/// Firefox sends, and the one that `navigator.productSub` gives.
+const GECKO_COMPATIBILITY_TOKEN: &str = "Gecko/20100101";
+
 /// The user agent for a system and a version, in one of two forms.
 ///
-/// With a compatibility version: `Mozilla/5.0 (SYSTEM; rv:F) Servo/V PRODUCT/V Firefox/F`.
+/// With a compatibility version:
+/// `Mozilla/5.0 (SYSTEM; rv:F) Gecko/20100101 Servo/V PRODUCT/V Firefox/F`.
+/// `Gecko/20100101` is a claim of compatibility and nothing else: the engine is not
+/// Gecko. It goes with the Firefox token, and is left out with it.
 /// Without: `Mozilla/5.0 (SYSTEM) Servo/V PRODUCT/V`. `Mozilla/5.0` and the system are
 /// what every browser sends and what sites that read the string for the system look for;
 /// `Servo/V` and `PRODUCT/V` are the engine and the product, each with its version.
 fn user_agent_string(system: &str, version: &str, firefox_compatibility: Option<&str>) -> String {
     let own = format!("Servo/{version} {PRODUCT_TOKEN}/{version}");
     match firefox_compatibility {
-        Some(firefox) => format!("Mozilla/5.0 ({system}; rv:{firefox}) {own} Firefox/{firefox}"),
+        Some(firefox) => format!(
+            "Mozilla/5.0 ({system}; rv:{firefox}) {GECKO_COMPATIBILITY_TOKEN} {own} Firefox/{firefox}"
+        ),
         None => format!("Mozilla/5.0 ({system}) {own}"),
     }
 }
@@ -875,7 +886,7 @@ mod user_agent_tests {
             let system = platform.system_token();
             let own = format!("Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION}");
             assert!(user_agent.starts_with(&format!("Mozilla/5.0 ({system}")));
-            assert!(user_agent.contains(&format!(") {own}")), "{user_agent:?}");
+            assert!(user_agent.contains(&format!(" {own}")), "{user_agent:?}");
             assert_eq!(user_agent.matches(PRODUCT_TOKEN).count(), 1);
             assert_eq!(user_agent.matches("Servo/").count(), 1);
         }
@@ -883,30 +894,33 @@ mod user_agent_tests {
 
     #[test]
     fn the_shipped_user_agent_has_the_form_that_was_measured() {
-        // The form of docs/design/user-agent.md, section 3, mode `compat`.
+        // The form of docs/design/user-agent.md, section 9, mode `compatgecko`.
         for platform in every_platform() {
             let system = platform.system_token();
             let firefox = FIREFOX_COMPATIBILITY_VERSION.expect("the measured form has the token");
             assert_eq!(
                 platform.to_user_agent_string(),
                 format!(
-                    "Mozilla/5.0 ({system}; rv:{firefox}) Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION} Firefox/{firefox}"
+                    "Mozilla/5.0 ({system}; rv:{firefox}) Gecko/20100101 Servo/{VERSION} {PRODUCT_TOKEN}/{VERSION} Firefox/{firefox}"
                 )
             );
         }
     }
 
     #[test]
-    fn the_only_other_browser_it_names_is_the_compatibility_token() {
+    fn the_only_other_names_are_the_two_compatibility_tokens() {
         for platform in every_platform() {
             let user_agent = platform.to_user_agent_string();
-            for other in ["Gecko", "Chrome", "Safari", "AppleWebKit"] {
+            for other in ["Chrome", "Safari", "AppleWebKit"] {
                 assert!(!user_agent.contains(other), "{user_agent:?} names {other}");
             }
-            assert_eq!(
-                user_agent.matches("Firefox").count(),
-                usize::from(FIREFOX_COMPATIBILITY_VERSION.is_some())
-            );
+            for claimed in ["Firefox", "Gecko"] {
+                assert_eq!(
+                    user_agent.matches(claimed).count(),
+                    usize::from(FIREFOX_COMPATIBILITY_VERSION.is_some()),
+                    "{user_agent:?}"
+                );
+            }
         }
     }
 
@@ -1002,9 +1016,9 @@ mod content_process_tests {
     #[test]
     fn a_content_process_is_not_given_the_proxy_or_the_caches() {
         let mut first = Preferences::default();
-        first.network_http_proxy_uri = "http://user:password@proxy.example:3128".into();
-        first.network_https_proxy_uri = "http://user:password@proxy.example:3128".into();
-        first.network_http_no_proxy = "internal.example".into();
+        first.network_proxy_mode = "manual".into();
+        first.network_proxy_url = "http://user:password@proxy.example:3128".into();
+        first.network_proxy_bypass = "internal.example".into();
         first.network_http_cache_size = 1;
         first.network_http_disk_cache_size = 2;
         first.devtools_server_listen_address = "0.0.0.0:6080".into();
@@ -1020,11 +1034,9 @@ mod content_process_tests {
             !text.contains("password") && !text.contains("proxy.example") && !text.contains("6080"),
             "{text}"
         );
+        assert_eq!(Preferences::default().network_proxy_mode, "system");
         let built_in = Preferences::const_default();
-        assert_eq!(
-            given.network_http_proxy_uri,
-            built_in.network_http_proxy_uri
-        );
+        assert_eq!(given.network_proxy_url, built_in.network_proxy_url);
         assert_eq!(
             given.network_http_cache_size,
             built_in.network_http_cache_size
@@ -1098,8 +1110,8 @@ mod content_process_tests {
         let withheld = withheld();
         let document = document();
         assert!(
-            withheld.contains(&"network_http_proxy_uri") &&
-                withheld.contains(&"network_https_proxy_uri") &&
+            withheld.contains(&"network_proxy_url") &&
+                withheld.contains(&"network_proxy_bypass") &&
                 withheld.contains(&"devtools_server_listen_address"),
             "{withheld:?}"
         );

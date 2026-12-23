@@ -28,6 +28,7 @@ fn page(url: &str, title: &str, loaded: bool, loads: u64, changes: u64) -> PageS
         crashed: None,
         failure: None,
         reading_failure: false,
+        icon: None,
     }
 }
 
@@ -908,6 +909,37 @@ fn the_screenshot_waits_for_the_window_to_read_the_engines_page_for_a_failed_loa
         ask(&mut script, &failed, 1, 110),
         Some(Action::Screenshot(PathBuf::from("a.png")))
     );
+}
+
+#[test]
+fn each_step_of_the_check_has_a_name_of_its_own_and_the_end_has_none() {
+    let mut script = script();
+    assert_eq!(
+        script.step().as_deref(),
+        Some("waiting for the first page to load")
+    );
+    let redraws = to_the_tour(&mut script);
+    let first = "waiting for the keyboard to move through the controls (number 1)";
+    assert_eq!(script.step().as_deref(), Some(first));
+    // The first key of the tour is pressed, the keyboard moves, and its picture is taken.
+    let both = page(TWO, "Page two 0.7", true, 7, 20);
+    assert!(ask(&mut script, &both, 1, redraws).is_some());
+    let expect = tour()[0].expect;
+    assert!(matches!(
+        script.poll(&both, 1, redraws + SETTLE_REDRAWS, expect),
+        Some(Action::Screenshot(_))
+    ));
+    assert_eq!(
+        script.step().as_deref(),
+        Some("waiting for a screenshot (number 1)")
+    );
+    assert_eq!(script.screenshot_taken(Ok("taken".to_owned())), None);
+    assert_eq!(
+        script.step().as_deref(),
+        Some("waiting for the keyboard to move through the controls (number 2)")
+    );
+    script.fail("stop");
+    assert_eq!(script.step(), None);
 }
 
 #[test]
