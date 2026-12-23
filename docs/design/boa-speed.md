@@ -339,7 +339,16 @@ What it costs to build the window (`preck-shell`, SpiderMonkey) on Windows, on a
 | thin, one unit | 2,410 | 14.9 | 168.4 |
 | fat, one unit | 2,301 | 14.8 | 162.4 |
 
-@@LINUX@@
+The same on Linux, on a 32-processor machine that other jobs shared (load 16 to 73), one build each, in one build directory. The builds with one codegen unit and no or thin link-time optimisation reused the build tools of the build before them (692 crates compiled instead of 813), so their seconds are a little low. Sizes are of `preck-shell` with its symbols taken off.
+
+| Settings | Seconds | Peak memory of processes (anonymous), GB | `preck-shell`, MB |
+| --- | ---: | ---: | ---: |
+| base | 693 | 7.7 | 175.7 |
+| thin | 679 | 7.2 | 179.1 |
+| fat | 1,762 | 11.6 | 159.5 |
+| one codegen unit | 817 | 8.6 | 158.3 |
+| thin, one unit | 855 | 8.1 | 165.1 |
+| fat, one unit | @@FATCU1@@ |
 
 @@STEP3@@
 
