@@ -310,6 +310,9 @@ mod tests {
     fn a_menu_hangs_under_its_control_with_their_right_edges_in_line() {
         let at = place(anchor(100.0), Size::new(220.0, 80.0), WINDOW, 4.0);
         assert_eq!(at, Point::new(310.0, 134.0));
+        // A menu wider than what is left of its control starts at the edge of the window.
+        let at = place(anchor(100.0), Size::new(560.0, 80.0), WINDOW, 4.0);
+        assert_eq!(at.x, 0.0);
     }
 
     #[test]
