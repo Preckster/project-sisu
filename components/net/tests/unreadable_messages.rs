@@ -336,3 +336,26 @@ fn an_unreadable_action_ends_only_its_open_websocket() {
 fn an_unreadable_action_ends_only_its_connecting_websocket() {
     a_websocket_action_that_cannot_be_read(false);
 }
+
+#[test]
+fn a_process_cannot_say_whom_the_network_tells() {
+    let _ = network();
+    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    let other = ProcessRecord::quiet("another");
+    let record = ProcessRecord::quiet("writer");
+    record.hold_url(&own);
+
+    let mut builder = request(&own, own.clone());
+    builder.unreadable_report = other.unreadable_report("resource");
+    let passed = resource::rule(
+        &record,
+        CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch),
+    );
+    let Some(CoreResourceMsg::Fetch(builder, _)) = passed else {
+        panic!("the request was refused: {:?}", record.refusals());
+    };
+    builder.unreadable_report.tell("not a message");
+
+    refused_as_unreadable(&record);
+    assert!(other.refusals().is_empty(), "{:?}", other.refusals());
+}
