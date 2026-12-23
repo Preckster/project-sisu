@@ -1,4 +1,6 @@
-/* This Source Code Form is subject to the terms of the Mozilla Public
+/* Copyright (c) Preck.Dev
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
@@ -19,12 +21,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, unbounded};
-use embedder_traits::GenericEmbedderProxy;
+use embedder_traits::{EventLoopWaker, GenericEmbedderProxy};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use net::embedder::NetToEmbedderMsg;
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_resource_threads;
-use net::test_util::{create_generic_embedder_proxy, make_server};
+use net::test_util::make_server;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     BodyChunkRequest, BodyChunkResponse, BodySource, Referrer, RequestBody, RequestBuilder,
@@ -49,6 +51,15 @@ use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(20);
 
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn wake(&self) {}
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(NoWaker)
+    }
+}
+
 fn network() -> &'static Mutex<ResourceThreads> {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -65,7 +76,12 @@ fn network() -> &'static Mutex<ResourceThreads> {
         let (time, _) = generic_channel::channel().expect("a channel");
         let (memory, _) = generic_channel::channel().expect("a channel");
         let directory = TempDir::new().expect("a directory").keep();
-        let embedder: GenericEmbedderProxy<NetToEmbedderMsg> = create_generic_embedder_proxy();
+        // Built here: `create_generic_embedder_proxy` of `test_util` starts the async runtime,
+        // which `new_resource_threads` starts itself, and it can be started only once.
+        let embedder: GenericEmbedderProxy<NetToEmbedderMsg> = GenericEmbedderProxy {
+            sender: unbounded().0,
+            event_loop_waker: Box::new(NoWaker),
+        };
         let (threads, _private, runtime) = new_resource_threads(
             None,
             ProfilerChan(Some(time)),
