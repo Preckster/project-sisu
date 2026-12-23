@@ -78,11 +78,14 @@ impl SharedWorkerUnprivilegedContent {
         let lifeline = GenericCallback::new(move |_| {
             let _keep_alive = &exit;
         })?;
+        // In a statement of its own, so that the lock of the preferences is let go at once.
+        #[cfg(feature = "multiprocess")]
+        let prefs = Box::new(prefs::get().for_content_process());
         let content = Self {
             #[cfg(feature = "multiprocess")]
             opts: opts::get().for_content_process(),
             #[cfg(feature = "multiprocess")]
-            prefs: Box::new(prefs::get().for_content_process()),
+            prefs,
             senders: SharedWorkerManagerSenders {
                 resource_threads,
                 paint_api: constellation.paint_proxy.cross_process_paint_api.clone(),

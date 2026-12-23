@@ -332,6 +332,10 @@ impl EventLoop {
         let (lifeline_sender, lifeline_receiver) =
             servo_base::generic_channel::channel().expect("Failed to create lifeline channel");
 
+        // In a statement of its own: the lock of the preferences must not be held while the
+        // process is started.
+        let prefs = Box::new(prefs::get().for_content_process());
+
         let process = crate::sandboxing::spawn_multiprocess(
             crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
                 initial_script_state,
@@ -345,7 +349,7 @@ impl EventLoop {
                 },
                 lifeline_sender,
                 opts: opts::get().for_content_process(),
-                prefs: Box::new(prefs::get().for_content_process()),
+                prefs,
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
             }),
         )?;

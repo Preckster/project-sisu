@@ -6615,6 +6615,17 @@ where
 
         let mut dead_pipelines = vec![];
         for evicted_id in pipelines_to_evict {
+            // A traversal that has to load a document again moves the history before that
+            // document is there. Until then the frame goes on showing the page it had, which
+            // counts as a future or past entry already. It is trimmed when the new one activates.
+            let shown = self.pipelines.get(&evicted_id).is_some_and(|pipeline| {
+                self.browsing_contexts
+                    .get(&pipeline.browsing_context_id)
+                    .is_some_and(|context| context.pipeline_id == evicted_id)
+            });
+            if shown {
+                continue;
+            }
             let Some(load_data) = self.refresh_load_data(evicted_id) else {
                 continue;
             };
@@ -6664,12 +6675,18 @@ where
         if let Some(parent_pipeline_id) = parent_pipeline_id &&
             let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id)
         {
+            // A document that history loads again was asked for by no `<iframe>`, so none waits for
+            // it: told as a navigation, the parent would drop it and keep the old document's id.
+            let reason = match change.replace {
+                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Traversal,
+                _ => UpdatePipelineIdReason::Navigation,
+            };
             let msg = ScriptThreadMessage::UpdatePipelineId(
                 parent_pipeline_id,
                 change.browsing_context_id,
                 webview_id,
                 pipeline_id,
-                UpdatePipelineIdReason::Navigation,
+                reason,
             );
             let _ = parent_pipeline.event_loop.send(msg);
         }

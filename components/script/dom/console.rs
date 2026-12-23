@@ -18,8 +18,8 @@ use js::context::JSContext;
 use js::conversions::jsstr_to_string;
 use js::gc::RootedVec;
 // The saved frames of a captured stack (`SavedFrameSelfHosted`, the four `GetSavedFrame` functions and
-// `CapturedJSStack` below) are SpiderMonkey's: on Boa `get_js_stack`, which reads them, is a stub for
-// milestone 5. So each of the three imports that names one is written twice, once for each engine.
+// `CapturedJSStack` below) are SpiderMonkey's: on Boa `get_js_stack` asks the stand-in for the calls instead.
+// So each of the three imports that names one is written twice, once for each engine.
 #[cfg(all(feature = "devtools", feature = "boa"))]
 use js::jsapi::JS_GetFunctionArity;
 use js::jsapi::{self, ESClass, Heap, PropertyDescriptor};
@@ -1423,15 +1423,20 @@ impl consoleMethods<crate::DomTypeHolder> for Console {
     }
 }
 
-/// The stack of calls for a message of the console, on Boa: a stub for milestone 5, which runs script.
-/// SpiderMonkey's `CapturedJSStack` and its saved frames have no counterpart yet. Only `console.trace()` with the
-/// developer tools attached asks for a stack, so nothing else reaches the stub.
+/// The stack of calls for a message of the console, on Boa, from the stand-in's account of the calls.
 #[cfg(all(feature = "devtools", feature = "boa"))]
-fn get_js_stack(_cx: &mut JSContext) -> Vec<StackFrame> {
-    js::boa_stub!(
-        "the stack of calls for a message of the console (CapturedJSStack and the saved frames)",
-        "5"
-    )
+fn get_js_stack(cx: &mut JSContext) -> Vec<StackFrame> {
+    const MAX_FRAME_COUNT: usize = 128;
+
+    js::rust::capture_stack(cx, MAX_FRAME_COUNT)
+        .into_iter()
+        .map(|entry| StackFrame {
+            filename: entry.filename,
+            function_name: entry.function_name,
+            line_number: entry.line,
+            column_number: entry.col,
+        })
+        .collect()
 }
 
 #[cfg(all(feature = "devtools", feature = "spidermonkey"))]
