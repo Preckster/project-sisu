@@ -33,7 +33,8 @@ use servo_base::id::WebViewId;
 
 use crate::Refused;
 use crate::record::{
-    Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, UserInput, WRITE_WINDOW,
+    Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, Shown, UserInput,
+    WRITE_WINDOW,
 };
 
 pub const CHANNEL: &str = "embedder";
@@ -120,6 +121,49 @@ fn window_held(
         message,
         format!("it spoke for the window {webview:?}, of which it holds no page"),
     ))
+}
+
+/// **Check 43, what the window shows now.** What shows something in a window, or asks the person
+/// something there, is passed on only while the window shows a page of the process (`shown` says
+/// so, of the page that the message names, or of any if it names none). A page that another page
+/// took the place of stays in the session history, held, and the window may show another site.
+///
+/// **Late is not refused.** A page that has just been left, and a frame that was made in one, need
+/// not know it: [`rule`] drops the message ([`too_late`]) and answers it, and does not count it.
+fn shown_now(message: &'static str, webview: WebViewId, shown: Shown) -> Result<(), Refused> {
+    if shown != Shown::No {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it spoke for the window {webview:?}, which shows no page of its own now (a page that was left, in the session history)"
+        ),
+    ))
+}
+
+/// As [`window_held`], and the window shows a page of the process now ([`shown_now`]).
+fn window_shows_it(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+) -> Result<(), Refused> {
+    window_held(record, message, webview)?;
+    shown_now(message, webview, record.shown_in(webview))
+}
+
+/// As [`control_held`], and the window shows the control's page now ([`shown_now`]).
+fn control_shown(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: &EmbedderControlId,
+) -> Result<(), Refused> {
+    control_held(record, message, id)?;
+    shown_now(
+        message,
+        id.webview_id,
+        record.shown_page(id.pipeline_id, id.webview_id),
+    )
 }
 
 /// As [`window_held`], for a message that names the web view in an `Option`: `None` is a message
@@ -293,6 +337,12 @@ fn read_of_the_clipboard(
         },
         ClipboardReader::Page(source) => {
             document_that_asks(record, "GetClipboardText", webview, source)?;
+            // One that is too late is not passed on, and uses up nothing.
+            let shown = record.shown_page(source.pipeline_id, webview);
+            shown_now("GetClipboardText", webview, shown)?;
+            if shown != Shown::Now {
+                return Ok(());
+            }
             if record.use_activation(source.pipeline_id, webview, READ_WINDOW) {
                 return Ok(());
             }
@@ -401,19 +451,24 @@ fn allowed(
 pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refused> {
     let name: &'static str = message.into();
     match message {
-        // The window is the process's own, and nothing more is checked: what these say is what a
-        // page may say by the standard, and what the window does with it is the window's.
+        // The window shows a page of the process now, and nothing more is checked: what these say
+        // is what a page may say by the standard, and what the window does with it is the window's.
         EmbedderMsg::Status(webview, _) |
         EmbedderMsg::MoveTo(webview, _) |
         EmbedderMsg::ResizeTo(webview, _) |
         EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
         EmbedderMsg::AllowUnload(webview, _) |
-        EmbedderMsg::RegisterCursor(webview, ..) |
         EmbedderMsg::SetCursor(webview, _) |
+        EmbedderMsg::NotifyFullscreenStateChanged(webview, _) => {
+            window_shows_it(record, name, *webview)
+        },
+        // The window is the process's own, and may show another page by now: these show nothing and
+        // ask nobody. The pictures of cursors are kept for when the page is shown again; the
+        // events that a page did not get to are given back when it is left.
+        EmbedderMsg::RegisterCursor(webview, ..) |
         EmbedderMsg::ClearCursors(webview, _) |
         EmbedderMsg::GetWindowRect(webview, _) |
         EmbedderMsg::GetScreenMetrics(webview, _) |
-        EmbedderMsg::NotifyFullscreenStateChanged(webview, _) |
         EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview),
         // What is the window's own, not an iframe's or a history page's: the title, the icon and
         // the load status of the tab (check 26).
@@ -429,7 +484,10 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refuse
             accessibility_of_the_active_page(record, name, *webview, update.tree_id, *epoch)
         },
         #[cfg(feature = "gamepad")]
-        EmbedderMsg::PlayGamepadHapticEffect(webview, ..) |
+        EmbedderMsg::PlayGamepadHapticEffect(webview, ..) => {
+            window_shows_it(record, name, *webview)
+        },
+        #[cfg(feature = "gamepad")]
         EmbedderMsg::StopGamepadHapticEffect(webview, ..) => window_held(record, name, *webview),
         EmbedderMsg::ShowConsoleApiMessage(webview, ..) => {
             optional_window_held(record, name, *webview)
@@ -439,7 +497,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refuse
             let (SimpleDialogRequest::Alert { id, .. } |
             SimpleDialogRequest::Confirm { id, .. } |
             SimpleDialogRequest::Prompt { id, .. }) = dialog;
-            control_held(record, name, id)?;
+            control_shown(record, name, id)?;
             if id.webview_id != *webview {
                 return Err(Refused::new(
                     name,
@@ -451,9 +509,9 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refuse
             }
             Ok(())
         },
-        EmbedderMsg::ShowEmbedderControl(id, ..) | EmbedderMsg::HideEmbedderControl(id) => {
-            control_held(record, name, id)
-        },
+        EmbedderMsg::ShowEmbedderControl(id, ..) => control_shown(record, name, id),
+        // It takes away what the page itself has shown, also when the page has been left.
+        EmbedderMsg::HideEmbedderControl(id) => control_held(record, name, id),
         // The clipboard (checks 28 and 5).
         EmbedderMsg::ClearClipboard(webview) | EmbedderMsg::SetClipboardText(webview, _) => {
             window_held(record, name, *webview)?;
@@ -467,6 +525,12 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), Refuse
         EmbedderMsg::RequestPermission(webview, _feature, source, _) => {
             window_held(record, name, *webview)?;
             document_that_asks(record, name, *webview, source)?;
+            // One that is too late is not asked, so it opens no question.
+            let shown = record.shown_page(source.pipeline_id, *webview);
+            shown_now(name, *webview, shown)?;
+            if shown != Shown::Now {
+                return Ok(());
+            }
             if !record.open_question() {
                 return Err(Refused::new(
                     name,
@@ -628,21 +692,79 @@ fn watch_the_answer(
 }
 
 /// Whether `message`, which [`check`] let by, comes too late to be passed on: it sets the tab's
-/// title, icon or load status, and no page of the process has the tab now (check 26).
+/// title, icon or load status, and no page of the process has the tab now (check 26); or it shows
+/// something in the tab, or asks the person something there, and the tab does not show the page any
+/// more (check 43).
+///
+/// No wildcard arm, as in [`check`]: a new message has to be put on one of the two sides.
 fn too_late(record: &ProcessRecord, message: &EmbedderMsg) -> bool {
-    match message {
+    let shown = match message {
         EmbedderMsg::ChangePageTitle(webview, _) |
         EmbedderMsg::SetFavicon(webview, _) |
-        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => !record.speaks_for_the_top_of(*webview),
-        _ => false,
-    }
+        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => {
+            return !record.speaks_for_the_top_of(*webview);
+        },
+        // Leaving fullscreen is passed on for a page that was just left: an honest page says it
+        // while it is unloaded, and the window would stay in fullscreen without it.
+        EmbedderMsg::NotifyFullscreenStateChanged(webview, false) => {
+            return record.shown_in(*webview) < Shown::Lately;
+        },
+        EmbedderMsg::Status(webview, _) |
+        EmbedderMsg::MoveTo(webview, _) |
+        EmbedderMsg::ResizeTo(webview, _) |
+        EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
+        EmbedderMsg::AllowUnload(webview, _) |
+        EmbedderMsg::SetCursor(webview, _) |
+        EmbedderMsg::NotifyFullscreenStateChanged(webview, true) => record.shown_in(*webview),
+        #[cfg(feature = "gamepad")]
+        EmbedderMsg::PlayGamepadHapticEffect(webview, ..) => record.shown_in(*webview),
+        EmbedderMsg::ShowSimpleDialog(
+            _,
+            SimpleDialogRequest::Alert { id, .. } |
+            SimpleDialogRequest::Confirm { id, .. } |
+            SimpleDialogRequest::Prompt { id, .. },
+        ) |
+        EmbedderMsg::ShowEmbedderControl(id, ..) => {
+            record.shown_page(id.pipeline_id, id.webview_id)
+        },
+        EmbedderMsg::GetClipboardText(webview, ClipboardReader::Page(source), _) |
+        EmbedderMsg::RequestPermission(webview, _, source, _) => {
+            record.shown_page(source.pipeline_id, *webview)
+        },
+        // What shows nothing in the tab and asks nobody (section 4.1x), or is checked by more than
+        // the tab (the accessibility tree, a paste, what follows an "allow").
+        EmbedderMsg::AccessibilityTreeUpdate(..) |
+        EmbedderMsg::ClearClipboard(..) |
+        EmbedderMsg::ClearCursors(..) |
+        EmbedderMsg::GetClipboardText(_, ClipboardReader::Person, _) |
+        EmbedderMsg::GetScreenMetrics(..) |
+        EmbedderMsg::GetSelectedBluetoothDevice(..) |
+        EmbedderMsg::GetWindowRect(..) |
+        EmbedderMsg::HideEmbedderControl(..) |
+        EmbedderMsg::InputEventsHandled(..) |
+        EmbedderMsg::OnDevtoolsStarted(..) |
+        EmbedderMsg::RegisterCursor(..) |
+        EmbedderMsg::RequestDevtoolsConnection(..) |
+        EmbedderMsg::RequestGeolocationPosition(..) |
+        EmbedderMsg::SetClipboardText(..) |
+        EmbedderMsg::ShowConsoleApiMessage(..) |
+        EmbedderMsg::ShowNotification(..) |
+        EmbedderMsg::StartGeolocationWatch(..) |
+        EmbedderMsg::StopGeolocationWatch(..) => return false,
+        #[cfg(feature = "gamepad")]
+        EmbedderMsg::StopGamepadHapticEffect(..) => return false,
+    };
+    shown != Shown::Now
 }
 
 /// Check `message` and pass it on, drop it if it comes too late, or refuse it, record the refusal
 /// and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<EmbedderMsg> {
     match check(record, &message) {
-        Ok(()) if too_late(record, &message) => None,
+        Ok(()) if too_late(record, &message) => {
+            answer_refusal(message, "the page has been left");
+            None
+        },
         Ok(()) => Some(match message {
             EmbedderMsg::RequestPermission(webview, feature, source, callback) => {
                 EmbedderMsg::RequestPermission(

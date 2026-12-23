@@ -32,7 +32,7 @@ use webrender_api::{ImageDescriptor, ImageKey};
 
 use crate::Refused;
 use crate::gpu::interpose;
-use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
+use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord, Shown};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
@@ -154,8 +154,75 @@ fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
     }
 }
 
+/// **Check 43, what the window shows now**, for the messages that draw or scroll: the page that
+/// one names, or some page of the process if it names none. `None` for what shows nothing: the
+/// keys, pictures and fonts that a page keeps while it is in the session history, the empty first
+/// list of a page, and the word that a page is gone.
+///
+/// The viewport (how the page is zoomed) is the top page's to say.
+///
+/// No wildcard arm, as in [`check`].
+fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
+    match message {
+        PaintMessage::ScrollNodeByDelta(view, named, ..) => {
+            Some(record.shown_numbered_page(named.0, named.1, *view))
+        },
+        PaintMessage::UpdateEpoch {
+            webview_id,
+            pipeline_id,
+            ..
+        } => Some(record.shown_page(*pipeline_id, *webview_id)),
+        PaintMessage::DelayNewFrameForCanvas(view, named, ..) => {
+            Some(record.shown_page(*named, *view))
+        },
+        // The page that the list is for comes with its data: `with_its_data` asks about it.
+        PaintMessage::SendDisplayList { webview_id, .. } => Some(record.shown_in(*webview_id)),
+        PaintMessage::ScrollViewportByDelta(view, _) => Some(record.shown_in(*view)),
+        PaintMessage::Viewport(view, _) => Some(record.shown_at_the_top_of(*view)),
+        PaintMessage::GenerateFrame(painters) => painters
+            .iter()
+            .map(|named| record.shown_in_painter(*named))
+            .min(),
+        PaintMessage::PipelineExited(..) |
+        PaintMessage::SendInitialTransaction(..) |
+        PaintMessage::GenerateImageKey(..) |
+        PaintMessage::GenerateImageKeysForPipeline(..) |
+        PaintMessage::UpdateImages(..) |
+        PaintMessage::GenerateFontKeys(..) |
+        PaintMessage::AddFont(..) |
+        PaintMessage::AddSystemFont(..) |
+        PaintMessage::AddFontInstance(..) |
+        PaintMessage::RemoveFonts(..) => None,
+        // The first process's own, which `check` refuses.
+        PaintMessage::ChangeRunningAnimationsState(..) |
+        PaintMessage::SetFrameTreeForWebView(..) |
+        PaintMessage::SetThrottled(..) |
+        PaintMessage::NewWebRenderFrameReady(..) |
+        PaintMessage::CollectMemoryReport(..) |
+        PaintMessage::DisplayListReceived { .. } |
+        PaintMessage::ScreenshotReadinessReponse(..) => None,
+    }
+}
+
+fn not_shown(message: &'static str) -> Refused {
+    Refused::new(
+        message,
+        "it drew for a window that does not show the page now (it was left, and is in the session history)"
+            .to_owned(),
+    )
+}
+
 /// Whether the process that `record` stands for may send `message`.
 pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refused> {
+    check_what_it_names(record, message)?;
+    if shown(record, message) == Some(Shown::No) {
+        return Err(not_shown(message.into()));
+    }
+    Ok(())
+}
+
+/// Check 18: the message names only what is the process's.
+fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refused> {
     match message {
         // The first process's own: the constellation's messages about pipelines and web views, and
         // painting's about itself.
@@ -389,6 +456,16 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
+    // Asked last: the page may have been left while its list was on its way (check 43).
+    match record.shown_numbered_page(named.0, named.1, webview_id) {
+        Shown::Now => {},
+        Shown::Lately | Shown::MadeOutOfTab => return None,
+        Shown::No => {
+            let refused = not_shown("SendDisplayList");
+            record.refuse(CHANNEL, refused.message, refused.reason);
+            return None;
+        },
+    }
     Some(PaintMessage::DisplayListReceived {
         webview_id,
         display_list_descriptor,
@@ -397,7 +474,9 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
     })
 }
 
-/// Check `message` and pass it on, or refuse it and record the refusal. What has someone waiting
+/// Check `message` and pass it on, or refuse it and record the refusal. What a page draws that has
+/// just been left is dropped and not counted (check 43): when the page is shown again it draws
+/// itself anew. What has someone waiting
 /// for an answer (a blocking request for an image key) has its reply channel dropped with the
 /// message, and gets an error, as it does when painting is gone.
 ///
@@ -406,6 +485,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
 /// only a key that the process was given).
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintMessage> {
     match check(record, &message) {
+        Ok(()) if shown(record, &message).is_some_and(|shown| shown != Shown::Now) => return None,
         Ok(()) => {},
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason);

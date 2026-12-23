@@ -18,6 +18,10 @@ use embedder_traits::resources::ResourceBytes;
 use layout_api::ScriptThreadFactory;
 use log::error;
 use media::WindowGLContext;
+#[cfg(feature = "multiprocess")]
+use preck_broker::trail::Step;
+#[cfg(feature = "multiprocess")]
+use script_traits::DocumentActivity;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
@@ -647,10 +651,30 @@ impl EventLoop {
     /// too: the process never gets a message that came after one that was dropped.
     pub fn send(&self, msg: ScriptThreadMessage) -> Result<(), SendError> {
         #[cfg(feature = "multiprocess")]
+        self.note_what_lets_a_page_act(&msg);
+        #[cfg(feature = "multiprocess")]
         if let Some(queued) = &self.queued_script_sender {
             return queued.send(msg);
         }
         self.script_chan.send(msg)
+    }
+
+    /// A test of the whole engine sees from this what the process's record said of a page at the
+    /// moment that the page could begin to act on it (`preck_broker::trail`).
+    #[cfg(feature = "multiprocess")]
+    fn note_what_lets_a_page_act(&self, msg: &ScriptThreadMessage) {
+        let Some(record) = &self.process_record else {
+            return;
+        };
+        match msg {
+            ScriptThreadMessage::SpawnPipeline(info) => {
+                record.note_step(info.new_pipeline_id, Step::SentToProcess);
+            },
+            ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
+                record.note_step(*pipeline, Step::Woken);
+            },
+            _ => {},
+        }
     }
 
     /// If this is [`EventLoop`] is in another process, send a message to its `BackgroundHangMonitor`,
