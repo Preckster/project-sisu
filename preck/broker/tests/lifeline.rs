@@ -159,11 +159,15 @@ fn stop_thread(thread: &thread::JoinHandle<()>) {
 fn stop_thread(thread: &thread::JoinHandle<()>) {
     use std::os::windows::io::AsRawHandle;
 
-    // SAFETY: the handle is the thread's own, and is open while the `JoinHandle` is.
-    let before = unsafe {
-        windows_sys::Win32::System::Threading::SuspendThread(thread.as_raw_handle() as _)
+    // A large message is written with overlapped I/O, which Windows finishes while the thread
+    // is only suspended. A thread that ends has its pending I/O cancelled, and nothing closes
+    // what it held: the pipe stays open and the rest never comes.
+    // SAFETY: the handle is the thread's own, and is open while the `JoinHandle` is. The thread
+    // waits for its write and holds no lock; this process is ended by the test afterwards.
+    let ended = unsafe {
+        windows_sys::Win32::System::Threading::TerminateThread(thread.as_raw_handle() as _, 0)
     };
-    assert_ne!(before, u32::MAX, "the thread is suspended");
+    assert_ne!(ended, 0, "the thread is ended");
 }
 
 // ---- The first process ------------------------------------------------------------------------
