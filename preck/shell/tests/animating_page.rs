@@ -234,16 +234,23 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
     // cause. The style finds that out in the layout, after the animations were updated.
     read(
         &engine,
-        "(function () { window.e = make('slides'); window.said = ''; \
+        "(function () { window.e = make('slides'); window.said = ''; window.dropped = 0; \
          var a = e.getAnimations()[0]; a.pause(); \
-         a.finished.catch((error) => said = error.name); \
-         setTimeout(() => e.className = '', 1000); return ''; })()",
+         a.finished.catch((error) => \
+           said = error.name + ' ' + Math.round(performance.now() - dropped)); \
+         setTimeout(() => { dropped = performance.now(); e.className = ''; }, 1000); \
+         return ''; })()",
     );
+    // Nothing is asked of the page in this time, so that no question of the test wakes it.
     spin_for(&engine, Duration::from_secs(4));
     let said = read(&engine, "said");
+    let soon = said
+        .strip_prefix("AbortError ")
+        .and_then(|waited| waited.parse::<u32>().ok())
+        .is_some_and(|waited| waited < 1000);
     report.check(
-        said == "AbortError",
-        format!("canceled CSS animation on a still page: finished rejected with {said:?}"),
+        soon,
+        format!("canceled CSS animation on a still page: rejected with, after ms: {said:?}"),
     );
     read(&engine, "(function () { e.remove(); return ''; })()");
     comes_to_rest(&engine);
