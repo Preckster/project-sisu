@@ -1832,8 +1832,34 @@ fn test_load_of_a_page_does_not_replace_a_pending_page() {
     server.close();
 }
 
+/// Whether a script thread has a document with this address. Script threads report their memory
+/// under `url(<the addresses of their documents>)`.
+fn has_document(servo_test: &ServoTest, url: &Url) -> bool {
+    let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
+    let report_from_callback = report.clone();
+    let callback = GenericCallback::new(move |result| {
+        if let Ok(result) = result {
+            *report_from_callback.lock().unwrap() = Some(result);
+        }
+    })
+    .expect("Should be able to create a memory report callback");
+    servo_test.servo().create_memory_report(callback);
+
+    let waiting = report.clone();
+    servo_test.spin(move || waiting.lock().unwrap().is_none());
+
+    let result = report.lock().unwrap().take().expect("a memory report");
+    result
+        .results
+        .iter()
+        .flat_map(|process| process.reports.iter())
+        .filter_map(|report| report.path.first())
+        .any(|name| name.starts_with("url(") && name.contains(url.as_str()))
+}
+
 /// A traversal that has to load a document again moves the history before the document is there.
-/// An address typed meanwhile follows the entry that the history is on.
+/// An address typed meanwhile follows the entry that the history is on, and the page that was
+/// still shown is closed.
 #[test]
 fn test_typed_load_replaces_a_traversal_that_never_answers() {
     let servo_test = ServoTest::new_with_builder(|builder| {
@@ -1866,6 +1892,16 @@ fn test_typed_load_replaces_a_traversal_that_never_answers() {
         shown_and_history_length(&servo_test, &webview),
         ("/e".into(), 2.0)
     );
+    // The reports name the documents, so that the absence of one below means something.
+    assert!(has_document(&servo_test, &typed));
+    // Closing is asynchronous.
+    let start = Instant::now();
+    while has_document(&servo_test, &second) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the page shown before the typed address was not closed"
+        );
+    }
 
     webview.go_back(1);
     slow.wait_for_requests(&servo_test, "/a", 3);

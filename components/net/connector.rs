@@ -26,7 +26,7 @@ use rustls::client::danger::ServerCertVerifier;
 use rustls::client::{ClientConnection, EchStatus};
 use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
-use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use servo_config::pref;
 use tower::Service;
 
@@ -440,33 +440,207 @@ pub fn local_roots() -> Vec<CertificateDer<'static>> {
     Vec::new()
 }
 
-/// The engine's own verifier: the built-in roots, the `local` roots of the system and those
-/// `added` by the person. It fetches nothing: no revocation request, and no certificate that the
-/// server left out.
-pub fn roots_verifier(
+/// The certificates that this system distrusts, read from its stores without using the network.
+/// On Windows this is the `Disallowed` store of the user, which includes those of the machine and
+/// of its administrator. An expired certificate, or one that is not for servers, counts too.
+/// `None` if the store cannot be read: no certificate is accepted then.
+#[cfg(windows)]
+pub fn local_distrusted() -> Option<Vec<CertificateDer<'static>>> {
+    use schannel::cert_store::CertStore;
+
+    let store = match CertStore::open_current_user("Disallowed") {
+        Ok(store) => store,
+        Err(error) => {
+            warn!("Could not read the system's distrusted certificates: {error}");
+            return None;
+        },
+    };
+    let distrusted = store
+        .certs()
+        .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
+        .collect();
+    Some(distrusted)
+}
+
+/// Elsewhere none are read (see XP14 for macOS).
+#[cfg(not(windows))]
+pub fn local_distrusted() -> Option<Vec<CertificateDer<'static>>> {
+    Some(Vec::new())
+}
+
+/// The first DER element of `der`, and its content. Certificates have one-byte tags and definite
+/// lengths.
+fn der_element(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let first = *der.get(1)?;
+    let (header, length) = match first {
+        0..=0x7f => (2, usize::from(first)),
+        0x81..=0x84 => {
+            let bytes = der.get(2..2 + usize::from(first & 0x7f))?;
+            let length = bytes
+                .iter()
+                .fold(0, |length, &byte| length << 8 | usize::from(byte));
+            (2 + bytes.len(), length)
+        },
+        _ => return None,
+    };
+    let element = der.get(..header.checked_add(length)?)?;
+    Some((element, &element[header..]))
+}
+
+/// The signed part of a certificate (TBSCertificate), or all of it if it cannot be taken apart.
+fn signed_part(certificate: &[u8]) -> &[u8] {
+    der_element(certificate)
+        .and_then(|(_, content)| der_element(content))
+        .map_or(certificate, |(signed, _)| signed)
+}
+
+/// Whether `certificate` is one of the `distrusted` ones. Only the signed parts are compared: the
+/// rest can be changed without a key (an ECDSA signature has a second valid form), and the
+/// certificate stays as good as before.
+fn is_distrusted(certificate: &[u8], distrusted: &[CertificateDer<'static>]) -> bool {
+    let signed = signed_part(certificate);
+    distrusted.iter().any(|other| signed_part(other) == signed)
+}
+
+/// The names and keys of the `distrusted` certificates that name themselves as their issuer. Such
+/// a certificate distrusts its key, wherever it is met. One that another authority issued (a
+/// cross-certificate) distrusts only that path.
+fn distrusted_keys(distrusted: &[CertificateDer<'static>]) -> rustls::RootCertStore {
+    let mut keys = rustls::RootCertStore::empty();
+    keys.add_parsable_certificates(
+        distrusted
+            .iter()
+            .filter(|certificate| {
+                webpki::EndEntityCert::try_from(*certificate)
+                    .is_ok_and(|parsed| parsed.issuer() == parsed.subject())
+            })
+            .cloned(),
+    );
+    keys
+}
+
+/// Whether `anchor` has the name and key of one of the `keys`.
+fn has_name_and_key(anchor: &TrustAnchor<'_>, keys: &rustls::RootCertStore) -> bool {
+    keys.roots.iter().any(|distrusted| {
+        distrusted.subject == anchor.subject &&
+            distrusted.subject_public_key_info == anchor.subject_public_key_info
+    })
+}
+
+/// The roots of the engine's own verifier: the built-in ones, the `local` ones of the system and
+/// those `added` by the person, without the `distrusted` ones.
+pub fn trusted_roots(
     local: Vec<CertificateDer<'static>>,
     added: Vec<CertificateDer<'static>>,
-) -> Arc<dyn ServerCertVerifier> {
+    distrusted: &[CertificateDer<'static>],
+) -> rustls::RootCertStore {
     let mut root_store =
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // A system's store may hold certificates that cannot be a root here; they are left out.
-    root_store.add_parsable_certificates(local);
+    root_store.add_parsable_certificates(
+        local
+            .into_iter()
+            .filter(|certificate| !is_distrusted(certificate, distrusted)),
+    );
     for certificate in added {
-        if root_store.add(certificate).is_err() {
+        if !is_distrusted(&certificate, distrusted) && root_store.add(certificate).is_err() {
             log::error!("Could not add an override certificate.");
         }
     }
-    rustls::client::WebPkiServerVerifier::builder_with_provider(
-        root_store.into(),
+    // A built-in root is held as a name and a key, not as a certificate, so it is matched by
+    // those.
+    let keys = distrusted_keys(distrusted);
+    root_store
+        .roots
+        .retain(|root| !has_name_and_key(root, &keys));
+    root_store
+}
+
+/// The engine's own verifier. A chain that holds a distrusted certificate is not accepted.
+#[derive(Debug)]
+struct RootsVerifier {
+    webpki: Arc<rustls::client::WebPkiServerVerifier>,
+    /// `None` if they could not be read.
+    distrusted: Option<Vec<CertificateDer<'static>>>,
+}
+
+impl ServerCertVerifier for RootsVerifier {
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.webpki.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.webpki.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.webpki.supported_verify_schemes()
+    }
+
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // What cannot be read is refused (XP3).
+        let Some(distrusted) = &self.distrusted else {
+            return Err(rustls::Error::General(
+                "The system's distrusted certificates could not be read".into(),
+            ));
+        };
+        if is_distrusted(end_entity, distrusted) {
+            return Err(rustls::CertificateError::Revoked.into());
+        }
+        // Without the distrusted ones, no path that is found can hold one. A distrusted key
+        // that another authority has certified as well is left out too.
+        let keys = distrusted_keys(distrusted);
+        let intermediates: Vec<_> = intermediates
+            .iter()
+            .filter(|certificate| {
+                !is_distrusted(certificate, distrusted) &&
+                    !webpki::anchor_from_trusted_cert(certificate)
+                        .is_ok_and(|anchor| has_name_and_key(&anchor, &keys))
+            })
+            .cloned()
+            .collect();
+        self.webpki
+            .verify_server_cert(end_entity, &intermediates, server_name, ocsp_response, now)
+    }
+}
+
+/// The engine's own verifier with the [`trusted_roots`]. It fetches nothing: no revocation
+/// request, and no certificate that the server left out. With `distrusted` as `None`, the list
+/// could not be read, and it accepts nothing.
+pub fn roots_verifier(
+    local: Vec<CertificateDer<'static>>,
+    added: Vec<CertificateDer<'static>>,
+    distrusted: Option<Vec<CertificateDer<'static>>>,
+) -> Arc<dyn ServerCertVerifier> {
+    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        trusted_roots(local, added, distrusted.as_deref().unwrap_or_default()).into(),
         CRYPTO_PROVIDER_CACHE.clone(),
     )
     .build()
-    .expect("Could not initialize the certificate verifier.")
+    .expect("Could not initialize the certificate verifier.");
+    Arc::new(RootsVerifier { webpki, distrusted })
 }
 
-/// Reading the system's store is not free, and a configuration is made for every WebSocket.
+/// Reading the system's stores is not free, and a configuration is made for every WebSocket.
 static LOCAL_ROOTS_VERIFIER_CACHE: LazyLock<Arc<dyn ServerCertVerifier>> =
-    LazyLock::new(|| roots_verifier(local_roots(), Vec::new()));
+    LazyLock::new(|| roots_verifier(local_roots(), Vec::new(), local_distrusted()));
 
 /// The verifier of a [`VerifierChoice`].
 pub fn verifier_of(
@@ -493,12 +667,14 @@ pub fn verifier_of(
             },
         },
         VerifierChoice::BuiltInRoots => match ca_certificates {
-            CACertificates::Default => roots_verifier(Vec::new(), Vec::new()),
-            CACertificates::Override(added) => roots_verifier(Vec::new(), added),
+            CACertificates::Default => roots_verifier(Vec::new(), Vec::new(), Some(Vec::new())),
+            CACertificates::Override(added) => roots_verifier(Vec::new(), added, Some(Vec::new())),
         },
         VerifierChoice::BuiltInAndLocalRoots => match ca_certificates {
             CACertificates::Default => LOCAL_ROOTS_VERIFIER_CACHE.clone(),
-            CACertificates::Override(added) => roots_verifier(local_roots(), added),
+            CACertificates::Override(added) => {
+                roots_verifier(local_roots(), added, local_distrusted())
+            },
         },
     }
 }

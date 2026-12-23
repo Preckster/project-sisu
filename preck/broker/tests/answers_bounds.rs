@@ -35,7 +35,7 @@ use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, ReceiveError,
     TryReceiveError, channel, use_ipc,
 };
-use servo_base::id::TEST_WEBVIEW_ID;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -553,15 +553,13 @@ fn check_f31_a_stream_that_is_dropped_ends_and_never_resumes() {
     // The service answers on, and the process is reading: nothing more arrives, and the channel
     // is closed.
     LATER.store(true, Ordering::SeqCst);
-    loop {
-        match answers.try_recv_timeout(Duration::from_secs(10)) {
-            Ok(answer) => panic!(
-                "answer {} arrived after the stream was dropped at {arrived}",
-                number_of(&answer)
-            ),
-            Err(TryReceiveError::ReceiveError(ReceiveError::Disconnected)) => break,
-            Err(_) => panic!("the stream did not end"),
-        }
+    match answers.try_recv_timeout(Duration::from_secs(10)) {
+        Ok(answer) => panic!(
+            "answer {} arrived after the stream was dropped at {arrived}",
+            number_of(&answer)
+        ),
+        Err(TryReceiveError::ReceiveError(ReceiveError::Disconnected)) => {},
+        Err(_) => panic!("the stream did not end"),
     }
 }
 
@@ -623,6 +621,7 @@ fn check_f31_hundreds_of_fetches_do_not_turn_away_the_requests_of_other_channels
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet("gallery");
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     let (to_network, held) = network(&record);
     let other = service(&record, "other", true);
 
@@ -695,6 +694,7 @@ fn check_f31_a_fetch_that_is_turned_away_is_answered_with_a_network_error() {
         },
     );
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     let (to_network, held) = network(&record);
 
     let mut answers = Vec::new();
@@ -709,7 +709,7 @@ fn check_f31_a_fetch_that_is_turned_away_is_answered_with_a_network_error() {
     });
     let passed = held.lock().unwrap_or_else(PoisonError::into_inner).len();
     assert!(
-        passed >= 1 && passed <= 4,
+        (1..=4).contains(&passed),
         "{passed} fetches passed a bound of 4"
     );
     // Each fetch that was turned away got its answer: a network error, and then the end.

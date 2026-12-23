@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     Trusted Types on eval and Function (issue #630). Both builds must show what
+     build-check-trusted-eval-expected.html shows. -->
+<html class="reftest-wait">
+<meta http-equiv="Content-Security-Policy"
+      content="script-src 'unsafe-inline' 'unsafe-eval'; require-trusted-types-for 'script'">
+<title>Build check</title><pre id="log"></pre>
+<script>
+function log(text) {
+    document.getElementById("log").textContent += text + "\n";
+    console.log("check: " + text);
+}
+var violations = [];
+document.addEventListener("securitypolicyviolation", e =>
+    violations.push(`${e.effectiveDirective} ${e.blockedURI} "${e.sample}"`));
+
+function attempt(name, run) {
+    try {
+        log(`${name}: ${run()}`);
+    } catch (error) {
+        log(`${name}: ${error.name}`);
+    }
+}
+
+const policy = trustedTypes.createPolicy("own", { createScript: text => text });
+const trusted = text => policy.createScript(text);
+
+log("without a default policy");
+attempt("eval of a string", () => eval("1"));
+attempt("eval of a TrustedScript", () => eval(trusted("6 * 7")));
+attempt("indirect eval of a TrustedScript", () => (0, eval)(trusted("6 * 8")));
+attempt("Function of TrustedScripts", () => Function(trusted("a"), trusted("return a + 1"))(1));
+attempt("Function with no arguments", () => Function()());
+attempt("Function with a string parameter", () => Function("a", trusted("return a"))(1));
+attempt("Function with a string body", () => Function("return 1")());
+
+log("with a default policy");
+trustedTypes.createPolicy("default", {
+    createScript: (text, type, sink) => {
+        log(`default: ${sink} ${JSON.stringify(text)}`);
+        if (text === "boom")
+            throw new RangeError("boom");
+        return text === "3" ? "4" : text;
+    }
+});
+attempt("eval of a string", () => eval("1"));
+attempt("eval that the policy changes", () => eval("3"));
+attempt("eval where the policy throws", () => eval("boom"));
+attempt("Function of strings", () => Function("a", "b", "return a + b")(1, 2));
+attempt("async Function of strings", () => typeof Object.getPrototypeOf(async () => {}).constructor("return 1"));
+setTimeout(() => {
+    violations.forEach(log);
+    document.documentElement.classList.remove("reftest-wait");
+}, 200);
+</script>
+</html>

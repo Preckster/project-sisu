@@ -99,12 +99,14 @@ Options:
                        Write that page (HTML) to FILE and exit. No window is opened. With `-`, the
                        page is printed on standard output. It cannot be combined with another
                        option.
-  --colours NAME       The colours to draw the window in: system (the default: what the system
-                       says, which is light or dark, or a contrast theme on Windows), light,
+  --colours NAME       The colours to draw the window in: system (the default: what Settings
+                       says, or else the system, which is light or dark, or a contrast theme
+                       on Windows), light,
                        dark or high-contrast. The window's own colours only; pages are not
                        changed. docs/design/ux/palette.md says more.
-  --palette NAME       The palette of those colours: fjord (the default), birch, aurora or
-                       kaamos, which is dark only. High contrast is the same in every one.
+  --palette NAME       The palette of those colours, in place of the one chosen in Settings:
+                       fjord (the usual), birch, aurora or kaamos, which is dark only. High
+                       contrast is the same in every one.
   -h, --help           Print this text.
   -V, --version        Print the version.
 
@@ -146,7 +148,7 @@ pub struct Options {
     /// Which colours to draw the window in: the system's choice, or one of the three variants.
     pub colours: Choice,
     /// Which of the four palettes (`--palette`).
-    pub palette: Scheme,
+    pub palette: Option<Scheme>,
     /// Open the window on the page of third-party licences (`licences.rs`).
     pub licences: bool,
     /// Write that page to this file, or to standard output for `-`, and exit with no window.
@@ -181,7 +183,7 @@ impl Default for Options {
             size: (1100, 800),
             system_title_bar: false,
             colours: Choice::System,
-            palette: Scheme::Fjord,
+            palette: None,
             licences: false,
             write_licences: None,
             downloads_folder: None,
@@ -277,6 +279,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .next()
                     .ok_or_else(|| format!("--palette needs one of: {}", Scheme::NAMES))?;
                 options.palette = Scheme::parse(&name)
+                    .map(Some)
                     .ok_or_else(|| format!("{name:?} is not one of: {}", Scheme::NAMES))?;
             },
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -730,9 +733,9 @@ mod tests {
             Ok(other) => panic!("not a run: {other:?}"),
             Err(why) => Err(why),
         };
-        assert_eq!(palette(&[]), Ok(Scheme::Fjord));
+        assert_eq!(palette(&[]), Ok(None), "Settings chooses");
         for scheme in Scheme::ALL {
-            assert_eq!(palette(&["--palette", scheme.name()]), Ok(scheme));
+            assert_eq!(palette(&["--palette", scheme.name()]), Ok(Some(scheme)));
         }
         assert!(palette(&["--palette"]).is_err());
         assert!(palette(&["--palette", "blue"]).is_err());

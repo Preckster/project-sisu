@@ -762,6 +762,9 @@ pub enum GamepadHapticEffectType {
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct WebResourceRequest {
+    /// The tab that the request is for, also when that tab has been closed meanwhile. `None`
+    /// for a request that belongs to no tab.
+    pub webview_id: Option<WebViewId>,
     #[serde(
         deserialize_with = "::hyper_serde::deserialize",
         serialize_with = "::hyper_serde::serialize"
@@ -784,6 +787,9 @@ pub struct WebResourceRequest {
     /// The engine used a kept copy of a file and is fetching a fresh one in the background.
     /// The page asked once, and was answered.
     pub is_background_refresh: bool,
+    /// Whether this is the embedder's own request for a file that the person downloads
+    /// (`NetworkManager::fetch_download`). No page causes it.
+    pub is_own_download: bool,
     /// The request opens a connection that is kept open (a WebSocket). For such a request
     /// `url` has the scheme `http` or `https`, as the WebSocket specification says, and
     /// `destination` does not tell it apart from another request.

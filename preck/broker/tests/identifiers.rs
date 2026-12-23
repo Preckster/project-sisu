@@ -77,6 +77,8 @@ fn origin(url: &ServoUrl) -> ImmutableOrigin {
 fn holding_one_site() -> Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("test");
     record.hold_url(&own());
+    // The page that the requests of the tests are for, in the tab that they name.
+    record.hold_pipeline(pipeline(900), TEST_WEBVIEW_ID, &own());
     record
 }
 
@@ -207,6 +209,7 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
         url("http://b.example/new"),
     );
     let page = pipeline(1);
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     record.hold_answer(page, &from, Some(&to));
     let builder = RequestBuilder::new(
         Some(TEST_WEBVIEW_ID),
@@ -343,6 +346,29 @@ fn check_12_an_answer_that_was_kept_for_another_process_is_neither_named_nor_rep
         );
     }
 
+    // Nor does a prefetch, which goes to the network through a channel of its own: the number is
+    // the first process's there too, and the names are translated.
+    for id in [&one, &first_kept] {
+        let CoreResourceMsg::Fetch(builder, _) =
+            preloading(&own(), Some(id), &[&one, &first_kept, &two])
+        else {
+            unreachable!("a fetch")
+        };
+        let prefetch = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+        let named_before = names_passed_on(&second, &[&one, &first_kept, &two]);
+        let (kept, names) = passed_on(&second, prefetch);
+        let kept = kept.expect("the answer is kept");
+        assert!(![&one, &first_kept].contains(&&kept));
+        assert!(!names.contains(&first_kept));
+        assert_eq!(names.len(), named_before.len());
+        assert!(names.iter().all(|name| named_before.contains(name)));
+        assert_eq!(names_passed_on(&second, &[id]), [kept]);
+        assert_eq!(
+            names_passed_on(&first, &[&one]),
+            std::slice::from_ref(&first_kept)
+        );
+    }
+
     // A number that the process uses again is a new one for the network, and means that one now.
     let again = kept_as(&first, &one);
     assert_ne!(again, first_kept);
@@ -393,8 +419,15 @@ fn check_12_the_numbers_of_kept_answers_go_with_the_process() {
     else {
         unreachable!("a fetch")
     };
-    let navigation = CoreResourceMsg::Fetch(builder.mode(RequestMode::Navigate), channels);
+    // It is for the process's own page in its own tab, so check 42 lets it through to check 8.
+    let builder = builder
+        .mode(RequestMode::Navigate)
+        .redirect_mode(RedirectMode::Manual)
+        .pipeline_id(Some(pipeline(900)));
+    let navigation = CoreResourceMsg::Fetch(builder, channels);
     assert!(resource::rule(&record, navigation).is_none());
+    let reason = &record.refusals()[0].reason;
+    assert!(reason.contains("did not put in it"), "{reason}");
     assert_eq!(record.kept_answers(), 0);
 
     let id = PreloadId::default();
@@ -424,6 +457,7 @@ fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
     let record = holding_one_site();
     let to = url("http://www.own.example/next.html");
     let page = pipeline(1);
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     let redirect = |keep: &PreloadId| {
         let mut builder = RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),

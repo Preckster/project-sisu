@@ -127,7 +127,11 @@ impl DomHelpers<DomTypeHolder> for DomTypeHolder {
     fn throw_dom_exception(cx: &mut JSContext, _global: &GlobalScope, error: Error) {
         // A `TypeError`, a `RangeError` and an exception that is pending already are the library's; the test build
         // has no `DOMException` (no test of generated glue throws one yet).
-        script_bindings::error::throw_error(cx, error, |_cx, _error, _rval| unused())
+        script_bindings::error::throw_error(cx, error, |cx, error, rval| match error {
+            // A string stands for the `DOMException`, which the test build does not have.
+            Error::Security(_) => "SecurityError".to_jsval(cx, rval),
+            _ => unused(),
+        })
     }
 
     fn call_html_constructor<T: DerivedFrom<Element> + DomObject>(
