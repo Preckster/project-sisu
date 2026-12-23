@@ -67,6 +67,12 @@ icons! {
     Camera => "video",
     Minimise => "minus",
     Maximise => "square",
+    General => "sliders-horizontal",
+    Search => "search",
+    Appearance => "palette",
+    Keyboard => "keyboard",
+    Accessibility => "person-wheelchair-mobility",
+    About => "info",
 }
 
 impl From<Shape> for Icon {

@@ -23,6 +23,7 @@ use crate::commands::Command;
 use crate::panel::Control;
 use crate::permission::Answer;
 use crate::permission::question::next_answer;
+use crate::sidebar::Entry;
 use crate::title_bar::WindowButton;
 
 /// A place of the question that a site's request brings up (rules PK3 and PK4 of
@@ -97,6 +98,9 @@ pub enum Focus {
     /// (`download_page::Screen::stops`). While the panel is open Tab goes round them and nothing
     /// else, as it does in the site button's panel (rule DL6).
     Download(usize),
+    /// An entry of the sidebar of the four pages (`sidebar.rs`): before the page it stands
+    /// beside in the order of Tab.
+    Side(Entry),
 }
 
 impl Focus {
@@ -150,6 +154,13 @@ impl Focus {
                     .map(Focus::Button),
             )
             .chain(state.notification.is_some().then_some(Focus::Notification))
+            .chain(
+                state
+                    .side
+                    .iter()
+                    .flat_map(|side| side.entries())
+                    .map(Focus::Side),
+            )
             .chain(if state.page_stops == 0 {
                 vec![Focus::Page]
             } else {
@@ -210,6 +221,8 @@ impl Focus {
             Focus::Line(_) => Focus::Page,
             // The card has gone (it was closed): the keyboard is in the page.
             Focus::Notification => Focus::Page,
+            // The sidebar has gone with its page.
+            Focus::Side(_) => Focus::Page,
             // The downloads panel changed under the keyboard: it goes to the first button; if
             // the panel is shut, the keyboard is on the downloads button, and if the button has
             // gone (it is only there while the window has had a download), in the address field.
@@ -1145,5 +1158,38 @@ mod tests {
         assert_eq!(state.focus.settled(&state), Focus::Notification);
         state.notification = None;
         assert_eq!(state.focus.settled(&state), Focus::Page);
+    }
+
+    fn with_sidebar() -> State {
+        State {
+            side: Some(crate::sidebar::Sidebar {
+                current: crate::sidebar::Current::Bookmarks,
+                bookmarks: 0,
+                downloads: 0,
+                version: String::new(),
+            }),
+            ..state()
+        }
+    }
+
+    #[test]
+    fn the_sidebar_comes_after_the_toolbar_and_before_the_page() {
+        let order = Focus::order(&with_sidebar());
+        let at = order
+            .iter()
+            .position(|focus| *focus == Focus::Button(Command::OpenSettings))
+            .unwrap();
+        let side = &order[at + 1..order.len() - 1];
+        assert_eq!(side.len(), 10);
+        assert_eq!(side[0], Focus::Side(Entry::Bookmarks));
+        assert_eq!(side[2], Focus::Side(Entry::Downloads));
+        assert_eq!(order.last(), Some(&Focus::Page));
+    }
+
+    #[test]
+    fn a_sidebar_that_has_gone_leaves_the_keyboard_in_the_page() {
+        let entry = Focus::Side(Entry::History);
+        assert_eq!(entry.settled(&with_sidebar()), entry);
+        assert_eq!(entry.settled(&state()), Focus::Page);
     }
 }

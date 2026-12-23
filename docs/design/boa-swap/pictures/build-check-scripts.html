@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     Classic scripts (issue #614): inline and external ones run, a string handler of setTimeout runs as a script of
+     the script that set it, and errors are reported with their file and line. A script loaded from a file is
+     cross-origin to its page, so what the external one itself throws is reported muted. The page must show what
+     build-check-scripts-expected.html shows (an undeclared name is not used: Boa can give its error no place). `reftest-wait` holds the picture back until the last timer has run. -->
+<html class="reftest-wait">
+<title>Build check</title><pre id="log"></pre>
+<script>
+function log(text) { document.getElementById("log").textContent += text + "\n"; }
+addEventListener("error", event =>
+    log(event.message === "Script error." ? "muted error" : "error at " + event.filename.split("/").pop() + ":" + event.lineno));
+log("inline ran");
+</script>
+<script>
+// The error is on the line after this one.
+null.x;
+</script>
+<script>
+// This script is not parsed: the error is on the line after this one.
+var = 1;
+</script>
+<script src="build-check-scripts.js"></script>

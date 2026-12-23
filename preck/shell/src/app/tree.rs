@@ -38,6 +38,7 @@ impl App {
             panel: self.site_panel(),
             status: self.status_text(),
             settings: self.settings_for_tree(),
+            side: self.sidebar(),
             bookmarks: self.bookmarks_for_tree(),
             history: self.history_for_tree(),
             star: self.star_state(),
@@ -111,6 +112,11 @@ impl App {
             self.site_panel().as_ref(),
             self.settings_items.len(),
         );
+        wanted.extend(self.sidebar().into_iter().flat_map(|side| {
+            side.entries()
+                .into_iter()
+                .map(|entry| (sidebar_view::entry_id(entry), Part::Side(entry)))
+        }));
         wanted.extend(notice_view::wanted(&self.surveyable_state()));
         wanted.extend(self.find_parts(&self.surveyable_state()));
         wanted.extend(question_view::wanted(&self.surveyable_state()));
@@ -153,6 +159,15 @@ impl App {
                 .collect(),
             scroll: 0.0,
             tab_scroll: 0.0,
+            side_scroll: 0.0,
+            narrow: self.is_narrow(),
+            side_items: self
+                .settings_items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.region == crate::settings::describe::Region::Side)
+                .map(|(index, _)| index)
+                .collect(),
         })
         .map(Message::Surveyed)
     }
@@ -560,6 +575,18 @@ impl App {
                     Some(Focus::Tab(index)) => {
                         eprintln!("preck-shell: an assistive tool chose tab {}", index + 1);
                         self.show_tab(index)
+                    },
+                    _ => Task::none(),
+                }
+            },
+            AccessAction::Click if access::side_entry_of(request.target_node).is_some() => {
+                match access::side_entry_of(request.target_node) {
+                    Some(entry) if self.sidebar().is_some() => {
+                        eprintln!(
+                            "preck-shell: an assistive tool pressed {:?} of the sidebar",
+                            entry
+                        );
+                        self.press_side(entry)
                     },
                     _ => Task::none(),
                 }

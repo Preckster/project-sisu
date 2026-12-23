@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A reversed row that is packed at its end</title>
+<style>
+  body { font: 16px sans-serif; }
+  .row { display: flex; flex-direction: row-reverse; justify-content: flex-end; gap: 8px; width: 300px;
+    margin: 8px 0; padding: 0; border: 1px solid; background: none; font: inherit; }
+  .mark::before { content: ""; width: 16px; height: 16px; background: #0a0; }
+</style>
+<p>In every row the text stands at the left; where there is a green square, the text is left of it.
+<div class="row"><span>a div</span></div>
+<div class="row mark"><span>a div with a square</span></div>
+<button class="row"><span>a button</span></button>
+<button class="row mark"><span>a button with a square</span></button>
