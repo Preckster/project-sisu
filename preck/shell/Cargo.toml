@@ -236,3 +236,9 @@ required-features = ["window"]
 [[test]]
 name = "location_system_page"
 required-features = ["window"]
+
+# The search field of the settings page, laid out as the window lays it out (issue #548): a long
+# text stays on one line with its end in view.
+[[test]]
+name = "settings_search_field"
+required-features = ["window"]
