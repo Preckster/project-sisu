@@ -6,8 +6,7 @@
 
 //! How a font is handed to WebRender (#805).
 
-use webrender::{AddFont, Transaction};
-use webrender_api::ResourceUpdate;
+use webrender::{AddFont, ResourceUpdate, Transaction};
 
 /// The transaction that adds a font. It must not wait in the scene builder's queue.
 ///
@@ -37,8 +36,8 @@ mod tests {
     use webrender_api::units::{DeviceIntSize, LayoutPoint, LayoutRect, LayoutSize};
     use webrender_api::{
         ColorF, CommonItemProperties, DocumentId, Epoch, FontInstanceKey, FontKey, FramePublishId,
-        FrameReadyParams, GlyphInstance, PipelineId, RenderNotifier, RenderReasons, SpaceAndClipInfo,
-        SpatialId,
+        FrameReadyParams, GlyphInstance, PipelineId, RenderNotifier, RenderReasons,
+        SpaceAndClipInfo, SpatialId,
     };
 
     use super::*;
@@ -113,7 +112,9 @@ mod tests {
     fn a_font_added_after_a_queued_display_list_that_names_it_does_not_stop_frames() {
         let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
             .expect("no software rendering context");
-        context.make_current().expect("cannot make the context current");
+        context
+            .make_current()
+            .expect("cannot make the context current");
 
         let (frame_sender, frames) = channel();
         let (reached_sender, reached) = channel();

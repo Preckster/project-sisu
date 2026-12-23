@@ -41,8 +41,8 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks,
-    SceneBuilderHooks, ShaderPrecacheFlags, Transaction, UploadMethod,
+    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
+    ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
     DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
@@ -641,7 +641,10 @@ impl Painter {
     pub(crate) fn send_transaction(&mut self, transaction: Transaction) {
         let _ = self.rendering_context.make_current();
         // With the line in `RenderNotifier`, tells a frame never made from a report lost (#805).
-        trace!("Sending a transaction, {} frames pending.", self.pending_frames.get());
+        trace!(
+            "Sending a transaction, {} frames pending.",
+            self.pending_frames.get()
+        );
         self.webrender_api
             .send_transaction(self.webrender_document, transaction);
     }
