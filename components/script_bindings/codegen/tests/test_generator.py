@@ -79,6 +79,7 @@ class GoldenTests(unittest.TestCase):
             ("a callback function", "TestCallback"),
             ("a callback interface", "TestObserver"),
             ("a promise", "PromiseHelpers"),
+            ("a borrowed string", "BorrowedDOMString::from_js_string("),
             ("a buffer source", "ArrayBufferView"),
             ("an indexed getter", "fn IndexedGetter("),
             ("a named getter", "fn NamedGetter("),

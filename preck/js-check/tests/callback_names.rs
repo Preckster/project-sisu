@@ -13,9 +13,8 @@
 //! | `Call`, `EnterRealm`, `LeaveRealm`, `JS_WrapObject` | `mozjs::rust::wrappers2` |
 //!
 //! What the stand-in does differently is not asked here, and is listed in
-//! `docs/design/boa-swap/script-bindings-callbacks.md`: `EnterRealm` on a function that script made in a realm
-//! other than the current one enters the current realm (`realm_of`), which `tests/generator_tests/callbacks.rs`
-//! of `script_bindings` decides.
+//! `docs/design/boa-swap/script-bindings-callbacks.md`. That `EnterRealm` on a function enters the function's
+//! realm is tested by `tests/generator_tests/callbacks.rs` of `script_bindings`.
 
 use std::ffi::CString;
 use std::ptr;

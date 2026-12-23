@@ -9,11 +9,15 @@
 // Each of the two programs that include this file uses only part of it.
 #![allow(dead_code)]
 
-use ipc_channel::ipc::IpcSender;
+use ipc_channel::ipc::{IpcReceiver, IpcSender};
 use serde::{Deserialize, Serialize};
 
 /// What the child is to do before it enters its lockdown, in this variable.
 pub const BEFORE_VARIABLE: &str = "PRECK_PROCESS_TEST_MEDIA_BEFORE";
+
+/// The first argument of the child that is to do nothing but hold as many threads as the second
+/// argument says.
+pub const HOLD_THREADS_ARGUMENT: &str = "--hold-threads";
 
 /// What the child is asked to try, after it has entered the lockdown.
 #[derive(Deserialize, Serialize)]
@@ -26,4 +30,6 @@ pub struct Tries {
     pub abstract_name: String,
     /// The process of the test.
     pub test_process: i32,
+    /// Where the test asks for threads: the child waits here until the test says to start them.
+    pub threads_when: Option<IpcReceiver<()>>,
 }

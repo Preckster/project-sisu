@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
-use servo::{JSValue, WebViewBuilder, run_content_process};
+use servo::{ContentProcessParameters, JSValue, WebViewBuilder, run_content_process};
 use servo_config::{opts, prefs};
 use url::Url;
 
@@ -232,7 +232,7 @@ fn main() {
 
     if let Some(token) = token {
         write_down_content_process();
-        return run_content_process(token);
+        return run_content_process(token, ContentProcessParameters::default());
     }
 
     // See nextest custom test harness requirements:

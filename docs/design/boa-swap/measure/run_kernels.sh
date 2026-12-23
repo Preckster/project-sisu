@@ -7,7 +7,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Runs the six kernels of docs/design/boa-swap/probe/bench/ in servoshell,
-# three times, and prints one line per kernel and run:
+# three times (or $RUNS times), and prints one line per kernel and run:
 #
 #     <label> <run> BENCH <kernel> <ms> ms checksum <checksum>
 #
@@ -31,7 +31,7 @@ shift 2
 page="file://${PWD}/docs/design/boa-swap/probe/bench/page.html"
 picture="$(mktemp)"
 trap 'rm -f "${picture}"' EXIT
-for run in 1 2 3; do
+for run in $(seq "${RUNS:-3}"); do
     timeout 300 "${binary}" --headless --exit "$@" --output "${picture}" "${page}" 2>/dev/null \
         | sed -n "s/.*\(BENCH .*\)/${label} ${run} \1/p"
 done

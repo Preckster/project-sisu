@@ -150,7 +150,7 @@ pub(crate) struct SharedWorkerGlobalScope {
     #[no_trace]
     image_cache: Arc<dyn ImageCache>,
     #[no_trace]
-    browsing_context: Option<BrowsingContextId>,
+    browsing_context_id: BrowsingContextId,
     pending_connect: DomRefCell<VecDeque<Dom<MessagePort>>>,
     #[no_trace]
     control_receiver: Receiver<SharedWorkerControlMsg>,
@@ -215,7 +215,7 @@ impl SharedWorkerGlobalScope {
         receiver: Receiver<SharedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
-        browsing_context: Option<BrowsingContextId>,
+        browsing_context_id: BrowsingContextId,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         control_receiver: Receiver<SharedWorkerControlMsg>,
         insecure_requests_policy: InsecureRequestsPolicy,
@@ -237,13 +237,14 @@ impl SharedWorkerGlobalScope {
                 insecure_requests_policy,
                 font_context,
                 Some(ScriptEventLoopSender::SharedWorker(own_sender.clone())),
+                image_cache.codec(),
             ),
             webview_id,
             task_queue: TaskQueue::new(receiver),
             own_sender,
             events,
             image_cache,
-            browsing_context,
+            browsing_context_id,
             pending_connect: DomRefCell::new(VecDeque::new()),
             control_receiver,
             #[cfg(feature = "devtools")]
@@ -348,7 +349,7 @@ impl SharedWorkerGlobalScope {
             receiver,
             control.closing(),
             image_cache,
-            Some(creation.browsing_context_id),
+            creation.browsing_context_id,
             #[cfg(feature = "webgpu")]
             gpu_id_hub,
             control_receiver,
@@ -456,8 +457,8 @@ impl SharedWorkerGlobalScope {
         self.image_cache.clone()
     }
 
-    pub(crate) fn browsing_context(&self) -> Option<BrowsingContextId> {
-        self.browsing_context
+    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
+        self.browsing_context_id
     }
 
     pub(crate) fn new_script_pair(&self) -> (ScriptEventLoopSender, ScriptEventLoopReceiver) {
