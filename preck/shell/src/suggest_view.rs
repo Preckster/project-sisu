@@ -218,12 +218,14 @@ pub fn panel<'a, M: Clone + 'a>(
     } else {
         (look::SUGGESTIONS_LEFT, look::SUGGESTIONS_RIGHT)
     };
+    // The page area already leaves room under the field.
     container(card)
         .width(Fill)
         .padding(iced::Padding {
+            top: 0.0,
+            bottom: look::GAP,
             left,
             right,
-            ..iced::Padding::new(look::GAP)
         })
         .into()
 }

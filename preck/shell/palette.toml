@@ -154,11 +154,11 @@ icon_field = 15.0
 icon_history = 17.0
 icon_reload = 16.0
 icon_download = 16.0
-# Where the suggestions under the address field begin.
-suggestions_left = 126.0
 # The panel under the address field (issue #551): as wide as the field, its rows and the column
-# of their titles. Below the narrowest width it goes across the whole window.
-suggestions_right = 50.0
+# of their titles. Its two sides are measured from the page area, which begins 10 inside the
+# window (the gap and the page's ring). Below the narrowest width it goes across the whole window.
+suggestions_left = 115.0
+suggestions_right = 35.0
 suggestions_narrowest = 560.0
 suggestion_row = 38.0
 suggestion_title = 200.0
