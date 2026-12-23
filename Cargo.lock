@@ -8102,6 +8102,7 @@ dependencies = [
  "keyboard-types",
  "libc",
  "mime",
+ "preck-media",
  "preck-process",
  "serde",
  "servo-background-hang-monitor-api",
