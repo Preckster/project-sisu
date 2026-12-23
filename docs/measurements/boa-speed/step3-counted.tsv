@@ -1,0 +1,61 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+time	1	before	first	053	6988.751	4859.180	6982.239		1
+time	1	before	later	053	7927.449	5420.577	7923.857		1
+time	1	off	first	053	4001.287	2955.853	3999.910		1
+time	1	off	later	053	3557.495	2634.368	3509.540		1
+time	1	late	first	053	755.145	472.027	751.013		1
+time	1	late	later	053	561.478	351.380	561.491		1
+time	1	before	first	135	15763.022	4549.663	15720.187		1
+time	1	before	later	135	13318.340	4017.184	13289.019		1
+time	1	off	first	135	10740.812	1938.967	10734.845		1
+time	1	off	later	135	8599.778	1670.531	8596.337		1
+time	1	late	first	135	7822.282	689.325	7814.721		1
+time	1	late	later	135	7159.214	592.338	7152.221		1
+time	1	before	first	175	12322.469	3611.069	12321.723		1
+time	1	before	later	175	14741.782	3896.089	14715.394		1
+time	1	off	first	175	8738.468	1850.934	8736.580		1
+time	1	off	later	175	10276.493	1979.691	10260.785		1
+time	1	late	first	175	6321.892	541.562	6321.759		1
+time	1	late	later	175	7346.867	572.282	7335.953		1
+time	1	before	kernels	fib(27)	120	0			1
+time	1	before	kernels	sieve(2e6)	1173	0			1
+time	1	before	kernels	objects(3e5)	1276	0			1
+time	1	before	kernels	arrays(2e5)	569	0			1
+time	1	before	kernels	strings(4e4)	5471	0			1
+time	1	before	kernels	json(2e4 x5)	2363	0			1
+time	1	before	kernels	total	10972	0	10954.407		1
+time	1	off	kernels	fib(27)	118	0			1
+time	1	off	kernels	sieve(2e6)	1477	0			1
+time	1	off	kernels	objects(3e5)	1242	0			1
+time	1	off	kernels	arrays(2e5)	669	0			1
+time	1	off	kernels	strings(4e4)	215	0			1
+time	1	off	kernels	json(2e4 x5)	738	0			1
+time	1	off	kernels	total	4459	0	4458.797		1
+time	1	late	kernels	fib(27)	119	0			1
+time	1	late	kernels	sieve(2e6)	1454	0			1
+time	1	late	kernels	objects(3e5)	1347	0			1
+time	1	late	kernels	arrays(2e5)	768	0			1
+time	1	late	kernels	strings(4e4)	211	0			1
+time	1	late	kernels	json(2e4 x5)	723	0			1
+time	1	late	kernels	total	4622	0	4622.706		1
+count	1	before	first	053				30801361586	1
+count	1	before	later	053				30764559808	1
+count	1	off	first	053				12091376419	1
+count	1	off	later	053				12124023794	1
+count	1	late	first	053				4537316075	1
+count	1	late	later	053				4532692190	1
+count	1	before	first	135				77331273250	1
+count	1	before	later	135				77320019507	1
+count	1	off	first	135				41555769276	1
+count	1	off	later	135				41523530618	1
+count	1	late	first	135				38313127694	1
+count	1	late	later	135				38295664949	1
+count	1	before	first	175				76183426556	1
+count	1	before	later	175				76125237530	1
+count	1	off	first	175				53472881168	1
+count	1	off	later	175				53416080255	1
+count	1	late	first	175				47027842035	1
+count	1	late	later	175				46830377320	1
+count	1	before	kernels	total				86161300590	1
+count	1	off	kernels	total				41356157812	1
+count	1	late	kernels	total				41437359905	1

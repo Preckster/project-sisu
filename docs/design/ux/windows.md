@@ -108,17 +108,17 @@ The first page of a private window (its new tab page) shows this, with the curso
 
 Read in the code on the development branch, 22 December 2026. Nothing was run for this section.
 
-**The engine has half of it.** `components/net/resource_thread.rs` (`create_http_states`) and `components/storage/storage_thread.rs` (`new_storage_threads`) make an ordinary and a private set, and `components/constellation/event_loop.rs` gives a page the set that its `is_private` says. But `handle_new_top_level_browsing_context` in `constellation.rs` sets `is_private = false`, and `WebViewBuilder` (`components/servo/webview.rs`) has no way to say otherwise. Frames and pages opened by a page inherit it. There is no way to drop the private set while the engine runs.
+**The engine has half of it.** `components/net/resource_thread.rs` (`create_http_states`) and `components/storage/storage_thread.rs` (`new_storage_threads`) make an ordinary and a private set, and `components/constellation/event_loop.rs` gives a page the set that its `is_private` says. `WebViewBuilder::private` (`components/servo/webview.rs`) says which a new view is; the window does not use it yet. Frames and pages opened by a page inherit it. There is no way to drop the private set while the engine runs.
 
 | Kind of data | Apart today? | What is missing, and where |
 | --- | --- | --- |
-| Cookies, HTTP cache, authentication, HSTS, CORS cache, history state, certificate exceptions, connections | Yes, once a page is private (`resource_thread.rs`; private cache is memory) | The switch on `WebViewBuilder`; a way to empty the set (PV4). |
-| `localStorage`, `sessionStorage`, Cache API | Yes, in memory (`storage/webstorage/`, `cache_storage.rs`) | Emptying. |
-| IndexedDB, client storage | A separate set, **but on disk**, in a temporary folder that lives as long as the engine (`storage_thread.rs`, `servo.rs`) | In memory; until then IndexedDB stays off in every window, as it is by default (`config/prefs.rs`). |
+| Cookies, HTTP cache, authentication, HSTS, CORS cache, history state, certificate exceptions, connections | Yes (`resource_thread.rs`; private cache is memory) | A way to empty the set (PV4). |
+| `localStorage`, `sessionStorage`, Cache API, `storage` events | Yes, in memory (`storage/webstorage/`, `cache_storage.rs`, `constellation.rs`) | Emptying. |
+| IndexedDB, client storage | Yes, in memory (`vedro/registry.rs`, `SqliteEngine::without_files`). A database holds at most about 1 GiB, SQLite's limit for one in memory | Emptying. |
 | Shared workers | Yes: keyed by origin and `is_private` | Stopped at the end of the session. |
-| `BroadcastChannel` | **No:** keyed by origin only (`constellation/broadcastchannel.rs`) | The kind in the key. This leaks today between the two sets. |
-| Service workers | **No:** keyed by origin, and given the ordinary network threads (`service_worker_resource_threads`) | The same; until then they stay off in every window, as they are by default (`config/prefs.rs`). |
-| `blob:` addresses | One store for both (`net/filemanager_thread.rs`); only the origin is checked | The kind checked when an address is read. |
+| `BroadcastChannel` | Yes: keyed by origin and kind (`constellation/broadcastchannel.rs`) | Emptying. |
+| Service workers | Yes: a manager for each origin and kind, with the network threads of that kind (`constellation.rs`). Off by default in every window (`config/prefs.rs`) | Stopped at the end of the session. Before `dom_serviceworker_enabled` is turned on, two things need a test of their own: the kind filter in the install flow (`UpdateWorkerState`), which has none yet, and the kind in the key for `postMessage` to a service worker (`ForwardDOMMessage`; `test_service_worker_messages`). |
+| `blob:` addresses | Yes: a store for each kind (`net/resource_thread.rs`) | Emptying. |
 | The page that replaces a crashed one | **No:** started as not private (`constellation.rs`; finding 3 of [crash reports](crash-reports.md)) | Keep the old page's kind. |
 | Downloads asked again, and resumed | **No:** `fetch_download` uses the ordinary threads (`servo/network_manager.rs`) | A kind on `DownloadFetch`. |
 | Clearing and listing site data and cache | Both sets at once (`servo/site_data_manager.rs`); `cookies_for_url` reads the ordinary one | A kind on the calls (SD7). |

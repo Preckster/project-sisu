@@ -52,7 +52,7 @@ fn test_new_storage_threads_create_independent_groups() {
     let mem_profiler_chan = profile_mem::Profiler::create();
     let data_directory = DataDirectory::temporary_with_fallback(None);
     let (private_storage_threads, public_storage_threads) =
-        storage::new_storage_threads(mem_profiler_chan, &data_directory, &data_directory);
+        storage::new_storage_threads(mem_profiler_chan, &data_directory);
 
     shutdown_storage_group(&private_storage_threads);
     shutdown_storage_group(&public_storage_threads);
