@@ -64,8 +64,10 @@ function Read-Tree {
     return $lines
 }
 
+# Only the window's own elements count (they name the framework): a maximised window also has the
+# title bar and buttons that Windows adds itself, with the same names and no place.
 function Place($lines, [string]$type, [string]$name) {
-    $pattern = '^\s*' + $type + ' "' + [regex]::Escape($name) + '" .* at=\((-?\d+),(-?\d+)\) size=(\d+)x(\d+)'
+    $pattern = '^\s*' + $type + ' "' + [regex]::Escape($name) + '" .* at=\((-?\d+),(-?\d+)\) size=(\d+)x(\d+) framework="preck-shell'
     foreach ($line in $lines) {
         if ("$line" -match $pattern) {
             $left = [int]$Matches[1]; $top = [int]$Matches[2]

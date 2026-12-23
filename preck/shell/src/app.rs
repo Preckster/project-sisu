@@ -1166,18 +1166,6 @@ impl App {
                 Task::batch([show, self.survey()])
             },
             Message::Surveyed(surveyed) => {
-                if self.chrome.is_some() &&
-                    !surveyed
-                        .parts
-                        .contains_key(&Part::WindowButton(WindowButton::Close))
-                {
-                    eprintln!(
-                        "preck-shell: the look at the window found {} places and none for its \
-                         buttons (width {})",
-                        surveyed.parts.len(),
-                        self.window_width
-                    );
-                }
                 self.access.parts = surveyed.parts;
                 self.access.answered = surveyed.of;
                 self.access.caret = surveyed.caret;
