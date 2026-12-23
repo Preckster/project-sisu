@@ -20,7 +20,7 @@
 //! answer is 64 KiB, so the socket's buffer (about 200 KiB) is full after a few of them; without
 //! the scope the stand-in is stopped at the fourth answer.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
@@ -159,14 +159,23 @@ fn check_f31_a_process_that_never_reads_does_not_stop_the_thread_that_answers() 
         "{asks} answers of {ANSWER} bytes to a process that reads none do not fit"
     );
 
-    // The process reads, at last: it gets the answers in the order they were made, and the ones
-    // that were dropped were the last.
+    // The process reads, at last: it gets the answers in the order they were made. Some may be
+    // missing in the middle: each request carried a copy of the sender, which is closed by itself,
+    // and an answer that finds the queue full is dropped while a later one may fit, once the
+    // writer has written the first few. Only a process that has stopped reading sees this (F31 of
+    // `docs/design/process-broker.md`, "Copies of one sender").
     let mut read = 0;
+    let mut last = None;
     loop {
         match unread.try_recv_timeout(Duration::from_secs(2)) {
             Ok(answer) => {
                 assert_eq!(answer.len(), ANSWER);
-                assert_eq!(answer[0], read as u8, "answer {read} is out of order");
+                assert!(
+                    last.is_none_or(|last| last < answer[0]),
+                    "answer {} came after answer {last:?}",
+                    answer[0]
+                );
+                last = Some(answer[0]);
                 read += 1;
             },
             Err(TryReceiveError::Empty) => break,
@@ -183,6 +192,41 @@ fn check_f31_a_process_that_never_reads_does_not_stop_the_thread_that_answers() 
     wait_until("the first process to let go of the senders", || {
         answers.open_channels() == 0
     });
+}
+
+/// The answers into copies of one sender come in the order in which they were made, although each
+/// copy is replaced by a channel of its own. Pages rely on it: `CacheStorage`, `Cache`, the
+/// service worker container and `CookieStore` send a copy of one callback with every request, and
+/// give each answer to the promise that has waited longest.
+#[test]
+fn check_f31_answers_into_copies_of_one_sender_come_in_order() {
+    ipc();
+    let record = ProcessRecord::quiet("copies-of-one-sender");
+    let (gate, _answered) = constellation(&record);
+    let (reply, answers) = channel::<Vec<u8>>().expect("a channel");
+
+    // As many at once as the bounds on senders and on bytes allow, so that none is dropped.
+    let (rounds, asks) = (5, 300);
+    for round in 0..rounds {
+        for _ in 0..asks {
+            gate.send(Ask::Reply(reply.clone()))
+                .expect("the gate takes it");
+        }
+        for ask in 0..asks {
+            let answer = answers
+                .try_recv_timeout(Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("round {round}: answer {ask} arrives"));
+            assert_eq!(
+                answer[0],
+                (round * asks + ask) as u8,
+                "round {round}: answer {ask} is out of order"
+            );
+        }
+        wait_until("the first process to let go of the senders", || {
+            record.answers().open_channels() == 0
+        });
+    }
+    assert_eq!(record.answers().dropped(), 0);
 }
 
 #[test]

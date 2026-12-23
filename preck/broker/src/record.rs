@@ -1013,6 +1013,18 @@ impl ProcessRecord {
         })
     }
 
+    /// Whether the process holds a page at the top of `webview` that another page took the place
+    /// of, or held one that was closed within [`RELEASED_GRACE`]. Such a page's title, icon or
+    /// load status may have been on its way when it lost the tab (check 26).
+    pub(crate) fn spoke_for_the_top_of(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        held.pipelines
+            .values()
+            .any(|info| info.webview_id == webview && info.standing == Standing::Left) ||
+            Self::released_within_grace(&held)
+                .any(|gone| !gone.is_frame && gone.webview_id == webview)
+    }
+
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the
     /// epoch `epoch`, is one that the process's page may send: the process holds the page that is
     /// the web view's top-level page now, the tree is that page's own (a `TreeId` is made from the
@@ -2131,6 +2143,19 @@ impl ProcessRecord {
         } else {
             format!("{}\n", refusal.line())
         };
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+
+    /// Say in the log that `channel` itself failed, and not one message of it, so its gate has
+    /// ended. It is no refusal: the process need not have done anything wrong.
+    pub(crate) fn note_channel_failed(&self, channel: &'static str, error: &std::io::Error) {
+        if !self.log {
+            return;
+        }
+        let line = format!(
+            "preck-broker: content process {}: the channel {channel} failed, and its gate ends: {error}\n",
+            self.label
+        );
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
 

@@ -100,6 +100,7 @@ use crate::{
 
 mod address;
 mod bookmarks_page;
+mod chrome;
 mod command;
 mod downloads;
 mod events;
@@ -123,7 +124,11 @@ mod tree;
 mod view;
 mod zoom;
 
+use self::chrome::{Chrome, ChromeMessage};
+use self::tabs::follow_pointer;
 use self::view::{command_button, ring};
+use crate::title_bar::WindowButton;
+use crate::{frame, title_bar_view};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -180,6 +185,9 @@ fn surveyed_parts(
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
     parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
+    for button in WindowButton::ALL {
+        parts.push((title_bar_view::id(button), Part::WindowButton(button)));
+    }
     for index in 0..tabs {
         parts.push((tab_view::tab_id(index), Part::Tab(index)));
     }
@@ -532,6 +540,8 @@ enum Message {
     TabsMiddle,
     /// The pointer left the row of tabs.
     TabsLeft,
+    /// The window's own title bar was used, or something about it changed (`chrome.rs`).
+    Chrome(ChromeMessage),
     /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
     /// so in the order of the press): a drag of a tab ends.
     PointerReleased,
@@ -711,6 +721,8 @@ struct App {
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
     /// middle click and a drag).
     tabs_pointer: Option<f32>,
+    /// The window's own title bar, while it has one.
+    chrome: Option<Chrome>,
     /// The left button, and the tab it holds while it is down: perhaps being dragged.
     hand: Hand,
     /// How far the row of tabs is scrolled.
@@ -768,9 +780,13 @@ fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<Atom
     (Some(hook), site, Some(failed))
 }
 
+/// Whether the window draws its own title bar on this system.
+const OWN_TITLE_BAR: bool = cfg!(any(windows, target_os = "linux"));
+
 /// Opens the window and runs until it is closed. Returns when the window is gone.
 pub fn run(options: Options) -> iced::Result {
     let (width, height) = options.size;
+    let system_title_bar = options.system_title_bar || !OWN_TITLE_BAR;
     iced::application(move || App::boot(options.clone()), App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
@@ -784,6 +800,8 @@ pub fn run(options: Options) -> iced::Result {
             // AccessKit's adapter must be attached before the window is first shown, so on a
             // system that has one the window is opened hidden and shown once it is attached.
             visible: !bridge::HIDE_UNTIL_INSTALLED,
+            // The window draws its own title bar unless the system's is asked for.
+            decorations: system_title_bar,
             ..window::Settings::default()
         })
         .run()
@@ -810,7 +828,9 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        follow_pointer(&mut self.tabs_pointer, &message);
         let task = self.handle(message);
+        self.tell_frame();
         // The engine is told when the page gains or loses the keyboard, so that a field of the
         // page shows its caret only while the person can type into it.
         self.tell_page_about_the_keyboard();
@@ -895,10 +915,9 @@ impl App {
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsMiddle => self.tabs_middle(),
-            Message::TabsLeft => {
-                self.tabs_pointer = None;
-                Task::none()
-            },
+            // The pointer is no longer followed: `follow_pointer` has done that.
+            Message::TabsLeft => Task::none(),
+            Message::Chrome(message) => self.chrome_message(message),
             Message::PointerReleased => {
                 self.hand.release();
                 Task::none()
@@ -1113,7 +1132,13 @@ impl App {
             Message::Width(width) => {
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
-                Task::none()
+                // The buttons of the title bar stand at the right edge: their places in the
+                // tree are looked for again.
+                if self.chrome.is_some() && self.access.attached {
+                    Task::batch([self.ask_maximised(), self.survey()])
+                } else {
+                    self.ask_maximised()
+                }
             },
             Message::Screenshot(screenshot) => {
                 if let Some(bench) = self.bench.take() {
@@ -1135,7 +1160,16 @@ impl App {
             Message::Opened(id) => {
                 self.access.window = Some(id);
                 limit::step("attaching the accessibility adapter");
-                window::run(id, |window| bridge::install(window)).map(Message::AccessAttached)
+                let own_title_bar = self.chrome.is_some();
+                window::run(id, move |window| {
+                    // AccessKit's adapter first: it must be attached before the window is shown.
+                    let attached = bridge::install(window);
+                    if own_title_bar && let Err(error) = frame::install(window) {
+                        eprintln!("preck-shell: the title bar: {error}");
+                    }
+                    attached
+                })
+                .map(Message::AccessAttached)
             },
             Message::FileChosen(place) => self.file_chosen(place),
             Message::AccessAttached(result) => {
