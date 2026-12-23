@@ -367,26 +367,31 @@ fn a_conversion_does_not_follow_the_proxy_of_a_window_of_another_origin() {
     });
 }
 
-/// A known difference (`js::dom`'s window proxy, issue #912): in a realm that was left, a DOM attribute that is
-/// read by a name alone reaches the window that the proxy points at now, not the old one. This test is pinned to
-/// that answer and changes when the fork gives a DOM member the global object again.
+/// In a realm that was left, a DOM attribute that is read by a name alone is read on that realm's own window,
+/// not on the one that the proxy points at now (issue #912), for another origin and for the same one.
 #[test]
-fn a_dom_attribute_read_by_a_name_alone_in_a_realm_that_was_left_reaches_the_next_window() {
-    with_window_page_in(|page, first, origin| {
-        set_origin(page, first, origin);
-        let proxy = make_window_proxy(page.cx(), first);
-        page.check("return window === this;");
+fn a_dom_attribute_read_by_a_name_alone_in_a_realm_that_was_left_reads_its_own_window() {
+    for same_origin in [false, true] {
+        with_window_page_in(move |page, first, origin| {
+            set_origin(page, first, origin);
+            let proxy = make_window_proxy(page.cx(), first);
+            page.check("globalThis.mine = document; return window === this;");
 
-        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
-        let second = new_window_in(page.cx(), &stranger);
-        set_origin(page, &second, &stranger);
-        rooted!(&in(page.cx()) let new_target = global_of(&second).as_ptr());
-        set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
+            let next = if same_origin {
+                origin.clone()
+            } else {
+                MutableOrigin::new(ImmutableOrigin::new_opaque())
+            };
+            let second = new_window_in(page.cx(), &next);
+            set_origin(page, &second, &next);
+            rooted!(&in(page.cx()) let new_target = global_of(&second).as_ptr());
+            set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
 
-        page.check(
-            "try { window; } catch (error) { return error === 'SecurityError'; } return false;",
-        );
-    });
+            page.check("return document === mine && typeof document === 'object';");
+            // The window's proxy is the same object, whatever it points at.
+            page.check("return window === this;");
+        });
+    }
 }
 
 #[test]
