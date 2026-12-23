@@ -22,12 +22,12 @@ impl<D: DomTypes> IDLInterface for TestMemberExtras<D> {
 
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestMemberExtras;
 
-    const PROTO_FIRST: u16 = 22;
-    const PROTO_LAST: u16 = 22;
+    const PROTO_FIRST: u16 = 23;
+    const PROTO_LAST: u16 = 23;
 }
 
 // SAFETY: `#[dom_struct]` makes `TestMemberExtras` `#[repr(C)]` with its parent, or the reflector, first; the check above
-// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `22..=22` are `TestMemberExtras` and
+// (`__assert_parent_type`) makes the compiler say if that is not so. The ids `23..=23` are `TestMemberExtras` and
 // every interface that derives from it, and no other: they are in depth-first order (`PrototypeList::ANCESTORS`).
 #[allow(unsafe_code)]
 unsafe impl<D: DomTypes> js::dom::DomObject for TestMemberExtras<D> {
@@ -40,7 +40,7 @@ unsafe impl<D: DomTypes> js::dom::DomObject for TestMemberExtras<D> {
 
     #[inline]
     fn derives(proto_id: u16) -> bool {
-        (22..=22).contains(&proto_id)
+        (23..=23).contains(&proto_id)
     }
 }
 

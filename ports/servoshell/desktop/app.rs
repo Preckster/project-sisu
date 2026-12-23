@@ -99,6 +99,9 @@ impl App {
         ));
 
         servo.setup_logging();
+        if self.servoshell_preferences.check_storage_sql_conformance {
+            servo.check_storage_sql_conformance();
+        }
 
         let user_content_manager = Rc::new(UserContentManager::new(&servo));
         for script in load_userscripts(self.servoshell_preferences.userscripts_directory.as_deref())
@@ -204,6 +207,15 @@ impl ApplicationHandler<AppEvent> for App {
                 window,
                 window_event,
             );
+        } else {
+            #[cfg(feature = "webxr")]
+            for window in state.windows().iter() {
+                if let Some(headed) = window.platform_window().as_headed_window() &&
+                    headed.handle_xr_window_event(window_id, &window_event)
+                {
+                    break;
+                }
+            }
         }
 
         if !self.pump_servo_event_loop(event_loop.into()) {

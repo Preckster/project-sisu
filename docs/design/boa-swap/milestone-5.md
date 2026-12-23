@@ -239,9 +239,9 @@ Every pull request says how to repeat what it ran, changes nothing under SpiderM
 
 **Depends on:** 1, 8, 9, and #540. **Size:** S. **Windows:** none.
 
-### Issue 15: Kernels and the collection pause on the build
+### Issue 15: Kernels and the collection pause on the build ([#636](https://github.com/Preckster/project-sisu/issues/636))
 
-- [ ] The six kernels run in `servoshell` on Boa ([`measure/run_kernels.sh`](measure/run_kernels.sh)), and the pause with a tree of 100,000 and 1,000,000 nodes made by script, beside the recorded figures.
+- [x] The six kernels run in `servoshell` on Boa ([`measure/run_kernels.sh`](measure/run_kernels.sh)), and the pause with a tree of 100,000 and 1,000,000 nodes made by script, beside the recorded figures: [`milestone-5-kernels.md`](milestone-5-kernels.md).
 
 **Depends on:** 1. **Size:** S. **Windows:** none.
 
@@ -271,7 +271,7 @@ The critical path is 1, 2, 4, 13, 16. Pairs that edit the same file and merge on
 | `dom/` is weighted by a few very large files, several of which drive frames (`dom/ranges/`, `dom/traversal/`), and neither was run in section 3 | Issue 13's first run. |
 | A debug Boa build is slow enough that tests time out | Issue 4's list shows timeouts. Run CI's tests with a longer timeout, or build optimised. |
 | Deep recursion ends the process ([#517](https://github.com/Preckster/project-sisu/issues/517)) | A crash in the four directories. #517 then blocks the check. |
-| The collector's pause on large pages (plan, risk R3) | Issue 15's figures. |
+| The collector's pause on large pages (plan, risk R3) | Issue 15's figures: 22.5 ms with 100,000 nodes and 298 ms with 1,000,000 ([`milestone-5-kernels.md`](milestone-5-kernels.md)). Real pages are still to be measured. |
 
 ## 9. How to repeat section 3
 

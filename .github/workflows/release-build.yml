@@ -245,6 +245,7 @@ jobs:
       # that holds only Windows' own folders, so that a file missing from the zip fails here
       # and not on a user's machine. Nothing is attached if this fails.
       - name: Unzip it and start the program (preck-shell --check)
+        timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'release-files'
@@ -272,11 +273,15 @@ jobs:
           "{0} files in the zip" -f (Get-ChildItem $unzipped -Recurse -File).Count
 
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
-          $p = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--check' -WorkingDirectory $work -PassThru
-          if (-not $p.WaitForExit(120000)) {
+          # -NoNewWindow: what the program prints goes into this step's log. The wait is longer than
+          # the 180 seconds after which preck-shell --check says which step it was in.
+          $p = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--check' -WorkingDirectory $work -PassThru -NoNewWindow
+          # Read at once, or `ExitCode` can be empty after the program has ended.
+          $null = $p.Handle
+          if (-not $p.WaitForExit(210000)) {
             Write-Host "Window title: '$($p.MainWindowTitle)'; responding: $($p.Responding); DLLs loaded: $($p.Modules.Count)"
             $p.Kill()
-            throw 'preck-shell.exe --check did not finish in 120 seconds'
+            throw 'preck-shell.exe --check did not finish in 210 seconds'
           }
           if ($p.ExitCode -ne 0) { throw "preck-shell.exe --check exited with code $($p.ExitCode)" }
           'preck-shell.exe --check, started from the unzipped zip, finished with exit code 0'

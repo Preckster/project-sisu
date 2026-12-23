@@ -2095,8 +2095,8 @@ impl ScriptThread {
             ScriptThreadMessage::UpdatePinchZoomInfos(id, pinch_zoom_infos) => {
                 self.handle_update_pinch_zoom_infos(cx, id, pinch_zoom_infos);
             },
-            ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, epoch) => {
-                self.set_accessibility_active(pipeline_id, active, epoch);
+            ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
+                self.set_accessibility_active(pipeline_id, active, embedder_epoch);
             },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
@@ -2277,6 +2277,16 @@ impl ScriptThread {
             DevtoolScriptControlMsg::GetChildren(id, node_id, reply) => {
                 devtools::handle_get_children(cx, &self.devtools_state, id, &node_id, reply)
             },
+            DevtoolScriptControlMsg::QuerySelector(id, node_id, selector, reply) => {
+                devtools::handle_query_selector(
+                    cx,
+                    &self.devtools_state,
+                    id,
+                    &node_id,
+                    selector,
+                    reply,
+                )
+            },
             DevtoolScriptControlMsg::GetAttributeStyle(id, node_id, reply) => {
                 devtools::handle_get_attribute_style(cx, &self.devtools_state, id, &node_id, reply)
             },
@@ -2309,6 +2319,9 @@ impl ScriptThread {
             },
             DevtoolScriptControlMsg::GetXPath(id, node_id, reply) => {
                 devtools::handle_get_xpath(&self.devtools_state, id, &node_id, reply)
+            },
+            DevtoolScriptControlMsg::GetUniqueSelector(id, node_id, reply) => {
+                devtools::handle_get_unique_selector(cx, &self.devtools_state, id, &node_id, reply)
             },
             DevtoolScriptControlMsg::GetBackgroundColor(id, node_id, reply) => {
                 devtools::handle_get_background_color(cx, &self.devtools_state, id, &node_id, reply)
@@ -4026,7 +4039,12 @@ impl ScriptThread {
     }
 
     /// See the docs for [`ScriptThreadMessage::SetAccessibilityActive`].
-    fn set_accessibility_active(&self, pipeline_id: PipelineId, active: bool, epoch: Epoch) {
+    fn set_accessibility_active(
+        &self,
+        pipeline_id: PipelineId,
+        active: bool,
+        embedder_epoch: Epoch,
+    ) {
         if !(pref!(accessibility_enabled)) {
             return;
         }
@@ -4041,7 +4059,7 @@ impl ScriptThread {
         document
             .window()
             .layout()
-            .set_accessibility_active(active, epoch);
+            .set_accessibility_active(active, Some(embedder_epoch));
     }
 
     /// See the docs for [`ScriptThreadMessage::ForwardAccessibilityAction`].

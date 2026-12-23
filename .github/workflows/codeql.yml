@@ -1,0 +1,67 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Code scanning (issue #681): CodeQL reads our Rust code and our workflows once a
+# week on dev, and when someone starts it by hand. It does not run for pull
+# requests or pushes, and no branch rule waits for it. See docs/checks.md, "Code
+# scanning".
+
+name: CodeQL
+
+on:
+  # Mondays at 03:23 UTC. A scheduled run uses the default branch, dev.
+  schedule:
+    - cron: "23 3 * * 1"
+  # By hand: gh workflow run codeql.yml --ref dev
+  workflow_dispatch:
+
+# Reading the code, and writing the results to the repository's code scanning.
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    # Rust took 83 minutes on 22 December 2026.
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, rust]
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          # CodeQL reads the source without a build of the browser.
+          build-mode: none
+          # The repository's cache space belongs to the two build workflows.
+          dependency-caching: false
+          trap-caching: false
+          # Test pages and code that others wrote and we only copy. Rust tests of our
+          # crates are scanned, and so is Servo's code, which we ship.
+          config: |
+            paths-ignore:
+              - tests/wpt
+              - tests/blink_perf_tests
+              - tests/dromaeo
+              - tests/jquery
+              - tests/manual
+              - tests/power
+              - third_party
+              - components/script_bindings/third_party
+
+      - name: Scan and upload the results
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"

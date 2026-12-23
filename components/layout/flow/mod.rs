@@ -431,7 +431,7 @@ impl OutsideMarker {
             layout_context,
             positioning_context,
             &containing_block_for_children,
-            containing_block,
+            &containing_block.into(),
             preferred_aspect_ratio,
             &LazySize::intrinsic(),
         );
@@ -692,8 +692,9 @@ impl BlockFormattingContext {
             //   The spec still assumes that `vertical-align` is a longhand, so it's not very
             //   clear if this logic is completely correct, but it seems to match Firefox.
             //   See <https://github.com/w3c/csswg-drafts/issues/13458>.
-            // - On `<button>` or `<input>` laid out as a button, it behaves as `safe center`.
-            //   On textual or passowrd `<input>`, it behaves as `unsafe center`.
+            // - On `<button>` or `<input>` laid out as a button, and also on `<select>`,
+            //   it behaves as `safe center`.
+            //   On textual or password `<input>`, it behaves as `unsafe center`.
             //   See <https://github.com/w3c/csswg-drafts/issues/14190>.
             // - Otherwise behaves as `start`.
             AlignFlags::NORMAL if self.is_table_cell() => match base.style.get_baseline_shift() {
@@ -708,7 +709,9 @@ impl BlockFormattingContext {
                 let flags = base.base_fragment_info.flags;
                 if flags.contains(FragmentFlags::IS_TEXTUAL_OR_PASSWORD_INPUT_ELEMENT) {
                     ContentAlignment::UnsafeCenter
-                } else if flags.contains(FragmentFlags::IS_BUTTON) {
+                } else if flags
+                    .intersects(FragmentFlags::IS_BUTTON | FragmentFlags::IS_SELECT_ELEMENT)
+                {
                     ContentAlignment::SafeCenter
                 } else {
                     ContentAlignment::Start
@@ -1409,7 +1412,7 @@ impl IndependentFormattingContext {
             layout_context,
             positioning_context,
             &containing_block_for_children,
-            containing_block,
+            &containing_block.into(),
             preferred_aspect_ratio,
             &lazy_block_size,
         );
@@ -1455,7 +1458,11 @@ impl IndependentFormattingContext {
             PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
             layout.specific_layout_info,
         )
-        .with_baselines(layout.baselines)
+        .with_baselines(
+            layout.baselines,
+            containing_block_writing_mode,
+            self.is_block_container(),
+        )
         .with_block_level_layout_info(block_margins_collapsed_with_children, None);
         WithLogicalRect::new(fragment, content_rect)
     }
@@ -1647,7 +1654,7 @@ impl IndependentFormattingContext {
                     },
                     style,
                 },
-                containing_block,
+                &containing_block.into(),
                 preferred_aspect_ratio,
                 &lazy_block_size,
             );
@@ -1731,7 +1738,7 @@ impl IndependentFormattingContext {
                         },
                         style,
                     },
-                    containing_block,
+                    &containing_block.into(),
                     preferred_aspect_ratio,
                     &lazy_block_size,
                 );
@@ -1836,7 +1843,11 @@ impl IndependentFormattingContext {
             PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
             layout.specific_layout_info,
         )
-        .with_baselines(layout.baselines)
+        .with_baselines(
+            layout.baselines,
+            containing_block_writing_mode,
+            self.is_block_container(),
+        )
         .with_block_level_layout_info(CollapsedBlockMargins::from_margin(&margin), clearance);
         WithLogicalRect::new(fragment, content_rect)
     }
@@ -2332,8 +2343,7 @@ impl<'container> PlacementState<'container> {
         }
 
         let box_block_offset = fragment.logical_rect.start_corner.block;
-        let box_fragment_baselines =
-            box_fragment.baselines(self.containing_block.style.writing_mode);
+        let box_fragment_baselines = box_fragment.baselines();
         if let (None, Some(first)) = (self.inflow_baselines.first, box_fragment_baselines.first) {
             self.inflow_baselines.first = Some(first + box_block_offset);
         }
@@ -2610,7 +2620,7 @@ impl IndependentFormattingContext {
             layout_context,
             child_positioning_context,
             &containing_block_for_children,
-            containing_block,
+            &containing_block.into(),
             preferred_aspect_ratio,
             &lazy_block_size,
         );
