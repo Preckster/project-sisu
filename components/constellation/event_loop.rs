@@ -204,7 +204,7 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let system_font_service = constellation.system_font_service.to_sender();
 
-        // The things that draw are three more (checks 33 to 35, F6). The channel to the canvas
+        // The things that draw are two more (checks 33 and 34, F6). The channel to the canvas
         // thread is not here: the constellation makes the thread when the first canvas is asked
         // for, and the process's gate to it is made from the answer (`preck_broker::canvas`).
         #[cfg(feature = "webgl")]
@@ -217,12 +217,8 @@ impl EventLoop {
             (Some(record), Some(pipeline)) => Some(preck_broker::admit_webgl(record, &pipeline)),
             (_, pipeline) => pipeline,
         };
-        #[cfg(feature = "multiprocess")]
-        let player_context = match &process_record {
-            Some(record) => preck_broker::admit_gl_players(record, &WindowGLContext::get()),
-            None => WindowGLContext::get(),
-        };
-        #[cfg(not(feature = "multiprocess"))]
+        // Only for a script thread of this process: it arrives inactive in a content process
+        // (check 35).
         let player_context = WindowGLContext::get();
 
         // The WebXR registry is one more (check 38, F41): a content process had a copy of the

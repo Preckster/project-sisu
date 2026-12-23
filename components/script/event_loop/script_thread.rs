@@ -3508,6 +3508,13 @@ impl ScriptThread {
         self.task_queue
             .remove_tasks_for_exiting_pipeline(&pipeline_id);
 
+        // A page that is closed before its response has arrived is loaded no more. Left in the
+        // list, it would be exited again when the thread ends, long after the constellation
+        // closed it, and the first process refuses that.
+        self.incomplete_loads
+            .borrow_mut()
+            .retain(|load| load.pipeline_id != pipeline_id);
+
         debug!("{pipeline_id}: Sending PipelineExited message to constellation");
         self.senders
             .pipeline_to_constellation_sender

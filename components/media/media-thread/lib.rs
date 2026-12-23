@@ -16,7 +16,7 @@ use paint_api::{
     ExternalImageSource, WebRenderExternalImageApi, WebRenderExternalImageHandlers,
     WebRenderImageHandlerType,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::generic_channel::{self, GenericCallback, GenericReceiver, GenericSender};
 use servo_config::pref;
 pub use servo_media::player::context::{GlApi, GlContext, NativeDisplay, PlayerGLContext};
@@ -79,7 +79,12 @@ pub enum GLPlayerMsg {
 /// A [`PlayerGLContext`] that renders to a window. Note that if the background
 /// thread is not started for this context, then it is inactive (returning
 /// `Unknown` values in the trait implementation).
-#[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
+///
+/// It does not leave its process: serialized, it is nothing, and it is read back as
+/// [`WindowGLContext::inactive`]. The context and the display are addresses in the memory of the
+/// process that made them, and the thread that paints waits for the answer of every player that is
+/// registered with the GLPlayer thread. In another process video is drawn from raw frames.
+#[derive(Clone, Debug, MallocSizeOf)]
 pub struct WindowGLContext {
     /// Application's GL Context
     pub context: GlContext,
@@ -89,6 +94,18 @@ pub struct WindowGLContext {
     pub display: NativeDisplay,
     /// A channel to the GLPlayer thread.
     pub glplayer_thread_sender: Option<GenericSender<GLPlayerMsg>>,
+}
+
+impl Serialize for WindowGLContext {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_unit()
+    }
+}
+
+impl<'de> Deserialize<'de> for WindowGLContext {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        <()>::deserialize(deserializer).map(|()| Self::inactive())
+    }
 }
 
 impl WindowGLContext {
