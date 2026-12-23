@@ -79,6 +79,14 @@ pub enum DownloadEvent {
 pub struct Download {
     pub head: DownloadHead,
     pub events: Receiver<DownloadEvent>,
+    cancellation: Arc<CancellationListener>,
+}
+
+impl Drop for Download {
+    /// At once, and not at the next chunk, which a server may never send.
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+    }
 }
 
 /// Whether a type of content is one that the engine shows as a page or a part of one.
@@ -254,10 +262,9 @@ impl<T: FetchTaskTarget> DownloadSplitter<T> {
         if let Some(file) = &self.file &&
             file.send(event).is_err()
         {
-            // Nobody reads the file any more (the person cancelled or paused it): stop the
-            // transfer instead of reading it to the end for nothing.
+            // Nobody reads the file any more: the `Download` was dropped, which ends the
+            // transfer.
             self.stopped = true;
-            self.cancellation.cancel();
         }
     }
 }
@@ -277,6 +284,7 @@ impl<T: FetchTaskTarget> FetchTaskTarget for DownloadSplitter<T> {
         let download = Download {
             head: head_of(request, response),
             events,
+            cancellation: self.cancellation.clone(),
         };
         self.file = Some(sender);
         // Before the page hears of the answer, since it cancels this load when it does.

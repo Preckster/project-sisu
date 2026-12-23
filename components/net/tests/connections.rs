@@ -23,7 +23,7 @@ use net::door::ProxyConfig;
 use net::fetch::methods::CancellationListener;
 use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{BodySource, Referrer, RequestBody, RequestBuilder};
+use net_traits::request::{BodySource, Referrer, RequestBody, RequestBuilder, RequestMode};
 use net_traits::response::{Response, ResponseBody};
 use servo_url::ServoUrl;
 
@@ -460,5 +460,42 @@ fn test_a_fetch_cancelled_while_its_request_body_is_sent_gives_its_place_back() 
     asked.recv_timeout(WAIT).unwrap();
     next.cancel();
     next_response.recv_timeout(WAIT).unwrap();
+    assert_nothing_is_held(&limits);
+}
+
+#[test]
+fn test_the_unread_body_of_a_redirect_gives_its_place_back() {
+    let (client, limits) = client(2, 2);
+    let (target, _asked) =
+        silent_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let redirect = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 100\r\n\r\nstart"
+    );
+    let (url, _asked) = silent_server(redirect.leak());
+    let (_cancellation, response) = cancellable(&client, &url, None);
+    response.recv_timeout(WAIT).unwrap();
+    assert_nothing_is_held(&limits);
+}
+
+#[test]
+fn test_the_unread_body_of_a_preflight_gives_its_place_back() {
+    let (client, limits) = client(1, 1);
+    let (url, _asked) =
+        silent_server("HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\nstart");
+    let mut context = new_fetch_context(None, None, None);
+    Arc::get_mut(&mut context.state).unwrap().client = client;
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(&url).unwrap()),
+        Referrer::NoReferrer,
+    )
+    .method(http::Method::PUT)
+    .mode(RequestMode::CorsMode)
+    .use_cors_preflight(true)
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .build();
+    let response = fetch_with_context(request, &mut context);
+    assert!(response.is_network_error());
     assert_nothing_is_held(&limits);
 }

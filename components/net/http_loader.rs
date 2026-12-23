@@ -2544,6 +2544,9 @@ async fn http_network_fetch(
     response
 }
 
+/// How long the rest of a body that nobody takes may still arrive.
+const DISCARDED_BODY_TIME: Duration = Duration::from_secs(1);
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_response_stream(
     response_stream: http::Response<Decoder>,
@@ -2562,16 +2565,24 @@ async fn handle_response_stream(
     let _ = async move {
         // Waited for together with the next chunk: a server may never send it.
         let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
+        // Nobody takes this body once a redirect, a preflight or a login has replaced the
+        // answer. What is on its way is still read, so that the connection can be used again.
+        let done_sender3 = done_sender2.clone();
+        let mut discarded = pin!(async move {
+            done_sender3.closed().await;
+            tokio::time::sleep(DISCARDED_BODY_TIME).await;
+        });
         loop {
             let chunk = tokio::select! {
                 biased;
                 () = &mut cancelled => None,
+                () = &mut discarded => None,
                 chunk = body_stream.try_next() => match chunk? {
                     Some(chunk) => Some(chunk),
                     None => break,
                 },
             };
-            // `None`: cancelled while waiting.
+            // `None`: cancelled or discarded while waiting.
             let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);

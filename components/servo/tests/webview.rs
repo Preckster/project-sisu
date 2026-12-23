@@ -2084,7 +2084,23 @@ fn server_of_a_held_file() -> (Url, Sender<()>, Receiver<()>) {
             b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\n\
               Connection: close\r\n\r\nfirst",
         );
-        let _ = may_go_on.recv();
+        if may_go_on.recv().is_err() {
+            // Silent for good: only the browser's close ends this read.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            match stream.read(&mut [0]) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {},
+                _ => {
+                    let _ = gone.send(());
+                },
+            }
+            return;
+        }
         let _ = stream.write_all(b" rest");
         // A browser that has stopped the transfer closes; one that has not, takes more.
         stream
@@ -2147,7 +2163,8 @@ fn test_a_download_that_the_person_stops_is_ended() {
     let servo_test = ServoTest::new();
     let (_webview, download) = start_a_download(&servo_test, url);
     drop(download);
-    go_on.send(()).unwrap();
+    // The server says nothing more.
+    drop(go_on);
     wait_for_signal(&servo_test, &was_stopped, "the end of the transfer");
 }
 
