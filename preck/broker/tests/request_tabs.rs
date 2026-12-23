@@ -414,6 +414,95 @@ fn check_42_a_frame_keeps_the_tab_only_while_its_page_is_shown() {
     assert_eq!(record.refused(), 0);
 }
 
+/// The tab that a navigation of `of` naming `tab` goes on for: the first request of the page, and
+/// a redirect that its process follows. Both must go on, and for the same tab.
+fn navigation_goes_on_for(
+    record: &Arc<ProcessRecord>,
+    of: PipelineId,
+    tab: WebViewId,
+) -> Option<WebViewId> {
+    // Each uses up what the constellation or the network named for it.
+    record.name_page(of, &url(OWN));
+    let first = fetch(request(Some(tab), Some(of), RequestMode::Navigate));
+    let first = passed_for(record, first).expect("Fetch");
+    record.hold_answer(of, &url(OWN), Some(&url(NEXT)));
+    let followed = passed_for(record, redirect(Some(tab), of)).expect("FetchRedirect");
+    assert_eq!(first, followed, "Fetch and FetchRedirect");
+    first
+}
+
+/// The question for a password is asked in the tab of a navigation. A process may hold a redirect
+/// back until the tab shows another site, so a navigation is for the tab only while its own page
+/// belongs there: then for none, and never for another tab of the process.
+#[test]
+fn check_42_a_navigation_of_a_page_that_was_left_goes_on_for_no_tab() {
+    let [tab, other] = tabs();
+    let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+    let record = process_with_a_page_in(tab);
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
+
+    record.leave_tab_at(page(1), ago(9));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
+    record.enter_tab(page(1));
+    record.leave_tab_at(page(1), ago(11));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
+    // The process has a page in another tab. Another request would go on for that one.
+    record.hold_pipeline(page(2), other, &url(OWN));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
+    let subresource = fetch(request(Some(tab), Some(page(1)), RequestMode::NoCors));
+    assert_eq!(passed_for(&record, subresource), Ok(Some(other)));
+    // The tab shows a frame of the process, in a page of another site. That is not this page.
+    record.hold_pipeline_as(page(3), tab, &url(OWN), true);
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
+    assert_eq!(navigation_goes_on_for(&record, page(3), tab), Some(tab));
+
+    // Going back.
+    record.enter_tab(page(1));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
+
+    // It was left long ago and is closed now: closing it gives it no new grace.
+    record.leave_tab_at(page(1), ago(11));
+    record.release_pipeline(page(1));
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), None);
+    assert_eq!(record.refused(), 0);
+}
+
+/// A frame that was made in a page that was left has no tab, until that page is shown again.
+#[test]
+fn check_42_a_navigation_of_a_frame_made_in_a_page_that_was_left_has_no_tab() {
+    let [tab] = tabs();
+    let record = process_with_a_page_in(tab);
+    record.leave_tab(page(1));
+    record.hold_pipeline_as(page(2), tab, &url(OWN), true);
+    record.made_out_of_tab(page(2));
+    assert_eq!(navigation_goes_on_for(&record, page(2), tab), None);
+    // The page that made it was left just now, and has its time.
+    assert_eq!(navigation_goes_on_for(&record, page(1), tab), Some(tab));
+    record.enter_tab(page(2));
+    assert_eq!(navigation_goes_on_for(&record, page(2), tab), Some(tab));
+    assert_eq!(record.refused(), 0);
+}
+
+/// The process makes the number of a frame itself, and may use it before the constellation knows
+/// it. It cannot bring back a tab that no longer shows a page of the process so.
+#[test]
+fn check_42_a_navigation_of_a_number_that_nobody_knows_needs_a_page_in_the_tab() {
+    let [tab] = tabs();
+    let record = process_with_a_page_in(tab);
+    record.set_own_namespace(PipelineNamespaceId(7));
+    let own_number = PipelineId {
+        namespace_id: PipelineNamespaceId(7),
+        index: Index::new(1).expect("an index"),
+    };
+    assert_eq!(navigation_goes_on_for(&record, own_number, tab), Some(tab));
+    record.leave_tab_at(
+        page(1),
+        Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
+    );
+    assert_eq!(navigation_goes_on_for(&record, own_number, tab), None);
+    assert_eq!(record.refused(), 0);
+}
+
 /// The network hands the tab a download, and the window lets a request go as the tab's own
 /// document, when a navigation says that its page is no frame. So it must be what the
 /// constellation made the page, for `Fetch` and for `FetchRedirect`, also when the page was just

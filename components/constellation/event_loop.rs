@@ -506,7 +506,7 @@ impl EventLoop {
         let _ = pipeline;
     }
 
-    /// The web view of `pipeline` no longer shows it, and it stays in the session history.
+    /// The web view of `pipeline` no longer shows it: it stays in the session history, or was closed.
     pub(crate) fn leave_tab(&self, pipeline: PipelineId) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {

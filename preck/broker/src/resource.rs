@@ -742,14 +742,29 @@ fn a_navigation_says_what_its_page_is(
 /// or stays in the session history, and the tab may show another site by now. It goes on for a tab
 /// whose page is the process's now, or for none ([`ProcessRecord::webview_for_a_request`]). It is
 /// not refused, because a shared worker outlives the page that made it and goes on naming its tab.
-/// A navigation that passed is for the page that the constellation started it for, so it is left
-/// as it is.
+///
+/// A **navigation**, the first request (`Fetch`) and each redirect that the process follows
+/// (`FetchRedirect`), goes by its own page: it is for the tab while the page belongs to what the
+/// tab shows, and else for none, never for another tab
+/// ([`ProcessRecord::webview_for_a_navigation`]). A process could otherwise hold a redirect back
+/// until the tab shows another site, and have its server's question for a password asked there. It
+/// is not refused, because a frame that a page makes while it is unloaded honestly loads.
 fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMsg) {
-    if let CoreResourceMsg::Fetch(builder, _) = message &&
-        let Some(named) = builder.target_webview_id
-    {
-        builder.target_webview_id = record.webview_for_a_request(named);
-    }
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    let Some(named) = builder.target_webview_id else {
+        return;
+    };
+    builder.target_webview_id = if builder.mode == RequestMode::Navigate {
+        builder
+            .pipeline_id
+            .and_then(|page| record.webview_for_a_navigation(page, named))
+    } else {
+        record.webview_for_a_request(named)
+    };
 }
 
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is

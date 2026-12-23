@@ -942,7 +942,8 @@ impl ProcessRecord {
     }
 
     /// The web view of `pipeline` no longer shows it: another page took its place, or the place of
-    /// a page that it is a frame of, and it stays in the session history (check 42).
+    /// a page that it is a frame of, and it stays in the session history; or it was closed, which
+    /// its process need not confirm (check 42).
     pub fn leave_tab(&self, pipeline: PipelineId) {
         self.leave_tab_at(pipeline, Instant::now());
     }
@@ -1253,14 +1254,7 @@ impl ProcessRecord {
     /// may be another site's, and did not ask.
     pub fn webview_for_a_request(&self, named: WebViewId) -> Option<WebViewId> {
         let held = self.held();
-        let now = Instant::now();
-        let is_shown = held
-            .pipelines
-            .values()
-            .any(|info| info.webview_id == named && info.in_tab.gives_its_webview(now)) ||
-            Self::released_within_grace(&held)
-                .any(|gone| gone.webview_id == named && gone.in_tab.gives_its_webview(now));
-        if is_shown {
+        if Self::has_a_page_in_the_tab(&held, named) {
             return Some(named);
         }
         held.pipelines
@@ -1268,6 +1262,45 @@ impl ProcessRecord {
             .filter(|(_, info)| !info.is_frame && info.in_tab == InTab::Yes)
             .min_by_key(|(id, _)| **id)
             .map(|(_, info)| info.webview_id)
+    }
+
+    /// Whether `webview` shows a page or a frame of the process, or did [`RELEASED_GRACE`] ago or
+    /// less (check 42).
+    fn has_a_page_in_the_tab(held: &Held, webview: WebViewId) -> bool {
+        let now = Instant::now();
+        held.pipelines
+            .values()
+            .any(|info| info.webview_id == webview && info.in_tab.gives_its_webview(now)) ||
+            Self::released_within_grace(held)
+                .any(|gone| gone.webview_id == webview && gone.in_tab.gives_its_webview(now))
+    }
+
+    /// The web view that a navigation of `page` is for, when it names `named`, the web view of
+    /// `page` (check 42): that one while it shows `page` itself, and for [`RELEASED_GRACE`] after
+    /// that, or none. Another page of the process in that web view does not count, and a
+    /// navigation is never moved to another web view: the question for a password would come up
+    /// there. A number that the process made and the constellation does not know yet is a frame of
+    /// some page in that web view, so one of the process's pages must be there.
+    pub fn webview_for_a_navigation(
+        &self,
+        page: PipelineId,
+        named: WebViewId,
+    ) -> Option<WebViewId> {
+        let held = self.held();
+        let known = held
+            .pipelines
+            .get(&page)
+            .map(|info| info.in_tab)
+            .or_else(|| {
+                Self::released_within_grace(&held)
+                    .find(|gone| gone.pipeline == page)
+                    .map(|gone| gone.in_tab)
+            });
+        let is_there = match known {
+            Some(in_tab) => in_tab.gives_its_webview(Instant::now()),
+            None => Self::has_a_page_in_the_tab(&held, named),
+        };
+        is_there.then_some(named)
     }
 
     /// Whether `pipeline` is a frame, as the constellation made it, also for a page that was closed

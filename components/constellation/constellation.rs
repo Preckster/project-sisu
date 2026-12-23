@@ -204,6 +204,7 @@ use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
 use crate::sharedworker::{SharedWorkerManagerHost, SharedWorkerUnprivilegedContent};
+use crate::tab_pages::{Place, Standing, belongs_to_its_tab};
 use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
@@ -1154,11 +1155,7 @@ where
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
         if let Some(parent_pipeline_id) = parent_pipeline_id {
-            self.note_frame_of_a_page_that_was_left(
-                webview_id,
-                parent_pipeline_id,
-                new_pipeline_id,
-            );
+            self.note_frame_of_a_page_that_was_left(parent_pipeline_id, new_pipeline_id);
         }
     }
 
@@ -2591,7 +2588,7 @@ where
                     .is_some_and(|context| context.parent_pipeline_id.is_some());
                 let record = &channels.admitted.record;
                 record.hold_pipeline_as(pipeline_id, webview_id, &pipeline.load_data.url, is_frame);
-                if self.is_out_of_its_tab(webview_id, pipeline_id) {
+                if !self.belongs_to_its_tab(pipeline_id) {
                     record.made_out_of_tab(pipeline_id);
                 }
             }
@@ -4459,7 +4456,7 @@ where
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
-        self.note_frame_of_a_page_that_was_left(webview_id, parent_pipeline_id, new_pipeline_id);
+        self.note_frame_of_a_page_that_was_left(parent_pipeline_id, new_pipeline_id);
 
         // Per <https://html.spec.whatwg.org/multipage/#initialize-the-navigable>
         // we want to set the session history entry directly instead of adding
@@ -5659,6 +5656,9 @@ where
 
         self.unload_document(old_pipeline_id);
 
+        // The first process hears that the page has its tab again before the page wakes up.
+        self.tell_processes_what_the_tab_shows(webview_id);
+
         if let Some(new_pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
             #[cfg(feature = "devtools")]
             if let Some(ref chan) = self.devtools_sender {
@@ -6449,6 +6449,7 @@ where
                     new_context_info.inherited_secure_context,
                     new_context_info.upgrade_insecure_navigations_set,
                 );
+                self.tell_processes_what_the_tab_shows(change.webview_id);
                 self.update_activity(change.new_pipeline_id);
             },
             Some(old_pipeline_id) => {
@@ -6501,6 +6502,7 @@ where
                     (Some(pipelines_to_close), Some(states_to_close))
                 };
 
+                self.tell_processes_what_the_tab_shows(change.webview_id);
                 self.update_activity(old_pipeline_id);
                 self.update_activity(change.new_pipeline_id);
 
@@ -7059,6 +7061,9 @@ where
             return warn!("fn close_pipeline: {pipeline_id}: Closing twice");
         };
 
+        // The page has left its tab, also if its process never says that it has exited.
+        self.tell_processes_that_a_page_left_its_tab(pipeline);
+
         // Inform script and paint that this pipeline has exited.
         if !pipeline.send_exit_message_to_script(dbc) {
             // The pipeline is now unreachable, so we should consider it gone. We should
@@ -7152,76 +7157,91 @@ where
             })
     }
 
-    /// Whether the web view of `pipeline_id` shows it: it is the current page of its browsing
-    /// context, and so is each page above it.
-    fn is_shown_in_its_tab(&self, pipeline_id: PipelineId) -> bool {
-        let mut current = pipeline_id;
-        loop {
-            let Some(browsing_context) = self
-                .pipelines
-                .get(&current)
-                .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
-            else {
-                return false;
-            };
-            if browsing_context.pipeline_id != current {
-                return false;
-            }
-            match browsing_context.parent_pipeline_id {
-                Some(parent) => current = parent,
-                None => return true,
-            }
+    /// Where `pipeline_id` is in its web view, for [`belongs_to_its_tab`].
+    fn place_in_tab(&self, pipeline_id: PipelineId) -> Option<Place> {
+        let pipeline = self.pipelines.get(&pipeline_id)?;
+        let browsing_context = self.browsing_contexts.get(&pipeline.browsing_context_id);
+        // `close_pipeline` takes a page out of `pipelines`, and the browsing context may go on
+        // naming it as its current one until another page is there (after a crash, for example).
+        if let Some(browsing_context) = browsing_context &&
+            browsing_context.pipeline_id == pipeline_id &&
+            browsing_context.pipelines.contains(&pipeline_id)
+        {
+            return Some(Place {
+                standing: Standing::Current,
+                parent: browsing_context.parent_pipeline_id,
+            });
         }
+        let pending_change = self
+            .webviews
+            .get(&pipeline.webview_id)
+            .and_then(|webview| webview.pending_change_for_pipeline(pipeline_id));
+        let Some(change) = pending_change else {
+            return Some(Place {
+                standing: Standing::Past,
+                parent: None,
+            });
+        };
+        let parent = match &change.new_browsing_context_info {
+            Some(info) => info.parent_pipeline_id,
+            None => browsing_context?.parent_pipeline_id,
+        };
+        Some(Place {
+            standing: Standing::Pending,
+            parent,
+        })
+    }
+
+    /// Whether `pipeline_id` gives its process its web view (docs/design/process-broker.md, check
+    /// 42).
+    fn belongs_to_its_tab(&self, pipeline_id: PipelineId) -> bool {
+        belongs_to_its_tab(pipeline_id, |page| self.place_in_tab(page))
     }
 
     /// The process of each page of `webview_id`, and the shared worker managers that the page
-    /// connected to, hear whether the web view shows the page. The requests of a process are for a
-    /// web view only while it does (docs/design/process-broker.md, check 42): a page that stays in
-    /// the session history does not keep the web view, nor do its frames. A page that is still on
-    /// its way there is left as it is.
+    /// connected to, hear whether the page belongs to what the web view shows. The requests of a
+    /// process are for a web view only while it has such a page (docs/design/process-broker.md,
+    /// check 42): a page that stays in the session history does not keep the web view, nor do its
+    /// frames, whether they are there or still loading.
+    ///
+    /// Call it before a page is told that it is active again, so that what the page asks for then
+    /// is for its web view.
     fn tell_processes_what_the_tab_shows(&self, webview_id: WebViewId) {
-        let Some(webview) = self.webviews.get(&webview_id) else {
-            return;
-        };
         for (pipeline_id, pipeline) in &self.pipelines {
             if pipeline.webview_id != webview_id {
                 continue;
             }
-            if self.is_shown_in_its_tab(*pipeline_id) {
+            if self.belongs_to_its_tab(*pipeline_id) {
                 pipeline.event_loop.enter_tab(*pipeline_id);
                 #[cfg(feature = "multiprocess")]
                 for channels in self.shared_worker_channels.values() {
                     channels.admitted.record.enter_tab(*pipeline_id);
                 }
-            } else if !webview.pipeline_is_pending(*pipeline_id) {
-                pipeline.event_loop.leave_tab(*pipeline_id);
-                #[cfg(feature = "multiprocess")]
-                for channels in self.shared_worker_channels.values() {
-                    channels.admitted.record.leave_tab(*pipeline_id);
-                }
+            } else {
+                self.tell_processes_that_a_page_left_its_tab(pipeline);
             }
         }
     }
 
-    /// Whether `pipeline_id` was made in a page that `webview_id` no longer shows, or is such a page.
-    /// One that is still on its way there is not.
-    fn is_out_of_its_tab(&self, webview_id: WebViewId, pipeline_id: PipelineId) -> bool {
-        let is_pending = self
-            .webviews
-            .get(&webview_id)
-            .is_some_and(|webview| webview.pipeline_is_pending(pipeline_id));
-        !is_pending && !self.is_shown_in_its_tab(pipeline_id)
+    /// `pipeline` is no longer part of what its web view shows: it was left, or closed. Its process
+    /// need not confirm it (check 42).
+    fn tell_processes_that_a_page_left_its_tab(&self, pipeline: &Pipeline) {
+        pipeline.event_loop.leave_tab(pipeline.id);
+        #[cfg(feature = "multiprocess")]
+        for channels in self.shared_worker_channels.values() {
+            channels.admitted.record.leave_tab(pipeline.id);
+        }
     }
 
-    /// The frame `pipeline_id` was made in the page `parent_pipeline_id`. If the web view no longer
-    /// shows that page, the frame does not give its process the web view (check 42).
+    /// The frame `pipeline_id` was made in the page `parent_pipeline_id`. If that page does not
+    /// belong to what the web view shows, the frame does not give its process the web view (check
+    /// 42).
     fn note_frame_of_a_page_that_was_left(
         &self,
-        webview_id: WebViewId,
         parent_pipeline_id: PipelineId,
         pipeline_id: PipelineId,
     ) {
-        if self.is_out_of_its_tab(webview_id, parent_pipeline_id) &&
+        if !self.belongs_to_its_tab(parent_pipeline_id) &&
             let Some(pipeline) = self.pipelines.get(&pipeline_id)
         {
             pipeline.event_loop.made_out_of_tab(pipeline_id);
