@@ -19,6 +19,7 @@ pub mod location;
 pub mod menu;
 pub mod permission;
 pub mod settings;
+pub mod sidebar;
 
 /// The name of the application, as the window title and nothing else shows it.
 pub const APP_NAME: &str = "Preck";

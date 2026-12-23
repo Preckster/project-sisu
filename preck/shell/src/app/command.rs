@@ -53,6 +53,13 @@ impl App {
                 }
                 // These move the keyboard. Where it goes is `focus.rs`' to say.
                 if let Some(next) = focus::after(command, &self.access_state()) {
+                    if command == Command::NextControl &&
+                        matches!(self.focus, Focus::Side(_)) &&
+                        next == Focus::Page
+                    {
+                        let shown = self.start_page_from_sidebar();
+                        return Task::batch([self.set_focus(next), shown]);
+                    }
                     return self.set_focus(next);
                 }
             },
@@ -66,6 +73,7 @@ impl App {
                 Focus::Panel(control) => return self.panel_press(control),
                 Focus::Blocked => return self.blocked_press(),
                 Focus::Notification => return self.close_notification(),
+                Focus::Side(entry) => return self.press_side(entry),
                 Focus::Downloads => return self.toggle_downloads(),
                 Focus::MenuButton => return self.toggle_menu(true),
                 Focus::Download(index) => return self.downloads_panel_press(index),

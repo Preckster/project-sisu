@@ -350,6 +350,7 @@ fn describe(focus: Focus) -> String {
         Focus::MenuButton => "the menu button".to_owned(),
         Focus::Menu(Some(_)) => "a control of the menu".to_owned(),
         Focus::Menu(None) => "the menu".to_owned(),
+        Focus::Side(_) => "an entry of the sidebar".to_owned(),
     }
 }
 

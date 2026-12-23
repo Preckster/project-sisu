@@ -26,6 +26,7 @@ impl App {
         }
         let moved = self
             .report_focus_task(focus)
+            .or_else(|| self.side_focus_task(focus))
             .unwrap_or_else(|| focus_task(focus));
         if self.watched() {
             moved.chain(self.survey())
@@ -58,6 +59,14 @@ impl App {
         }
         // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
         if let Some(task) = self.find_key(shortcut) {
+            return task;
+        }
+        // At the end of the page's round of Tab the keyboard goes to the sidebar.
+        if !shortcut.ctrl &&
+            !shortcut.alt &&
+            shortcut.key == Key::Tab &&
+            let Some(task) = self.tab_to_sidebar(shortcut.shift)
+        {
             return task;
         }
         // On the settings page, with the keyboard on it, the keys that move about it and press
@@ -169,6 +178,7 @@ impl App {
                 Focus::Downloads => self.toggle_downloads(),
                 Focus::MenuButton => self.toggle_menu(true),
                 Focus::Download(index) => self.downloads_panel_press(index),
+                Focus::Side(entry) => self.press_side(entry),
                 Focus::Question(QuestionStop::Answer(answer)) => self.answer_question(answer),
                 _ => Task::none(),
             },
@@ -298,6 +308,7 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Download(_) |
         Focus::MenuButton |
         Focus::Menu(_) |
+        Focus::Side(_) |
         Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
     }

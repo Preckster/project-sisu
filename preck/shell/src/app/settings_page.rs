@@ -8,6 +8,8 @@
 
 use super::reveal::Reveal;
 use super::*;
+use crate::settings::describe::Region;
+use crate::sidebar::Stands;
 
 impl App {
     /// Whether a tab shows the settings page and the keyboard is on the page.
@@ -294,10 +296,30 @@ impl App {
         let Some(page) = &self.settings else {
             return Task::none();
         };
+        // A category or what stands under them is measured where it is, and so is anything in a
+        // narrow window, where the whole page scrolls.
+        if let Some(at) = settings_describe::drawn_keyboard(page, &self.settings_items) {
+            let stands = match self.settings_items[at].region {
+                Region::Top => Stands::Above,
+                Region::Side => Stands::Column,
+                Region::Main => Stands::Main,
+            };
+            if stands == Stands::Column || self.is_narrow() {
+                let (first, last) = match settings_describe::place_group(&self.settings_items) {
+                    Some(group) if page.keyboard_is_on_place() => group,
+                    _ => (at, at),
+                };
+                return self.reveal(
+                    stands,
+                    settings_view::item_id(first),
+                    settings_view::item_id(last),
+                );
+            }
+        }
         let main: Vec<&SettingsItem> = self
             .settings_items
             .iter()
-            .filter(|item| item.region == crate::settings::describe::Region::Main)
+            .filter(|item| item.region == Region::Main)
             .collect();
         let at = main
             .iter()
