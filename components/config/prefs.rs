@@ -660,7 +660,7 @@ impl Preferences {
             layout_css_columns_enabled: false,
             layout_css_container_queries_enabled: false,
             layout_css_ellipse_corners_enabled: false,
-            layout_css_font_variations_enabled: false,
+            layout_css_font_variations_enabled: true,
             layout_css_masking_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
