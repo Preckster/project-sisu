@@ -76,9 +76,7 @@ impl<T> Turns<T> {
     /// The requests that have had no answer for too long no longer count: those that start now.
     pub fn expire(&mut self, now: Instant) -> Vec<T> {
         self.under_way.retain(|_, since| {
-            since.is_none_or(|since| {
-                now.saturating_duration_since(since) < MOST_WAIT_FOR_AN_ANSWER
-            })
+            since.is_none_or(|since| now.saturating_duration_since(since) < MOST_WAIT_FOR_AN_ANSWER)
         });
         self.start_waiting(now)
     }

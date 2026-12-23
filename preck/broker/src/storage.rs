@@ -312,7 +312,9 @@ struct PendingBottleRequest {
 
 impl PendingBottleRequest {
     fn begin(record: &Arc<ProcessRecord>) -> Result<PendingBottleRequest, String> {
-        let descriptors = record.answers().hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
+        let descriptors = record
+            .answers()
+            .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
         record.begin_bottle_request()?;
         Ok(PendingBottleRequest {
             record: Arc::clone(record),
@@ -347,8 +349,7 @@ fn interpose(
             format!("it asked for another bottle, and {reason}"),
         )
     })?;
-    let Some((sender, receiver)) =
-        generic_channel::channel::<Result<StorageProxyMap, String>>()
+    let Some((sender, receiver)) = generic_channel::channel::<Result<StorageProxyMap, String>>()
     else {
         return Err(Refused::new(
             "ObtainBottleMap",

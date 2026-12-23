@@ -16,15 +16,14 @@ use std::time::{Duration, Instant};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
+use paint_api::PaintMessage;
 use preck_broker::{
     AnswerBounds, DESCRIPTORS_OF_A_PROCESS, DescriptorBudget, GUARANTEED_DESCRIPTORS,
-    MOST_PENDING_REPLIES, gate, paint,
-    ProcessRecord, gate_answering, resource,
+    MOST_PENDING_REPLIES, ProcessRecord, gate, gate_answering, paint, resource,
 };
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, channel, use_ipc,
 };
-use paint_api::PaintMessage;
 use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.

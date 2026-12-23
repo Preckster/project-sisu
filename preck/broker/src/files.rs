@@ -229,8 +229,7 @@ fn token_gates(
     revoke: GenericSender<CoreResourceMsg>,
     refresh: GenericSender<CoreResourceMsg>,
 ) -> Result<TokenGates, String> {
-    let make =
-        |target| try_gate_direct_then(record, TOKEN_CHANNEL, target, token_rule, |_, _| {});
+    let make = |target| try_gate_direct_then(record, TOKEN_CHANNEL, target, token_rule, |_, _| {});
     record.token_gates_or_make(|| {
         Ok(TokenGates {
             revoke: make(revoke)?,
@@ -249,23 +248,27 @@ pub(crate) fn interpose(
     reply: GenericSender<GetTokenForFileReply>,
 ) -> Result<GenericSender<GetTokenForFileReply>, Refused> {
     let thread_record = Arc::clone(record);
-    interpose_answer(record, "GetTokenForFile", move |mut answer: GetTokenForFileReply| {
-        let record = thread_record;
-        // Without its gates the process gets nothing: never the file manager's own senders.
-        let gates = match token_gates(&record, answer.revoke_sender, answer.refresh_sender) {
-            Ok(gates) => gates,
-            Err(reason) => {
-                record.refuse(TOKEN_CHANNEL, "GetTokenForFile", reason);
-                return;
-            },
-        };
-        if let Some(token) = answer.token {
-            record.grant_token(blob, token);
-        }
-        answer.revoke_sender = gates.revoke;
-        answer.refresh_sender = gates.refresh;
-        let _ = reply.send(answer);
-    })
+    interpose_answer(
+        record,
+        "GetTokenForFile",
+        move |mut answer: GetTokenForFileReply| {
+            let record = thread_record;
+            // Without its gates the process gets nothing: never the file manager's own senders.
+            let gates = match token_gates(&record, answer.revoke_sender, answer.refresh_sender) {
+                Ok(gates) => gates,
+                Err(reason) => {
+                    record.refuse(TOKEN_CHANNEL, "GetTokenForFile", reason);
+                    return;
+                },
+            };
+            if let Some(token) = answer.token {
+                record.grant_token(blob, token);
+            }
+            answer.revoke_sender = gates.revoke;
+            answer.refresh_sender = gates.refresh;
+            let _ = reply.send(answer);
+        },
+    )
 }
 
 /// A channel of the first process whose one answer is given to `answered`, on a thread of its

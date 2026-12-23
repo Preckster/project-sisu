@@ -479,7 +479,9 @@ impl PendingReply {
     /// not.
     pub(crate) fn begin(record: &Arc<ProcessRecord>) -> Result<PendingReply, String> {
         // The channel that the answer comes back on is the first process's (#532).
-        let descriptors = record.answers().hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
+        let descriptors = record
+            .answers()
+            .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
         record.begin_reply()?;
         Ok(PendingReply {
             record: Arc::clone(record),

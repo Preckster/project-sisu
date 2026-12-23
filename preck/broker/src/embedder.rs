@@ -626,7 +626,9 @@ fn watch_the_answer(
             },
         }
     })
-    .map_err(|error| format!("the first process could not make a channel for the answer: {error:?}"))
+    .map_err(|error| {
+        format!("the first process could not make a channel for the answer: {error:?}")
+    })
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.

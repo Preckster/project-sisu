@@ -197,8 +197,9 @@ where
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
-    let (sender, receiver) = generic_channel::channel()
-        .ok_or_else(|| format!("the first process could not make a channel for the {channel} gate"))?;
+    let (sender, receiver) = generic_channel::channel().ok_or_else(|| {
+        format!("the first process could not make a channel for the {channel} gate")
+    })?;
     #[cfg(windows)]
     let routed = receiver.route_preserving_errors();
     let record = Arc::clone(record);

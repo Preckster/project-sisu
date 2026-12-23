@@ -11,6 +11,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -209,7 +210,7 @@ fn answers_that_need_a_channel_are_refused_and_not_a_panic() {
     assert!(with_no_room(|| embedder::rule(&record, question(callback))).is_none());
     assert_eq!(
         answer
-            .recv_timeout(Duration::from_secs(10))
+            .try_recv_timeout(Duration::from_secs(10))
             .expect("the process is answered"),
         PermissionAnswer::NotNow
     );
@@ -257,7 +258,9 @@ fn file_token_gates_that_cannot_be_made_are_refused() {
     assert!(answer.recv().is_err(), "the process is given nothing");
 
     let (to_the_file_manager, answer) = ask();
-    to_the_file_manager.send(tokens()).expect("the answer is sent");
+    to_the_file_manager
+        .send(tokens())
+        .expect("the answer is sent");
     answer
         .try_recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("the process is answered"));
