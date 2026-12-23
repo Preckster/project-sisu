@@ -22,6 +22,8 @@ mod size_of;
 #[cfg(test)]
 mod srcset;
 #[cfg(test)]
+mod svg_file;
+#[cfg(test)]
 mod textinput;
 #[cfg(test)]
 mod timeranges;
