@@ -4,158 +4,495 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The object that a `WindowProxy` is, for now: a plain object that is the `this` of its window's realm, and that
-//! points at the window's global object (issue 6 of `docs/design/boa-swap/milestone-4.md`).
+//! The `WindowProxy` of a window on Boa: decision D3 of `docs/design/boa-swap/milestone-5.md`.
 //!
-//! On SpiderMonkey the `WindowProxy` is a proxy (`NewWindowProxy`) whose target is the `Window`'s global object,
-//! made after the `Window` and told to the engine (`SetWindowProxy`), which makes it the `this` of the global's
-//! realm. Boa takes the realm's `this` from the host when the realm is made (`HostHooks::create_global_this`) and
-//! has no way to change it afterwards, so the object is made with the realm: [`MaybeUnreflectedDom::reflect_as_window_global`]
-//! asks the host's hook for it, and `script`'s `WindowProxy::new` finds it again with [`window_proxy_object`] and
-//! makes it the page world's wrapper of the `WindowProxy` (`Reflector::init_reflector`, as SpiderMonkey's text does
-//! for its proxy). Nothing else of the proxy is here yet:
+//! It is Boa's `Proxy` of an empty object. The empty object's data says which `Window`'s global object the proxy
+//! forwards to now, so that a navigation can change that while the proxy keeps its identity. It is the `this`
+//! and the `globalThis` of the window's realm, and every value that would be the global object of a `Window` is
+//! the proxy instead ([`outer_object`]; SpiderMonkey's `ToWindowProxyIfWindow`), so that script holds no global
+//! object of a window.
 //!
-//! - **It has no traps.** Script that reads `window.document` through `this`, or a frame of another origin that
-//!   is denied a property, finds an ordinary object with nothing on it. What a proxy does is the engine's `host-objects`
-//!   (milestone 6e); no script runs before milestone 5, and a page with one window and no frame never asks a
-//!   `WindowProxy` for a property.
-//! - **It is not the DOM object's wrapper in the sense of [`unwrap_dom`](super::unwrap_dom).** Its data is the
-//!   target, not a handle to the `WindowProxy`, which is what SpiderMonkey keeps in a reserved slot. Reading a
-//!   `WindowProxy` from a value (`windowproxy_from_handlevalue`) is 6e's, as the generator says.
-//! - **The proxy keeps its identity when its browsing context navigates**, and the realm of the new `Window` does
-//!   not have it as its `this`: that realm was made with its own object, which also points at its window.
-//!   [`set_window_proxy_target`] points the proxy at the new window ("navigation replaces the `Window` it points
-//!   at"). A realm's `this` that is the browsing context's one proxy for every `Window` it has had needs the engine
-//!   to let the host change it, which is 6e's as well.
+//! **It is the boundary between origins.** Every trap, and every generated member that is called on a window
+//! ([`check_window_access`]), first asks whether the realm that is current may reach the window: the realm of the
+//! global itself may, and any other realm when the host's check ([`set_window_access_check`]) says so. With no
+//! check set, no other realm may. The traps are functions that run in the realm of their caller
+//! (`FunctionObjectBuilder::in_callers_realm`, our fork's topic `caller-realm`): that realm is the one that asks.
+//!
+//! Script that a `Window` may not be reached from gets a `SecurityError` for every operation. The members that
+//! another origin may reach (`postMessage`, `closed` and so on) stay 6e's.
+//!
+//! **Known differences.** Every property that the proxy reports is `configurable: true`, also a `var` and a
+//! `[LegacyUnforgeable]` member of `Window` (ECMAScript's invariants allow no other answer about a property that
+//! the proxy's target does not have), and `Object.defineProperty` with `configurable: false` gives a `TypeError`.
+//! Numbers are not the names of child frames (`window[0]`).
 //!
 //! The objects are made for the realms of `Window`s only (`Globals::WINDOW`): a worker's global is its own `this`,
 //! and the global of a `DissimilarOriginWindow` has no proxy of this kind.
 
 use std::cell::Cell;
 
-use boa_engine::context::intrinsics::Intrinsics;
-use boa_engine::object::JsObject;
+use boa_engine::native_function::NativeFunction;
+use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::PropertyDescriptor;
-use boa_engine::{Context, js_string};
+use boa_engine::{Context, JsNativeError, JsResult, JsValue, js_string};
 use boa_gc::{Finalize, GcRefCell, Trace};
 
+use super::proxy::{proxy_data, set_proxy_data};
 use super::world::ContextAccess;
+use super::wrap::wrapper_realm;
+use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
 use crate::boa::jsapi::JSObject;
 use crate::boa::object::{object_from_raw, object_to_raw};
+use crate::boa::value::set_pending;
 
-/// The data of the object that is the `this` of a window's realm.
+/// The data of the empty object that is the target of a window proxy.
 #[derive(Trace, Finalize, boa_engine::JsData)]
-struct WindowProxyData {
-    /// The global object of the `Window` that the proxy points at.
-    target: GcRefCell<Option<JsObject>>,
-    /// Whether a `WindowProxy` has taken the object (`window_proxy_object`).
+pub(super) struct WindowProxyData {
+    /// The global object of the `Window` that the proxy forwards to.
+    pub(super) target: GcRefCell<Option<JsObject>>,
+    /// Whether a `WindowProxy` has taken the proxy (`window_proxy_object`).
     #[unsafe_ignore_trace]
     taken: Cell<bool>,
 }
 
-/// What a realm that `reflect_as_window_global` made has in its host data: the object that the host gave it as its
-/// `this`.
+/// What a realm that `reflect_as_window_global` made has in its host data: its global object and the proxy that
+/// is its `this`.
 #[derive(Trace, Finalize, boa_engine::JsData)]
-struct GlobalThis(JsObject);
-
-/// What the host's `create_global_this` is to do for the realm that is being made.
-#[derive(Default)]
-pub(crate) enum ThisRequest {
-    /// Boa's default: the realm's `this` is its global object.
-    #[default]
-    Unwanted,
-    /// The realm of a window's global: make the object, and say that it was made.
-    Wanted,
-    /// The object that was made, until the caller has taken it.
-    Made(JsObject),
+struct WindowRealm {
+    global: JsObject,
+    proxy: JsObject,
 }
 
-/// The realm's `this`, made when it is wanted (`HostHooks::create_global_this`): an ordinary object with no
-/// target yet.
-pub(crate) fn make_window_this(
-    state: &mut ThisRequest,
-    intrinsics: &Intrinsics,
-) -> Option<JsObject> {
-    match std::mem::take(state) {
-        ThisRequest::Wanted => {
-            let this = JsObject::from_proto_and_data(
-                intrinsics.constructors().object().prototype(),
-                WindowProxyData {
-                    target: GcRefCell::new(None),
-                    taken: Cell::new(false),
-                },
-            );
-            *state = ThisRequest::Made(this.clone());
-            Some(this)
+/// The `this` of a window's realm that is being made.
+pub(crate) struct WindowThis {
+    /// The proxy.
+    pub(crate) proxy: JsObject,
+    /// The proxy's handler, if the proxy is new and the handler has no traps yet.
+    handler: Option<JsObject>,
+}
+
+/// Makes the `this` of a window's realm that is about to be made. The handler gets its traps when the realm
+/// exists ([`install_window_this`]).
+pub(super) fn new_window_this(ctx: &mut Context) -> WindowThis {
+    let target = JsObject::from_proto_and_data(
+        None,
+        WindowProxyData {
+            target: GcRefCell::new(None),
+            taken: Cell::new(false),
         },
-        other => {
-            *state = other;
-            None
-        },
+    );
+    let handler = JsObject::with_null_proto();
+    let constructor = ctx.intrinsics().constructors().proxy().constructor();
+    let proxy = constructor
+        .construct(
+            &[target.clone().into(), handler.clone().into()],
+            None,
+            ctx,
+        )
+        .expect("a proxy of an ordinary object with an ordinary handler");
+    set_proxy_data(&proxy, &target);
+    WindowThis {
+        proxy,
+        handler: Some(handler),
     }
 }
 
-/// Puts the object that the host made into the host data of the realm that is current (the new one), pointed at the
-/// realm's global object.
-///
-/// Boa defines the global object's `globalThis` from the realm's `this`, which would make `globalThis` this plain
-/// object, with none of the global's properties: `globalThis.console`, `Object.getPrototypeOf(globalThis)` and the
-/// rest of what script asks of the global by that name would find nothing. So `globalThis` is defined again, as
-/// the global object, as it is for any other realm; only `this` of global code (and of a function called with no
-/// `this` in sloppy mode) is the plain object, which is what a `WindowProxy` is for now. A browser has both the
-/// proxy, which forwards: that is 6e's.
-pub(super) fn install_window_this(ctx: &mut Context, this: JsObject, global: &JsObject) {
-    let data = this
-        .downcast_ref::<WindowProxyData>()
-        .expect("the host made the realm's this with the data of a window proxy");
-    *data.target.borrow_mut() = Some(global.clone());
-    drop(data);
-    let replaced = ctx.realm().host_defined_mut().insert(GlobalThis(this));
+/// The `this` for the next window's realm when it is an existing proxy (a browsing context that navigates keeps
+/// its `WindowProxy`, and the new `Window`'s realm has it as its `this`). `None` if `proxy` is not a window proxy.
+pub(super) fn existing_window_this(proxy: JsObject) -> Option<WindowThis> {
+    window_data(&proxy)?;
+    Some(WindowThis {
+        proxy,
+        handler: None,
+    })
+}
+
+/// Records in the realm that is current (the new one, before any script has run in it) that `this.proxy` is its
+/// `this`. A new proxy gets its traps, from this realm's `Reflect`, and forwards to `global`; an existing one
+/// forwards where it did until [`set_window_proxy_target`] says otherwise.
+pub(super) fn install_window_this(ctx: &mut Context, this: WindowThis, global: &JsObject) {
+    if let Some(handler) = &this.handler {
+        install_traps(ctx, handler);
+        let target = window_data(&this.proxy).expect("a proxy that was just made has its data");
+        set_target(&target, global.clone());
+    }
+    let replaced = ctx.realm().host_defined_mut().insert(WindowRealm {
+        global: global.clone(),
+        proxy: this.proxy,
+    });
     assert!(
         replaced.is_none(),
         "the realm has an object for a window proxy already"
     );
-    global
-        .define_property_or_throw(
-            js_string!("globalThis"),
-            PropertyDescriptor::builder()
-                .value(global.clone())
-                .writable(true)
-                .enumerable(false)
-                .configurable(true),
-            ctx,
-        )
-        .expect("`globalThis` of a new global object can be defined again");
 }
 
-/// The object that is the `this` of the current realm, which `reflect_as_window_global` made: the object that the
-/// `WindowProxy` of the realm's window is. It is the `Window`'s own realm that is current, and the object points
-/// at the realm's global object. SpiderMonkey's `NewWindowProxy` makes the object; here the realm did.
+/// The target object of the window proxy `object`, which holds its data, if `object` is one.
+fn window_data(object: &JsObject) -> Option<JsObject> {
+    let target = proxy_data(object)?;
+    target.is::<WindowProxyData>().then_some(target)
+}
+
+fn set_target(data: &JsObject, global: JsObject) {
+    let data = data
+        .downcast_ref::<WindowProxyData>()
+        .expect("the data of a window proxy");
+    *data.target.borrow_mut() = Some(global);
+}
+
+/// The `WindowRealm` of the realm of `object`, if `object` is the global object of a window.
+fn realm_of_window_global(object: &JsObject) -> Option<JsObject> {
+    let realm = wrapper_realm(object)?;
+    let host = realm.host_defined();
+    let window = host.get::<WindowRealm>()?;
+    JsObject::equals(&window.global, object).then(|| window.proxy.clone())
+}
+
+/// `object` as script is to see it: the window proxy for the global object of a window, any other object as it is.
+pub(crate) fn outer_object(object: JsObject) -> JsObject {
+    realm_of_window_global(&object).unwrap_or(object)
+}
+
+/// The host's answer to whether the current realm may reach the window whose global object is `target`, which is
+/// not the current realm's: `Ok`, or the exception to throw.
+pub type WindowAccessCheck = fn(&mut Context, &JsObject) -> JsResult<()>;
+
+thread_local! {
+    static ACCESS_CHECK: Cell<Option<WindowAccessCheck>> = const { Cell::new(None) };
+}
+
+/// Sets the host's check for this thread. Until it is called, a window is reached from its own realm only.
+pub fn set_window_access_check(check: WindowAccessCheck) {
+    ACCESS_CHECK.set(Some(check));
+}
+
+fn may_access(ctx: &mut Context, global: &JsObject) -> JsResult<()> {
+    if JsObject::equals(&ctx.global_object(), global) {
+        return Ok(());
+    }
+    match ACCESS_CHECK.get() {
+        Some(check) => check(ctx, global),
+        None => Err(JsNativeError::typ()
+            .with_message("this window may not be reached from here")
+            .into()),
+    }
+}
+
+/// What the generated members do with their `this` before they run: if it is a window proxy or the global object
+/// of a window, the realm that is current (the member's own) must be allowed to reach that window. `false`, with
+/// the exception of the check pending, if it is not.
+pub fn check_window_access(cx: &mut JSContext, object: &JsObject) -> bool {
+    match access_to(cx.boa_context(), object) {
+        Ok(()) => true,
+        Err(error) => {
+            set_pending(cx, error);
+            false
+        },
+    }
+}
+
+fn access_to(ctx: &mut Context, object: &JsObject) -> JsResult<()> {
+    if let Some(data) = window_data(object) {
+        let global = data
+            .downcast_ref::<WindowProxyData>()
+            .and_then(|data| data.target.borrow().clone());
+        return match global {
+            Some(global) => may_access(ctx, &global),
+            None => Ok(()),
+        };
+    }
+    if realm_of_window_global(object).is_some() {
+        return may_access(ctx, object);
+    }
+    Ok(())
+}
+
+/// The functions of `Reflect` that the traps forward with, of the first realm that has the proxy, taken before
+/// script runs in it.
+#[derive(Clone, Trace, Finalize)]
+struct Forward {
+    define_property: JsObject,
+    delete_property: JsObject,
+    get: JsObject,
+    get_own_property_descriptor: JsObject,
+    get_prototype_of: JsObject,
+    has: JsObject,
+    own_keys: JsObject,
+    set: JsObject,
+}
+
+impl Forward {
+    fn new(ctx: &mut Context) -> Forward {
+        let reflect = ctx.intrinsics().objects().reflect();
+        let mut function = |name| {
+            reflect
+                .get(name, ctx)
+                .ok()
+                .and_then(|value| value.as_object())
+                .expect("`Reflect` has the functions of ECMAScript")
+        };
+        Forward {
+            define_property: function(js_string!("defineProperty")),
+            delete_property: function(js_string!("deleteProperty")),
+            get: function(js_string!("get")),
+            get_own_property_descriptor: function(js_string!("getOwnPropertyDescriptor")),
+            get_prototype_of: function(js_string!("getPrototypeOf")),
+            has: function(js_string!("has")),
+            own_keys: function(js_string!("ownKeys")),
+            set: function(js_string!("set")),
+        }
+    }
+}
+
+/// One trap, after the check: `global` is the global object that the proxy forwards to, and `args` are the
+/// trap's arguments without the proxy's target.
+type Trap = fn(&mut Context, &Forward, JsValue, &[JsValue]) -> JsResult<JsValue>;
+
+/// Puts the traps of a window proxy on `handler`. Every trap that `Proxy` has for an ordinary object is here,
+/// so that no operation reaches the empty target without the check.
+fn install_traps(ctx: &mut Context, handler: &JsObject) {
+    let forward = Forward::new(ctx);
+    let traps: [(_, usize, Trap); 11] = [
+        (js_string!("getPrototypeOf"), 1, get_prototype_of),
+        (js_string!("setPrototypeOf"), 2, set_prototype_of),
+        (js_string!("isExtensible"), 1, is_extensible),
+        (js_string!("preventExtensions"), 1, prevent_extensions),
+        (
+            js_string!("getOwnPropertyDescriptor"),
+            2,
+            get_own_property_descriptor,
+        ),
+        (js_string!("defineProperty"), 3, define_property),
+        (js_string!("has"), 2, has),
+        (js_string!("get"), 3, get),
+        (js_string!("set"), 4, set),
+        (js_string!("deleteProperty"), 2, delete_property),
+        (js_string!("ownKeys"), 1, own_keys),
+    ];
+    for (name, length, trap) in traps {
+        let function = NativeFunction::from_copy_closure_with_captures(
+            |_, args, (forward, trap): &(Forward, TrapPointer), ctx| {
+                let data = args.first().and_then(JsValue::as_object);
+                let global = data
+                    .as_ref()
+                    .and_then(|data| data.downcast_ref::<WindowProxyData>())
+                    .and_then(|data| data.target.borrow().clone())
+                    .ok_or_else(|| {
+                        JsNativeError::typ().with_message("not the trap of a window proxy")
+                    })?;
+                may_access(ctx, &global)?;
+                (trap.0)(ctx, forward, global.into(), args.get(1..).unwrap_or_default())
+            },
+            (forward.clone(), TrapPointer(trap)),
+        );
+        let function = FunctionObjectBuilder::new(ctx.realm(), function)
+            .name(name.clone())
+            .length(length)
+            .in_callers_realm()
+            .build();
+        handler.insert_property(
+            name,
+            PropertyDescriptor::builder()
+                .value(function)
+                .writable(false)
+                .enumerable(false)
+                .configurable(false)
+                .build(),
+        );
+    }
+}
+
+/// A [`Trap`] as a capture of a native function: there is nothing in it for the collector.
+#[derive(Clone, Trace, Finalize)]
+struct TrapPointer(#[unsafe_ignore_trace] Trap);
+
+fn argument(args: &[JsValue], index: usize) -> JsValue {
+    args.get(index).cloned().unwrap_or_default()
+}
+
+fn call(ctx: &mut Context, function: &JsObject, args: &[JsValue]) -> JsResult<JsValue> {
+    function.call(&JsValue::undefined(), args, ctx)
+}
+
+/// A new object with no prototype and the own properties of `from` that a property descriptor has: what script
+/// puts on `Object.prototype` is not read as a part of a descriptor.
+fn descriptor_of(ctx: &mut Context, from: &JsObject) -> JsResult<JsObject> {
+    let to = JsObject::with_null_proto();
+    for name in [
+        js_string!("value"),
+        js_string!("writable"),
+        js_string!("get"),
+        js_string!("set"),
+        js_string!("enumerable"),
+        js_string!("configurable"),
+    ] {
+        if from.has_own_property(name.clone(), ctx)? {
+            let value = from.get(name.clone(), ctx)?;
+            to.create_data_property_or_throw(name, value, ctx)?;
+        }
+    }
+    Ok(to)
+}
+
+fn get_prototype_of(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    _: &[JsValue],
+) -> JsResult<JsValue> {
+    call(ctx, &forward.get_prototype_of, &[global])
+}
+
+/// HTML's `[[SetPrototypeOf]]` of a `WindowProxy` is `SetImmutablePrototype`: only the prototype that it has.
+fn set_prototype_of(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    let current = call(ctx, &forward.get_prototype_of, &[global])?;
+    Ok(current.strict_equals(&argument(args, 0)).into())
+}
+
+fn is_extensible(
+    _: &mut Context,
+    _: &Forward,
+    _: JsValue,
+    _: &[JsValue],
+) -> JsResult<JsValue> {
+    Ok(true.into())
+}
+
+fn prevent_extensions(
+    _: &mut Context,
+    _: &Forward,
+    _: JsValue,
+    _: &[JsValue],
+) -> JsResult<JsValue> {
+    Ok(false.into())
+}
+
+fn get_own_property_descriptor(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    let found = call(
+        ctx,
+        &forward.get_own_property_descriptor,
+        &[global, argument(args, 0)],
+    )?;
+    let Some(found) = found.as_object() else {
+        return Ok(found);
+    };
+    let descriptor = descriptor_of(ctx, &found)?;
+    descriptor.set(js_string!("configurable"), true, true, ctx)?;
+    Ok(descriptor.into())
+}
+
+fn define_property(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    let Some(given) = argument(args, 1).as_object() else {
+        return Ok(false.into());
+    };
+    let descriptor = descriptor_of(ctx, &given)?;
+    if descriptor.has_own_property(js_string!("configurable"), ctx)? &&
+        !descriptor.get(js_string!("configurable"), ctx)?.to_boolean()
+    {
+        return Ok(false.into());
+    }
+    call(
+        ctx,
+        &forward.define_property,
+        &[global, argument(args, 0), descriptor.into()],
+    )
+}
+
+fn has(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    call(ctx, &forward.has, &[global, argument(args, 0)])
+}
+
+fn get(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    call(
+        ctx,
+        &forward.get,
+        &[global, argument(args, 0), argument(args, 1)],
+    )
+}
+
+fn set(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    call(
+        ctx,
+        &forward.set,
+        &[global, argument(args, 0), argument(args, 1), argument(args, 2)],
+    )
+}
+
+fn delete_property(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    call(ctx, &forward.delete_property, &[global, argument(args, 0)])
+}
+
+fn own_keys(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    _: &[JsValue],
+) -> JsResult<JsValue> {
+    call(ctx, &forward.own_keys, &[global])
+}
+
+/// The window proxy that is the `this` of the current realm, which `reflect_as_window_global` made or was given:
+/// the object that the `WindowProxy` of the realm's window is. SpiderMonkey's `NewWindowProxy` makes the object;
+/// here the realm did.
 ///
 /// # Panics
 /// If the current realm is not that of a window's global, or a `WindowProxy` has taken the object already (a
-/// realm has one).
+/// browsing context has one).
 pub fn window_proxy_object(cx: &mut impl ContextAccess) -> *mut JSObject {
     let ctx = cx.boa_context();
-    let this = {
+    let proxy = {
         let host = ctx.realm().host_defined();
-        host.get::<GlobalThis>()
+        host.get::<WindowRealm>()
             .expect(
                 "the current realm is not that of a window's global (`reflect_as_window_global`)",
             )
-            .0
+            .proxy
             .clone()
     };
-    let data = this
+    let data = window_data(&proxy).expect("the realm's this is a window proxy");
+    let data = data
         .downcast_ref::<WindowProxyData>()
-        .expect("the realm's this has the data of a window proxy");
+        .expect("the data of a window proxy");
     assert!(
         !data.taken.replace(true),
         "a WindowProxy has taken the realm's this already"
     );
-    drop(data);
-    object_to_raw(&this)
+    object_to_raw(&proxy)
 }
 
 /// The global object of the `Window` that the window proxy `proxy` points at, or null if `proxy` is not a window
@@ -166,9 +503,11 @@ pub fn window_proxy_target(proxy: HandleObject<'_>) -> *mut JSObject {
     };
     // SAFETY: the handle holds a live object.
     let object = unsafe { object_from_raw(pointer) };
-    object
-        .downcast_ref::<WindowProxyData>()
-        .and_then(|data| data.target.borrow().as_ref().map(object_to_raw))
+    window_data(&object)
+        .and_then(|data| {
+            data.downcast_ref::<WindowProxyData>()
+                .and_then(|data| data.target.borrow().as_ref().map(object_to_raw))
+        })
         .unwrap_or(std::ptr::null_mut())
 }
 
@@ -183,8 +522,19 @@ pub fn set_window_proxy_target(proxy: HandleObject<'_>, window: HandleObject<'_>
     let window = std::ptr::NonNull::new(window.get()).expect("the window is not null");
     // SAFETY: the handles hold live objects.
     let (proxy, window) = unsafe { (object_from_raw(proxy), object_from_raw(window)) };
-    let data = proxy
-        .downcast_ref::<WindowProxyData>()
-        .expect("the object is not a window proxy's");
-    *data.target.borrow_mut() = Some(window);
+    let data = window_data(&proxy).expect("the object is not a window proxy's");
+    set_target(&data, window);
+}
+
+/// Makes `proxy`, the window proxy of a browsing context that is about to get a new `Window`, the `this` of the
+/// realm that the next `reflect_as_window_global` makes. Anything that is not a window proxy is ignored.
+pub fn reuse_window_proxy(cx: &mut impl ContextAccess, proxy: HandleObject<'_>) {
+    let Some(pointer) = std::ptr::NonNull::new(proxy.get()) else {
+        return;
+    };
+    // SAFETY: the handle holds a live object.
+    let proxy = unsafe { object_from_raw(pointer) };
+    let hooks = crate::boa::jobs::host_hooks(cx.boa_context())
+        .expect("the context is a runtime's, whose host hooks make a window's `this`");
+    *hooks.reused_window_this.borrow_mut() = Some(proxy);
 }

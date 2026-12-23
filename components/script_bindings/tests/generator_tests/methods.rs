@@ -721,7 +721,7 @@ impl URLMethods<DomTypeHolder> for URL {
 
 impl WindowMethods<DomTypeHolder> for Window {
     fn Window(&self) -> DomRoot<Window> {
-        unused()
+        DomRoot::from_ref(self)
     }
     fn Document(&self) -> DomRoot<Document> {
         unused()

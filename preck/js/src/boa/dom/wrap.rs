@@ -57,7 +57,7 @@ use super::handle::{Dom, DomRoot};
 use super::live;
 use super::proxy::{make_proxy, proxy_target};
 use super::reflector::{DomObject, HasPrototype, PAGE_WORLD, PrototypeInitializer, ReflectorBase};
-use super::window_proxy::{ThisRequest, install_window_this};
+use super::window_proxy::{existing_window_this, install_window_this, new_window_this};
 use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
@@ -520,12 +520,20 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
         };
         let hooks = crate::boa::jobs::host_hooks(ctx)
             .expect("the context is a runtime's, whose host hooks make a global object");
+        let mut window_this = None;
         *hooks.pending_global.borrow_mut() = Some(PendingGlobal {
             base: base.clone(),
             world,
         });
         if window_proxy {
-            *hooks.window_this.borrow_mut() = ThisRequest::Wanted;
+            let this = hooks
+                .reused_window_this
+                .borrow_mut()
+                .take()
+                .and_then(existing_window_this)
+                .unwrap_or_else(|| new_window_this(ctx));
+            *hooks.window_this.borrow_mut() = Some(this.proxy.clone());
+            window_this = Some(this);
         }
         let created = ctx.create_realm();
         let unused = hooks.pending_global.borrow_mut().take();
@@ -533,11 +541,10 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             unused.is_none(),
             "the engine did not ask the host for the global object"
         );
-        let this = match std::mem::take(&mut *hooks.window_this.borrow_mut()) {
-            ThisRequest::Wanted => panic!("the engine did not ask the host for the realm's this"),
-            ThisRequest::Made(this) => Some(this),
-            ThisRequest::Unwanted => None,
-        };
+        assert!(
+            hooks.window_this.borrow_mut().take().is_none(),
+            "the engine did not ask the host for the realm's this"
+        );
         let realm = created.expect("the engine makes a realm");
         let before = ctx.enter_realm(realm.clone());
         let global = ctx.global_object();
@@ -551,7 +558,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             );
         }
         register_realm(ctx, &global, &realm);
-        if let Some(this) = this {
+        if let Some(this) = window_this {
             install_window_this(ctx, this, &global);
         }
         super::world::install_world(ctx, world);

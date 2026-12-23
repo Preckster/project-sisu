@@ -167,9 +167,11 @@ pub use self::trusted::{Trusted, destruct_trusted, sweep_trusted, trusted_entrie
 pub use self::weak::{
     DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
 };
-#[cfg(target_pointer_width = "64")]
-pub(crate) use self::window_proxy::{ThisRequest, make_window_this};
-pub use self::window_proxy::{set_window_proxy_target, window_proxy_object, window_proxy_target};
+pub(crate) use self::window_proxy::outer_object;
+pub use self::window_proxy::{
+    WindowAccessCheck, check_window_access, reuse_window_proxy, set_window_access_check,
+    set_window_proxy_target, window_proxy_object, window_proxy_target,
+};
 pub use self::world::{
     ContextAccess, install_world, set_world_document, set_world_exposure,
     set_world_interface_object, set_world_principals, set_world_prototype,
