@@ -90,16 +90,6 @@ fn answer(mut stream: TcpStream) {
             page("tab two", "<script src=\"/tracker.js\"></script>"),
         ),
         "/three" => ("200 OK", "text/html", page("tab three", "")),
-        // It writes into its title each time it comes into sight.
-        "/watched" => (
-            "200 OK",
-            "text/html",
-            page(
-                "watched",
-                "<script>document.addEventListener('visibilitychange', () => {\
-                 if (!document.hidden) document.title += ' shown'; });</script>",
-            ),
-        ),
         "/tracker.js" => ("200 OK", "text/javascript", "void 0;".to_owned()),
         _ => ("404 Not Found", "text/plain", String::new()),
     };
@@ -326,41 +316,23 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
 
     // Closing the shown tab shows the tab that the list names and no other, also not for a
     // moment the neighbour, which may be in a folded group (rule GR9).
-    engine.select_tab(1);
-    engine.load(Url::parse(&address("watched")).unwrap());
-    load(
-        &engine,
-        1,
-        &mut site,
-        &mut parked,
-        &["tab three", "watched", "tab three"],
-    );
+    // A page does not learn that it is out of sight (the engine only throttles it), so the
+    // engine's count of changes is read: showing a page raises it, and nothing else does while
+    // the engine is not spun.
     engine.select_tab(0);
-    // The page is told that it is out of sight before anything else happens.
-    load(
-        &engine,
-        0,
-        &mut site,
-        &mut parked,
-        &["tab three", "watched", "tab three"],
-    );
+    let changes = |engine: &Engine, index| engine.page_of(index).expect("a page").changes;
+    let neighbour = changes(&engine, 1);
+    let coming = changes(&engine, 2);
     assert!(engine.close_tab(0, 1), "the third tab comes");
-    load(
-        &engine,
-        1,
-        &mut site,
-        &mut parked,
-        &["watched", "tab three"],
+    assert!(changes(&engine, 1) > coming, "the third tab is shown");
+    assert_eq!(
+        changes(&engine, 0),
+        neighbour,
+        "the neighbour was not shown"
     );
-    // The watching page does see it when it is shown.
+    // Showing it does raise the count.
     engine.select_tab(0);
-    load(
-        &engine,
-        0,
-        &mut site,
-        &mut parked,
-        &["watched shown", "tab three"],
-    );
+    assert!(changes(&engine, 0) > neighbour);
     drop(engine);
 
     let again = window::load(Some(folder.path()), None, &BTreeSet::new());
