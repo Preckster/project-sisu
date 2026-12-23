@@ -2370,14 +2370,6 @@ async fn http_network_fetch(
         }
     }
 
-    // Check if there was an error while streaming the request body.
-    //
-    match fetch_terminated_receiver.recv().await {
-        Some(true) => return Response::network_error(NetworkError::ConnectionFailure),
-        Some(false) => {},
-        _ => warn!("Failed to receive confirmation request was streamed without error."),
-    }
-
     let timing = fetch_params.timing_info.inner().clone();
     let mut response = Response::new(url.clone(), timing);
 
@@ -2567,15 +2559,26 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let _ = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
-            if cancellation_listener.cancelled() {
+        // Waited for together with the next chunk: a server may never send it.
+        let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                () = &mut cancelled => None,
+                chunk = body_stream.try_next() => match chunk? {
+                    Some(chunk) => Some(chunk),
+                    None => break,
+                },
+            };
+            // `None`: cancelled while waiting.
+            let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;
