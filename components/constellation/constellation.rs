@@ -3693,6 +3693,19 @@ where
 
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
+        // The network keeps the answers of the page's preloads; no request will use them now.
+        // Every way a page goes ends here, the loss of its process too.
+        let resource_threads = if pipeline.event_loop.is_private() {
+            &self.private_resource_threads
+        } else {
+            &self.public_resource_threads
+        };
+        if let Err(error) = resource_threads.send(
+            net_traits::CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id),
+        ) {
+            warn!("Failed to forget the preloads of {pipeline_id}: {error}");
+        }
+
         // Let the embedding layer release resources it is holding on this pipeline's behalf.
         self.constellation_to_embedder_proxy
             .send(ConstellationToEmbedderMsg::PipelineExited(pipeline_id));
@@ -6705,7 +6718,7 @@ where
             // A document that history loads again was asked for by no `<iframe>`, so none waits for
             // it: told as a navigation, the parent would drop it and keep the old document's id.
             let reason = match change.replace {
-                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Traversal,
+                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Reload,
                 _ => UpdatePipelineIdReason::Navigation,
             };
             let msg = ScriptThreadMessage::UpdatePipelineId(

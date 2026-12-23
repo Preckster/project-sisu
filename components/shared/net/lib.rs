@@ -818,6 +818,9 @@ pub enum FetchChannels {
 pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
+    /// The page is gone: forget the answers that are kept for its preloads and that no request
+    /// has used. Only the constellation sends this.
+    ForgetPreloadsOfPage(PipelineId),
     /// Set the minimum number of bytes to be sent before response reading is suspended.
     /// This has no effect outside HTTP or if backpressure was never requested to begin with.
     /// See [`crate::request::BackpressureMode`] for more details.

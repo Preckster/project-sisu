@@ -102,6 +102,8 @@ pub(crate) struct HTMLIFrameElement {
     #[ignore_malloc_size_of = "plain numbers"]
     told_visible_part: Cell<Option<(PipelineId, Option<Rect<f32, CSSPixel>>)>>,
     #[no_trace]
+    reloaded_pipeline_id: Cell<Option<PipelineId>>,
+    #[no_trace]
     about_blank_pipeline_id: Cell<Option<PipelineId>>,
     sandbox: MutNullableDom<DOMTokenList>,
     #[no_trace]
@@ -769,9 +771,13 @@ impl HTMLIFrameElement {
 
         self.pipeline_id.set(Some(new_pipeline_id));
 
+        if reason == UpdatePipelineIdReason::Reload {
+            self.reloaded_pipeline_id.set(Some(new_pipeline_id));
+        }
+
         // Only terminate the load blocker if the pipeline id was updated due to a traversal.
         // The load blocker will be terminated for a navigation in iframe_load_event_steps.
-        if reason == UpdatePipelineIdReason::Traversal {
+        if reason != UpdatePipelineIdReason::Navigation {
             let blocker = &self.load_blocker;
             LoadBlocker::terminate(cx, blocker);
         }
@@ -792,6 +798,7 @@ impl HTMLIFrameElement {
             pipeline_id: Cell::new(None),
             pending_pipeline_id: Cell::new(None),
             told_visible_part: Cell::new(None),
+            reloaded_pipeline_id: Cell::new(None),
             about_blank_pipeline_id: Cell::new(None),
             sandbox: Default::default(),
             sandboxing_flag_set: Cell::new(None),
@@ -874,7 +881,10 @@ impl HTMLIFrameElement {
     ) {
         // TODO(#9592): assert that the load blocker is present at all times when we
         //              can guarantee that it's created for the case of iframe.reload().
-        if Some(loaded_pipeline) != self.pending_pipeline_id.get() {
+        // A document that history loaded again is not the one the element last asked for.
+        if Some(loaded_pipeline) != self.pending_pipeline_id.get() &&
+            Some(loaded_pipeline) != self.reloaded_pipeline_id.get()
+        {
             return;
         }
 
