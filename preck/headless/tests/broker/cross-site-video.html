@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A video of another site seeks</title>
+<!-- The smoke test's check of issue #940: this page plays a ten second video of another site (the
+     same server by another name, `localhost`) without `crossorigin`, seeks to its sixth second
+     and plays on. To seek, the media element asks for a part from the middle of the file, whose
+     bytes do not say that they are video: in several processes the first process lets it through
+     because it saw the start of the file sniff as video (opaque response blocking). The test
+     reads the text. -->
+<pre id="state">waiting</pre>
+<video id="video" muted></video>
+<script>
+  var video = document.getElementById("video");
+  var target = 6;
+  var done = false;
+  function say(what) {
+    if (!done) {
+      document.getElementById("state").textContent = what;
+    }
+  }
+  video.onloadedmetadata = function () { say("waiting: seeking"); video.currentTime = target; };
+  video.onseeked = function () { say("waiting: playing on"); video.play(); };
+  video.ontimeupdate = function () {
+    if (video.currentTime > target + 0.5) {
+      say("video: played on after the seek");
+      done = true;
+    }
+  };
+  video.onerror = function () { say("video: error " + video.error.code); done = true; };
+  video.src = "http://localhost:" + location.port + "/cross-site/clip.webm";
+</script>

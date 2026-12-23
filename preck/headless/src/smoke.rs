@@ -121,6 +121,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
+        #[cfg(target_os = "linux")]
+        if !options.load.shell.sandbox {
+            report(check_video_of_another_site_seeks(&server, &options.load));
+        }
         report(check_pages_say_what_they_hold(&server, &options.load));
     }
     #[cfg(target_os = "linux")]
@@ -860,6 +864,58 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A video of another site, without `crossorigin`, seeks (issue #940): the part from the middle
+/// of the file that the media element asks for reaches its process, because the first process saw
+/// the start of the file sniff as video. Not under `--sandbox`, where a content process has no
+/// media library, and only on Linux, where the engine is built with one.
+#[cfg(target_os = "linux")]
+fn check_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a video of another site seeks".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/cross-site-video.html");
+    server.set_run(3_000);
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            if !page.text.contains("video: played on after the seek") {
+                result.problems.push(format!(
+                    "the video did not play on after the seek: the page says {:?}",
+                    page.text.trim()
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    // Without a request for a part from the middle the check has tried nothing.
+    if !server.hits().iter().any(|hit| {
+        hit.run == 3_000 &&
+            hit.path == crate::server::CROSS_SITE_VIDEO_PATH &&
+            hit.part_from.is_some_and(|start| start > 0)
+    }) {
+        result
+            .problems
+            .push("the server was not asked for a part from the middle of the video".to_owned());
     }
     if !refusals.is_empty() {
         result
