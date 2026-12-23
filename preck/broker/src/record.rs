@@ -88,6 +88,11 @@ const MOST_UNFOLLOWED_ANSWERS: usize = 256;
 /// bounds the memory; [`RELEASED_GRACE`] bounds the time.
 const MOST_RELEASED_PIPELINES: usize = 1024;
 
+/// How many web views a record remembers that a page of the process has left (check 42). The
+/// oldest is forgotten first, and a request that names it is then refused. The constellation puts
+/// the pages into the process, so this is not a way to fill the record.
+const MOST_LEFT_WEBVIEWS: usize = 1024;
+
 /// How long after the constellation has closed a page the process may still name it (and speak
 /// for its window through it). The process hears of the closing through a message that it is in
 /// the middle of reading, so a message that was sent a moment before is not refused; but a page
@@ -497,6 +502,9 @@ struct Held {
     /// The ones that it closed lately, with their web views and when, the oldest first. One that
     /// was closed longer than [`RELEASED_GRACE`] ago is not one any more.
     released: VecDeque<(PipelineId, WebViewId, Instant)>,
+    /// The web views of the pages that it closed, however long ago, the one that a page left last
+    /// at the end (check 42).
+    left_webviews: VecDeque<WebViewId>,
     /// The namespace of the pipeline and browsing context numbers that the process makes for
     /// itself, for the iframes of its own pages. No other process has it.
     own_namespace: Option<u32>,
@@ -827,6 +835,8 @@ impl ProcessRecord {
                 held.released.pop_front();
             }
             held.released.push_back((pipeline, gone.webview_id, when));
+            held.left_webviews.retain(|left| *left != gone.webview_id);
+            keep_newest(&mut held.left_webviews, MOST_LEFT_WEBVIEWS, gone.webview_id);
         }
     }
 
@@ -1104,6 +1114,30 @@ impl ProcessRecord {
     /// Whether the process holds a page of `webview`.
     pub fn holds_webview(&self, webview: WebViewId) -> bool {
         Self::knows_webview(&self.held(), webview)
+    }
+
+    /// Whether the process holds a page of `webview`, or held one at any time (of the last
+    /// [`MOST_LEFT_WEBVIEWS`] that its pages left). It is not a right to speak for `webview`: see
+    /// [`webview_for_a_request`](ProcessRecord::webview_for_a_request).
+    pub fn has_held_webview(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        Self::knows_webview(&held, webview) || held.left_webviews.contains(&webview)
+    }
+
+    /// The web view that a request of the process is for, when the process says `named` (check
+    /// 42): `named` itself while the process holds a page of it. A shared worker names the tab of
+    /// the page that made it for as long as it runs, also when that page is gone and another page
+    /// keeps the worker. Its request is then for the tab of a page that the process holds now (the
+    /// one with the lowest number, so that it is the same each time), or for none.
+    pub fn webview_for_a_request(&self, named: WebViewId) -> Option<WebViewId> {
+        let held = self.held();
+        if Self::knows_webview(&held, named) {
+            return Some(named);
+        }
+        held.pipelines
+            .iter()
+            .min_by_key(|(id, _)| **id)
+            .map(|(_, info)| info.webview_id)
     }
 
     /// Whether the process holds a page of a window whose painter is `painter` (the web views of

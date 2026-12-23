@@ -68,10 +68,13 @@ fn origin(url: &ServoUrl) -> ImmutableOrigin {
     url.origin()
 }
 
-/// A process that holds one site and nothing else.
+/// A process that holds one site: the pages that the tests navigate, in one tab.
 fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("test");
     record.hold_url(&own());
+    for page in [PAGE, pipeline(2), pipeline(3), pipeline(4)] {
+        record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
+    }
     record
 }
 
@@ -795,6 +798,11 @@ fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refuse
     // hold another.
     let by_ip = ProcessRecord::quiet("test");
     by_ip.hold_url(&url("http://127.0.0.1:8000/page.html"));
+    by_ip.hold_pipeline(
+        PAGE,
+        TEST_WEBVIEW_ID,
+        &url("http://127.0.0.1:8000/page.html"),
+    );
     assert!(
         resource::check(&by_ip, &fetch(request_for(&url("http://127.0.0.1:9000/")))).is_ok(),
         "the same host on another port is the same site"
@@ -1465,6 +1473,9 @@ fn check_8_a_redirect_to_a_file_address_gives_no_file_page() {
 fn process_of_a_frame_of_another_site() -> std::sync::Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("frame");
     record.hold_url(&other());
+    for page in [PAGE, pipeline(2)] {
+        record.hold_pipeline_as(page, TEST_WEBVIEW_ID, &other(), true);
+    }
     record.name_page(PAGE, &other());
     record
 }

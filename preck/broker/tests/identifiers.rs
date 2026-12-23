@@ -74,6 +74,8 @@ fn origin(url: &ServoUrl) -> ImmutableOrigin {
 fn holding_one_site() -> Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("test");
     record.hold_url(&own());
+    // The page that the requests of the tests are for, in the tab that they name.
+    record.hold_pipeline(pipeline(900), TEST_WEBVIEW_ID, &own());
     record
 }
 
@@ -203,6 +205,7 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
         url("http://b.example/new"),
     );
     let page = pipeline(1);
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     record.hold_answer(page, &from, Some(&to));
     let builder = RequestBuilder::new(
         Some(TEST_WEBVIEW_ID),

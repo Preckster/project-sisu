@@ -580,8 +580,8 @@ fn blob_of_a_held_site(
 fn every_field_is_known(builder: &RequestBuilder) {
     let RequestBuilder {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
-        // and its client (7), its mode (8, 12), its redirect mode and its page (8), and the sender
-        // in its body (39, `replace_body_stream`).
+        // and its client (7), its mode (8, 12), its redirect mode and its page (8), the sender in
+        // its body (39, `replace_body_stream`), and its tab (42).
         id: _,
         url: _,
         url_list: _,
@@ -591,9 +591,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         redirect_mode: _,
         pipeline_id: _,
         body: _,
-        // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process, but for the tab (`target_webview_id`, F47).
         target_webview_id: _,
+        // No rule looks at these. None of them holds a sender or a number that the first process
+        // gave to another process.
         // The network keeps the answer under this number, for a later request whose client names
         // it: `may_be_answered_opaquely`.
         preload_id: _,
@@ -655,7 +655,68 @@ fn request_rules(
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
-    websocket_mode_is_a_websockets(message, builder, channels)
+    websocket_mode_is_a_websockets(message, builder, channels)?;
+    tab_of_the_process(record, message, builder)
+}
+
+/// **Check 42, the tab that a request is for.** The network tells the window of a request, and
+/// asks it about the request, for the tab that the request names (`target_webview_id`); the
+/// question for a password and a download go to that tab as well.
+///
+/// - A **navigation** names the tab of the page that it is for, and the page is one that the
+///   process holds in that tab. A navigation that names no tab is refused: Servo's own always
+///   name one (`components/script/navigation.rs`).
+/// - Any **other request** may name a tab that the process holds a page of, and one that it held
+///   a page of before: the second is not passed on as it is ([`for_a_tab_of_the_process`]).
+/// - A request that is no navigation may name **no tab**, as Servo's own do for
+///   `navigator.sendBeacon`, the reports of a page's policy, the pictures of a notification and
+///   the script of a service worker. The network asks no password for it, gives it to no tab as a
+///   download, and asks the window about it for no tab.
+fn tab_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    let (tab, page) = (builder.target_webview_id, builder.pipeline_id);
+    if builder.mode == RequestMode::Navigate {
+        if let (Some(tab), Some(page)) = (tab, page) &&
+            record.holds_pipeline_of(page, tab)
+        {
+            return Ok(());
+        }
+        return Err(Refused::new(
+            message,
+            format!(
+                "it navigated to {} for the page {page:?} in the tab {tab:?}, which is not a page \
+                 of its own in that tab",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    match tab {
+        Some(tab) if !record.has_held_webview(tab) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} for the tab {tab:?}, of which it never held a page",
+                fetched_address(builder)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// **Check 42, a tab that the process has left.** A request that [`tab_of_the_process`] let
+/// through may name a tab whose last page of this process was closed long ago, and which may show
+/// another site by now. It goes on for a tab that the process holds now, or for none
+/// ([`ProcessRecord::webview_for_a_request`]). It is not refused, because a shared worker outlives
+/// the page that made it and goes on naming its tab. A navigation that passed is for a tab that the
+/// process holds, so it is left as it is.
+fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    if let CoreResourceMsg::Fetch(builder, _) = message &&
+        let Some(named) = builder.target_webview_id
+    {
+        builder.target_webview_id = record.webview_for_a_request(named);
+    }
 }
 
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
@@ -1133,10 +1194,11 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
-pub fn rule(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
+pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
         Ok(()) => {
             note_passed(record, &message);
+            for_a_tab_of_the_process(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");

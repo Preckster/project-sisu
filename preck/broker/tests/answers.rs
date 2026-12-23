@@ -38,7 +38,9 @@ use servo_base::generic_channel::{
     ANSWER_OVERHEAD, GenericCallback, GenericOneshotSender, GenericSender, TryReceiveError,
     channel, oneshot, use_ipc,
 };
-use servo_base::id::{PainterId, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId};
+use servo_base::id::{
+    PainterId, PipelineId, PipelineNamespaceId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID, WebViewId,
+};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -354,6 +356,7 @@ fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_fo
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet_with_answer_bounds("body-stream", few_unsent());
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     // The process keeps the receiving end of the stream, and never reads it.
     let (stream, _unread) = ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
     let builder = RequestBuilder::new(
@@ -426,6 +429,7 @@ fn check_f31_a_redirected_request_gets_its_body_again_through_the_stream() {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet_with_answer_bounds("body-redirect", few_unsent());
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     // The process reads its end of the stream, as the page's body handler does.
     let (stream, process_side) =
         ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
@@ -487,6 +491,7 @@ fn flood_after_redirects(redirects: usize, name: &str) {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet_with_answer_bounds(name, few_unsent());
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     let (stream, process_side) =
         ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
     let builder = RequestBuilder::new(
