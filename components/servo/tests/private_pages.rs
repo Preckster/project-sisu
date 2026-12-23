@@ -523,8 +523,8 @@ const ADD_FRAME: &str = "
     });
     return 'added'";
 
-/// The frame answers each message with its address's query and what it holds. It stores the
-/// message first, unless that is `null`.
+/// The frame tells the top page its address's query and what it holds, once when it is loaded and
+/// once for each message. It stores the message first, unless that is `null`.
 fn frame_server() -> (Server, Url) {
     let (server, url) = make_server(
         |_: HyperRequest<Incoming>, response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
@@ -533,11 +533,15 @@ fn frame_server() -> (Server, Url) {
                 .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
             *response.body_mut() = make_body(
                 b"<!DOCTYPE html><script>
+                  const tell = () => {
+                      const stored = localStorage.getItem('k') ?? 'none';
+                      top.postMessage(location.search + '|' + stored, '*');
+                  };
                   addEventListener('message', event => {
                       if (event.data !== null) localStorage.setItem('k', event.data);
-                      const stored = localStorage.getItem('k') ?? 'none';
-                      event.source.postMessage(location.search + '|' + stored, '*');
+                      tell();
                   });
+                  tell();
                   </script>"
                     .to_vec(),
             );
@@ -571,16 +575,33 @@ fn test_frames() {
         assert_eq!(other_kind.await_string(read), "none", "private: {from}");
         assert_eq!(same_kind.await_string(read), "secret", "private: {from}");
 
-        // Two more pages in the frame, then back to the first, which was given up.
+        // Two more pages in the frame, then back to the first, which was given up. They are on
+        // the page's own host, so that the first page's process ends and going back needs a
+        // new one, of the kind that history hands it.
+        let mut elsewhere = frame_url.clone();
+        elsewhere.set_host(Some("localhost")).unwrap();
         for query in ["?second", "?third"] {
-            writer.run(&format!("frame.src = '{frame_url}{query}'"));
+            writer.run(&format!("frame.src = '{elsewhere}{query}'"));
+            // Another origin than the first page's: it holds nothing.
             assert_eq!(
                 writer.await_string(&format!("return ask('{query}', null)")),
-                "secret"
+                "none"
             );
         }
-        writer.run("history.go(-2)");
-        assert_eq!(writer.await_string(read), "secret", "private: {from}");
+        // The frame that history brings back speaks on its own, so that the test does not send
+        // to it through `frame.contentWindow`, where it got no answer after changing processes.
+        writer.run(
+            "window.back = new Promise(resolve => addEventListener('message', event => {
+                 const [from, stored] = event.data.split('|');
+                 if (from === '') resolve(stored);
+             }));
+             history.go(-2)",
+        );
+        assert_eq!(
+            writer.await_string("return await back"),
+            "secret",
+            "private: {from}"
+        );
         assert_eq!(other_kind.await_string(read), "none", "private: {from}");
     }
 }
