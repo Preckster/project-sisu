@@ -75,10 +75,14 @@ fn told_after(script: &str) -> String {
 }
 
 /// A target that is not due must not hold back the targets observed after it.
+///
+/// The delay is one minute on purpose. A registration's last update time starts at zero on
+/// the monotonic clock, so a delay longer than the machine has been running would also hold
+/// back the first report.
 #[test]
 fn test_delayed_target_does_not_hold_back_later_targets() {
     let told = told_after(
-        "const observer = observe('delayed', ['a'], { delay: 1000000 });\
+        "const observer = observe('delayed', ['a'], { delay: 60000 });\
          await frames_();\
          observer.observe(document.getElementById('b'));\
          await frames_();",
@@ -91,7 +95,7 @@ fn test_delayed_target_does_not_hold_back_later_targets() {
 fn test_delayed_observer_does_not_hold_back_other_observers() {
     let told = told_after(
         "observe('before', ['a'], {});\
-         observe('delayed', ['a'], { delay: 1000000 });\
+         observe('delayed', ['a'], { delay: 60000 });\
          observe('after', ['a'], {});\
          await frames_();\
          told.length = 0;\
