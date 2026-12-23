@@ -242,6 +242,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
+- Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules) and `step5-all-sites.tsv` (before and after).
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -306,6 +307,46 @@ One topic of the fork in three pull requests, on top of steps 1 and 2: the check
 - Three sites with the instructions counted (positions 53, 135 and 175): step 3 executes 1.19 times fewer on a first visit, all three steps 2.05 times fewer. The hot loops execute the same number (41,356 and 41,437 million). The three are among the sites where running weighs most, so step 3 gives less there than on the list.
 - The time that a function takes when it is parsed at its call is in the rows of the visits, but not in the row of `Script::parse`.
 - Measured with the fork's commit `fe7332aa`. The check changed once more in the review (`98669406`): it refuses fewer right scripts. Test262, the tests and the random programs ran again on that state, the times did not.
+
+### Step 5, the collector: it starts later and grows further
+
+One topic of the fork, `gc-growth` (issue #750). The other parts of step 5 are not in it.
+
+**The rule.** The first limit is 16 MiB (before: 1 MiB). After every collection that the allocator starts, the limit becomes three times what is alive, at least 16 MiB and at most 64 MiB above what is alive. It can come down again; before, it only rose.
+
+**The bound on garbage.** The collector's count of one page's heap stays below the larger of 16 MiB and 64 MiB above what the last such collection left alive, plus the one allocation that crosses the line. Memory that a value owns outside its own allocation is not in the count, and so not in the bound.
+
+All 99 heavy sites of the second recording, five runs in turns, 23 December 2026, step 3 switched on in both. Before is `preck-0.22` at `098b1f19`. Processor time in milliseconds, median (smallest to largest).
+
+| Measure | Before | With the rule | Times less |
+| --- | ---: | ---: | ---: |
+| First visit | 97,590 (86,676 to 140,901) | **89,719** (80,437 to 127,341) | **1.09** |
+| Later visit | 95,658 (87,443 to 140,391) | **87,020** (79,685 to 126,831) | **1.10** |
+| Hot loops | 3,939 (3,695 to 5,145) | 3,924 (3,683 to 5,282) | 1.00 |
+
+On a first visit four of the five pairs of runs gave 1.08 to 1.11 and one gave 1.00; on a later visit all five gave 1.07 to 1.11.
+
+**How the rule was chosen.** Seven rules, three runs in turns, first visit, step 3 on, before this measurement (`preck-0.22` at `07f08235`). "Without parse" is the time on the clock less `Script::parse`. The memory of a site is the largest resident size of its process (median of the runs). The long page makes garbage for ten minutes; it holds 2 million objects at the start and drops all but 100,000 of them after one minute. The twenty pages are twenty heavy sites whose processes are kept alive at once.
+
+| First limit, growth, most garbage | Processor time, ms | Without parse, ms | Sum of the sites' peaks, MiB | Largest site, MiB | Long page: peak / end, MiB | Twenty pages, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 MiB, 1.4 times, no bound (before) | 124,355 | 105,246 | 10,015 | 244 | 1,398 / 1,002 | 3,212 |
+| 16 MiB, 3 times, no bound | 114,653 | 94,672 | 11,007 | 269 | 1,556 / 110 | 3,482 |
+| 64 MiB, 1.4 times, no bound | 113,972 | 95,219 | 12,667 | 270 | 787 / 161 | 3,889 |
+| 16 MiB, 3 times, 32 MiB | 115,720 | 98,765 | 10,994 | 251 | 598 / 96 | 3,496 |
+| **16 MiB, 3 times, 64 MiB** | **112,766** | **92,761** | **11,000** | **270** | **753 / 89** | **3,517** |
+| 32 MiB, 3 times, 64 MiB | 114,830 | 94,929 | 11,555 | 259 | 832 / 103 | 3,596 |
+| 32 MiB, 3 times, 128 MiB | 112,503 | 92,195 | 11,556 | 259 | 1,116 / 99 | 3,597 |
+
+- **The six new rules are close in time** (1.07 to 1.11 times less than before), so memory decides. A bound on the garbage keeps the long page small while it holds much; a rule that can come down keeps it small afterwards. Without the second, the page ends at 1,002 MiB.
+- **The price of the chosen rule:** 9.8% more in the sum of the sites' peaks (the median site goes from 90 to 96 MiB; the largest increase is 58 MiB), and 9.5% more for the twenty pages.
+- **Less than the plan's numbers promised.** Section 6 measured 0.72 to 0.84 of the running time before step 3. Here the time without parse went to 0.88.
+
+**What one collection costs**, profiled once on the site at position 175 (step 3 off): about 35% of its instructions trace the live values, 23% are jemalloc freeing the garbage, and 14.5% are in `mark_heap`. A collection that finds garbage marks the heap a second time after the finalizers, because a finalizer may bring a value back to life. Skipping that safely is not a small change, and it is not made here.
+
+**Tests.** Test262 before and after: 45,041 pass and 6,991 fail, both. The fork's collector tests pass. The browser's tests of the DOM objects, with and without a collection at every step, pass with one change: the test that expects 10 MiB of outside memory to start a collection needs 20 MiB, which goes in with the new revision of Boa.
+
+The gain is not yet in the table below: the distance is measured again when the browser has this Boa.
 
 ### The distance to 100 times
 
