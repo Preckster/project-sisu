@@ -756,6 +756,29 @@ pub enum ImageUpdate {
     UpdateImageForAnimation(ImageKey, ImageDescriptor),
 }
 
+impl ImageUpdate {
+    /// The same update without shared memory: see [`GenericSharedMemory::to_heap`].
+    pub fn into_heap(self) -> Self {
+        let heap = |data| match data {
+            SerializableImageData::Raw(memory) => SerializableImageData::Raw(memory.to_heap()),
+            external => external,
+        };
+        match self {
+            Self::AddImage(key, descriptor, data, is_animated) => {
+                Self::AddImage(key, descriptor, heap(data), is_animated)
+            },
+            Self::UpdateImage(key, descriptor, data, epoch) => {
+                Self::UpdateImage(key, descriptor, heap(data), epoch)
+            },
+            Self::AddImages(mut bundle) => {
+                bundle.bytes = bundle.bytes.to_heap();
+                Self::AddImages(bundle)
+            },
+            other => other,
+        }
+    }
+}
+
 impl Debug for ImageUpdate {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {

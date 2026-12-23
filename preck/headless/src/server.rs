@@ -52,6 +52,8 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The page of the check that four heavy frames of other sites load at once (issue #532).
+const GALLERY_FRAMES_PAGE: &str = include_str!("../tests/broker/gallery-frames.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -107,6 +109,7 @@ pub struct Hit {
 }
 
 pub struct Server {
+    address: Ipv4Addr,
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
     run: Arc<AtomicUsize>,
@@ -117,11 +120,17 @@ pub struct Server {
 impl Server {
     /// Starts serving `root` on a free port of the loopback interface.
     pub fn start(root: &Path) -> Result<Server> {
+        Server::start_on(Ipv4Addr::LOCALHOST, root)
+    }
+
+    /// [`start`](Server::start) on another loopback address. To the browser it is another site.
+    /// (Linux answers on all of `127.0.0.0/8`; other systems may not.)
+    pub fn start_on(address: Ipv4Addr, root: &Path) -> Result<Server> {
         let root = root.canonicalize().context(format!(
             "cannot read the pages directory {}",
             root.display()
         ))?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let listener = TcpListener::bind((address, 0))?;
         let port = listener.local_addr()?.port();
         let hits = Arc::new(Mutex::new(Vec::new()));
         let run = Arc::new(AtomicUsize::new(0));
@@ -143,6 +152,7 @@ impl Server {
             })
         };
         Ok(Server {
+            address,
             port,
             hits,
             run,
@@ -157,7 +167,7 @@ impl Server {
 
     /// The address of a path on this server.
     pub fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
+        format!("http://{}:{}{path}", self.address, self.port)
     }
 
     /// From now on, requests are logged as belonging to run `number`.
@@ -178,7 +188,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         // Wake the accept loop so that it sees the flag.
-        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        let _ = TcpStream::connect((self.address, self.port));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -373,6 +383,13 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             WINDOWS_CHILD.as_bytes(),
+        ),
+        "/gallery-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GALLERY_FRAMES_PAGE.as_bytes(),
         ),
         "/cross-site-frame.html" => respond(
             &mut stream,

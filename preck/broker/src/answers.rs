@@ -65,6 +65,10 @@ use servo_base::generic_channel::{
     read_answers_through,
 };
 
+use crate::budget::{
+    DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget, HeldDescriptors,
+};
+
 /// How many senders that a content process wrote the first process may answer into at once, at
 /// the most. Each is a channel of the first process from the moment its message is read until the
 /// first process has let go of it and every answer queued into it is written: **three
@@ -143,6 +147,9 @@ struct Counters {
     /// Senders that were not admitted, because the process had too many already (the message
     /// that carried one was turned away, and so nothing is owed for it but its refusal).
     turned_away: AtomicUsize,
+    /// Descriptors that the first process holds for the process, out of the budget of all
+    /// content processes.
+    descriptors: Arc<AtomicUsize>,
 }
 
 /// Counts a sender that the process wrote until the first process lets go of it and nothing is
@@ -150,6 +157,8 @@ struct Counters {
 struct Open {
     counters: Arc<Counters>,
     channel: Arc<AtomicUsize>,
+    /// Its descriptors in the budget, given back with it.
+    _descriptors: HeldDescriptors,
 }
 
 impl Drop for Open {
@@ -302,10 +311,18 @@ pub struct Answers {
     /// puts them into the queue. Made with the first sender.
     router: OnceLock<RouterProxy>,
     closed: AtomicBool,
+    /// What all content processes together may hold.
+    budget: Arc<DescriptorBudget>,
 }
 
 impl Answers {
-    pub(crate) fn new(label: &str, log: bool, bounds: AnswerBounds) -> Answers {
+    pub(crate) fn new(
+        label: &str,
+        log: bool,
+        bounds: AnswerBounds,
+        budget: Arc<DescriptorBudget>,
+    ) -> Answers {
+        budget.charge(DESCRIPTORS_OF_A_PROCESS);
         let outbox = Outbox::new(label, "answers", log, bounds.unsent_bytes);
         Answers {
             counters: Arc::clone(&outbox.counters),
@@ -316,7 +333,20 @@ impl Answers {
             channels: Mutex::new(HashMap::new()),
             router: OnceLock::new(),
             closed: AtomicBool::new(false),
+            budget,
         }
+    }
+
+    /// Take `cost` more descriptors from the budget for what the first process holds for this
+    /// process besides the senders (what watches an answer), until the value is dropped; or why
+    /// not.
+    pub(crate) fn hold_descriptors(&self, cost: usize) -> Result<HeldDescriptors, String> {
+        self.budget.take(&self.counters.descriptors, cost)
+    }
+
+    /// Descriptors that the first process holds for this process, as the budget counts them.
+    pub fn descriptors(&self) -> usize {
+        self.counters.descriptors.load(Ordering::Relaxed)
     }
 
     /// The scope of the gate of `channel`: the one that a gate reads its messages inside, and
@@ -407,6 +437,7 @@ impl Drop for Answers {
     /// that has the scope for a moment while the record is dropped elsewhere), which would wait
     /// for itself for ever.
     fn drop(&mut self) {
+        self.budget.release(DESCRIPTORS_OF_A_PROCESS);
         let Some(router) = self.router.take() else {
             return;
         };
@@ -502,16 +533,33 @@ impl AnswerScope for ChannelScope {
                 answers.bounds.channels
             ));
         }
+        let descriptors = match answers.hold_descriptors(DESCRIPTORS_OF_A_SENDER) {
+            Ok(descriptors) => descriptors,
+            Err(why) => {
+                answers.counters.open.fetch_sub(1, Ordering::Relaxed);
+                self.count.fetch_sub(1, Ordering::Relaxed);
+                answers.counters.turned_away.fetch_add(1, Ordering::Relaxed);
+                return Err(why);
+            },
+        };
         let keep: Arc<dyn Any + Send + Sync> = Arc::new(Open {
             counters: Arc::clone(&answers.counters),
             channel: Arc::clone(&self.count),
+            _descriptors: descriptors,
         });
         let outbox: Arc<dyn AnswerOutbox> = Arc::clone(&answers.outbox) as Arc<dyn AnswerOutbox>;
         Ok(AnswerPlace { keep, outbox })
     }
 
-    fn router(&self) -> &RouterProxy {
-        self.answers.router.get_or_init(RouterProxy::new)
+    fn router(&self) -> Result<&RouterProxy, String> {
+        let router = &self.answers.router;
+        if let Some(router) = router.get() {
+            return Ok(router);
+        }
+        let new = RouterProxy::try_new()
+            .map_err(|error| format!("the first process could not make a router: {error}"))?;
+        // Another thread may have made it first; this one is then ended by its drop.
+        Ok(router.get_or_init(|| new))
     }
 
     fn later(&self) -> LaterScope {

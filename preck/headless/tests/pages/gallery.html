@@ -14,15 +14,23 @@
   // (issue #511): each fetch has a callback that the first process answers into until the server
   // answers, 1.5 seconds later, and every one of them must arrive. A first process that ran out of
   // descriptors, or that turned the fetches away at a bound, fails here.
-  var total = 400;
+  // `?total=1500&delay=500` asks for more than the first process answers into for one process at
+  // once (issue #532): the fetches over 100 must wait in the content process.
+  var query = new URLSearchParams(location.search);
+  var total = Number(query.get("total") || 400);
+  var delay = Number(query.get("delay") || 1500);
   var fetched = 0;
   var failed = 0;
   function show() {
     document.getElementById("out").textContent =
       "Gallery: " + fetched + " of " + total + " fetched, " + failed + " failed";
+    // In a frame, the page that framed it shows the same (`broker/gallery-frames.html`).
+    if (window.parent !== window && fetched + failed === total) {
+      window.parent.postMessage(document.getElementById("out").textContent, "*");
+    }
   }
   for (var index = 0; index < total; index++) {
-    fetch("/data.json?delay=1500&n=" + index)
+    fetch("/data.json?delay=" + delay + "&n=" + index)
       .then(function (response) { return response.json(); })
       .then(function () { fetched++; show(); })
       .catch(function () { failed++; show(); });

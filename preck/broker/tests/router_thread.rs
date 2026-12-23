@@ -203,7 +203,7 @@ fn check_f31_the_router_of_a_process_ends_with_it_and_never_waits_for_itself() {
     let scope = record.answers().scope_of("resource");
     let (ours, ends) = ipc_channel::ipc::channel::<u32>().expect("a channel");
     let held = Arc::clone(&scope);
-    scope.router().add_typed_route(
+    scope.router().expect("a router").add_typed_route(
         ends,
         Box::new(move |_| {
             let _ = &held;

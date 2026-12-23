@@ -40,6 +40,8 @@ use servo_url::{ImmutableOrigin, ServoUrl};
 use uuid::Uuid;
 
 use crate::response::RedirectTaint;
+pub use crate::turns::MOST_FETCHES_AT_ONCE;
+use crate::turns::Turns;
 
 /// Identifies a pending asynchronous cookie operation initiated by the embedder.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -64,6 +66,8 @@ pub mod quality;
 pub mod request;
 pub(crate) mod resource_fetch_timing;
 pub mod response;
+#[doc(hidden)]
+pub mod turns;
 pub use resource_fetch_timing::{
     ConnectionTimingInfo, RedirectEndValue, RedirectStartValue, ResourceAttribute,
     ResourceFetchTiming, ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType,
@@ -961,6 +965,14 @@ enum ToFetchThreadMessage {
 
 pub type BoxedFetchCallback = Box<dyn FnMut(FetchResponseMsg) + Send + 'static>;
 
+/// What [`FetchThread::start`] sends.
+struct WaitingFetch {
+    request_builder: RequestBuilder,
+    response_init: Option<ResponseInit>,
+    callback: BoxedFetchCallback,
+    core_resource_thread: CoreResourceThread,
+}
+
 /// A thread to handle fetches in a Servo process. This thread is responsible for
 /// listening for new fetch requests as well as updates on those operations and forwarding
 /// them to crossbeam channels.
@@ -975,6 +987,9 @@ pub struct FetchThread {
     /// An [`IpcSender`] that's sent with every fetch request and leads back to our
     /// router proxy.
     to_fetch_sender: GenericCallback<FetchResponseMsg>,
+    /// In a process whose requests go to another process: how many are under way, and those
+    /// that wait for their turn (see [`MOST_FETCHES_AT_ONCE`]).
+    turns: Turns<WaitingFetch>,
 }
 
 impl FetchThread {
@@ -994,6 +1009,11 @@ impl FetchThread {
                     active_fetches: FxHashMap::default(),
                     receiver,
                     to_fetch_sender,
+                    turns: Turns::new(if generic_channel::use_ipc() {
+                        MOST_FETCHES_AT_ONCE
+                    } else {
+                        usize::MAX
+                    }),
                 };
                 fetch_thread.run();
             })
@@ -1013,39 +1033,38 @@ impl FetchThread {
                     callback,
                     core_resource_thread,
                 )) => {
-                    let request_builder_id = request_builder.id;
-
-                    // Only redirects have a `response_init` field.
-                    let message = match response_init {
-                        Some(response_init) => CoreResourceMsg::FetchRedirect(
-                            request_builder,
-                            response_init,
-                            self.to_fetch_sender.clone(),
-                        ),
-                        None => CoreResourceMsg::Fetch(
-                            request_builder,
-                            FetchChannels::ResponseMsg(self.to_fetch_sender.clone()),
-                        ),
+                    let fetch = WaitingFetch {
+                        request_builder,
+                        response_init,
+                        callback,
+                        core_resource_thread,
                     };
-
-                    if core_resource_thread.send(message).is_err() {
-                        // In this case the connection with the resource threads has been
-                        // broken, so just assume that we are shutting down as any further
-                        // messaging is likely to be unreliable.
+                    // What a script or a page load waits for does not wait behind others, a
+                    // `keepalive` request must be sent although its page is going away, and a
+                    // request whose body its reader paces (a download) may be paused for ever.
+                    let builder = &fetch.request_builder;
+                    let now = if builder.synchronous ||
+                        builder.keep_alive ||
+                        builder.backpressure_mode != request::BackpressureMode::Disabled ||
+                        builder.mode == request::RequestMode::Navigate
+                    {
+                        Some(fetch)
+                    } else {
+                        self.turns.arrive(builder.id, fetch)
+                    };
+                    if let Some(fetch) = now &&
+                        !self.start(fetch)
+                    {
                         break;
                     }
-
-                    let preexisting_fetch =
-                        self.active_fetches.insert(request_builder_id, callback);
-                    // When we terminate a fetch group, all deferred fetches are processed.
-                    // In case we were already processing a deferred fetch, we should not
-                    // process the second call. This should be handled by [`DeferredFetchRecord::process`]
-                    assert!(preexisting_fetch.is_none());
                 },
                 Ok(ToFetchThreadMessage::FetchResponse(fetch_response_msg)) => {
                     let request_id = fetch_response_msg.request_id();
                     let fetch_finished =
                         matches!(fetch_response_msg, FetchResponseMsg::ProcessResponseEOF(..));
+                    if fetch_finished && !self.end_turns(&[request_id]) {
+                        break;
+                    }
                     let mut active_fetch = match self.active_fetches.entry(request_id) {
                         Entry::Occupied(occupied_entry) => occupied_entry,
                         Entry::Vacant(..) => {
@@ -1071,14 +1090,82 @@ impl FetchThread {
                         }
                     }
 
+                    // A request that still waited for its turn is never sent: its caller, unless
+                    // it has forgotten it, is told that it was cancelled.
+                    for (request_id, mut fetch) in self.turns.leave(&request_ids) {
+                        if forget {
+                            continue;
+                        }
+                        (fetch.callback)(FetchResponseMsg::ProcessResponse(
+                            request_id,
+                            Err(NetworkError::LoadCancelled),
+                        ));
+                        (fetch.callback)(FetchResponseMsg::ProcessResponseEOF(
+                            request_id,
+                            Err(NetworkError::LoadCancelled),
+                            ResourceFetchTiming::new(ResourceTimingType::Resource),
+                        ));
+                    }
+
                     // Errors are ignored here, because Servo sends many cancellation requests when shutting down.
                     // At this point the networking task might be shut down completely, so just ignore errors
                     // during this time.
-                    let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids));
+                    let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids.clone()));
+                    if !self.end_turns(&request_ids) {
+                        break;
+                    }
                 },
                 Ok(ToFetchThreadMessage::Exit) | Err(_) => break,
             }
         }
+    }
+
+    /// Send a request to the network. `false` if the network is gone.
+    fn start(&mut self, fetch: WaitingFetch) -> bool {
+        let WaitingFetch {
+            request_builder,
+            response_init,
+            callback,
+            core_resource_thread,
+        } = fetch;
+        let request_builder_id = request_builder.id;
+
+        // Only redirects have a `response_init` field.
+        let message = match response_init {
+            Some(response_init) => CoreResourceMsg::FetchRedirect(
+                request_builder,
+                response_init,
+                self.to_fetch_sender.clone(),
+            ),
+            None => CoreResourceMsg::Fetch(
+                request_builder,
+                FetchChannels::ResponseMsg(self.to_fetch_sender.clone()),
+            ),
+        };
+
+        if core_resource_thread.send(message).is_err() {
+            // In this case the connection with the resource threads has been broken, so just
+            // assume that we are shutting down as any further messaging is likely to be
+            // unreliable.
+            return false;
+        }
+
+        let preexisting_fetch = self.active_fetches.insert(request_builder_id, callback);
+        // When we terminate a fetch group, all deferred fetches are processed.
+        // In case we were already processing a deferred fetch, we should not
+        // process the second call. This should be handled by [`DeferredFetchRecord::process`]
+        assert!(preexisting_fetch.is_none());
+        true
+    }
+
+    /// The requests `ended` are over: start those that now have a turn.
+    fn end_turns(&mut self, ended: &[RequestId]) -> bool {
+        for fetch in self.turns.end(ended) {
+            if !self.start(fetch) {
+                return false;
+            }
+        }
+        true
     }
 
     fn fetch_async(

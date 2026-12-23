@@ -101,6 +101,16 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
             &server,
             &options.load,
         ));
+        #[cfg(target_os = "linux")]
+        report(check_four_heavy_frames_of_other_sites(
+            &server,
+            &options.pages_dir,
+            &options.load,
+        ));
+        report(check_more_fetches_than_a_process_may_have(
+            &server,
+            &options.load,
+        ));
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
@@ -1257,6 +1267,115 @@ fn check_first_process_raises_its_descriptor_limit(
         None => result
             .problems
             .push("the engine has no process id".to_owned()),
+    }
+    result
+}
+
+/// Four frames of other sites with 400 fetches in flight each, at once (issue #532): all content
+/// processes together take from one budget of descriptors of the first process, and four honest
+/// heavy pages must fit in it. Each frame is `gallery.html` on a loopback address of its own, so
+/// in a process of its own.
+#[cfg(target_os = "linux")]
+fn check_four_heavy_frames_of_other_sites(
+    server: &Server,
+    pages_dir: &Path,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "multi-process: four frames of other sites with 400 fetches each load at once"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let sites: Result<Vec<Server>> = (2..=5)
+        .map(|host| Server::start_on(Ipv4Addr::new(127, 0, 0, host), pages_dir))
+        .collect();
+    let sites = match sites {
+        Ok(sites) => sites,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not serve the frames: {error}"));
+            return result;
+        },
+    };
+    let frames: Vec<String> = sites.iter().map(|site| site.url("/gallery.html")).collect();
+    let url = server.url(&format!("/gallery-frames.html#{}", frames.join(",")));
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let all_say = |text: &str| text.matches("400 of 400 fetched, 0 failed").count() == 4;
+    // Each frame has 100 requests under way at a time, four rounds of 1.5 seconds.
+    let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
+        all_say(&page.text)
+    });
+    let content = run.content_processes();
+    run.finish();
+    match page {
+        Ok(page) if all_say(&page.text) => {},
+        Ok(page) => result.problems.push(format!(
+            "not every frame says that all its fetches arrived: {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    // The page's own process and one for each of the four sites.
+    match content {
+        Ok(content) if content.len() >= 5 => {},
+        Ok(content) => result.problems.push(format!(
+            "the page and its four frames ran in {} content processes, not 5",
+            content.len()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not list the content processes: {error}")),
+    }
+    result
+}
+
+/// A page that asks for 1,500 things at once (issue #532), which is more than the first process
+/// answers into for one process (1,024): all of them arrive, because the content process has at
+/// most 100 under way and the others wait in it.
+fn check_more_fetches_than_a_process_may_have(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "multi-process: a page of 1,500 fetches at once loads them all".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let url = server.url("/gallery.html?total=1500&delay=500");
+    let all = "1500 of 1500 fetched, 0 failed";
+    // 15 rounds of half a second, and the work of a debug build.
+    let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
+        page.text.contains(all)
+    });
+    run.finish();
+    match page {
+        Ok(page) if page.text.contains(all) => {},
+        Ok(page) => result.problems.push(format!(
+            "the page does not say that all its fetches arrived: {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }

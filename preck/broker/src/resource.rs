@@ -824,6 +824,9 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
     }
 }
 
+/// What watching an answer costs besides the sender that it is written into.
+const WATCHING_DESCRIPTORS: usize = 2;
+
 /// Put a callback of the first process between the network and `target`.
 fn watching(
     record: &Arc<ProcessRecord>,
@@ -831,7 +834,14 @@ fn watching(
     mut watching: Watching,
 ) -> Result<GenericCallback<FetchResponseMsg>, SendError> {
     let record = Arc::clone(record);
+    // The callback is a channel of the first process: two descriptors more for this request, as
+    // long as the network holds it.
+    let descriptors = record
+        .answers()
+        .hold_descriptors(WATCHING_DESCRIPTORS)
+        .map_err(SendError::SerializationError)?;
     GenericCallback::new(move |received: Result<FetchResponseMsg, SendError>| {
+        let _held = &descriptors;
         let Ok(response) = received else {
             return;
         };

@@ -26,6 +26,7 @@
 //! done, and the table of the design lists the message types that are not checked yet.
 
 mod admit;
+mod budget;
 mod gate;
 mod gpu;
 mod ids;
@@ -57,6 +58,10 @@ pub use crate::admit::{
 };
 pub use crate::answers::{
     AnswerBounds, Answers, ChannelAnswers, MOST_ANSWER_CHANNELS, MOST_UNSENT_BYTES, ProcessSender,
+};
+pub use crate::budget::{
+    DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget, GUARANTEED_DESCRIPTORS,
+    HeldDescriptors, LEAST_DESCRIPTORS,
 };
 pub use crate::gate::{
     TurnedAway, gate, gate_answering, gate_direct, gate_direct_notify, gate_direct_then,

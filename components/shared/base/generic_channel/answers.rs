@@ -80,7 +80,7 @@ pub trait AnswerScope: Send + Sync {
 
     /// The router that reads the answers of this process: a thread of the process's own, so that
     /// the work of reading them does not hold up what every process shares.
-    fn router(&self) -> &RouterProxy;
+    fn router(&self) -> Result<&RouterProxy, String>;
 
     /// This scope, to be had again later, **without keeping the process's router alive**: for
     /// what a route of that router holds. A route that owned the scope could be the last owner of
@@ -291,7 +291,7 @@ where
     let place = scope.admit()?;
     let (ours, answers) = ipc::channel::<T>()
         .map_err(|error| format!("the first process could not make a channel: {error}"))?;
-    route(scope, place, answers, sender, Some(stream));
+    route(scope, place, answers, sender, Some(stream))?;
     Ok(ours)
 }
 
@@ -310,8 +310,7 @@ where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
     let place = scope.admit()?;
-    route(scope, place, from, to, Some(stream));
-    Ok(())
+    route(scope, place, from, to, Some(stream))
 }
 
 /// What a message holds in memory while it waits in a content process's queue: its serialized size,
@@ -359,7 +358,7 @@ where
 {
     let (ours, answers) = ipc::channel::<T>()
         .map_err(|error| format!("the first process could not make a channel: {error}"))?;
-    route(scope, place, answers, sender, stream);
+    route(scope, place, answers, sender, stream)?;
     Ok(ours)
 }
 
@@ -372,9 +371,11 @@ fn route<T>(
     answers: ipc::IpcReceiver<T>,
     sender: IpcSender<T>,
     stream: Option<StreamOf<T>>,
-) where
+) -> Result<(), String>
+where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
+    let router = scope.router()?;
     let AnswerPlace { keep, outbox } = place;
     // `None` once an answer has been dropped: the stream is closed there (see below).
     let mut target = Some(sender);
@@ -383,7 +384,7 @@ fn route<T>(
     // The route is on the process's own router: it is read at once, and what it does with each
     // answer does not wait. It ends, and `keep` is dropped, when every copy of the sending end
     // of `answers` is gone.
-    scope.router().add_typed_route(
+    router.add_typed_route(
         answers,
         Box::new(move |received: Result<T, SerDeError>| {
             let Ok(answer) = received else {
@@ -429,4 +430,5 @@ fn route<T>(
             }
         }),
     );
+    Ok(())
 }

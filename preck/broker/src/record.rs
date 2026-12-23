@@ -35,6 +35,7 @@ use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 
 use crate::answers::{AnswerBounds, Answers};
+use crate::budget::DescriptorBudget;
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
@@ -571,7 +572,12 @@ impl ProcessRecord {
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
         let label = label.into();
         Arc::new(ProcessRecord {
-            answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
+            answers: Arc::new(Answers::new(
+                &label,
+                true,
+                AnswerBounds::default(),
+                DescriptorBudget::of_this_process(),
+            )),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -588,7 +594,11 @@ impl ProcessRecord {
 
     /// A record whose refusals are kept and counted but not written to standard error.
     pub fn quiet(label: impl Into<String>) -> Arc<ProcessRecord> {
-        ProcessRecord::quiet_with_answer_bounds(label, AnswerBounds::default())
+        ProcessRecord::quiet_with_budget(
+            label,
+            AnswerBounds::default(),
+            DescriptorBudget::of_this_process(),
+        )
     }
 
     /// [`quiet`](ProcessRecord::quiet), with other bounds on the answers that the first process
@@ -597,9 +607,19 @@ impl ProcessRecord {
         label: impl Into<String>,
         bounds: AnswerBounds,
     ) -> Arc<ProcessRecord> {
+        ProcessRecord::quiet_with_budget(label, bounds, DescriptorBudget::unlimited())
+    }
+
+    /// [`quiet_with_answer_bounds`](ProcessRecord::quiet_with_answer_bounds), with a budget of
+    /// descriptors that the test shares between its processes (#532); the others have none.
+    pub fn quiet_with_budget(
+        label: impl Into<String>,
+        bounds: AnswerBounds,
+        budget: Arc<DescriptorBudget>,
+    ) -> Arc<ProcessRecord> {
         let label = label.into();
         Arc::new(ProcessRecord {
-            answers: Arc::new(Answers::new(&label, false, bounds)),
+            answers: Arc::new(Answers::new(&label, false, bounds, budget)),
             label,
             owner: Owner::next(),
             held: Mutex::default(),

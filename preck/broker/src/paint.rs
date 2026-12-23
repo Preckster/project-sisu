@@ -16,7 +16,9 @@
 //! `check` has no wildcard arm: a new kind of message in `PaintMessage` does not compile here
 //! until someone has said which of these it is.
 
-use paint_api::PaintMessage;
+use std::sync::Arc;
+
+use paint_api::{ImageUpdate, PaintMessage};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::ImageKey;
 
@@ -187,6 +189,22 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
     message.into()
 }
 
+/// Each region of shared memory is a descriptor of the first process while it is held, and the
+/// messages for painting wait in a queue that has no end. So the bytes are copied out of the
+/// regions before a message waits there (#532).
+fn release_memory(message: PaintMessage) -> PaintMessage {
+    match message {
+        PaintMessage::UpdateImages(painter, updates) => PaintMessage::UpdateImages(
+            painter,
+            updates.into_iter().map(ImageUpdate::into_heap).collect(),
+        ),
+        PaintMessage::AddFont(painter, key, data, index) => {
+            PaintMessage::AddFont(painter, key, Arc::new(data.to_heap()), index)
+        },
+        message => message,
+    }
+}
+
 /// Check `message` and pass it on, or refuse it and record the refusal. What has someone waiting
 /// for an answer (a blocking request for an image key) has its reply channel dropped with the
 /// message, and gets an error, as it does when painting is gone.
@@ -194,7 +212,7 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
 /// A request for an image key is passed on with a reply of its own: the key that painting answers
 /// with is recorded as the process's before the process has it (check 33: a canvas may be given
 /// only a key that the process was given).
-pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintMessage> {
+pub fn rule(record: &Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintMessage> {
     match check(record, &message) {
         Ok(()) => {},
         Err(refused) => {
@@ -240,7 +258,7 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
         },
         message => {
             record.note_passed(CHANNEL);
-            Some(message)
+            Some(release_memory(message))
         },
     }
 }
