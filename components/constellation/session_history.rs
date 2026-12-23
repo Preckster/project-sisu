@@ -171,9 +171,10 @@ impl SessionHistoryChange {
     /// The [`Self::entry_behind`] of a change that replaces this one before it is applied.
     pub fn entry_behind_replacement(&self) -> Option<NeedsToReload> {
         self.entry_behind.clone().or_else(|| {
-            self.replace
-                .clone()
-                .filter(|reloader| matches!(reloader, NeedsToReload::Yes(..)))
+            self.replace.clone().filter(|reloader| {
+                // Not once the shown page has pushed an entry, which the history is then on.
+                matches!(reloader, NeedsToReload::Yes(..)) && self.history_distance != 0
+            })
         })
     }
 }
