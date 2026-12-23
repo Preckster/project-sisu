@@ -237,7 +237,8 @@ fn the_page_hears_of_its_own_eval_beside_a_muted_script() {
         // No script is running when this `eval` makes its code, so it may be the muted script's.
         run(
             cx,
-            "Promise.resolve('Promise.reject(7)').then(eval);",
+            // The `0` is what `eval` gives: a promise there would pass its reason on to the one of `then`.
+            "Promise.resolve('Promise.reject(7); 0').then(eval);",
             MUTED,
         );
         assert!(js::jobs::run_jobs(cx));
