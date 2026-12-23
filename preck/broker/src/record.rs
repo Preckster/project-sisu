@@ -295,9 +295,46 @@ enum Standing {
     Left,
 }
 
+/// Whether a page is part of what its web view shows, as the constellation tells the first process
+/// (check 42): the web view's page, a frame in it, or one that is on its way there. A page that
+/// another one took the place of stays in the session history, held, and its web view may show
+/// another site by then. (`Standing` is about the top of a web view only, and a frame has none.)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InTab {
+    Yes,
+    /// Another page took its place, or the place of a page that it is a frame of. What the page
+    /// asks for while it is unloaded arrives after that, so its web view is the page's for
+    /// [`RELEASED_GRACE`] longer, as for a page that was closed.
+    LeftAt(Instant),
+    /// It was made in a page that was no longer shown.
+    Never,
+}
+
+impl InTab {
+    /// Whether the web view of the page is one that a request of its process may be for.
+    fn gives_its_webview(self, now: Instant) -> bool {
+        match self {
+            InTab::Yes => true,
+            InTab::LeftAt(at) => now.saturating_duration_since(at) <= RELEASED_GRACE,
+            InTab::Never => false,
+        }
+    }
+}
+
+/// A pipeline that the constellation closed.
+struct Released {
+    pipeline: PipelineId,
+    webview_id: WebViewId,
+    is_frame: bool,
+    in_tab: InTab,
+    at: Instant,
+}
+
 /// What the first process knows of a pipeline that it put into a process.
 struct HeldPipeline {
     webview_id: WebViewId,
+    /// Whether its web view shows it (check 42).
+    in_tab: InTab,
     /// Whether it is an iframe of another page, as the constellation made it (a page of its own at
     /// the top of a web view is not). The process says it too, in a permission request
     /// (`PermissionSource::is_frame`), and what it says must be this.
@@ -530,9 +567,9 @@ struct Held {
     answers: VecDeque<Answer>,
     /// The pipelines that the constellation has put into this process and has not closed.
     pipelines: HashMap<PipelineId, HeldPipeline>,
-    /// The ones that it closed lately, with their web views and when, the oldest first. One that
-    /// was closed longer than [`RELEASED_GRACE`] ago is not one any more.
-    released: VecDeque<(PipelineId, WebViewId, Instant)>,
+    /// The ones that it closed lately, the oldest first. One that was closed longer than
+    /// [`RELEASED_GRACE`] ago is not one any more.
+    released: VecDeque<Released>,
     /// The web views of the pages that it closed, however long ago, the one that a page left last
     /// at the end (check 42).
     left_webviews: VecDeque<WebViewId>,
@@ -821,11 +858,12 @@ impl ProcessRecord {
         is_frame: bool,
     ) {
         let mut held = self.held();
-        held.released.retain(|(id, ..)| *id != pipeline);
+        held.released.retain(|gone| gone.pipeline != pipeline);
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
                 webview_id: webview,
+                in_tab: InTab::Yes,
                 is_frame,
                 standing: if is_frame {
                     Standing::Frame
@@ -867,11 +905,17 @@ impl ProcessRecord {
             // readers either.
             let now = Instant::now();
             held.released
-                .retain(|(.., at)| now.saturating_duration_since(*at) <= RELEASED_GRACE);
+                .retain(|gone| now.saturating_duration_since(gone.at) <= RELEASED_GRACE);
             if held.released.len() >= MOST_RELEASED_PIPELINES {
                 held.released.pop_front();
             }
-            held.released.push_back((pipeline, gone.webview_id, when));
+            held.released.push_back(Released {
+                pipeline,
+                webview_id: gone.webview_id,
+                is_frame: gone.is_frame,
+                in_tab: gone.in_tab,
+                at: when,
+            });
             held.left_webviews.retain(|left| *left != gone.webview_id);
             keep_newest(&mut held.left_webviews, MOST_LEFT_WEBVIEWS, gone.webview_id);
         }
@@ -879,10 +923,46 @@ impl ProcessRecord {
 
     /// The pipelines of `held` that were closed within [`RELEASED_GRACE`] before now.
     fn recently_released(held: &Held) -> impl Iterator<Item = (PipelineId, WebViewId)> + '_ {
+        Self::released_within_grace(held).map(|gone| (gone.pipeline, gone.webview_id))
+    }
+
+    fn released_within_grace(held: &Held) -> impl Iterator<Item = &Released> + '_ {
         let now = Instant::now();
-        held.released.iter().filter_map(move |(id, view, at)| {
-            (now.saturating_duration_since(*at) <= RELEASED_GRACE).then_some((*id, *view))
-        })
+        held.released
+            .iter()
+            .filter(move |gone| now.saturating_duration_since(gone.at) <= RELEASED_GRACE)
+    }
+
+    /// The web view of `pipeline` shows it (again): it is the web view's page, or a frame in it
+    /// (check 42).
+    pub fn enter_tab(&self, pipeline: PipelineId) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.in_tab = InTab::Yes;
+        }
+    }
+
+    /// The web view of `pipeline` no longer shows it: another page took its place, or the place of
+    /// a page that it is a frame of, and it stays in the session history (check 42).
+    pub fn leave_tab(&self, pipeline: PipelineId) {
+        self.leave_tab_at(pipeline, Instant::now());
+    }
+
+    /// As [`leave_tab`](ProcessRecord::leave_tab), at a time that the caller says. A page that has
+    /// left already left when it did: the constellation says it again at every change of the tab.
+    pub fn leave_tab_at(&self, pipeline: PipelineId, when: Instant) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
+            info.in_tab == InTab::Yes
+        {
+            info.in_tab = InTab::LeftAt(when);
+        }
+    }
+
+    /// `pipeline` was made in a page that its web view no longer shows. It has no grace, or a page
+    /// that was left could keep its web view by making frames (check 42).
+    pub fn made_out_of_tab(&self, pipeline: PipelineId) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.in_tab = InTab::Never;
+        }
     }
 
     /// The constellation made `pipeline`, a page at the top of its web view, the web view's page
@@ -1162,19 +1242,47 @@ impl ProcessRecord {
     }
 
     /// The web view that a request of the process is for, when the process says `named` (check
-    /// 42): `named` itself while the process holds a page of it. A shared worker names the tab of
-    /// the page that made it for as long as it runs, also when that page is gone and another page
-    /// keeps the worker. Its request is then for the tab of a page that the process holds now (the
-    /// one with the lowest number, so that it is the same each time), or for none.
+    /// 42): `named` itself while it shows a page of the process, or a frame, and for
+    /// [`RELEASED_GRACE`] after that. A page in the session history does not keep its web view,
+    /// which may show another site.
+    ///
+    /// A shared worker names the tab of the page that made it for as long as it runs, also when
+    /// that page is gone and another page keeps the worker. Its request is then for a tab whose
+    /// own page is one of the process now (the page with the lowest number, so that it is the same
+    /// each time), or for none. A tab that shows only a frame of the process is not taken: its page
+    /// may be another site's, and did not ask.
     pub fn webview_for_a_request(&self, named: WebViewId) -> Option<WebViewId> {
         let held = self.held();
-        if Self::knows_webview(&held, named) {
+        let now = Instant::now();
+        let is_shown = held
+            .pipelines
+            .values()
+            .any(|info| info.webview_id == named && info.in_tab.gives_its_webview(now)) ||
+            Self::released_within_grace(&held)
+                .any(|gone| gone.webview_id == named && gone.in_tab.gives_its_webview(now));
+        if is_shown {
             return Some(named);
         }
         held.pipelines
             .iter()
+            .filter(|(_, info)| !info.is_frame && info.in_tab == InTab::Yes)
             .min_by_key(|(id, _)| **id)
             .map(|(_, info)| info.webview_id)
+    }
+
+    /// Whether `pipeline` is a frame, as the constellation made it, also for a page that was closed
+    /// within [`RELEASED_GRACE`]. A number that the process made and the constellation does not
+    /// know yet is a frame's. `None` for any other.
+    pub fn was_made_as_frame(&self, pipeline: PipelineId) -> Option<bool> {
+        let held = self.held();
+        if let Some(info) = held.pipelines.get(&pipeline) {
+            return Some(info.is_frame);
+        }
+        let closed = Self::released_within_grace(&held).find(|gone| gone.pipeline == pipeline);
+        match closed {
+            Some(gone) => Some(gone.is_frame),
+            None => Self::made_by_process(&held, pipeline).then_some(true),
+        }
     }
 
     /// Whether the process holds a page of a window whose painter is `painter` (the web views of

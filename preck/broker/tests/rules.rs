@@ -1497,7 +1497,9 @@ fn frame_request(
     .pipeline_id(Some(pipeline))
     .redirect_mode(RedirectMode::Manual);
     let builder = if as_client {
-        builder.client(client_of(Origin::Origin(origin(for_origin))))
+        let mut client = client_of(Origin::Origin(origin(for_origin)));
+        client.is_nested_browsing_context = true;
+        builder.client(client)
     } else {
         builder.origin(origin(for_origin))
     };

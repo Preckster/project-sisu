@@ -64,7 +64,14 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
          <script src=\"http://localhost:{port}/tracker.js\"></script>\
          <script src=\"/ok.js\"></script>\
          <script src=\"/redir.js\"></script>\
-         </head><body><p>a page with a tracker, an icon and a redirect</p></body></html>"
+         </head><body><p>a page with a tracker, an icon and a redirect</p>\
+         <iframe src=\"/frame.html\"></iframe></body></html>"
+    );
+    // A frame that goes on to another host by itself: that request is for a document, as the
+    // tab's own is, and it is not the tab's own.
+    let frame = format!(
+        "<!doctype html><title>a frame</title>\
+         <script>location.href = \"http://localhost:{port}/framed-tracker.html\";</script>"
     );
     // The same page with a referrer policy of `no-referrer`: the engine then leaves every
     // request's referrer empty (it applies the policy before it tells the window), and the
@@ -80,6 +87,7 @@ fn answer(mut stream: TcpStream, port: u16, seen: Seen) {
     );
     let (status, extra, kind, body) = match path.as_str() {
         "/first" => ("200 OK", String::new(), "text/html", page),
+        "/frame.html" => ("200 OK", String::new(), "text/html", frame),
         "/no-referrer" => ("200 OK", String::new(), "text/html", no_referrer_page),
         "/ok.js" |
         "/tracker.js" |
@@ -224,6 +232,25 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
     assert!(
         !reached("/favicon.ico"),
         "a stopped icon reached the server"
+    );
+
+    // A frame that goes on to a host that the lists stop: only the tab's own document is let go
+    // without a question (BQ5), so this one is asked about, as a frame, and is never sent.
+    assert!(reached("/frame.html"), "the frame is loaded");
+    let framed = asked_about(&asked, "/framed-tracker.html");
+    assert!(
+        !framed.is_empty(),
+        "the document that the frame went on to was not put to the blocker"
+    );
+    assert!(framed.iter().all(|entry| entry.answer == Answer::Stop));
+    assert!(
+        framed
+            .iter()
+            .all(|entry| entry.question.kind == RequestKind::Frame)
+    );
+    assert!(
+        !reached("/framed-tracker.html"),
+        "a stopped document of a frame reached the server"
     );
 
     // A redirect: the first request is let go and arrives; the engine then follows the redirect,

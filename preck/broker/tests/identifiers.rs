@@ -345,6 +345,29 @@ fn check_12_an_answer_that_was_kept_for_another_process_is_neither_named_nor_rep
         );
     }
 
+    // Nor does a prefetch, which goes to the network through a channel of its own: the number is
+    // the first process's there too, and the names are translated.
+    for id in [&one, &first_kept] {
+        let CoreResourceMsg::Fetch(builder, _) =
+            preloading(&own(), Some(id), &[&one, &first_kept, &two])
+        else {
+            unreachable!("a fetch")
+        };
+        let prefetch = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+        let named_before = names_passed_on(&second, &[&one, &first_kept, &two]);
+        let (kept, names) = passed_on(&second, prefetch);
+        let kept = kept.expect("the answer is kept");
+        assert!(![&one, &first_kept].contains(&&kept));
+        assert!(!names.contains(&first_kept));
+        assert_eq!(names.len(), named_before.len());
+        assert!(names.iter().all(|name| named_before.contains(name)));
+        assert_eq!(names_passed_on(&second, &[id]), [kept]);
+        assert_eq!(
+            names_passed_on(&first, &[&one]),
+            std::slice::from_ref(&first_kept)
+        );
+    }
+
     // A number that the process uses again is a new one for the network, and means that one now.
     let again = kept_as(&first, &one);
     assert_ne!(again, first_kept);

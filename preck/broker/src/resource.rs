@@ -625,13 +625,14 @@ fn every_field_is_known(builder: &RequestBuilder) {
     } = builder;
     if let Some(client) = client {
         let RequestClient {
-            // Looked at: the origin (7), and the answers that were kept (12,
+            // Looked at: the origin (7), whether the page is a frame (42), and the answers that
+            // were kept (12,
             // `a_navigation_names_no_kept_answer` and `number_kept_answers`).
             origin: _,
             preloaded_resources: _,
+            is_nested_browsing_context: _,
             // No rule looks at these.
             policy_container: _,
-            is_nested_browsing_context: _,
             insecure_requests_policy: _,
             upgrade_insecure_navigations_set: _,
             has_trustworthy_ancestor_origin: _,
@@ -664,7 +665,10 @@ fn request_rules(
 ///
 /// - A **navigation** names the tab of the page that it is for, and the page is one that the
 ///   process holds in that tab. A navigation that names no tab is refused: Servo's own always
-///   name one (`components/script/navigation.rs`).
+///   name one (`components/script/navigation.rs`). What its client says of the page, that it is a
+///   frame or the tab's own page, must be what the constellation made it: the network hands a file
+///   to the tab as its download, and the window lets a request go as the tab's own document, only
+///   for a navigation that says it is no frame's (`net::download::is_navigation_of_a_tab`).
 /// - Any **other request** may name a tab that the process holds a page of, and one that it held
 ///   a page of before: the second is not passed on as it is ([`for_a_tab_of_the_process`]).
 /// - A request that is no navigation may name **no tab**, as Servo's own do for
@@ -681,7 +685,7 @@ fn tab_of_the_process(
         if let (Some(tab), Some(page)) = (tab, page) &&
             record.holds_pipeline_of(page, tab)
         {
-            return Ok(());
+            return a_navigation_says_what_its_page_is(record, message, builder, page);
         }
         return Err(Refused::new(
             message,
@@ -704,12 +708,42 @@ fn tab_of_the_process(
     }
 }
 
+/// The second half of the rule for a navigation, see [`tab_of_the_process`]. A navigation with no
+/// client passes: the network takes it for no tab's own.
+fn a_navigation_says_what_its_page_is(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    page: PipelineId,
+) -> Result<(), Refused> {
+    let Some(client) = &builder.client else {
+        return Ok(());
+    };
+    if record.was_made_as_frame(page) == Some(client.is_nested_browsing_context) {
+        return Ok(());
+    }
+    let (said, made) = if client.is_nested_browsing_context {
+        ("a frame", "the page of its tab")
+    } else {
+        ("the page of its tab", "a frame")
+    };
+    Err(Refused::new(
+        message,
+        format!(
+            "it navigated to {} and said that the page {page:?} is {said}, and the constellation \
+             made it {made}",
+            fetched_address(builder)
+        ),
+    ))
+}
+
 /// **Check 42, a tab that the process has left.** A request that [`tab_of_the_process`] let
-/// through may name a tab whose last page of this process was closed long ago, and which may show
-/// another site by now. It goes on for a tab that the process holds now, or for none
-/// ([`ProcessRecord::webview_for_a_request`]). It is not refused, because a shared worker outlives
-/// the page that made it and goes on naming its tab. A navigation that passed is for a tab that the
-/// process holds, so it is left as it is.
+/// through may name a tab that has shown no page of this process for a while: the page was closed,
+/// or stays in the session history, and the tab may show another site by now. It goes on for a tab
+/// whose page is the process's now, or for none ([`ProcessRecord::webview_for_a_request`]). It is
+/// not refused, because a shared worker outlives the page that made it and goes on naming its tab.
+/// A navigation that passed is for the page that the constellation started it for, so it is left
+/// as it is.
 fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMsg) {
     if let CoreResourceMsg::Fetch(builder, _) = message &&
         let Some(named) = builder.target_webview_id

@@ -494,6 +494,38 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// The web view of `pipeline`, a page of this event loop, shows it: it is the web view's page
+    /// or a frame in it. The requests of its process may be for that web view
+    /// (docs/design/process-broker.md, check 42).
+    pub(crate) fn enter_tab(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.enter_tab(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// The web view of `pipeline` no longer shows it, and it stays in the session history.
+    pub(crate) fn leave_tab(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.leave_tab(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// `pipeline` is a frame that was made in a page which its web view no longer shows.
+    pub(crate) fn made_out_of_tab(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.made_out_of_tab(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
     /// A page of this event loop's process in `opener` opens a window, `opened`, whose first page,
     /// `first`, the constellation puts into the same process: the page may ask for the session
     /// storage of `opener` to be copied into `opened`, once, while `first` is still its page and

@@ -16,10 +16,14 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
+use net_traits::request::{
+    InsecureRequestsPolicy, Origin, RedirectMode, Referrer, RequestBuilder, RequestClient,
+    RequestMode,
+};
 use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_broker::{ProcessRecord, RELEASED_GRACE, resource};
+use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, lazy_callback};
 use servo_base::id::{
     Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
@@ -321,6 +325,160 @@ fn check_42_a_shared_worker_outlives_the_tab_that_made_it() {
     assert_eq!(record.refused(), 0);
     // No page of this tab ever connected.
     assert!(passed_for(&record, of_the_worker(stranger)).is_err());
+}
+
+/// A page that another page took the place of stays in the process, in the session history, while
+/// its tab may show another site. It does not keep the tab: its requests go on for it for as long
+/// as those of a closed page (what it asks for while it is unloaded comes after the change), and
+/// then for none. Going back gives the tab back.
+#[test]
+fn check_42_a_page_in_the_session_history_does_not_keep_its_tab() {
+    let [tab, other] = tabs();
+    let record = process_with_a_page_in(tab);
+    let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+    record.activate_top_level(page(1), Epoch(1));
+    record.enter_tab(page(1));
+    record.leave_top_level(page(1));
+    record.leave_tab_at(page(1), ago(9));
+    for (name, message) in requests_for(Some(tab)) {
+        assert_eq!(passed_for(&record, message), Ok(Some(tab)), "{name}");
+    }
+    record.enter_tab(page(1));
+    record.leave_tab_at(page(1), ago(11));
+    // The constellation says it again at each change of the tab: that is no new grace.
+    record.leave_tab(page(1));
+    for (name, message) in requests_for(Some(tab)) {
+        assert_eq!(passed_for(&record, message), Ok(None), "{name}");
+    }
+
+    // Another tab that the process left is not replaced by this one, and this one is replaced by
+    // a tab whose page is the process's.
+    record.hold_pipeline(page(2), other, &url(OWN));
+    for (name, message) in requests_for(Some(tab)) {
+        assert_eq!(passed_for(&record, message), Ok(Some(other)), "{name}");
+    }
+    leave(&record, page(2));
+    for (name, message) in requests_for(Some(other)) {
+        assert_eq!(passed_for(&record, message), Ok(None), "{name}");
+    }
+
+    // Going back.
+    record.enter_tab(page(1));
+    for named in [tab, other] {
+        for (name, message) in requests_for(Some(named)) {
+            assert_eq!(passed_for(&record, message), Ok(Some(tab)), "{name}");
+        }
+    }
+
+    // A page that is closed after it was left has no new grace either.
+    record.leave_tab_at(page(1), ago(11));
+    record.release_pipeline(page(1));
+    for (name, message) in requests_for(Some(tab)) {
+        assert_eq!(passed_for(&record, message), Ok(None), "{name}");
+    }
+    assert_eq!(record.refused(), 0);
+}
+
+/// A frame gives its process the tab while the page that it is in is shown, whatever else of the
+/// process is in the session history of the tab, and not longer.
+#[test]
+fn check_42_a_frame_keeps_the_tab_only_while_its_page_is_shown() {
+    let [tab, other] = tabs();
+    let record = process_with_a_page_in(tab);
+    let long_ago = Instant::now() - RELEASED_GRACE - Duration::from_secs(1);
+    // The tab went on to a page of another site, which has a frame of this one.
+    record.leave_tab_at(page(1), long_ago);
+    record.hold_pipeline_as(page(2), tab, &url(OWN), true);
+    for (name, message) in requests_for(Some(tab)) {
+        assert_eq!(passed_for(&record, message), Ok(Some(tab)), "{name}");
+    }
+    // That tab's page did not ask, so a request for a tab that was left is not moved to it.
+    record.hold_pipeline(page(3), other, &url(OWN));
+    leave(&record, page(3));
+    for (name, message) in requests_for(Some(other)) {
+        assert_eq!(passed_for(&record, message), Ok(None), "{name}");
+    }
+
+    record.leave_tab_at(page(2), long_ago);
+    // A page that was left makes a frame: it does not get the tab back so, nor by closing it.
+    record.hold_pipeline_as(page(4), tab, &url(OWN), true);
+    record.made_out_of_tab(page(4));
+    record.leave_tab(page(4));
+    for (name, message) in requests_for(Some(tab)) {
+        assert_eq!(passed_for(&record, message), Ok(None), "{name}");
+    }
+    record.release_pipeline(page(4));
+    for (name, message) in requests_for(Some(tab)) {
+        assert_eq!(passed_for(&record, message), Ok(None), "{name}");
+    }
+    assert_eq!(record.refused(), 0);
+}
+
+/// The network hands the tab a download, and the window lets a request go as the tab's own
+/// document, when a navigation says that its page is no frame. So it must be what the
+/// constellation made the page, for `Fetch` and for `FetchRedirect`, also when the page was just
+/// closed. (That only a navigation counts is tested in `components/net/tests/request_details.rs`.)
+#[test]
+fn check_42_a_navigation_says_whether_its_page_is_a_frame() {
+    let [tab] = tabs();
+    let saying = |message, is_nested_browsing_context| {
+        let client = RequestClient {
+            preloaded_resources: Default::default(),
+            policy_container: Default::default(),
+            origin: Origin::Origin(url(OWN).origin()),
+            is_nested_browsing_context,
+            insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+            upgrade_insecure_navigations_set: Default::default(),
+            has_trustworthy_ancestor_origin: false,
+            network_partition_key: None,
+            top_level_url: None,
+        };
+        match message {
+            CoreResourceMsg::Fetch(builder, channels) => {
+                CoreResourceMsg::Fetch(builder.client(client), channels)
+            },
+            CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
+                CoreResourceMsg::FetchRedirect(builder.client(client), answer, callback)
+            },
+            other => panic!("not a request: {other:?}"),
+        }
+    };
+    let navigation = || fetch(request(Some(tab), Some(page(1)), RequestMode::Navigate));
+    let followed = || redirect(Some(tab), page(1));
+    let ways: [(&str, &dyn Fn() -> CoreResourceMsg); 2] =
+        [("Fetch", &navigation), ("FetchRedirect", &followed)];
+    for is_frame in [true, false] {
+        for is_closed in [false, true] {
+            for (name, message) in ways {
+                let said = format!("{name}, a frame: {is_frame}, just closed: {is_closed}");
+                let record = ProcessRecord::quiet("test");
+                record.hold_url(&url(OWN));
+                record.hold_pipeline_as(page(1), tab, &url(OWN), is_frame);
+                record.name_page(page(1), &url(OWN));
+                record.hold_answer(page(1), &url(OWN), Some(&url(NEXT)));
+                if is_closed {
+                    record.release_pipeline(page(1));
+                }
+                let reason = passed_for(&record, saying(message(), !is_frame)).expect_err(&said);
+                assert!(
+                    reason.contains("and the constellation made it"),
+                    "{said}: {reason}"
+                );
+                assert_eq!(
+                    passed_for(&record, saying(message(), is_frame)),
+                    Ok(Some(tab)),
+                    "{said}"
+                );
+            }
+        }
+    }
+    // Any other request may say what it likes: neither is given for it.
+    let record = process_with_a_page_in(tab);
+    let subresource = fetch(request(Some(tab), Some(page(1)), RequestMode::SameOrigin));
+    assert_eq!(
+        passed_for(&record, saying(subresource, true)),
+        Ok(Some(tab))
+    );
 }
 
 /// A service worker's manager holds no page. It asks for the worker's script for no tab
