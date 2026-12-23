@@ -159,6 +159,15 @@ fn the_preloads_of_a_page_go_with_it() {
     assert_eq!(store.total(), (1, size_of_one));
 }
 
+#[test]
+fn a_number_that_is_used_again_stands_for_the_new_preload_only() {
+    let mut store = PreloadStore::default();
+    let id = preload(&mut store, page(1), 10);
+    store.insert(page(1), id.clone(), PreloadEntry::new(String::new()));
+
+    assert_eq!(store.total(), (1, 0));
+}
+
 /// Fetch `request` on the resource thread and wait for the whole answer.
 fn fetch(thread: &CoreResourceThread, request: RequestBuilder) {
     let (callback, answers) = GenericCallback::new_blocking().unwrap();
