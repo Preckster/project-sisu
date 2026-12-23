@@ -232,10 +232,6 @@ pub struct Element {
     #[conditional_malloc_size_of]
     #[no_trace]
     style_attribute: DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>>,
-    /// The values that script animations give the element, applied with the CSS animations.
-    #[conditional_malloc_size_of]
-    #[no_trace]
-    script_animation_values: DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>>,
     attr_list: MutNullableDom<NamedNodeMap>,
     class_list: MutNullableDom<DOMTokenList>,
     children: MutNullableDom<HTMLCollection>,
@@ -385,7 +381,6 @@ impl Element {
             attrs: Default::default(),
             id_attribute: Default::default(),
             style_attribute: DomRefCell::new(None),
-            script_animation_values: DomRefCell::new(None),
             attr_list: Default::default(),
             class_list: Default::default(),
             children: Default::default(),
@@ -1734,11 +1729,14 @@ impl<'dom> LayoutDom<'dom, Element> {
     #[expect(unsafe_code)]
     pub(crate) fn script_animation_values(
         self,
-    ) -> &'dom Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
+    ) -> Option<&'dom ServoArc<Locked<PropertyDeclarationBlock>>> {
         unsafe {
             (self.unsafe_get())
-                .script_animation_values
+                .rare_data
                 .borrow_for_layout()
+                .as_ref()?
+                .script_animation_values
+                .as_ref()
         }
     }
 
@@ -2073,9 +2071,13 @@ impl Element {
 
     pub(crate) fn set_script_animation_values(
         &self,
+        no_gc: &NoGC,
         values: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
     ) {
-        *self.script_animation_values.borrow_mut() = values;
+        if values.is_none() && self.rare_data().is_none() {
+            return;
+        }
+        self.ensure_rare_data(no_gc).script_animation_values = values;
     }
 
     #[cfg(feature = "devtools")]

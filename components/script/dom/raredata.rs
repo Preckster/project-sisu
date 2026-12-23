@@ -8,7 +8,10 @@ use euclid::Rect;
 use html5ever::LocalName;
 use rustc_hash::FxBuildHasher;
 use script_bindings::cell::DomRefCell;
+use servo_arc::Arc as ServoArc;
+use style::properties::PropertyDeclarationBlock;
 use style::selector_parser::PseudoElement;
+use style::shared_lock::Locked;
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use uuid::Uuid;
@@ -107,6 +110,11 @@ pub(crate) struct ElementRareData {
     /// Whether this element had duplicate attributes during tokenization.
     /// Used for CSP nonce validation (step 3 of "is element nonceable").
     pub(crate) had_duplicate_attributes: bool,
+
+    /// The values that script animations give the element, applied with the CSS animations.
+    #[conditional_malloc_size_of]
+    #[no_trace]
+    pub(crate) script_animation_values: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
 
     /// <https://html.spec.whatwg.org/multipage/#previously-focused-element>
     pub(crate) previously_focused_element: MutNullableDom<Element>,

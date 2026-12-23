@@ -21,6 +21,7 @@ pub(crate) struct CSSTransition {
 }
 
 impl CSSTransition {
+    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     pub(crate) fn new(
         cx: &mut JSContext,
         window: &Window,

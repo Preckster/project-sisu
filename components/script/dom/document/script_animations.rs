@@ -314,7 +314,7 @@ impl ScriptAnimations {
                         .wrap(block_from(&values)),
                 )
             });
-            element.set_script_animation_values(block);
+            element.set_script_animation_values(cx.no_gc(), block);
             let node = element.upcast::<Node>();
             node.set_flag(NodeFlags::HAS_EVER_ANIMATED, true);
             node.dirty(cx.no_gc(), NodeDamage::Style);
@@ -437,6 +437,7 @@ impl ScriptAnimations {
             .collect()
     }
 
+    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     fn css_animation(
         &self,
         cx: &mut JSContext,
