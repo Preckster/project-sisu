@@ -311,12 +311,15 @@ fn test_media_process() {
 
     let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
     assert!(
-        comes_true(&servo_test, &webview, "video.ended"),
+        // The `ended` event, not the attribute: the clip's container names a duration that is a
+        // little longer than its last sample.
+        comes_true(&servo_test, &webview, "window.seconds > 0"),
         "The clip should play to its end: {:?}",
         evaluate_javascript(
             &servo_test,
             webview.clone(),
-            "`${video.error && video.error.message} ${video.readyState} ${video.currentTime}`"
+            "`error ${video.error && video.error.message}, readyState ${video.readyState}, \
+             at ${video.currentTime} of ${video.duration}, ended ${video.ended}`"
         )
     );
     let seconds = evaluate_javascript(&servo_test, webview.clone(), "window.seconds");
