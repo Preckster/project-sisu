@@ -321,7 +321,11 @@ mod tests {
         assert!(names.contains(&"06:00"));
         assert!(names.contains(&words::SUBTITLE));
         // The menu is in the list only while it is open.
-        assert!(!names.iter().any(|name| name.starts_with("Open in a new tab")));
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.starts_with("Open in a new tab"))
+        );
         let dots = |items: &[Item]| -> Vec<Option<bool>> {
             items
                 .iter()
@@ -339,7 +343,11 @@ mod tests {
         // A file has no site, so its menu has no such entry.
         page.click(Stop::More("file:///tmp/local.html".to_owned()));
         let items = describe(&page);
-        assert!(items.iter().any(|item| item.name == "Open in a new tab: A local page"));
+        assert!(
+            items
+                .iter()
+                .any(|item| item.name == "Open in a new tab: A local page")
+        );
         assert!(!items.iter().any(|item| item.name.starts_with("Delete all")));
     }
 
@@ -348,7 +356,8 @@ mod tests {
         let mut page = page();
         page.visit("https://old.test/", Some("Older"), NOW - 86_400);
         let items = describe(&page);
-        let shape: Vec<(Kind, &str, Option<(usize, usize)>)> = items
+        type Shape<'a> = (Kind, &'a str, Option<(usize, usize)>);
+        let shape: Vec<Shape> = items
             .iter()
             .skip_while(|item| item.kind != Kind::Subheading)
             .filter(|item| item.depth <= 2)
@@ -360,7 +369,11 @@ mod tests {
                 (Kind::Subheading, "Today", None),
                 (Kind::Text, "Friday 15 January", None),
                 (Kind::List, words::LIST, None),
-                (Kind::Row, "A local page, file:///tmp/local.html", Some((1, 2))),
+                (
+                    Kind::Row,
+                    "A local page, file:///tmp/local.html",
+                    Some((1, 2))
+                ),
                 (
                     Kind::Row,
                     "The Rust Book, https://doc.rust-lang.org/book/",

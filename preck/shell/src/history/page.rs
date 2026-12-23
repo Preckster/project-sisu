@@ -613,7 +613,10 @@ mod tests {
     fn each_row_has_its_clock_time_in_the_zone_of_the_page() {
         let mut page = page();
         let times = |page: &Page| -> Vec<String> {
-            page.rows().iter().map(|entry| page.time_of(entry)).collect()
+            page.rows()
+                .iter()
+                .map(|entry| page.time_of(entry))
+                .collect()
         };
         assert_eq!(times(&page), ["07:59", "07:59", "07:50", "06:00"]);
         page.zone = TimeZone::fixed(jiff::tz::offset(2));
@@ -731,7 +734,10 @@ mod tests {
         assert_eq!(page.focus, Stop::DeleteSite(A.to_owned()));
         // Escape closes it and goes back to the dots.
         assert!(page.press(Key::Escape));
-        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(A.to_owned())));
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::More(A.to_owned()))
+        );
         // Enter opens it, and Enter on the dots closes it.
         page.press(Key::Enter);
         page.press(Key::ShiftTab);
@@ -753,7 +759,10 @@ mod tests {
         page.press(Key::Tab);
         assert!(page.menu.is_some());
         page.press(Key::Tab);
-        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::Delete(A.to_owned())));
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::Delete(A.to_owned()))
+        );
         // A press elsewhere on the page.
         page.click(Stop::More(A.to_owned()));
         page.click(Stop::Search);
@@ -761,7 +770,10 @@ mod tests {
         // Typing in the search field, and a press outside the menu.
         page.click(Stop::More(A.to_owned()));
         page.close_menu();
-        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(A.to_owned())));
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::More(A.to_owned()))
+        );
         page.click(Stop::More(A.to_owned()));
         page.open();
         assert_eq!(page.menu, None);
@@ -778,7 +790,10 @@ mod tests {
         assert_eq!(page.take_new_tab().as_deref(), Some(A));
         assert_eq!(page.take_new_tab(), None);
         assert_eq!(page.take_open(), None);
-        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(A.to_owned())));
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::More(A.to_owned()))
+        );
     }
 
     #[test]

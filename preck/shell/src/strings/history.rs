@@ -132,7 +132,10 @@ mod tests {
     #[test]
     fn only_https_is_left_out_of_a_shown_address() {
         assert_eq!(shown_address("https://example.org/a"), "example.org/a");
-        assert_eq!(shown_address("http://example.org/a"), "http://example.org/a");
+        assert_eq!(
+            shown_address("http://example.org/a"),
+            "http://example.org/a"
+        );
         assert_eq!(shown_address("file:///tmp/a"), "file:///tmp/a");
     }
 }

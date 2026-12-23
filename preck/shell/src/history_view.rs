@@ -124,8 +124,7 @@ impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
                         .text_size(look::TEXT)
                         .style(self.paint.checkbox())
                         .on_toggle(move |_| press.clone());
-                    let widget =
-                        sidebar_view::ringed(self.paint, widget, self.keyboard(index));
+                    let widget = sidebar_view::ringed(self.paint, widget, self.keyboard(index));
                     body = body.push(self.placed(index, widget));
                 },
                 Kind::Button => buttons = buttons.push(self.worded(index)),
@@ -169,17 +168,13 @@ impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
         }
         let mut line = row![].spacing(look::LIST_ROW_GAP).align_y(iced::Center);
         if let Some(index) = time {
-            line = line.push(
-                container(self.quiet(index, look::SMALL_TEXT)).width(look::LIST_TIME_WIDTH),
-            );
+            line = line
+                .push(container(self.quiet(index, look::SMALL_TEXT)).width(look::LIST_TIME_WIDTH));
         }
         line = line.push(list_view::tile(self.paint, Icon::Site, self.around.scale));
         if let (Some(open), Some(address)) = (open, address) {
-            let one = |words: String, size: f32| {
-                text(words)
-                    .size(size)
-                    .wrapping(text::Wrapping::None)
-            };
+            let one =
+                |words: String, size: f32| text(words).size(size).wrapping(text::Wrapping::None);
             let under = container(self.placed(
                 address,
                 one(self.items[address].label.clone(), look::SMALL_TEXT),
@@ -440,7 +435,5 @@ pub fn page<'a, M: Clone + 'a>(
 
 /// Whether a day stands over the one whose heading (or date) is at `index`.
 fn body_has_days(items: &[Item], index: usize) -> bool {
-    items[..index]
-        .iter()
-        .any(|item| item.kind == Kind::List)
+    items[..index].iter().any(|item| item.kind == Kind::List)
 }

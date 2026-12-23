@@ -63,10 +63,10 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let anchor =
-            self.anchor
-                .as_widget_mut()
-                .layout(&mut tree.children[0], renderer, limits);
+        let anchor = self
+            .anchor
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
         let size = anchor.size();
         let menu = self.menu.as_widget_mut().layout(
             &mut tree.children[1],
@@ -88,12 +88,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
         let (Some(anchor), Some(menu)) = (children.next(), children.next()) else {
             return;
         };
-        self.anchor.as_widget_mut().operate(
-            &mut tree.children[0],
-            anchor,
-            renderer,
-            operation,
-        );
+        self.anchor
+            .as_widget_mut()
+            .operate(&mut tree.children[0], anchor, renderer, operation);
         self.menu
             .as_widget_mut()
             .operate(&mut tree.children[1], menu, renderer, operation);
@@ -132,15 +129,18 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        layout.children().next().map_or_else(Default::default, |anchor| {
-            self.anchor.as_widget().mouse_interaction(
-                &tree.children[0],
-                anchor,
-                cursor,
-                viewport,
-                renderer,
-            )
-        })
+        layout
+            .children()
+            .next()
+            .map_or_else(Default::default, |anchor| {
+                self.anchor.as_widget().mouse_interaction(
+                    &tree.children[0],
+                    anchor,
+                    cursor,
+                    viewport,
+                    renderer,
+                )
+            })
     }
 
     fn draw(
