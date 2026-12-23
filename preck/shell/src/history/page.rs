@@ -790,10 +790,7 @@ mod tests {
         assert_eq!(page.take_new_tab().as_deref(), Some(A));
         assert_eq!(page.take_new_tab(), None);
         assert_eq!(page.take_open(), None);
-        assert_eq!(
-            (page.menu.clone(), page.focus.clone()),
-            (None, Stop::More(A.to_owned()))
-        );
+        assert_eq!((page.menu, page.focus), (None, Stop::More(A.to_owned())));
     }
 
     #[test]
