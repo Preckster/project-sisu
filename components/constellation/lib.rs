@@ -25,6 +25,7 @@ mod screenshot_readiness_request;
 mod serviceworker;
 mod session_history;
 mod sharedworker;
+mod tab_pages;
 mod webdriver_cookies;
 
 pub use crate::constellation::{Constellation, InitialConstellationState};

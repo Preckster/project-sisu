@@ -37,10 +37,15 @@ impl App {
     }
 
     /// Does what the form asked for besides the history, which the page cleared itself (rule
-    /// CL2): the cookies and site data and the cache through the engine, the list of downloads,
-    /// and the answers given to sites. Nothing is sent (rule CL5).
+    /// CL2): the cookies and site data and the cache through the engine, the pages of closed tabs
+    /// that the engine keeps, the list of downloads, and the answers given to sites. Nothing is
+    /// sent (rule CL5).
     fn carry_out_clearing(&mut self, request: Request) {
         if let Some(engine) = &self.engine {
+            // Whatever the range: the list does not keep the time of a visit.
+            if request.has(Data::History) {
+                engine.forget_closed_tabs();
+            }
             if request.has(Data::Cookies) {
                 engine.clear_cookies_and_site_data();
             }
@@ -120,6 +125,7 @@ impl App {
     /// Makes the list of what the page shows again, or lets go of it when no tab shows the page.
     pub(super) fn refresh_history(&mut self) {
         self.history.now = history::now();
+        self.history.zone = jiff::tz::TimeZone::system();
         self.history_items = if self.tabs.active().content == Content::History {
             history_describe::describe(&self.history)
         } else {
@@ -221,6 +227,22 @@ impl App {
         Task::batch([moved, self.history_changed()])
     }
 
+    /// A press outside the menu of a row closes it.
+    pub(super) fn close_history_menu(&mut self) -> Task<Message> {
+        self.history.close_menu();
+        self.refresh_history();
+        Task::none()
+    }
+
+    /// The menu of a row closes when the keyboard leaves the page another way than by the
+    /// page's own keys and presses: to the address field, or to another tab.
+    pub(super) fn leave_history_menu(&mut self) {
+        if self.history.menu.is_some() {
+            self.history.close_menu();
+            self.refresh_history();
+        }
+    }
+
     /// What the page changed: the history is written when it changed, a page that was pressed is
     /// opened, and the list shows the stop that has the keyboard.
     fn history_changed(&mut self) -> Task<Message> {
@@ -233,36 +255,24 @@ impl App {
             let opened = self.submit_address();
             return Task::batch([opened, self.set_focus(Focus::Page)]);
         }
+        if let Some(address) = self.history.take_new_tab() {
+            let opened = match url::Url::parse(&address) {
+                Ok(url) => self.open_tab(Some(url), true),
+                Err(_) => Task::none(),
+            };
+            self.refresh_history();
+            return opened;
+        }
         self.refresh_history();
-        if self.is_narrow() {
-            return self.reveal_history_keyboard();
-        }
-        let items = &self.history_items;
-        let start = items
-            .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List)
-            .unwrap_or(0);
-        let stops: Vec<&HistoryItem> = items[start..]
-            .iter()
-            .filter(|item| item.stop.is_some())
-            .collect();
-        let at = stops
-            .iter()
-            .position(|item| history_describe::has_keyboard(&self.history, item));
-        match at {
-            Some(at) if stops.len() > 1 => operation::snap_to(
-                history_view::MAIN_ID,
-                iced::widget::scrollable::RelativeOffset {
-                    x: 0.0,
-                    y: at as f32 / (stops.len() - 1) as f32,
-                },
-            ),
-            _ => Task::none(),
-        }
+        self.reveal_history_keyboard()
     }
 
     /// The stop of the history page that has the keyboard is brought into view.
     pub(super) fn reveal_history_keyboard(&self) -> Task<Message> {
+        // The bar with "Undo" stands still under the page, so there is nothing to scroll to.
+        if self.history.focus == HistoryStop::Undo {
+            return Task::none();
+        }
         match self
             .history_items
             .iter()
@@ -294,6 +304,7 @@ impl App {
             _ => {
                 if self.history.stops().contains(&stop) {
                     self.history.focus = stop;
+                    self.history.close_menu_if_left();
                 }
                 let moved = self.set_focus(Focus::Page);
                 Task::batch([moved, self.history_changed()])

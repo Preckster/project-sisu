@@ -35,7 +35,7 @@ use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, ReceiveError,
     TryReceiveError, channel, use_ipc,
 };
-use servo_base::id::TEST_WEBVIEW_ID;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -621,6 +621,7 @@ fn check_f31_hundreds_of_fetches_do_not_turn_away_the_requests_of_other_channels
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet("gallery");
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     let (to_network, held) = network(&record);
     let other = service(&record, "other", true);
 
@@ -693,6 +694,7 @@ fn check_f31_a_fetch_that_is_turned_away_is_answered_with_a_network_error() {
         },
     );
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     let (to_network, held) = network(&record);
 
     let mut answers = Vec::new();

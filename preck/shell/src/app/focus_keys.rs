@@ -24,6 +24,9 @@ impl App {
         if focus != Focus::Address {
             self.close_panel_of_field();
         }
+        if focus != Focus::Page {
+            self.leave_history_menu();
+        }
         let moved = self
             .report_focus_task(focus)
             .or_else(|| self.side_focus_task(focus))
