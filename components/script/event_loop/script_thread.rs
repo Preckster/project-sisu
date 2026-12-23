@@ -1079,6 +1079,27 @@ impl ScriptThread {
         });
     }
 
+    /// Runs the tasks that are queued, and the tasks that they queue, as a turn of the event loop does but
+    /// without waiting for one, for `boa/test_window.rs`.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn run_tasks_for_a_test(&self, cx: &mut JSContext) {
+        loop {
+            let fully_active = self.get_fully_active_document_ids();
+            let Ok(message) = self.task_queue.take_tasks_and_recv(&fully_active) else {
+                return;
+            };
+            let _ = self.handle_message(cx, MixedMessage::FromScript(message));
+        }
+    }
+
+    /// What the constellation's `ExitPipeline` does here, for `boa/test_window.rs`: the page is gone.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn exit_page_for_a_test(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        let webview_id = document.expect("the page has a document").webview_id();
+        self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, DiscardBrowsingContext::Yes);
+    }
+
     /// What the constellation's `ExitScriptThread` does here, for `boa/test_window.rs`: every pipeline exits and
     /// layout shuts down.
     ///

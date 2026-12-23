@@ -205,9 +205,10 @@ fn an_exception_that_cannot_be_reported_does_not_stay_pending() {
     });
 }
 
-/// The read of a name alone has a place of its own, so the `ReferenceError` of an undeclared one points at it.
+/// The read of a name alone has a place, so the `ReferenceError` of an undeclared one is reported
+/// at the line that names it.
 #[test]
-fn an_undeclared_name_alone_has_its_own_place() {
+fn an_undeclared_name_alone_has_its_place() {
     in_a_realm(|cx| {
         let script = compile_script(cx, "1;\nmissing();", "a.js", 1);
         let info = report(cx, &script);
