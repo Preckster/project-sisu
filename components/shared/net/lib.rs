@@ -32,8 +32,8 @@ use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use serde_with::{FromInto, serde_as};
 use servo_base::generic_channel::{
-    self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericSend, GenericSender,
-    SendResult,
+    self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericReceiver, GenericSend,
+    GenericSender, SendResult,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -1140,6 +1140,25 @@ pub fn fetch_async(
     callback: BoxedFetchCallback,
 ) {
     FetchThread::fetch_async(core_resource_thread, request, response_init, callback);
+}
+
+/// Ask the resource thread for `request`, for a thread that then waits for the answer on the
+/// channel that is given back.
+///
+/// The resource thread ends while the engine shuts down, and a worker's thread may still be running
+/// then. A request that cannot be sent is a network error.
+pub fn send_blocking_fetch(
+    core_resource_thread: &CoreResourceThread,
+    request: RequestBuilder,
+) -> Result<GenericReceiver<FetchResponseMsg>, NetworkError> {
+    let (action_sender, action_receiver) = GenericCallback::new_blocking().unwrap();
+    core_resource_thread
+        .send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(action_sender),
+        ))
+        .map_err(|_| NetworkError::ConnectionFailure)?;
+    Ok(action_receiver)
 }
 
 /// Instruct the resource thread to cancel an existing request. Does nothing if the

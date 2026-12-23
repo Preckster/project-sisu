@@ -22,8 +22,9 @@ use net_traits::request::{
     RequestBuilder, RequestId, RequestMode, ServiceWorkersMode,
 };
 use net_traits::{
-    CoreResourceMsg, CoreResourceThread, ExposedMetadata, FetchChannels, FetchMetadata,
+    CoreResourceThread, ExposedMetadata, FetchMetadata,
     FetchResponseMsg, FilteredMetadata, Metadata, NetworkError, ResourceFetchTiming, fetch_async,
+    send_blocking_fetch,
 };
 use pixels::CorsStatus;
 use rustc_hash::FxHashMap;
@@ -31,7 +32,6 @@ use script_bindings::cformat;
 use script_bindings::js::{JS_IsExceptionPending, JS_SetPendingException};
 use script_bindings::root::Dom;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::GenericCallback;
 use servo_base::id::WebViewId;
 use servo_url::ServoUrl;
 use timers::TimerEventRequest;
@@ -876,14 +876,8 @@ pub(crate) fn load_whole_resource(
     csp_violations_processor: &dyn CspViolationsProcessor,
     cx: &mut JSContext,
 ) -> Result<(Metadata, Vec<u8>, bool), NetworkError> {
-    let (action_sender, action_receiver) = GenericCallback::new_blocking().unwrap();
     let url = request.url.url();
-    core_resource_thread
-        .send(CoreResourceMsg::Fetch(
-            request,
-            FetchChannels::ResponseMsg(action_sender),
-        ))
-        .map_err(|_| NetworkError::ConnectionFailure)?;
+    let action_receiver = send_blocking_fetch(core_resource_thread, request)?;
 
     let mut buf = vec![];
     let mut metadata = None;

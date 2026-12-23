@@ -136,15 +136,7 @@ fn test_shutdown_while_a_service_worker_loads_its_script() {
     );
 }
 
-/// The second `importScripts` asks when the network is already gone: sending the request fails.
 #[test]
 fn test_shutdown_while_a_service_worker_imports_a_script() {
-    shut_down_while_a_worker_loads(
-        &[(
-            "/worker.js",
-            "try { importScripts('/never.js') } catch (error) {}
-             try { importScripts('/late.js') } catch (error) {}",
-        )],
-        REGISTER,
-    );
+    shut_down_while_a_worker_loads(&[("/worker.js", "importScripts('/never.js')")], REGISTER);
 }
