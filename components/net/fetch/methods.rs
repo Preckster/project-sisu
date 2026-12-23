@@ -121,7 +121,7 @@ pub struct FetchContext {
 
 pub type BackpressureListener = watch::Receiver<u64>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CancellationListener {
     cancelled: AtomicBool,
     notify: Arc<Notify>,

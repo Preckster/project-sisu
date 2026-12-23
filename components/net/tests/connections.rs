@@ -464,24 +464,52 @@ fn test_a_fetch_cancelled_while_its_request_body_is_sent_gives_its_place_back() 
 }
 
 #[test]
-fn test_the_unread_body_of_a_redirect_gives_its_place_back() {
-    let (client, limits) = client(2, 2);
-    let (target, _asked) =
-        silent_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    let redirect = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 100\r\n\r\nstart"
+fn test_a_redirect_with_a_body_that_never_ends_is_followed() {
+    let (client, _limits) = client(1, 1);
+    let (target, _target_asked) = silent_server(
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
     );
+    let redirect =
+        format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 100\r\n\r\n");
     let (url, _asked) = silent_server(redirect.leak());
     let (_cancellation, response) = cancellable(&client, &url, None);
-    response.recv_timeout(WAIT).unwrap();
-    assert_nothing_is_held(&limits);
+    let response = response.recv_timeout(WAIT).unwrap();
+    assert!(response.get_network_error().is_none());
+}
+
+#[test]
+fn test_the_unread_body_of_a_redirect_gives_its_place_back() {
+    let (client, _limits) = client(2, 2);
+    let (target, _target_asked) = silent_server(
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+    );
+    let redirect =
+        format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 100\r\n\r\n");
+    let (url, _asked) = silent_server(redirect.leak());
+    let (cancellation, response) = cancellable(&client, &url, None);
+    let response = response.recv_timeout(WAIT).unwrap();
+    assert!(response.get_network_error().is_none());
+    // The fetch is over. Two silent fetches to another server take the two places.
+    let (other, other_asked) = silent_server("");
+    let (first, first_response) = cancellable(&client, &other, None);
+    let (second, second_response) = cancellable(&client, &other, None);
+    other_asked.recv_timeout(WAIT).unwrap();
+    let both = other_asked.recv_timeout(WAIT);
+    cancellation.cancel();
+    first.cancel();
+    second.cancel();
+    let _ = first_response.recv_timeout(WAIT);
+    let _ = second_response.recv_timeout(WAIT);
+    both.expect("the 302's connection is still held after its fetch ended");
 }
 
 #[test]
 fn test_the_unread_body_of_a_preflight_gives_its_place_back() {
-    let (client, limits) = client(1, 1);
-    let (url, _asked) =
-        silent_server("HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\nstart");
+    let (client, _limits) = client(1, 1);
+    let (url, asked) = silent_server(
+        "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Methods: PUT\r\nContent-Length: 100\r\n\r\n",
+    );
     let mut context = new_fetch_context(None, None, None);
     Arc::get_mut(&mut context.state).unwrap().client = client;
     let request = RequestBuilder::new(
@@ -491,11 +519,15 @@ fn test_the_unread_body_of_a_preflight_gives_its_place_back() {
     )
     .method(http::Method::PUT)
     .mode(RequestMode::CorsMode)
-    .use_cors_preflight(true)
     .origin(mock_origin())
     .policy_container(Default::default())
     .build();
-    let response = fetch_with_context(request, &mut context);
-    assert!(response.is_network_error());
-    assert_nothing_is_held(&limits);
+    std::thread::spawn(move || {
+        let _ = fetch_with_context(request, &mut context);
+    });
+    // The preflight, then the `PUT` on a second connection.
+    asked.recv_timeout(WAIT).unwrap();
+    asked
+        .recv_timeout(WAIT)
+        .expect("the request after the preflight waits for good");
 }

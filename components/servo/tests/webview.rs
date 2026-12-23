@@ -2168,6 +2168,64 @@ fn test_a_download_that_the_person_stops_is_ended() {
     wait_for_signal(&servo_test, &was_stopped, "the end of the transfer");
 }
 
+/// A download that the embedder asked for itself ends when it is dropped, also when the server
+/// says nothing more (#743).
+#[test]
+fn test_a_download_that_was_asked_for_again_is_ended_when_dropped() {
+    let (url, go_on, was_stopped) = server_of_a_held_file();
+    let servo_test = ServoTest::new();
+    let file = servo_test
+        .servo()
+        .network_manager()
+        .fetch_download(servo::DownloadFetch {
+            url,
+            referrer: None,
+            from_byte: None,
+            validator: None,
+        })
+        .unwrap();
+    spin_for(&servo_test, "the start of the file", || {
+        file.events
+            .try_iter()
+            .any(|event| matches!(event, net::download::DownloadEvent::Chunk(_)))
+    });
+    drop(file);
+    drop(go_on);
+    wait_for_signal(&servo_test, &was_stopped, "the end of the transfer");
+}
+
+/// hyper gives a 205 a body, which a server may never end. Closing the tab ends it (#743).
+#[test]
+fn test_closing_a_webview_ends_a_frame_load_answered_205() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = stream
+            .write_all(b"HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let _ = asked.send(());
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {}
+        let _ = ended.send(());
+    });
+
+    let servo_test = ServoTest::new();
+    let page = format!("data:text/html,<iframe src='{url}'></iframe>");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_asked, "the request of the frame");
+    // Time for the 205 to reach the frame.
+    spin_a_while(&servo_test);
+
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the frame's connection");
+}
+
 /// A frame that still waits for its server has no document. Closing its tab ends the wait, and
 /// with it the connection that it holds (#743).
 #[test]
