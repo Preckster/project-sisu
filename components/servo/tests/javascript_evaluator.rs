@@ -6,13 +6,15 @@
 mod common;
 
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
+use http::header::USER_AGENT;
 use http::{HeaderName, HeaderValue};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{make_body, make_server};
-use servo::{JSValue, JavaScriptEvaluationError, WebViewBuilder};
+use servo::{JSValue, JavaScriptEvaluationError, LoadStatus, Preferences, WebViewBuilder};
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 
@@ -99,6 +101,54 @@ fn test_evaluate_javascript_panic() {
     let input = "location";
     let result = evaluate_javascript(&servo_test, webview.clone(), input);
     assert!(matches!(result, Ok(JSValue::Object(..))));
+}
+
+#[test]
+fn test_user_agent_header_and_navigator_agree() {
+    let servo_test = ServoTest::new();
+
+    static MESSAGE: &'static [u8] = b"<!DOCTYPE html><p>page</p>";
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sent_by_server = sent.clone();
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            sent_by_server
+                .lock()
+                .unwrap()
+                .push(request.headers().get(USER_AGENT).cloned());
+            *response.body_mut() = make_body(MESSAGE.to_vec());
+        };
+    let (server, url) = make_server(handler);
+
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.url().into_url())
+        .build();
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
+    server.close();
+
+    let result = evaluate_javascript(&servo_test, webview.clone(), "navigator.userAgent");
+    let Ok(JSValue::String(navigator)) = result else {
+        panic!("navigator.userAgent is not a string: {result:?}");
+    };
+    let sent = sent.lock().unwrap();
+    assert!(!sent.is_empty());
+    for header in sent.iter() {
+        let header = header.as_ref().expect("a request without User-Agent");
+        assert_eq!(header.to_str().expect("a readable User-Agent"), navigator);
+    }
+    assert_eq!(navigator, Preferences::default().user_agent);
+
+    // The token and what `navigator` says about "Gecko" are the same claim.
+    let result = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "navigator.product + '/' + navigator.productSub",
+    );
+    assert_eq!(result, Ok(JSValue::String("Gecko/20100101".into())));
+    assert!(navigator.contains(" Gecko/20100101 "), "{navigator:?}");
 }
 
 #[test]

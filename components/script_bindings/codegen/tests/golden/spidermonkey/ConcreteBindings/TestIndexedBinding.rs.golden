@@ -26,8 +26,8 @@ impl IDLInterface for TestIndexed {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestIndexed;
 
-    const PROTO_FIRST: u16 = 16;
-    const PROTO_LAST: u16 = 16;
+    const PROTO_FIRST: u16 = 17;
+    const PROTO_LAST: u16 = 17;
 }
 
 

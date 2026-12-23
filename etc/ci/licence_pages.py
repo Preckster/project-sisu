@@ -193,6 +193,13 @@ PAGES = [
     ),
 ]
 
+# The data of CLDR that our Boa holds (Unicode License v3). It is no package and no licence file of
+# one, so the template writes it on the page of each program that lists boa_engine.
+CLDR_LINES = [
+    '<h3 id="CLDR">Unicode CLDR data in the JavaScript engine</h3>',
+    "Copyright © 2015-2024 Unicode, Inc.",
+]
+
 # `boa` is a feature of preck-js that no program turns on yet. These two pages show what a program
 # that turns it on will list, and that one that does not lists none of it.
 VARIANTS = [
@@ -201,13 +208,14 @@ VARIANTS = [
         "preck/js/Cargo.toml",
         features="boa",
         packages=["boa_engine", "wasmtime"],
-        holds=["LLVM Exceptions to the Apache 2.0 License"],
+        holds=["LLVM Exceptions to the Apache 2.0 License", *CLDR_LINES],
         notices=[(name, "Copyright (c) 2019 Jason Williams") for name in BOA_PACKAGES],
     ),
     Variant(
         "preck-js without the boa feature",
         "preck/js/Cargo.toml",
         no_packages=["boa_engine", "wasmtime"],
+        lacks=[CLDR_LINES[0]],
     ),
 ]
 
@@ -639,6 +647,10 @@ def self_test() -> int:
     kept = select(template_text + "\n" + shell)
     assert TOWNS_HEADING in kept and all(line in kept for line in TOWNS_LINES)
     assert "GeoNames" not in select(template_text) and "GeoNames" not in select(template_text + "\n" + link)
+    # The CLDR data of our Boa: the template holds its lines, on the page of a program that lists boa_engine only.
+    boa = '<a href="y">boa_engine 0.22.0</a>'
+    assert all(line in select(template_text + "\n" + boa) for line in CLDR_LINES)
+    assert CLDR_LINES[0] not in select(template_text)
     assert LEAD + CHECKED_IN_REF + "." not in sample
     assert check_pins() == [], check_pins()
     notice_self_test()

@@ -43,7 +43,7 @@ use servo_canvas_traits::webgl::{
     WebGLCreateContextResult, WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg,
     WebGLMsgSender, WebGLProgramId, WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion,
     WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
-    YAxisTreatment, tex_upload_len,
+    YAxisTreatment, bytes_per_pixel, tex_upload_len,
 };
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{
@@ -2900,14 +2900,6 @@ impl WebGLImpl {
         Some(pixels)
     }
 
-    fn tex_bytes_per_pixel(format: TexFormat, data_type: TexDataType) -> usize {
-        match data_type {
-            TexDataType::Float32UnsignedInt248Rev => 8,
-            _ if data_type.components_per_element() > 1 => data_type.element_size() as usize,
-            _ => (format.components() * data_type.element_size()) as usize,
-        }
-    }
-
     /// Zero-initializes a texture after texStorage allocation using tex_sub_image_2d or tex_sub_image_3d.
     /// This is required by WebGL for security to prevent information leakage
     /// from uninitialized GPU memory without causing state corruption or format incompatibility.
@@ -2928,7 +2920,7 @@ impl WebGLImpl {
             return;
         };
         let unsized_format = internal_format.to_unsized();
-        let bpp = Self::tex_bytes_per_pixel(unsized_format, data_type);
+        let bpp = bytes_per_pixel(unsized_format, data_type) as usize;
 
         let gl_type = if data_type == TexDataType::HalfFloat {
             gl::HALF_FLOAT
@@ -3390,7 +3382,7 @@ fn map_dot_separated<F: Fn(&str, &mut String)>(s: &str, f: F) -> String {
 /// cannot be made into what the upload names. The inputs come from a content process: a request
 /// that the conversion does not have (`Unmultiply` of data that is no image, a format that is not
 /// rgba8 or bgra8, an image whose length is no multiple of four, a (format, type) pair that the
-/// conversion lacks, an alignment that is no power of two, data shorter than the rows of the
+/// conversion lacks, an alignment that GL does not take, data shorter than the rows of the
 /// flip) was a panic, which ends the thread for every context that it serves (check 36).
 #[expect(clippy::too_many_arguments)]
 fn prepare_pixels(
@@ -3437,16 +3429,15 @@ fn prepare_pixels(
     }
 
     if y_axis_treatment == YAxisTreatment::Flipped {
-        // FINISHME: Consider doing premultiply and flip in a single mutable Vec.
+        // FINISHME: Apply alpha conversion and Y-axis flipping in a single pass.
         pixels = flip_pixels_y(
             format,
             data_type,
             size.width as usize,
             size.height as usize,
             unpacking_alignment as usize,
-            pixels.into_owned(),
-        )?
-        .into();
+            pixels,
+        )?;
     }
 
     Some(pixels)
@@ -3576,6 +3567,26 @@ fn image_to_tex_image_data<'a>(
             }
             pixels.truncate(pixel_count * 2);
             Cow::Owned(pixels)
+        },
+        // The packed `_REV` types hold the first component in the lowest bits.
+        (TexFormat::RGBA, TexDataType::UnsignedInt2101010Rev) => {
+            for rgba8 in pixels.to_mut().chunks_mut(4) {
+                let p = rescale_unorm8(rgba8[0], 10) |
+                    (rescale_unorm8(rgba8[1], 10) << 10) |
+                    (rescale_unorm8(rgba8[2], 10) << 20) |
+                    (rescale_unorm8(rgba8[3], 2) << 30);
+                NativeEndian::write_u32(rgba8, p);
+            }
+            pixels
+        },
+        (TexFormat::RGB, TexDataType::UnsignedInt10f11f11fRev) => {
+            for rgba8 in pixels.to_mut().chunks_mut(4) {
+                let p = unorm8_to_ufloat_bits(rgba8[0], 6) |
+                    (unorm8_to_ufloat_bits(rgba8[1], 6) << 11) |
+                    (unorm8_to_ufloat_bits(rgba8[2], 5) << 22);
+                NativeEndian::write_u32(rgba8, p);
+            }
+            pixels
         },
         (TexFormat::RGBA, TexDataType::Float) => {
             let mut rgbaf32 = Vec::<u8>::with_capacity(pixel_count * 16);
@@ -3733,6 +3744,20 @@ fn unorm8_to_float(value: u8) -> f32 {
     value as f32 / u8::MAX as f32
 }
 
+/// Rescales an 8-bit normalized value to `bits` bits, rounded to nearest.
+fn rescale_unorm8(value: u8, bits: u32) -> u32 {
+    let max = u8::MAX as u32;
+    (value as u32 * ((1 << bits) - 1) + max / 2) / max
+}
+
+/// Encodes an 8-bit normalized value as an unsigned float with the half-float exponent and
+/// `mantissa_bits` mantissa bits, rounded to nearest.
+fn unorm8_to_ufloat_bits(value: u8, mantissa_bits: u32) -> u32 {
+    let half = f16::from_f32(unorm8_to_float(value)).to_bits() as u32;
+    let dropped_bits = f16::MANTISSA_DIGITS - 1 - mantissa_bits;
+    (half + (1 << (dropped_bits - 1))) >> dropped_bits
+}
+
 fn premultiply_inplace(format: TexFormat, data_type: TexDataType, pixels: &mut [u8]) {
     match (format, data_type) {
         (TexFormat::RGBA, TexDataType::UnsignedByte) => {
@@ -3772,47 +3797,64 @@ fn premultiply_inplace(format: TexFormat, data_type: TexDataType, pixels: &mut [
     }
 }
 
-/// Flips the pixels in the Vec on the Y axis, or `None` if the rows do not fit in the data (or
-/// the alignment is not a power of two): the sizes are the process's to name (check 36).
-fn flip_pixels_y(
+/// Flips the pixels on the Y axis, reusing the buffer if it is owned already, or `None` if the
+/// rows do not fit in the data, or the alignment is not one that GL takes: the sizes are the
+/// process's to name (check 36). Upstream's version indexes the data instead, which ends the
+/// thread for every context that it serves.
+fn flip_pixels_y<'a>(
     format: TexFormat,
     data_type: TexDataType,
     width: usize,
     height: usize,
     unpacking_alignment: usize,
-    pixels: Vec<u8>,
-) -> Option<Vec<u8>> {
-    if !unpacking_alignment.is_power_of_two() {
+    pixels: Cow<'a, [u8]>,
+) -> Option<Cow<'a, [u8]>> {
+    if !matches!(unpacking_alignment, 1 | 2 | 4 | 8) {
         return None;
     }
-    let cpp = ((data_type.element_size() * format.components())
-        .checked_div(data_type.components_per_element())?) as usize;
-
-    let row = width.checked_mul(cpp)?;
-    let stride = row
-        .checked_add(unpacking_alignment - 1)?
-        .checked_div(unpacking_alignment)?
-        .checked_mul(unpacking_alignment)?;
-    // Nothing to move (a row of no bytes: no rows are read, whatever their number).
-    if row == 0 {
-        return Some(Vec::new());
+    let row_bytes = width.checked_mul(bytes_per_pixel(format, data_type) as usize)?;
+    // Nothing to move (a row of no bytes, or no rows: none are read, whatever their number).
+    if row_bytes == 0 || height == 0 {
+        return Some(Cow::Owned(Vec::new()));
     }
-
-    let mut flipped = Vec::<u8>::with_capacity(pixels.len());
-
-    // The first row that is read is the one that lies furthest in the data (the last row of
-    // the image comes first), so data that is too short is found at once, before the loop
-    // has run for the `height` that the process named.
-    for y in 0..height {
-        let flipped_y = height - 1 - y;
-        let start = flipped_y.checked_mul(stride)?;
-        let end = start.checked_add(row)?;
-
-        flipped.extend_from_slice(pixels.get(start..end)?);
-        flipped.extend(vec![0u8; stride - row]);
+    let stride = row_bytes.checked_next_multiple_of(unpacking_alignment)?;
+    let row_padding = stride - row_bytes;
+    // The data must hold every row; it may omit the padding after the last one. This is checked
+    // before anything is allocated or looped over for the `height` that the process named.
+    let needed = (height - 1).checked_mul(stride)?.checked_add(row_bytes)?;
+    if pixels.len() < needed {
+        return None;
     }
+    let flipped_len = height.checked_mul(stride)?;
 
-    Some(flipped)
+    Some(match pixels {
+        Cow::Owned(mut pixels) => {
+            pixels.resize(flipped_len, 0);
+
+            for row in 0..height / 2 {
+                let top_start = row * stride;
+                let bottom_start = (height - 1 - row) * stride;
+                let (before_bottom, from_bottom) = pixels.split_at_mut(bottom_start);
+                // Swap only the pixel data so padding bytes stay in place.
+                let top = &mut before_bottom[top_start..top_start + row_bytes];
+                let bottom = &mut from_bottom[..row_bytes];
+                top.swap_with_slice(bottom);
+            }
+
+            Cow::Owned(pixels)
+        },
+        Cow::Borrowed(pixels) => {
+            let mut flipped = Vec::with_capacity(flipped_len);
+
+            for source_row in (0..height).rev() {
+                let start = source_row * stride;
+                flipped.extend_from_slice(&pixels[start..start + row_bytes]);
+                flipped.resize(flipped.len() + row_padding, 0);
+            }
+
+            Cow::Owned(flipped)
+        },
+    })
 }
 
 // Clamp a size to the current GL context's max viewport
@@ -4149,7 +4191,7 @@ mod tests {
         }
         assert!(premultiplied(TexFormat::LuminanceAlpha, TexDataType::UnsignedByte, 15).is_some());
 
-        // The flip: an alignment that is no power of two, rows that the data does not hold,
+        // The flip: an alignment that GL does not take, rows that the data does not hold,
         // sizes that overflow.
         let flipped = |len, alignment| {
             prepare_aligned(
@@ -4163,7 +4205,7 @@ mod tests {
             )
         };
         assert_eq!(flipped(16, 4).map(|p| p.len()), Some(16));
-        for alignment in [0, 3, 5, 6, u32::MAX] {
+        for alignment in [0, 3, 5, 6, 16, 1 << 31, u32::MAX] {
             assert!(flipped(16, alignment).is_none(), "alignment {alignment}");
         }
         assert!(flipped(15, 4).is_none());
@@ -4225,81 +4267,139 @@ mod tests {
         );
     }
 
+    /// Check 36: the flip has a branch for pixels that it owns and one for pixels that it
+    /// borrows. Both refuse data that does not hold every row, and both give the same rows, with
+    /// or without the padding after the last one.
     #[test]
-    fn test_tex_bytes_per_pixel() {
+    fn check_36_the_flip_refuses_short_data_owned_and_borrowed() {
+        // Three rows of one RGB pixel: 3 bytes and 1 of padding, for an alignment of 4.
+        let data = [1, 2, 3, 99, 4, 5, 6, 99, 7, 8, 9, 99];
+        let flip = |pixels| {
+            flip_pixels_y(TexFormat::RGB, TexDataType::UnsignedByte, 1, 3, 4, pixels)
+                .map(Cow::into_owned)
+        };
+        for len in 0..=data.len() {
+            let owned = flip(Cow::Owned(data[..len].to_vec()));
+            let borrowed = flip(Cow::Borrowed(&data[..len]));
+            // The last row needs its 3 bytes, not its padding.
+            assert_eq!(owned.is_some(), len >= 11, "owned, {len} bytes");
+            assert_eq!(borrowed.is_some(), len >= 11, "borrowed, {len} bytes");
+            for flipped in [owned, borrowed].into_iter().flatten() {
+                assert_eq!(flipped.len(), 12);
+                assert_eq!(flipped[0..3], [7, 8, 9]);
+                assert_eq!(flipped[4..7], [4, 5, 6]);
+                assert_eq!(flipped[8..11], [1, 2, 3]);
+            }
+        }
+        assert_eq!(flip(Cow::Owned(vec![0; 40])).map(|p| p.len()), Some(12));
+
+        // An alignment that GL does not take is refused for itself, also when the data would hold
+        // every row that it gives.
+        for alignment in [0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 32] {
+            let flipped = flip_pixels_y(
+                TexFormat::RGB,
+                TexDataType::UnsignedByte,
+                1,
+                3,
+                alignment,
+                Cow::Owned(vec![0; 256]),
+            );
+            let taken = [1, 2, 4, 8].contains(&alignment);
+            assert_eq!(flipped.is_some(), taken, "alignment {alignment}");
+        }
+    }
+
+    #[test]
+    fn test_bytes_per_pixel() {
         // Standard uncompressed formats
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedByte),
+            bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedByte),
             4
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedByte),
+            bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedByte),
             3
         );
+        assert_eq!(bytes_per_pixel(TexFormat::RG, TexDataType::UnsignedByte), 2);
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RG, TexDataType::UnsignedByte),
-            2
-        );
-        assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::Red, TexDataType::UnsignedByte),
+            bytes_per_pixel(TexFormat::Red, TexDataType::UnsignedByte),
             1
         );
+        assert_eq!(bytes_per_pixel(TexFormat::RGBA, TexDataType::Float), 16);
+        assert_eq!(bytes_per_pixel(TexFormat::RGBA, TexDataType::HalfFloat), 8);
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGBA, TexDataType::Float),
-            16
-        );
-        assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGBA, TexDataType::HalfFloat),
-            8
-        );
-        assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::DepthComponent, TexDataType::UnsignedShort),
+            bytes_per_pixel(TexFormat::DepthComponent, TexDataType::UnsignedShort),
             2
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::DepthComponent, TexDataType::UnsignedInt),
+            bytes_per_pixel(TexFormat::DepthComponent, TexDataType::UnsignedInt),
             4
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::DepthComponent, TexDataType::Float),
+            bytes_per_pixel(TexFormat::DepthComponent, TexDataType::Float),
             4
         );
 
         // Packed types
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedShort565),
+            bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedShort565),
             2
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedShort4444),
+            bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedShort4444),
             2
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedShort5551),
+            bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedShort5551),
             2
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedInt10f11f11fRev),
+            bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedInt10f11f11fRev),
             4
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedInt2101010Rev),
+            bytes_per_pixel(TexFormat::RGBA, TexDataType::UnsignedInt2101010Rev),
             4
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedInt5999Rev),
+            bytes_per_pixel(TexFormat::RGB, TexDataType::UnsignedInt5999Rev),
             4
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(TexFormat::DepthStencil, TexDataType::UnsignedInt248),
+            bytes_per_pixel(TexFormat::DepthStencil, TexDataType::UnsignedInt248),
             4
         );
         assert_eq!(
-            WebGLImpl::tex_bytes_per_pixel(
+            bytes_per_pixel(
                 TexFormat::DepthStencil,
                 TexDataType::Float32UnsignedInt248Rev
             ),
             8
+        );
+    }
+
+    #[test]
+    fn test_image_to_tex_image_data_packed_rev() {
+        let rgba8 = vec![255, 0, 128, 255];
+        let packed = |format, data_type| {
+            let bytes = image_to_tex_image_data(
+                PixelFormat::RGBA8,
+                format,
+                data_type,
+                rgba8.clone().into(),
+            )
+            .expect("the conversion has this pair");
+            NativeEndian::read_u32(&bytes)
+        };
+
+        assert_eq!(
+            packed(TexFormat::RGBA, TexDataType::UnsignedInt2101010Rev),
+            1023 | (514 << 20) | (3 << 30)
+        );
+        // 255 and 128 encode as 1.0 and 0.5: exponent 15 and 14, mantissa 0.
+        assert_eq!(
+            packed(TexFormat::RGB, TexDataType::UnsignedInt10f11f11fRev),
+            (15 << 6) | ((14 << 5) << 22)
         );
     }
 
@@ -4461,7 +4561,7 @@ mod tests {
                 "Data type mismatch for {:?}",
                 sized
             );
-            let bpp = WebGLImpl::tex_bytes_per_pixel(unsized_format, first_type);
+            let bpp = bytes_per_pixel(unsized_format, first_type);
             assert_eq!(bpp, expected_bpp, "Bpp mismatch for {:?}", sized);
         }
     }
