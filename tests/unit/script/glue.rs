@@ -28,13 +28,17 @@ use embedder_traits::JavaScriptEvaluationError;
 use embedder_traits::resources::ResourceBytes;
 use layout::LayoutFactoryImpl;
 use net::image_cache::ImageCacheFactoryImpl;
+use pixels::DefaultImageCodec;
 use script::test::real_window::{RealWindow, Target, with_a_script_thread, with_a_window};
 
 /// Runs `test` in a real `Window` for `about:blank` (see the module's documentation).
 fn in_a_window(test: impl FnOnce(&mut RealWindow) + Send + 'static) {
     with_a_window(
         Arc::new(LayoutFactoryImpl()),
-        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        )),
         test,
     );
 }
@@ -639,7 +643,10 @@ fn elements_that_share_an_id_are_found_in_tree_order() {
 fn two_pages_in_one_thread_end_with_no_live_object() {
     with_a_script_thread(
         Arc::new(LayoutFactoryImpl()),
-        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        )),
         |thread| {
             let first = thread.load_about_blank();
             let second = thread.load_about_blank();

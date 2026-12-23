@@ -26,6 +26,9 @@
 //!
 //! Issue #525: every format with a time threw a `RangeError` on Boa for `zh-TW`, `zh-HK` and `zh-Hant` (the bundled
 //! data had a form that ICU4X 2.1 cannot read). The lines after "Issue #525" below are those.
+//!
+//! Issue #526: `NaN` and the infinities threw in `NumberFormat`, and `hour12`, `hourCycle`, the calendar of Thailand
+//! and Iran, the era and the two-digit year had no effect. The lines after "Issue #526" below are those.
 
 use std::ffi::CString;
 
@@ -300,6 +303,51 @@ const CHECKS: &[(&str, &str)] = &[
     (
         "weekday and time, zh-MO",
         "[[{weekday:'short',hour:'numeric'}, 0, '\\u9031\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'short',hour:'numeric'}, 1, '\\u9031\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 0, '\\u661f\\u671f\\u65e5\\u4e0a\\u53483\\u6642'], [{weekday:'long',hour:'numeric'}, 1, '\\u661f\\u671f\\u4e09\\u4e0b\\u53483\\u6642'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 0, '\\u9031\\u65e5 \\u4e0a\\u53483:23'], [{weekday:'short',hour:'numeric',minute:'numeric'}, 1, '\\u9031\\u4e09 \\u4e0b\\u53483:04'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 0, '\\u661f\\u671f\\u65e5 \\u4e0a\\u53483:23'], [{weekday:'long',hour:'numeric',minute:'numeric'}, 1, '\\u661f\\u671f\\u4e09 \\u4e0b\\u53483:04'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 0, '\\u9031\\u65e5 \\u4e0a\\u53483:23:16'], [{weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'}, 1, '\\u9031\\u4e09 \\u4e0b\\u53483:04:05']].every(([options, date, text]) => new Intl.DateTimeFormat('zh-MO', { ...options, timeZone: 'UTC' }).format(date === 0 ? Date.UTC(2020, 11, 20, 3, 23, 16) : Date.UTC(2020, 0, 15, 15, 4, 5)) === text)",
+    ),
+    // Issue #526: the smaller differences. A value that is missing must not stop a script.
+    (
+        "NumberFormat, NaN and the infinities",
+        "[NaN, Infinity, -Infinity].map(n => new Intl.NumberFormat('en-US').format(n)).join(' ') === 'NaN \\u221e -\\u221e'",
+    ),
+    (
+        "NumberFormat, a missing price",
+        "Number(undefined).toLocaleString('en-US', { style: 'currency', currency: 'USD' }) === '$NaN'",
+    ),
+    (
+        "NumberFormat, NaN in Russian",
+        "new Intl.NumberFormat('ru-RU').format(NaN) === '\\u043d\\u0435\\u00a0\\u0447\\u0438\\u0441\\u043b\\u043e'",
+    ),
+    (
+        "DateTimeFormat, hour12 false",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric', minute: 'numeric', hour12: false }).format(Date.UTC(2020, 0, 15, 21, 4)) === '21:04'",
+    ),
+    (
+        "DateTimeFormat, hourCycle",
+        "(() => { const f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }); return f.format(Date.UTC(2020, 0, 15, 21, 4)) === '21:04' && f.resolvedOptions().hourCycle === 'h23'; })()",
+    ),
+    (
+        "DateTimeFormat, hour12 true where the locale writes 24 hours",
+        "new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', hour: 'numeric', minute: 'numeric', hour12: true }).format(Date.UTC(2020, 0, 15, 21, 4)) === '9:04 pm'",
+    ),
+    (
+        "DateTimeFormat, the hour cycle of the locale, named, with a weekday",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: true }).format(Date.UTC(2020, 0, 15, 21, 4)) === 'Wednesday 9:04 PM'",
+    ),
+    (
+        "DateTimeFormat, the calendar of Thailand",
+        "(() => { const f = new Intl.DateTimeFormat('th-TH', { timeZone: 'UTC' }); return f.resolvedOptions().calendar === 'buddhist' && f.format(Date.UTC(2020, 0, 15, 12)) === '15/1/2563'; })()",
+    ),
+    (
+        "DateTimeFormat, the calendar of Iran",
+        "new Intl.DateTimeFormat('fa-IR', { timeZone: 'UTC' }).resolvedOptions().calendar === 'persian'",
+    ),
+    (
+        "DateTimeFormat, the era",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', era: 'short', year: 'numeric', month: 'numeric', day: 'numeric' }).format(Date.UTC(2020, 0, 15, 12)) === '1/15/2020 AD'",
+    ),
+    (
+        "DateTimeFormat, a two-digit year",
+        "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: '2-digit' }).format(Date.UTC(2020, 0, 15, 12)) === '20'",
     ),
 ];
 
