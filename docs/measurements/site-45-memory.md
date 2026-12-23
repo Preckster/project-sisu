@@ -144,6 +144,24 @@ other of these pages reached 8.
 The test pages are `media-limit.html`, `media-feed.html`, `media-reclaim.html`,
 `media-reclaim-errors.html` and `media-click.html` in `preck/headless/tests/pages/`.
 
+Measured with release builds on Linux, software rendering, 23 December 2026.
+
+A test page with N videos in a row, scrolled from top to bottom and back, two runs each. Peak
+memory of the process, and how many videos ended in an error:
+
+| Build | 8 videos | 30 videos |
+| --- | --- | --- |
+| Before (players are not taken back) | 660 and 664 MB | 648 and 662 MB, 22 errors |
+| With players taken back | 703 and 701 MB | 891 and 877 MB, no error |
+
+Site 45 under 4 GB, with the count for each script thread: three runs of 60 seconds, no memory
+kill, no request for a player refused, peak 3.52, 3.63 and 3.77 GiB. That is higher than the 3.1 to
+3.2 GiB above, which counted the players for the whole process, and close to the limit of the run.
+
+Two sites with many videos, scrolled down and up: on coverr.co 37 of 45 videos ended in an error
+before and none with players taken back; on mixkit.co 32 of 40 before and none after. mixkit.co
+sets `preload="none"`, so its videos now fetch nothing until they are played.
+
 What this does not do:
 
 - It bounds the number of players, not their size. Larger videos than this site's take more, and 16
