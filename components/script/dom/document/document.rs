@@ -3954,7 +3954,7 @@ impl Document {
 
     /// How many candidates still wait for painting to report them. For tests.
     pub(crate) fn lcp_candidate_count(&self) -> usize {
-        self.lcp_candidates.borrow().len()
+        self.lcp_candidates.borrow().0.len()
     }
 
     pub(crate) fn store_container_timing_record(
