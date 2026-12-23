@@ -23,6 +23,7 @@ impl App {
     /// Opens the panel of the site button, with the keyboard on its heading (rule SK1), or closes
     /// it if it is open, with the keyboard back on the button (rule SK3).
     pub(super) fn toggle_site_panel(&mut self) -> Task<Message> {
+        self.leave_menu();
         // While a question is open the site button takes the keyboard into it and does not open
         // the panel (rules SP9 and PL6).
         if self.access_state().question.is_some() {

@@ -194,6 +194,8 @@ pub fn shortcut(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<S
         keyboard::Key::Named(Named::ArrowRight) => CommandKey::Right,
         keyboard::Key::Named(Named::ArrowUp) => CommandKey::Up,
         keyboard::Key::Named(Named::ArrowDown) => CommandKey::Down,
+        keyboard::Key::Named(Named::Home) => CommandKey::Home,
+        keyboard::Key::Named(Named::End) => CommandKey::End,
         keyboard::Key::Named(Named::Enter) => CommandKey::Enter,
         keyboard::Key::Named(Named::Escape) => CommandKey::Escape,
         keyboard::Key::Named(Named::Tab) => CommandKey::Tab,

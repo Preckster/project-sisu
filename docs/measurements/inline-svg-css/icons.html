@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>500 small icons</title>
+<!-- 500 icons of 24 pixels, each an inline SVG that gets its colors from the page's CSS.
+     icons.html            20 different icons, 25 times each
+     icons.html?different  500 different icons, so that no two share a picture
+     icons.html?none       500 empty boxes of the same size, to be taken away from the other figures
+     icons.html?dark       as the first, and then the colors of all of them change once -->
+<style>
+  :root { --text: #223344; --accent: #0077cc; }
+  .dark { --text: #ddeeff; --accent: #ffaa33; }
+  body { margin: 8px; color: var(--text); font: 14px sans-serif; }
+  .icon { width: 24px; height: 24px; margin: 2px; display: inline-block; }
+  .line { fill: none; stroke: currentColor; stroke-width: 2; }
+  .dot { fill: var(--accent); }
+</style>
+<body>
+<script>
+  const kind = location.search.slice(1);
+  let html = "";
+  for (let i = 0; i < 500; i++) {
+    const n = kind == "different" ? i : i % 20;
+    const [x, y] = [4 + (n % 16), 4 + Math.floor(n / 16) % 16];
+    const last = 3 + Math.floor(n / 256);
+    html += kind == "none"
+      ? `<span class="icon"></span>`
+      : `<svg class="icon" viewBox="0 0 24 24">` +
+        `<g class="line"><path d="M3 ${y}h18M${x} 3v18"/><circle cx="12" cy="12" r="9"/></g>` +
+        `<circle class="dot" cx="${x}" cy="${y}" r="${last}"/></svg>`;
+  }
+  document.body.innerHTML = html;
+  if (kind == "dark") {
+    window.onload = () => setTimeout(() => document.documentElement.classList.add("dark"), 0);
+  }
+</script>

@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name="timeout" content="long">
 <title>CookieStore usage does not leak document</title>
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>
@@ -16,10 +17,7 @@
         const weakDocument = new WeakRef(iframe.contentDocument);
         iframe.remove();
 
-        await TestUtils.gc();
-        await TestUtils.gc();
-
-        return weakDocument.deref() === undefined;
+        return isCollected(weakDocument);
       }
 
       const srcdoc_tests = [

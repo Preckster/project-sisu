@@ -121,6 +121,14 @@ jobs:
           python3 etc/ci/builds_needed.py --self-test
           python3 etc/ci/builds_needed.py check
 
+      # Reads source files only: one module of components/net opens connections and looks up
+      # names, so that a proxy cannot be passed by. The first command plants such calls in
+      # made-up input and checks that they are found.
+      - name: No second door to the network (etc/ci/check_one_door.py)
+        run: |
+          python3 etc/ci/check_one_door.py --self-test
+          python3 etc/ci/check_one_door.py
+
       - name: Install uv, taplo and cargo-deny
         run: |
           set -euo pipefail

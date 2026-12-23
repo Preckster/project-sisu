@@ -8,7 +8,7 @@
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -19,7 +19,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::connector::{CACertificates, create_http_client, create_tls_config};
-use net::door::{ProxyAddress, ProxyConfig, Refusal, Route};
+use net::door::{Protocol, ProxyAddress, ProxyConfig, Refusal, Route};
 use net::embedder::NetToEmbedderMsg;
 use net::fetch::methods::{FetchContext, WebSocketChannel};
 use net::test_util::{Server, make_server, make_ssl_server};
@@ -65,7 +65,17 @@ fn routes(config: &ProxyConfig) -> (Route, Route) {
 fn proxy(uri: &str) -> Route {
     Route::Proxy(ProxyAddress {
         uri: uri.parse().unwrap(),
-        authorization: None,
+        protocol: Protocol::Http {
+            authorization: None,
+        },
+    })
+}
+
+/// A SOCKS5 proxy at `uri`, which is written with `http:` as it is only connected to.
+fn socks(uri: &str) -> Route {
+    Route::Proxy(ProxyAddress {
+        uri: uri.parse().unwrap(),
+        protocol: Protocol::Socks5 { credentials: None },
     })
 }
 
@@ -200,8 +210,6 @@ fn test_proxy_addresses() {
 
     for (value, reason) in [
         ("https://proxy:3128", Refusal::TlsToProxy),
-        ("socks5://proxy", Refusal::Socks),
-        ("socks5h://proxy", Refusal::Socks),
         ("socks4://proxy", Refusal::UnknownScheme),
         ("socks://proxy", Refusal::UnknownScheme),
         ("ftp://proxy", Refusal::UnknownScheme),
@@ -220,7 +228,10 @@ fn test_proxy_addresses() {
 #[test]
 fn test_proxy_password_of_a_variable_is_used_and_not_printed() {
     let authorization = |value| match routes(&system(&[("all_proxy", value)])).0 {
-        Route::Proxy(address) => address.authorization,
+        Route::Proxy(ProxyAddress {
+            protocol: Protocol::Http { authorization },
+            ..
+        }) => authorization,
         route => panic!("{route:?}"),
     };
 
@@ -718,8 +729,23 @@ fn test_a_proxy_that_fails_never_leads_to_a_direct_connection() {
     ];
     let (port, reached) = trap();
     let mut configs: Vec<ProxyConfig> = failing.iter().map(|proxy| manual(proxy, "")).collect();
+    // SOCKS5 proxies that fail: not there, or at each step of the greeting and the request.
+    configs.push(manual(&format!("socks5://{}", nothing_listens()), ""));
+    let answers: [Vec<&[u8]>; 4] = [
+        // Closes, or answers something else.
+        vec![],
+        vec![b"HTTP/1.1 200 OK\r\n\r\n"],
+        // Takes none of the ways to log in.
+        vec![&[5, 0xff]],
+        // Cannot reach the destination.
+        vec![&[5, 0], &[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]],
+    ];
+    for replies in answers {
+        let proxy = format!("socks5://{}", failing_socks(&replies));
+        configs.push(manual(&proxy, ""));
+    }
     // And nothing to use at all: refused, or no proxy named for the scheme.
-    configs.push(manual("socks5://127.0.0.1:1", "127.0.0.1"));
+    configs.push(manual("socks4://127.0.0.1:1", "127.0.0.1"));
     configs.push(ProxyConfig::new("refuse", "", "", |_| None));
 
     for config in configs {
@@ -752,9 +778,9 @@ fn test_a_proxy_that_fails_never_leads_to_a_direct_connection() {
 fn test_a_refused_request_says_why() {
     for (config, words) in [
         (
-            system(&[("all_proxy", "socks5://user:secret@127.0.0.1:1")]),
-            "Nothing was sent, because the proxy that is set is a SOCKS5 proxy, which this \
-             browser cannot use yet.",
+            system(&[("all_proxy", "socks4://user:secret@127.0.0.1:1")]),
+            "Nothing was sent, because the proxy that is set is of a kind that this browser \
+             cannot use.",
         ),
         (
             manual("http://user:secret@127.0.0.1:1", ""),
@@ -804,6 +830,72 @@ fn test_websocket_goes_through_the_proxy() {
     }
 }
 
+/// A proxy that opens one tunnel. It gives the head of the `CONNECT`, and then what comes through
+/// the tunnel first: the head of a request, or the single byte that starts a TLS handshake.
+fn tunnelling_proxy() -> (String, Receiver<String>, Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (connect_sender, connects) = channel();
+    let (inside_sender, inside) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let _ = connect_sender.send(read_head(&mut stream).unwrap());
+        stream.write_all(TUNNEL.as_bytes()).unwrap();
+        let mut first = vec![0];
+        stream.read_exact(&mut first).unwrap();
+        // 0x16 is a TLS handshake record; anything else is read on as a request head.
+        if first[0] != 0x16 {
+            first.extend(read_head(&mut stream).unwrap().into_bytes());
+        }
+        let _ = inside_sender.send(first);
+    });
+    (address, connects, inside)
+}
+
+/// The whole of a WebSocket goes to the proxy, to a destination that could be reached directly and
+/// to one whose name only the proxy is given: the `ws:` handshake and the TLS of `wss:` are inside
+/// the tunnel. The password of the proxy is in the `CONNECT` and not in the tunnel.
+#[test]
+fn test_websocket_reaches_only_the_proxy() {
+    let (port, reached) = trap();
+    for scheme in ["ws", "wss"] {
+        for host in ["127.0.0.1", "destination.invalid"] {
+            let (address, connects, inside) = tunnelling_proxy();
+            let proxy = format!("http://user:secret@{address}");
+            open_websocket(
+                system(&[("all_proxy", &proxy)]),
+                &format!("{scheme}://{host}:{port}/chat"),
+            );
+
+            let connect = connects.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(
+                connect.starts_with(&format!("CONNECT {host}:{port} HTTP/1.1\r\n")),
+                "{connect}"
+            );
+            assert_eq!(
+                lines_named(&connect, &["proxy-authorization"]),
+                ["Proxy-Authorization: Basic dXNlcjpzZWNyZXQ="],
+            );
+
+            let inside = inside.recv_timeout(Duration::from_secs(10)).unwrap();
+            if scheme == "wss" {
+                assert_eq!(inside, [0x16]);
+            } else {
+                let handshake = String::from_utf8(inside).unwrap();
+                assert!(handshake.starts_with("GET /chat "), "{handshake}");
+                assert!(
+                    lines_named(&handshake, &["proxy-authorization", "authorization"]).is_empty(),
+                    "{handshake}"
+                );
+            }
+        }
+    }
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn test_websocket_without_a_proxy_is_direct() {
     let (port, reached) = trap();
@@ -824,4 +916,245 @@ fn test_proxy_configuration_of_the_preferences() {
 
     assert_eq!(routes(&config), both(proxy("http://proxy:1")));
     assert_eq!(*config.route(false, "example.com"), Route::Direct);
+}
+
+#[test]
+fn test_socks5_addresses() {
+    let read = |value: &str| routes(&manual(value, "")).0;
+
+    for (value, uri) in [
+        ("socks5://proxy", "http://proxy:1080"),
+        ("socks5h://proxy", "http://proxy:1080"),
+        ("SOCKS5://Proxy:9050/", "http://proxy:9050"),
+        // The ports that are usual for web addresses are kept when they are written.
+        ("socks5://proxy:80", "http://proxy:80"),
+        ("socks5://proxy:443", "http://proxy:443"),
+        ("socks5://[2001:db8::1]", "http://[2001:db8::1]:1080"),
+    ] {
+        assert_eq!(read(value), socks(uri), "{value}");
+    }
+
+    // RFC 1929 gives the user name and the password one byte each for their length.
+    let long = "a".repeat(256);
+    for value in [
+        "socks5://proxy:0".to_owned(),
+        "socks5:///proxy".to_owned(),
+        format!("socks5://{long}@proxy"),
+    ] {
+        assert_eq!(read(&value), Route::Refuse(Refusal::Unreadable), "{value}");
+    }
+    let config = system(&[("all_proxy", &format!("socks5://user:{long}@proxy"))]);
+    assert_eq!(routes(&config), both(Route::Refuse(Refusal::Unreadable)));
+}
+
+/// What one connection to the fake SOCKS5 proxy asked for.
+#[derive(Debug)]
+struct Asked {
+    /// The ways to log in that were offered.
+    methods: Vec<u8>,
+    credentials: Option<(String, String)>,
+    /// 1: an IPv4 address, 3: a name, 4: an IPv6 address.
+    address_type: u8,
+    host: String,
+    port: u16,
+}
+
+fn read_bytes(stream: &mut TcpStream, length: usize) -> Vec<u8> {
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).unwrap();
+    bytes
+}
+
+/// A field that begins with its length in one byte.
+fn read_counted(stream: &mut TcpStream) -> Vec<u8> {
+    let length = read_bytes(stream, 1)[0];
+    read_bytes(stream, length.into())
+}
+
+/// A SOCKS5 proxy that opens every tunnel it is asked for. It reports what was asked, and then
+/// the first request head of the tunnel, which it answers with `reply`. A tunnel that carries
+/// TLS has no head to report, and is closed.
+fn fake_socks(reply: &'static str) -> (String, Receiver<Asked>, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (asked_sender, asked) = channel();
+    let (head_sender, heads) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            assert_eq!(read_bytes(&mut stream, 1), [5]);
+            let methods = read_counted(&mut stream);
+            let method = if methods.contains(&2) { 2 } else { 0 };
+            stream.write_all(&[5, method]).unwrap();
+            let credentials = (method == 2).then(|| {
+                assert_eq!(read_bytes(&mut stream, 1), [1]);
+                let user = String::from_utf8(read_counted(&mut stream)).unwrap();
+                let password = String::from_utf8(read_counted(&mut stream)).unwrap();
+                stream.write_all(&[1, 0]).unwrap();
+                (user, password)
+            });
+
+            let request = read_bytes(&mut stream, 4);
+            assert_eq!(request[..3], [5, 1, 0]);
+            let host = match request[3] {
+                1 => Ipv4Addr::from(<[u8; 4]>::try_from(read_bytes(&mut stream, 4)).unwrap())
+                    .to_string(),
+                3 => String::from_utf8(read_counted(&mut stream)).unwrap(),
+                4 => Ipv6Addr::from(<[u8; 16]>::try_from(read_bytes(&mut stream, 16)).unwrap())
+                    .to_string(),
+                other => panic!("address type {other}"),
+            };
+            let port = read_bytes(&mut stream, 2);
+            let _ = asked_sender.send(Asked {
+                methods,
+                credentials,
+                address_type: request[3],
+                host,
+                port: u16::from_be_bytes([port[0], port[1]]),
+            });
+            stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+
+            let mut first = [0];
+            // 22 is the first byte of a TLS handshake.
+            if stream.peek(&mut first).is_ok_and(|read| read == 1) &&
+                first[0] != 22 &&
+                let Some(head) = read_head(&mut stream)
+            {
+                let _ = head_sender.send(head);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        }
+    });
+    (address, asked, heads)
+}
+
+/// A SOCKS5 proxy that answers each message with the next of `replies`, and then closes.
+fn failing_socks(replies: &[&[u8]]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let replies: Vec<Vec<u8>> = replies.iter().map(|reply| reply.to_vec()).collect();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut message = [0; 512];
+            for reply in &replies {
+                if !stream.read(&mut message).is_ok_and(|read| read > 0) {
+                    break;
+                }
+                let _ = stream.write_all(reply);
+            }
+            // Read what was sent, so that closing does not reset the connection.
+            let _ = stream.read(&mut message);
+        }
+    });
+    address
+}
+
+fn next<T>(receiver: &Receiver<T>) -> T {
+    receiver.recv_timeout(Duration::from_secs(10)).unwrap()
+}
+
+/// The names end in `.invalid`, which the system's resolver cannot answer: a door that asked it
+/// would fail, and `localhost`, which it can answer, would arrive as an address.
+#[test]
+fn test_socks5_is_given_names_for_all_four_schemes() {
+    for (url, host, port) in [
+        ("http://destination.invalid/page", "destination.invalid", 80),
+        (
+            "http://destination.invalid:8001/page",
+            "destination.invalid",
+            8001,
+        ),
+        (
+            "https://destination.invalid/page",
+            "destination.invalid",
+            443,
+        ),
+        (
+            "https://destination.invalid:8443/page",
+            "destination.invalid",
+            8443,
+        ),
+        ("ws://destination.invalid/page", "destination.invalid", 80),
+        (
+            "ws://destination.invalid:8001/page",
+            "destination.invalid",
+            8001,
+        ),
+        ("wss://destination.invalid/page", "destination.invalid", 443),
+        ("http://localhost:8001/page", "localhost", 8001),
+        ("https://localhost/page", "localhost", 443),
+        ("ws://localhost:8001/page", "localhost", 8001),
+        ("wss://localhost/page", "localhost", 443),
+    ] {
+        for scheme in ["socks5", "socks5h"] {
+            let (address, asked, heads) = fake_socks(OK);
+            let config = system(&[("all_proxy", &format!("{scheme}://{address}"))]);
+            if url.starts_with("ws") {
+                open_websocket(config, url);
+            } else {
+                let response = get(config, url);
+                // TLS is not answered, so only `http:` gets a response.
+                assert_eq!(
+                    response.get_network_error().is_none(),
+                    url.starts_with("http:"),
+                    "{url}: {response:?}"
+                );
+            }
+
+            let asked = next(&asked);
+            assert_eq!(asked.methods, [0], "{url}");
+            assert_eq!(
+                (asked.address_type, asked.host.as_str(), asked.port),
+                (3, host, port),
+                "{url}"
+            );
+            // The tunnel leads to the destination, which is asked for a path, not an address.
+            if url.starts_with("http:") || url.starts_with("ws:") {
+                let head = next(&heads);
+                assert!(head.starts_with("GET /page HTTP/1.1\r\n"), "{url}: {head}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_socks5_is_given_an_address_that_was_typed_as_numbers() {
+    for (url, address_type, host) in [
+        ("http://192.0.2.1:8001/", 1, "192.0.2.1"),
+        ("http://[2001:db8::1]:8001/", 4, "2001:db8::1"),
+    ] {
+        let (address, asked, _heads) = fake_socks(OK);
+        get(manual(&format!("socks5://{address}"), ""), url);
+        let asked = next(&asked);
+        assert_eq!(
+            (asked.address_type, asked.host.as_str(), asked.port),
+            (address_type, host, 8001)
+        );
+    }
+}
+
+#[test]
+fn test_socks5_password_of_a_variable_is_given_to_the_proxy_only() {
+    let (address, asked, heads) = fake_socks(OK);
+    let config = system(&[("all_proxy", &format!("socks5://user:p%40ss@{address}"))]);
+    let printed = format!("{config:?}");
+    assert!(
+        !printed.contains("p@ss") && !printed.contains("p%40ss"),
+        "{printed}"
+    );
+
+    let response = get(config, "http://destination.invalid/");
+    assert!(response.get_network_error().is_none(), "{response:?}");
+    let asked = next(&asked);
+    assert_eq!(asked.methods, [2]);
+    assert_eq!(asked.credentials, Some(("user".into(), "p@ss".into())));
+    let head = next(&heads);
+    assert!(
+        lines_named(&head, &["proxy-authorization", "authorization"]).is_empty(),
+        "{head}"
+    );
 }
