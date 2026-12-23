@@ -30,6 +30,7 @@ use std::cell::Cell;
 use std::ptr::NonNull;
 
 use js::context::JSContext;
+use js::dom::create_window_checked_handler as create_window_checked_handler_object;
 use js::dom::interface::{
     ConstantGroup, FactoryFunction, InterfaceObjects, InterfaceSpec, JsObject, JsValue, Member,
     NativeFn, PrototypeBase, create_callback_interface_object,
@@ -38,7 +39,6 @@ use js::dom::interface::{
     define_legacy_window_aliases as define_legacy_window_aliases_of, define_members,
     define_unscopables as define_unscopables_of, prototype_of_new_target,
 };
-use js::dom::create_window_checked_handler as create_window_checked_handler_object;
 use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
 use js::dom::{
     ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,

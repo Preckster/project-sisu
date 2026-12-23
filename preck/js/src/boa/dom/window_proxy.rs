@@ -401,15 +401,15 @@ fn install_traps(
                 // The `Proxy`'s target: the empty object of a window proxy, which says where to forward, or the
                 // wrapper of a `Location`, which is what is forwarded to.
                 let data = args.first().and_then(JsValue::as_object);
-                let found = data.as_ref().and_then(|data| {
-                    match data.downcast_ref::<WindowProxyData>() {
-                        Some(window) => {
-                            let global = window.target.borrow().clone()?;
-                            Some((global.clone(), global))
-                        },
-                        None => Some((window_of_wrapper(data)?, data.clone())),
-                    }
-                });
+                let found =
+                    data.as_ref()
+                        .and_then(|data| match data.downcast_ref::<WindowProxyData>() {
+                            Some(window) => {
+                                let global = window.target.borrow().clone()?;
+                                Some((global.clone(), global))
+                            },
+                            None => Some((window_of_wrapper(data)?, data.clone())),
+                        });
                 let (global, target) = found.ok_or_else(|| {
                     JsNativeError::typ()
                         .with_message("not the trap of a window proxy or of a `Location`")
