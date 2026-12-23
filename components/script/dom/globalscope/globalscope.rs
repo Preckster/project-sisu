@@ -2828,11 +2828,25 @@ impl GlobalScope {
     ) -> Result<(), JavaScriptEvaluationError> {
         run_a_script::<DomTypeHolder, _, _>(cx, self, |cx| {
             let compiled = js::rust::compile_script(cx, &code, filename, 1);
-            if compiled.parse_error().is_some() {
+            if let Some(parse_error) = compiled.parse_error() {
                 debug!("error compiling Dom string");
-                // Running a script that was not parsed throws the error.
+                // Running a script that was not parsed throws the error. Its place is the compiled script's to
+                // tell, as in `ClassicScript::report_the_error`.
                 let _ = js::rust::execute_script(cx, &compiled, None);
-                report_pending_exception(cx);
+                rooted!(&in(cx) let mut error = UndefinedValue());
+                if js::rust::error_info_from_exception_stack(cx, error.handle_mut()).is_some() {
+                    let error_info = ErrorInfo {
+                        message: parse_error.message.clone(),
+                        filename: parse_error.filename.clone(),
+                        lineno: parse_error.line,
+                        column: parse_error.col,
+                    };
+                    GlobalScope::from_current_realm(cx).report_an_error(
+                        cx,
+                        error_info,
+                        error.handle(),
+                    );
+                }
                 return Err(JavaScriptEvaluationError::CompilationFailure);
             }
 
