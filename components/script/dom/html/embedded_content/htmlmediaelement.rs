@@ -3002,6 +3002,15 @@ impl HTMLMediaElement {
             return;
         }
 
+        // GStreamer stops at the end and then reports position 0. An element that has ended
+        // stays at the end until it is sought, with or without its player.
+        if position == 0. &&
+            self.direction_of_playback() == PlaybackDirection::Forwards &&
+            self.ended_playback(LoopCondition::Ignored)
+        {
+            return;
+        }
+
         let _ = self
             .played
             .borrow_mut()

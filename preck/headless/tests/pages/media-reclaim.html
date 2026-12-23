@@ -44,6 +44,13 @@
     var end = next(ended, "ended");
     await ended.play();
     await end;
+    // The player stops at its end and then reports the start; the element stays at the end.
+    await sleep(300);
+    expect("ended a while later", ended.ended, true);
+    end = next(ended, "ended");
+    await ended.play();
+    await end;
+    await sleep(300);
     for (var i = 2; i < VIDEOS + 2; i++) {
       videos[i].scrollIntoView();
       await videos[i].play();
