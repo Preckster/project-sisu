@@ -518,7 +518,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             // `ReflectorBase`, and the allocation is traced as what it was made as.
             unsafe { Dom::cast_unchecked::<ReflectorBase>(handle) }
         };
-        let hooks = crate::boa::jobs::host_hooks(ctx)
+        let hooks = crate::boa::jobs::hooks_of(ctx)
             .expect("the context is a runtime's, whose host hooks make a global object");
         *hooks.pending_global.borrow_mut() = Some(PendingGlobal {
             base: base.clone(),

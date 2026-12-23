@@ -392,6 +392,40 @@ impl Paint {
         }
     }
 
+    /// The address field: the site button, the text and the star in one box. It is on the
+    /// surface, and on the background while it has the keyboard.
+    pub fn address_box(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(if focused {
+                Role::Background
+            } else {
+                Role::Field
+            }))),
+            border: self.edge(Role::Edge, look::FIELD_RADIUS),
+            ..container::Style::default()
+        }
+    }
+
+    /// The text field inside [`Paint::address_box`], with no face and no line of its own. At
+    /// rest its text is not drawn: `resting_view.rs` draws the address over it.
+    pub fn address_text(
+        self,
+        resting: bool,
+    ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+        let field = self.field();
+        move |theme, status| {
+            let mut style = field(theme, status);
+            style.background = Background::Color(Color::TRANSPARENT);
+            style.border.width = 0.0;
+            if resting {
+                style.value = Color::TRANSPARENT;
+                style.selection = Color::TRANSPARENT;
+            }
+            style
+        }
+    }
+
     /// The line that moves along the lower edge of the toolbar while a page loads (rule NG1): one
     /// colour, of the palette, with no edge.
     pub fn loading(self) -> impl Fn(&Theme) -> container::Style {

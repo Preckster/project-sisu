@@ -516,6 +516,10 @@ struct Held {
     namespaces_given: VecDeque<Instant>,
     /// The names of the memory reporters that the process registered (check 31).
     reporters: HashSet<String>,
+    /// The names that the collection of the process took out of `reporters`, and whose
+    /// `UnregisterReporter` the process may still have on its way (check 31). Nothing is added to
+    /// `reporters` after the collection, so this holds at most [`MOST_REPORTERS`].
+    collected_reporters: HashSet<String>,
     /// How many font keys and font instance keys the font service has given the process
     /// (check 32).
     font_keys: usize,
@@ -1688,8 +1692,23 @@ impl ProcessRecord {
 
     /// Take every reporter off the record and return the names. After [`ProcessRecord::close`]
     /// none is added again, so what this returns is all that the process had in the profiler.
+    /// The names are kept as collected ones ([`ProcessRecord::reporter_was_collected`]).
     pub(crate) fn take_reporters(&self) -> Vec<String> {
-        self.held().reporters.drain().collect()
+        let mut held = self.held();
+        let names: Vec<String> = held.reporters.drain().collect();
+        held.collected_reporters.extend(names.iter().cloned());
+        names
+    }
+
+    /// Whether [`ProcessRecord::take_reporters`] took the reporter `name` out and the process
+    /// has not unregistered it since.
+    pub(crate) fn reporter_was_collected(&self, name: &str) -> bool {
+        self.held().collected_reporters.contains(name)
+    }
+
+    /// The process has sent its own `UnregisterReporter` for a collected name: one for each.
+    pub(crate) fn forget_collected_reporter(&self, name: &str) {
+        self.held().collected_reporters.remove(name);
     }
 
     /// Whether this process registered the reporter `name`; take it off the record if it did.
