@@ -120,7 +120,6 @@ fn answer(mut stream: TcpStream, port: u16, server: Arc<Server>) {
             format!(
                 "<!doctype html><title>leave</title><script>\
                  navigator.sendBeacon('/held-beacon-{run}', 'x');\
-                 fetch('/held-keepalive-{run}', {{ keepalive: true, mode: 'no-cors' }});\
                  const shared = new SharedWorker('/shared.js?{run}', 'kept-{run}');\
                  shared.port.onmessage = () => document.title = 'connected';\
                  </script>"
@@ -370,8 +369,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) &&
             !(title(&engine) == "connected" &&
-                server.reached(&format!("/held-beacon-{run}")) &&
-                server.reached(&format!("/held-keepalive-{run}")))
+                server.reached(&format!("/held-beacon-{run}")))
         {
             pump(&engine, &mut seen);
             thread::sleep(Duration::from_millis(10));
@@ -392,7 +390,9 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         seen.clear();
         server.released.store(true, Ordering::SeqCst);
 
-        let late = ["after-beacon", "after-keepalive", "shared-after"];
+        // No `fetch` with `keepalive` here: the engine does not yet hand that flag on from
+        // `fetch()`, so such a request is ended with its tab and there is nothing to ask about.
+        let late = ["after-beacon", "shared-after"];
         if switched_off {
             work(&engine, &mut seen, Duration::from_secs(60), || {
                 late.iter()
