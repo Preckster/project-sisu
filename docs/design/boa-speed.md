@@ -307,6 +307,53 @@ One topic of the fork in three pull requests, on top of steps 1 and 2: the check
 - The time that a function takes when it is parsed at its call is in the rows of the visits, but not in the row of `Script::parse`.
 - Measured with the fork's commit `fe7332aa`. The check changed once more in the review (`98669406`): it refuses fewer right scripts. Test262, the tests and the random programs ran again on that state, the times did not.
 
+### Step 4: the build settings
+
+Issue [#751](https://github.com/preck-dev/project-sisu/issues/751). `preck-js-measure` with Boa from the fork's `preck-0.22` (`0534f7d3`, late functions off) and Rust 1.99.1, all 99 heavy sites of the second recording, five runs in turns, 23 December 2026, Linux, 32 processors. "base" is Cargo's own release build: no link-time optimisation across crates, 16 codegen units. Processor time, times less than base, from the medians ([`step4-all-sites.tsv`](../measurements/boa-speed/step4-all-sites.tsv)):
+
+| Settings | First visit | Later visit | Hot loops | Size of the program, MB |
+| --- | ---: | ---: | ---: | ---: |
+| base | 1.00 | 1.00 | 1.00 | 33.7 |
+| thin | 1.03 | 1.03 | 1.19 | 33.5 |
+| fat | 1.08 | 1.06 | 1.24 | 30.9 |
+| one codegen unit | 1.03 | 1.00 | 1.07 | 27.5 |
+| thin, one unit | 1.04 | 1.03 | 1.17 | 27.5 |
+| **fat, one unit (in `[profile.release]` now)** | **1.04** | **1.02** | **1.34** | 27.2 |
+| thin, one unit, with a profile | 1.24 | 1.22 | 1.12 | 27.6 |
+| fat, one unit, with a profile | 1.24 | 1.26 | 1.20 | 26.8 |
+| fat, one unit, with a profile from public code only | 1.26 | 1.26 | 1.60 | 26.7 |
+
+- **The settings alone give little on pages**, less than the 1.10 that was measured before step 1. Within each of the five runs fat with one unit was 1.04 to 1.05 times on a first visit, and fat with 16 units 1.06 to 1.08. The hot loops vary far more (fat with one unit 1.14 to 1.38).
+- **Why fat with one unit, and not fat alone:** fat alone was about 3% ahead on pages, but it needs 12 minutes more to build the window on Windows and commits 16.7 GB of memory there, more than the 16 GB that the runner has.
+- **Today's engine does not get slower and does not get faster.** SpiderMonkey with the same six settings, in turns: every figure on pages is 0.99 to 1.01 times base, on the hot loops 0.96 to 1.04 ([`step4-spidermonkey.tsv`](../measurements/boa-speed/step4-spidermonkey.tsv)). Its engine is C++, which these settings of Cargo do not build. People get a smaller program today, and the speed when Boa is the engine.
+- **`checked-release`**, which the automated tests use, keeps Cargo's own two settings. No check of a pull request builds with `release`, so none gets slower.
+
+What it costs to build the window (`preck-shell`, SpiderMonkey) on Windows, on a runner like that of the release build (4 processors, 16 GB), one build each:
+
+| Settings | Seconds | Peak committed memory, GB | `preck-shell.exe`, MB |
+| --- | ---: | ---: | ---: |
+| base | 1,901 | 14.9 | 173.2 |
+| thin | 2,152 | 14.8 | 176.1 |
+| fat | 3,037 | 16.7 | 170.8 |
+| one codegen unit | 1,617 | 14.9 | 160.5 |
+| thin, one unit | 2,410 | 14.9 | 168.4 |
+| fat, one unit | 2,301 | 14.8 | 162.4 |
+
+@@LINUX@@
+
+@@STEP3@@
+
+#### The profile: a proposal, not built
+
+A profile (profile-guided optimisation) is what brings the larger part: about 1.25 times on pages with Boa, against 1.04 without it.
+
+- **What it is trained on:** public JavaScript libraries, each pinned by version and SHA-256, and one script of our own that uses them and the language. In the measurement these were jQuery, lodash, Moment, React, React DOM's server renderer, Vue, D3 and three.js, and the training took 17 seconds. It gave as much on pages as a profile from the scripts of 73 recorded sites outside the benchmark (1.26 and 1.24). So no script of a site is needed, and nothing private enters a release.
+- **In the release workflow:** build with `-Cprofile-generate`, run the training, merge with `llvm-profdata` (the `llvm-tools` component of the pinned toolchain), build again with `-Cprofile-use`. The training must run in the program that ships, or one that compiles the engine's crates in the same way, or the profile may not fit them. That is not tried: the measurement trained `preck-js-measure`.
+- **How it stays up to date:** it is made new in every release build, from the source that is built. No profile is checked in. A library is moved to a newer version like any pinned download, in a pull request.
+- **Repeatable:** the inputs are pinned, but two training runs need not count exactly the same. So the release attaches the merged profile (6.5 MB for `preck-js-measure`) beside the zip; with the same commit, toolchain and profile the second build can be made again. Whether the program then comes out byte for byte the same is not checked, as it is not for today's build.
+- **What it costs:** two builds in place of one, so the job's time limit goes up. @@WINPGO@@
+- **When:** with the switch to Boa as the shipped engine. Before that it would train Boa code that people do not get.
+
 ### The distance to 100 times
 
 | Measure | Now, against the baseline | Still missing |
@@ -331,7 +378,7 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | 1 | The scope search, the copies of the tree, the lexer, one loop for operators | first, later | **done: 1.90 times** | section 5 |
 | 2 | `JSON.parse`, regular expressions, the search in a text | hot loops | **done: 2.1 to 2.8 times** | section 5 |
 | 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | **done: 1.85 times** | sections 5 and 8 |
-| 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. Measure again after step 3. The profile-guided part makes the release build a two-step one, which is a question for whoever owns the release workflow |
+| 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. **The settings are done: 1.04 times on pages, 1.34 on hot loops** (section 5). The profile, about 1.25 on pages, is a proposal there |
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3 |
 | 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
 | 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
