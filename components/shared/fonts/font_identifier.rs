@@ -205,15 +205,31 @@ mod platform {
         /// The FontDescriptor of this font.
         #[ignore_malloc_size_of = "dwrote does not support MallocSizeOf"]
         pub font_descriptor: Arc<FontDescriptor>,
+        /// The index of the face in its file, which the process that lists the fonts finds out,
+        /// so that a content process does not have to ask DirectWrite for the system's fonts.
+        pub face_index: u32,
     }
 
     impl LocalFontIdentifier {
-        pub fn index(&self) -> u32 {
-            FontCollection::system()
-                .font_from_descriptor(&self.font_descriptor)
+        /// The identifier of the system font that `font_descriptor` names. This asks DirectWrite
+        /// for the system's fonts and opens the font's file, so it is for the process that lists
+        /// the fonts and not for a content process.
+        pub fn new(font_descriptor: FontDescriptor) -> Self {
+            // The same way to the face as in `font_data_and_index`, so that the index is that of
+            // the file whose bytes are sent.
+            let face_index = FontCollection::system()
+                .font_from_descriptor(&font_descriptor)
                 .ok()
                 .flatten()
-                .map_or(0, |font| font.create_font_face().get_index())
+                .map_or(0, |font| font.create_font_face().get_index());
+            Self {
+                font_descriptor: Arc::new(font_descriptor),
+                face_index,
+            }
+        }
+
+        pub fn index(&self) -> u32 {
+            self.face_index
         }
 
         pub fn native_font_handle(&self) -> NativeFontHandle {

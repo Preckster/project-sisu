@@ -1534,6 +1534,10 @@ impl Default for ContentProcessParameters {
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
+    // Under the Windows lockdown token no library can be loaded any more.
+    #[cfg(windows)]
+    fonts::load_before_lockdown();
+
     let bootstrap = preck_process::enter::<UnprivilegedContent>(token)
         .expect("Failed to start this process as a content process.");
     opts::initialize_options(bootstrap.payload().opts());

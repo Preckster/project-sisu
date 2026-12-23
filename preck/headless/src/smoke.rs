@@ -56,6 +56,11 @@ pub struct SmokeOptions {
     pub skip_isolation: bool,
 }
 
+/// The pages of the smoke test that hold text, which have to be drawn the same under the token
+/// that is proposed for Windows.
+#[cfg(windows)]
+const TEXT_PAGES: [&str; 5] = ["fonts", "hello", "layout", "text", "variable-font"];
+
 /// The outcome of one check.
 #[derive(Debug)]
 pub struct CheckResult {
@@ -130,6 +135,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     #[cfg(windows)]
     if options.load.shell.sandbox {
         report(check_windows_pieces(&server, &pages[0], &options.load));
+        if options.load.shell.multiprocess {
+            for page in TEXT_PAGES {
+                report(check_text_under_the_first_shape(&server, page, options));
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if options.load.shell.sandbox && options.load.shell.multiprocess {
@@ -1616,6 +1626,109 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
                 ));
             }
         }
+    }
+    result
+}
+
+/// A page of text is drawn the same, to the byte, with the pieces that are turned on and under
+/// the first shape of the lockdown that is proposed, in which the content process can open no
+/// file and load no library (issue #943). The page's rules must hold in both runs, so that two
+/// empty pictures do not pass, and each content process of the second run must be at untrusted
+/// integrity, so that two runs without the shape do not pass either.
+#[cfg(windows)]
+fn check_text_under_the_first_shape(
+    server: &Server,
+    name: &str,
+    options: &SmokeOptions,
+) -> CheckResult {
+    use crate::shell::{
+        UNTRUSTED_INTEGRITY, WINDOWS_FIRST_SHAPE, WINDOWS_PIECES_VARIABLE, integrity_level,
+    };
+
+    let mut result = CheckResult {
+        name: format!("lockdown: {name}.html is drawn the same under the first shape of the token"),
+        problems: Vec::new(),
+    };
+    let expectation = match fs::read_to_string(options.pages_dir.join(format!("{name}.expect")))
+        .map_err(Error::from)
+        .and_then(|source| Expectation::parse(&source))
+    {
+        Ok(expectation) => expectation,
+        Err(error) => {
+            result.problems.push(format!("{name}.expect: {error}"));
+            return result;
+        },
+    };
+    let url = server.url(&format!("/{name}.html"));
+    let load = |shape: Option<&str>| -> Result<_> {
+        let mut load = options.load.clone();
+        if let Some(shape) = shape {
+            load.shell
+                .environment
+                .push((WINDOWS_PIECES_VARIABLE.to_owned(), shape.to_owned()));
+        }
+        let mut run = Run::start(&load)?;
+        let read = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        })
+        .and_then(|page| {
+            let mut levels = Vec::new();
+            for pid in run.content_processes()? {
+                levels.push(integrity_level(pid)?);
+            }
+            Ok((page, levels))
+        });
+        run.finish();
+        read
+    };
+    let (turned_on, first_shape) = match (load(None), load(Some(WINDOWS_FIRST_SHAPE))) {
+        (Ok((turned_on, _)), Ok((first_shape, levels))) => {
+            if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
+                result.problems.push(format!(
+                    "the content processes of the second run are not under the first shape: \
+                     integrity levels {levels:x?}"
+                ));
+            }
+            (turned_on, first_shape)
+        },
+        (turned_on, first_shape) => {
+            for (which, run) in [
+                ("with the pieces that are turned on", turned_on),
+                ("under the first shape", first_shape),
+            ] {
+                if let Err(error) = run {
+                    result
+                        .problems
+                        .push(format!("could not load the page {which}: {error}"));
+                }
+            }
+            return result;
+        },
+    };
+    if let Some(out_dir) = &options.out_dir {
+        let _ = fs::write(
+            out_dir.join(format!("{name}-first-shape.png")),
+            &first_shape.screenshot_png,
+        );
+    }
+    for problem in expectation.check(&first_shape.text, &first_shape.screenshot_png) {
+        result
+            .problems
+            .push(format!("under the first shape: {problem}"));
+    }
+    if first_shape.text != turned_on.text {
+        result.problems.push(format!(
+            "the text differs: {:?} under the first shape, {:?} without it",
+            shortened(&first_shape.text),
+            shortened(&turned_on.text)
+        ));
+    }
+    if first_shape.screenshot_png != turned_on.screenshot_png {
+        result
+            .problems
+            .push("the picture differs from the one without the shape".to_owned());
     }
     result
 }

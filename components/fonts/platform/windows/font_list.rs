@@ -2,8 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::sync::Arc;
-
 use dwrote::{Font, FontCollection, FontStretch, FontStyle};
 use fonts_traits::LocalFontIdentifier;
 use servo_base::text::{UnicodeBlock, UnicodeBlockMethod, unicode_plane};
@@ -40,9 +38,7 @@ where
                 continue;
             };
             let template_descriptor = font_template_descriptor_from_font(&font);
-            let local_font_identifier = LocalFontIdentifier {
-                font_descriptor: Arc::new(font.to_descriptor()),
-            };
+            let local_font_identifier = LocalFontIdentifier::new(font.to_descriptor());
             callback(FontTemplate::new(
                 FontIdentifier::Local(local_font_identifier),
                 template_descriptor,

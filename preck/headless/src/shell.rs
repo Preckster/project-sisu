@@ -683,6 +683,12 @@ fn end_process(_pid: u32) {}
 pub const WINDOWS_PIECES_TURNED_ON: &str =
     "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
 
+/// The first shape of the lockdown that is proposed (`docs/design/process-lockdown-windows.md`,
+/// section 5.3), with the policy of the system's fonts, which `--sandbox` already turns on. It is
+/// not turned on: the smoke test names it to see that pages of text are drawn under it.
+pub const WINDOWS_FIRST_SHAPE: &str =
+    "lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles";
+
 /// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
 /// inherits it from this program, so what the smoke test expects follows it.
 pub const WINDOWS_PIECES_VARIABLE: &str = "PRECK_WINDOWS_LOCKDOWN";
