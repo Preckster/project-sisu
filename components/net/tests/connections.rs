@@ -432,7 +432,8 @@ fn test_a_fetch_cancelled_in_the_queue_leaves_it() {
 }
 
 /// A server may answer before it has the whole body of the request; the fetch then waits for the
-/// rest of that body.
+/// rest of that body. The connection may go on waiting for it after the fetch is cancelled, but no
+/// request is on it, so it makes room for the next one.
 #[test]
 fn test_a_fetch_cancelled_while_its_request_body_is_sent_gives_its_place_back() {
     let (client, limits) = client(1, 1);
@@ -454,5 +455,10 @@ fn test_a_fetch_cancelled_while_its_request_body_is_sent_gives_its_place_back() 
         response.get_network_error(),
         Some(&NetworkError::LoadCancelled)
     );
+    let (other, asked) = silent_server("");
+    let (next, next_response) = cancellable(&client, &other, None);
+    asked.recv_timeout(WAIT).unwrap();
+    next.cancel();
+    next_response.recv_timeout(WAIT).unwrap();
     assert_nothing_is_held(&limits);
 }
