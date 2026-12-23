@@ -1868,6 +1868,19 @@ impl ProcessRecord {
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
 
+    /// Say in the log that `channel` itself failed, and not one message of it, so its gate has
+    /// ended. It is no refusal: the process need not have done anything wrong.
+    pub(crate) fn note_channel_failed(&self, channel: &'static str, error: &std::io::Error) {
+        if !self.log {
+            return;
+        }
+        let line = format!(
+            "preck-broker: content process {}: the channel {channel} failed, and its gate ends: {error}\n",
+            self.label
+        );
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+
     /// Say that a message of this process passed the first process's rule on `channel` and was
     /// passed on. Kept once for each channel, and written to the log once for each channel when
     /// [`announce_passes`](ProcessRecord::announce_passes) is on: the line is how a test of the

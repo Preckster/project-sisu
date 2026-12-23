@@ -409,6 +409,12 @@ pub fn namespace_gate_at(
                         None => match receiver.recv() {
                             Ok(received) => Ok(received),
                             Err(generic_channel::ReceiveError::Disconnected) => return,
+                            // The channel itself has failed: the end, as in the other gates
+                            // (`gate_direct`).
+                            Err(generic_channel::ReceiveError::Io(error)) => {
+                                record.note_channel_failed(NAMESPACE, &error);
+                                return;
+                            },
                             Err(error) => Err(error),
                         },
                         Some(look) => match receiver.try_recv_timeout(look) {
@@ -417,6 +423,12 @@ pub fn namespace_gate_at(
                             Err(generic_channel::TryReceiveError::ReceiveError(
                                 generic_channel::ReceiveError::Disconnected,
                             )) => return,
+                            Err(generic_channel::TryReceiveError::ReceiveError(
+                                generic_channel::ReceiveError::Io(error),
+                            )) => {
+                                record.note_channel_failed(NAMESPACE, &error);
+                                return;
+                            },
                             Err(generic_channel::TryReceiveError::ReceiveError(error)) => {
                                 Err(error)
                             },

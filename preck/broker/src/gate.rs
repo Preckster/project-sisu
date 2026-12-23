@@ -36,7 +36,8 @@ use crate::record::ProcessRecord;
 ///
 /// The thread ends when every copy of the returned sender is gone: the content process's, which
 /// goes with the process, and the first process's, which is dropped once the process has been
-/// started.
+/// started. It ends too when the channel itself fails (`ReceiveError::Io`), and says so in the log;
+/// a message that does not read is refused, and the thread reads on.
 ///
 /// **Since #511 every gate reads its channel itself** ([`gate_direct`]): the senders that a
 /// message carries can be replaced only by the thread that reads the message, and the IPC router
@@ -191,6 +192,13 @@ where
                         Ok(message) => Ok(message),
                         // Every copy of the sender is gone: the process has ended.
                         Err(generic_channel::ReceiveError::Disconnected) => break,
+                        // The channel itself has failed, not one message of it. It may never
+                        // work again, and then every read fails at once: a gate that read on
+                        // would keep a core busy for ever. So this is the end of it too.
+                        Err(generic_channel::ReceiveError::Io(error)) => {
+                            record.note_channel_failed(channel, &error);
+                            break;
+                        },
                         Err(error) => Err(error),
                     };
                     match (received, scope.turned_away()) {
