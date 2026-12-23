@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 /// What the child is to do before it enters its lockdown, in this variable.
 pub const BEFORE_VARIABLE: &str = "PRECK_PROCESS_TEST_MEDIA_BEFORE";
 
+/// The value of [`BEFORE_VARIABLE`] that asks the child, once it is locked down, only to fill
+/// sockets with descriptors and to say what came of it (the test of F37).
+pub const FLOOD_DESCRIPTORS: &str = "flood-descriptors";
+
 /// The first argument of the child that is to do nothing but hold as many threads as the second
 /// argument says.
 pub const HOLD_THREADS_ARGUMENT: &str = "--hold-threads";

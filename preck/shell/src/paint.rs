@@ -19,6 +19,12 @@ use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
 
+#[cfg(test)]
+thread_local! {
+    /// How many lit rings this thread has styled, for `ring_tests.rs`.
+    pub(crate) static LIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The colours of the variant that is on. It is `Copy`, and each style is a closure that holds a
 /// copy, so a window page and the toolbar are drawn from the same one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +40,19 @@ impl Paint {
     pub fn colour(&self, role: Role) -> Color {
         let [red, green, blue, opaque] = self.colours.get(role);
         Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0)
+    }
+
+    /// A square of one colour with the palette's line round it: a sample of a palette.
+    pub fn swatch(self, role: Role) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(self.colour(role).into()),
+            border: Border {
+                color: self.colour(Role::Edge),
+                width: look::EDGE_WIDTH,
+                radius: look::SMALL_RADIUS.into(),
+            },
+            ..container::Style::default()
+        }
     }
 
     /// Iced's theme, made of the same colours.
@@ -189,6 +208,10 @@ impl Paint {
     /// The ring that shows which control has the keyboard. It is there, transparent, when the
     /// control does not have it, so that nothing moves when it does.
     pub fn ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        #[cfg(test)]
+        if focused {
+            LIT.set(LIT.get() + 1);
+        }
         move |_| container::Style {
             border: Border {
                 color: if focused {

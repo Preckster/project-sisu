@@ -324,6 +324,15 @@ struct SharedWorkerChannels {
     script_to_constellation: ScriptToConstellationSender,
 }
 
+/// Who asks for a load. Only the person's replaces a page that is still pending.
+#[derive(Clone, Copy, PartialEq)]
+enum LoadAskedBy {
+    /// The embedder, for an address that the person asks for.
+    Person,
+    /// A page, by any of its ways to navigate.
+    Page,
+}
+
 /// The `Constellation` itself. In the servo browser, there is one
 /// constellation, which maintains all of the browser global data.
 /// In embedded applications, there may be more than one constellation,
@@ -591,6 +600,9 @@ pub struct Constellation<STF, SWF> {
     /// A list of URLs that can access privileged internal APIs.
     pub(crate) privileged_urls: Vec<ServoUrl>,
 
+    /// Whether no proxy is set, which every content process is told (XP12).
+    pub(crate) connection_is_direct: bool,
+
     /// The [`ImageCacheFactory`] to use for all `ScriptThread`s when we are running in
     /// single-process mode. In multi-process mode, each process will create its own
     /// [`ImageCacheFactoryImpl`].
@@ -666,6 +678,9 @@ pub struct InitialConstellationState {
 
     /// A list of URLs that can access privileged internal APIs.
     pub privileged_urls: Vec<ServoUrl>,
+
+    /// Whether no proxy is set.
+    pub connection_is_direct: bool,
 
     /// The async runtime.
     pub async_runtime: Box<dyn AsyncRuntime>,
@@ -839,6 +854,7 @@ where
                     async_runtime: state.async_runtime,
                     event_loop_join_handles: Default::default(),
                     privileged_urls: state.privileged_urls,
+                    connection_is_direct: state.connection_is_direct,
                     image_cache_factory: Arc::new(ImageCacheFactoryImpl::new(
                         state.image_codec.clone(),
                         broken_image_icon_data,
@@ -1504,9 +1520,8 @@ where
             EmbedderToConstellationMessage::AllowNavigationResponse(pipeline_id, allowed) => {
                 self.handle_allow_navigation_response(pipeline_id, allowed);
             },
-            // Load a new page from a typed url
-            // If there is already a pending page (self.pending_changes), it will not be overridden;
-            // However, if the id is not encompassed by another change, it will be.
+            // Load a new page from a typed url.
+            // It replaces a page of the tab that is still pending (self.pending_changes).
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
 
@@ -1517,9 +1532,8 @@ where
                 let ctx_id = BrowsingContextId::from(webview_id);
                 let pipeline_id = match self.browsing_contexts.get(&ctx_id) {
                     Some(ctx) => ctx.pipeline_id,
-                    None => {
-                        return warn!("{}: LoadUrl for unknown browsing context", webview_id);
-                    },
+                    // The first page of the tab is still pending.
+                    None => return self.replace_first_page(webview_id, load_data),
                 };
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
@@ -1529,6 +1543,7 @@ where
                     load_data,
                     NavigationHistoryBehavior::Push,
                     TargetSnapshotParams::default(),
+                    LoadAskedBy::Person,
                 );
             },
             // Create a new top level browsing context. Will use response_chan to return
@@ -3845,6 +3860,7 @@ where
             return warn!("failed browsing context is missing");
         };
         let viewport_details = browsing_context.viewport_details;
+        let is_private = browsing_context.is_private;
         let pipeline_id = browsing_context.pipeline_id;
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -3881,7 +3897,6 @@ where
             ..old_load_data.clone()
         };
 
-        let is_private = false;
         self.new_pipeline(
             new_pipeline_id,
             browsing_context_id,
@@ -3907,6 +3922,7 @@ where
             replace: Some(NeedsToReload::Yes(old_pipeline_id, old_load_data)),
             new_browsing_context_info: None,
             viewport_details,
+            entry_behind: None,
         });
     }
 
@@ -4165,6 +4181,7 @@ where
                 upgrade_insecure_navigations_set: HashSet::new(),
             }),
             viewport_details,
+            entry_behind: None,
         });
         self.webviews.insert(webview_id, new_webview);
 
@@ -4401,6 +4418,7 @@ where
             // Browsing context for iframe already exists.
             new_browsing_context_info: None,
             viewport_details: load_info.viewport_details,
+            entry_behind: None,
         });
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
@@ -4950,6 +4968,60 @@ where
         }
     }
 
+    /// Load an address that the person asks for into a tab whose first page has not come yet, so
+    /// that it has no browsing context. The new page takes the place of the pending one, with what
+    /// the tab was made with.
+    #[servo_tracing::instrument(skip_all)]
+    fn replace_first_page(&mut self, webview_id: WebViewId, load_data: LoadData) {
+        let browsing_context_id = BrowsingContextId::from(webview_id);
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return warn!("{}: LoadUrl for unknown WebView", webview_id);
+        };
+        let mut superseded_pending_changes =
+            webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
+        let Some((new_browsing_context_info, viewport_details)) =
+            superseded_pending_changes.iter_mut().find_map(|change| {
+                let info = change.new_browsing_context_info.take()?;
+                Some((info, change.viewport_details))
+            })
+        else {
+            return warn!("{}: LoadUrl for unknown browsing context", webview_id);
+        };
+        // A resize that came while there was no browsing context is kept here.
+        let viewport_details = webview
+            .take_pending_viewport_details(&browsing_context_id)
+            .unwrap_or(viewport_details);
+        let is_private = new_browsing_context_info.is_private;
+
+        let new_pipeline_id = PipelineId::new();
+        webview.add_pending_change(SessionHistoryChange {
+            webview_id,
+            browsing_context_id,
+            new_pipeline_id,
+            replace: None,
+            new_browsing_context_info: Some(new_browsing_context_info),
+            viewport_details,
+            entry_behind: None,
+        });
+        // Report the navigation before creating the pipeline.
+        self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
+        self.new_pipeline(
+            new_pipeline_id,
+            browsing_context_id,
+            webview_id,
+            None,
+            None,
+            viewport_details,
+            load_data,
+            is_private,
+            TargetSnapshotParams::default(),
+            None,
+        );
+        for change in superseded_pending_changes {
+            self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
+        }
+    }
+
     /// Perform a navigation previously requested by script, if approved by the embedder.
     /// If there is already a pending page (self.pending_changes), it will not be overridden;
     /// However, if the id is not encompassed by another change, it will be.
@@ -4970,6 +5042,7 @@ where
                         pending.load_data,
                         pending.history_behaviour,
                         pending.target_snapshot_params,
+                        LoadAskedBy::Page,
                     );
                 } else {
                     let pipeline_is_top_level_pipeline = self
@@ -5011,6 +5084,7 @@ where
         mut load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
+        asked_by: LoadAskedBy,
     ) -> Option<PipelineId> {
         debug!(
             "{}: Loading ({}replacing): {}",
@@ -5097,8 +5171,10 @@ where
                 None
             },
             None => {
-                // Make sure no pending page would be overridden.
-                if let Some(webview) = self.webviews.get(&webview_id) &&
+                // A page's own load never overrides a pending page: it could otherwise cancel
+                // what the person asked for.
+                if asked_by == LoadAskedBy::Page &&
+                    let Some(webview) = self.webviews.get(&webview_id) &&
                     webview.pending_changes.iter().any(|pending_change| {
                         pending_change.browsing_context_id == browsing_context_id
                     })
@@ -5143,6 +5219,9 @@ where
                 );
 
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                    // Only a load that the person asks for gets here with a page still pending.
+                    let superseded_pending_changes =
+                        webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
                     webview.add_pending_change(SessionHistoryChange {
                         webview_id,
                         browsing_context_id,
@@ -5151,7 +5230,15 @@ where
                         // `load_url` is always invoked on an existing browsing context.
                         new_browsing_context_info: None,
                         viewport_details,
+                        entry_behind: superseded_pending_changes
+                            .iter()
+                            .find_map(SessionHistoryChange::entry_behind_replacement),
                     });
+                    // Closed only now: with no change pending, a waiting screenshot would be
+                    // taken of the old page.
+                    for change in superseded_pending_changes {
+                        self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
+                    }
                 } else {
                     warn!("Could not find WebView for URL load: ({webview_id:?})");
                 }
@@ -5636,6 +5723,7 @@ where
                     // Browsing context must exist at this point.
                     new_browsing_context_info: None,
                     viewport_details,
+                    entry_behind: None,
                 });
                 return Some(new_pipeline_id);
             },
@@ -6470,7 +6558,9 @@ where
                     let diff = SessionHistoryDiff::BrowsingContext {
                         browsing_context_id: change.browsing_context_id,
                         new_reloader: NeedsToReload::No(change.new_pipeline_id),
-                        old_reloader: NeedsToReload::No(old_pipeline_id),
+                        old_reloader: change
+                            .entry_behind
+                            .unwrap_or(NeedsToReload::No(old_pipeline_id)),
                     };
 
                     let mut pipelines_to_close = vec![];

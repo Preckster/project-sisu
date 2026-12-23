@@ -1,0 +1,13 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <linearGradient id="paint"><stop stop-color="#00aa00"/></linearGradient>
+  <symbol id="green" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol>
+  <symbol id="text-color" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></symbol>
+  <symbol id="gradient" viewBox="0 0 10 10"><rect width="10" height="10" fill="url(#paint)"/></symbol>
+  <symbol id="nested" viewBox="0 0 10 10"><use xlink:href="more-icons.svg#green"/></symbol>
+  <symbol id="itself" viewBox="0 0 10 10"><use xlink:href="icons.svg#itself"/></symbol>
+</svg>

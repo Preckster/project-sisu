@@ -21,6 +21,7 @@ use crate::bookmarks::describe::{Item, Kind, has_keyboard};
 use crate::bookmarks::page::{Page, Stop};
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
+use crate::settings_view::caret_line;
 use crate::strings::bookmarks as words;
 use crate::{fonts, look, sidebar_view, tap};
 
@@ -169,8 +170,8 @@ fn field<'a, M: Clone + 'static>(
         item.value.clone()
     };
     let caret = if keyboard { "|" } else { "" };
-    let body = container(text(format!("{shown}{caret}")).size(look::TEXT))
-        .padding(look::PANEL_PADDING)
+    let body = container(caret_line(format!("{shown}{caret}")))
+        .padding([0.0, look::PANEL_PADDING])
         .width(Fill)
         .style(paint.panel());
     stop(paint, mouse_area(body).on_press(press), keyboard)

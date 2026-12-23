@@ -340,6 +340,7 @@ fn a_row_of_settings_acts_at_the_lift() {
                 narrow: false,
                 scale: 1.0,
                 active: true,
+                sample: Variant::Light,
                 press: |entry| format!("side {entry:?}"),
             },
         )
@@ -352,6 +353,59 @@ fn a_row_of_settings_acts_at_the_lift() {
         .map(|item| format!("{:?}", item.act))
         .collect();
     check(make, TALL, |said| lists.iter().any(|act| act == said));
+}
+
+/// A control of the Appearance page whose message has `wanted` in it.
+fn check_appearance(size: Size, wanted: &str) {
+    use crate::settings::describe::describe;
+    use crate::settings::keys::Keymap;
+    use crate::settings::page::{Facts, OpenAt, Page};
+    use crate::settings::profile::{Context, Profile};
+    use crate::settings::tree::Cat;
+
+    let context = Context::model();
+    let profile = Profile::new(&context);
+    let mut page = Page::open(
+        context,
+        Keymap::model(),
+        profile,
+        Facts::default(),
+        OpenAt::Menu,
+    );
+    page.show_category(Cat::Appearance);
+    let items = describe(&page);
+    let sidebar = sidebar(Current::Settings);
+    let make = || {
+        crate::settings_view::page(
+            paint(),
+            &page,
+            &items,
+            |act| format!("{act:?}"),
+            crate::settings_view::Around {
+                sidebar: Some(sidebar.clone()),
+                focused: None,
+                narrow: false,
+                scale: 1.0,
+                active: true,
+                sample: Variant::Light,
+                press: |entry| format!("side {entry:?}"),
+            },
+        )
+    };
+    check(make, size, |said| said.contains(wanted));
+}
+
+#[test]
+fn a_row_of_a_palette_acts_at_the_lift() {
+    check_appearance(TALL, "Choose(\"appearance.palette\"");
+}
+
+#[test]
+fn the_row_of_the_colours_acts_at_the_lift() {
+    check_appearance(
+        Size::new(1000.0, 600.0),
+        "Press(Thing(\"appearance.theme\"))",
+    );
 }
 
 #[test]

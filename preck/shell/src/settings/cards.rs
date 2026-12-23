@@ -59,7 +59,7 @@ pub fn taps(row: &[Item]) -> Option<&Item> {
 /// Whether a row begins with a line of text that names its setting. A line that is a stop of the
 /// keyboard (the version) is said by itself.
 pub fn named_by_text(row: &[Item]) -> bool {
-    row.len() > 1 && row[0].kind == Kind::Text && row[0].stop.is_none()
+    row.len() > 1 && row[0].depth == 1 && row[0].kind == Kind::Text && row[0].stop.is_none()
 }
 
 /// The name in such a line, and what stands with it (the folder, the place), which the line
@@ -103,7 +103,13 @@ pub fn blocks(items: &[Item]) -> Vec<Block> {
         }
         match blocks.last_mut() {
             Some(Block::Card(rows)) if open => match rows.last_mut() {
-                Some(row) if item.depth > 1 && !matches!(item.kind, Kind::Mode { .. }) => {
+                // What is said of all the choices of a group (the palette's sentence and its
+                // mark) is not of the last one: it has a row of its own below them.
+                Some(row)
+                    if item.depth > 1 &&
+                        !matches!(item.kind, Kind::Mode { .. }) &&
+                        !matches!(items[row.start].kind, Kind::Mode { .. }) =>
+                {
                     row.end = index + 1
                 },
                 _ => rows.push(index..index + 1),
@@ -122,7 +128,12 @@ pub fn blocks(items: &[Item]) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::describe::Act;
+    use crate::settings::describe::{Act, describe};
+    use crate::settings::keys::Keymap;
+    use crate::settings::page::{Facts, OpenAt, Page};
+    use crate::settings::profile::{Context, Profile};
+    use crate::settings::tree::Cat;
+    use crate::strings::settings as words;
 
     fn item(depth: u8, region: Region, kind: Kind) -> Item {
         Item {
@@ -139,6 +150,7 @@ mod tests {
             place: None,
             changed: false,
             fixed: false,
+            disabled: false,
         }
     }
 
@@ -209,6 +221,68 @@ mod tests {
                 Block::Card(std::iter::once(4..5).collect()),
             ]
         );
+    }
+
+    /// The Appearance page with this palette chosen.
+    fn appearance(palette: &str) -> Vec<Item> {
+        let context = Context::model();
+        let profile = Profile::new(&context).with_own(&[("appearance.palette", palette)]);
+        let mut page = Page::open(
+            context,
+            Keymap::model(),
+            profile,
+            Facts::default(),
+            OpenAt::Menu,
+        );
+        page.show_category(Cat::Appearance);
+        describe(&page)
+    }
+
+    fn cards(items: &[Item]) -> Vec<Vec<Range<usize>>> {
+        blocks(items)
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Card(rows) => Some(rows),
+                Block::Alone(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_palettes_own_lines_have_a_row_below_the_last_palette() {
+        for palette in ["fjord", "birch"] {
+            let items = appearance(palette);
+            let card = &cards(&items)[0];
+            assert_eq!(
+                card.len(),
+                5,
+                "{palette}: four palettes and what is said of them"
+            );
+            let kaamos = &items[card[3].clone()];
+            assert_eq!(kaamos.len(), 1, "{palette}");
+            assert_eq!(kaamos[0].name, words::PALETTE_KAAMOS);
+            let footer = &items[card[4].clone()];
+            assert_eq!(footer[0].name, words::PALETTE_SAYS);
+            assert!(!named_by_text(footer), "a sentence is no name");
+            assert_eq!(
+                footer.iter().any(|item| item.name == words::CHANGED_MARK),
+                palette != "fjord",
+            );
+        }
+    }
+
+    #[test]
+    fn light_or_dark_and_the_text_size_have_their_own_heading_and_card() {
+        let items = appearance("fjord");
+        let heading = items
+            .iter()
+            .position(|item| item.name == words::COLOURS_AND_TEXT)
+            .expect("the heading");
+        assert_eq!(items[heading].kind, Kind::Heading(3));
+        let second = &cards(&items)[1];
+        assert_eq!(second[0].start, heading + 1);
+        assert_eq!(items[second[0].start].name, words::THEME_NAME);
+        assert_eq!(items[second[1].start].name, words::TEXT_NAME);
     }
 
     #[test]

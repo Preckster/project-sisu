@@ -17,6 +17,7 @@ use crate::settings::describe::describe;
 use crate::settings::keys::Keymap;
 use crate::settings::page::{Facts, OpenAt};
 use crate::settings::profile::{Context, Profile};
+use crate::settings::tree::Cat;
 
 const WIDTH: f32 = 700.0;
 const HEIGHT: f32 = 3000.0;
@@ -67,7 +68,7 @@ fn cards(items: &[Item], at: Option<Point>) -> (Vec<Act>, Places) {
                 .then(|| Element::from(container(widget).id(item_id(index))))
         })
         .collect();
-    let mut page: Element<'_, Act> = column(cards_of(paint, items, widgets, |act| act))
+    let mut page: Element<'_, Act> = column(cards_of(paint, items, widgets, |act| act, None))
         .width(Fill)
         .into();
     let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
@@ -151,6 +152,32 @@ fn a_tap_anywhere_on_the_row_of_a_setting_turns_its_switch() {
         }
     }
     assert!(switches > 0, "General has a switch");
+}
+
+#[test]
+fn a_tap_anywhere_on_the_row_of_a_palette_chooses_it() {
+    let mut appearance = opened();
+    appearance.show_category(Cat::Appearance);
+    let items = describe(&appearance);
+    let (_, places) = cards(&items, None);
+    let mut palettes = 0;
+    for (index, item) in items.iter().enumerate() {
+        if !matches!(item.act, Act::Choose("appearance.palette", _)) {
+            continue;
+        }
+        palettes += 1;
+        let drawn = place(&places, index);
+        for x in [30.0, WIDTH - 30.0] {
+            let (said, _) = cards(&items, Some(Point::new(x, drawn.center_y())));
+            assert_eq!(
+                said,
+                std::slice::from_ref(&item.act),
+                "{} at {x}",
+                item.name
+            );
+        }
+    }
+    assert_eq!(palettes, 4);
 }
 
 #[test]

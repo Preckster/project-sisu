@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     What build-check-eval.html shows once its script has run. -->
+<title>Build check</title><pre id="log">direct eval: EvalError
+indirect eval: EvalError
+Function: EvalError
+new Function: EvalError
+constructor of a function: EvalError
+AsyncFunction: EvalError
+GeneratorFunction: EvalError
+AsyncGeneratorFunction: EvalError
+setTimeout of a string: 0
+eval of a number: 42
+eval of an object: true
+script-src eval "ran = 1" line 32
+script-src eval "ran = 2" line 33
+script-src eval "function anonymous(a,b
+) {
+ran = 3
+}" line 34
+script-src eval "function anonymous(
+) {
+ran = 4
+}" line 35
+script-src eval "function anonymous(
+) {
+ran = 5
+}" line 36
+script-src eval "async function anonymous(
+) {
+ran = 6
+}" line 37
+script-src eval "function* anonymous(
+) {
+ran = 7
+}" line 38
+script-src eval "async function* anonymous(
+) {
+ran = 8
+}" line 39
+script-src eval "ran = 9" line 40
+ran 0
+</pre>
