@@ -85,6 +85,18 @@ mutant "a fetch that is turned away is not answered" \
     's/Some(Box::new(move || answer_refusal(message, &reason)))/{ let _ = (\&message, \&reason); None }/' \
     "${bounds[@]}" check_f31_a_fetch_that_is_turned_away_is_answered
 
+send=(cargo test -p preck-broker --test send_queue)
+
+mutant "the constellation's sender keeps sending after a message was dropped" \
+    preck/broker/src/answers.rs \
+    's/self.stopped.store(true, Ordering::Relaxed);/let _ = ();/' \
+    "${send[@]}" check_f31_a_port_that_is_dropped_from_never_resumes
+
+mutant "the constellation's sender is not bounded in bytes" \
+    preck/broker/src/answers.rs \
+    's/held.saturating_add(bytes) > self.unsent_bytes_bound/false/' \
+    "${send[@]}" check_f31_a_process_that_never_reads_its_port
+
 mutant "the body stream of a request is used as written" \
     preck/broker/src/resource.rs \
     's/replace_body_stream(record, &message)/Ok::<(), String>(())/' \
@@ -129,6 +141,21 @@ mutant "a gate ignores that a message was turned away (the flood of a stopped th
     preck/broker/src/gate.rs \
     's/match (received, scope.turned_away()) {/match (received, { let _ = \&scope; None::<String> }) {/' \
     cargo test -p preck-broker --test gpu_descriptors
+
+mutant "the messages for a port and the answers are one queue and one writer" \
+    preck/broker/src/answers.rs \
+    '/^            outbox: Outbox::new(/,/^            ),/c\            outbox: { let _ = port; Arc::clone(\&answers.outbox) },' \
+    "${send[@]}" check_f31_a_full_port_does_not_stand_in_front_of_the_answer
+
+mutant "the constellation sends into a script port with a plain send" \
+    components/constellation/event_loop.rs \
+    's/if let Some(queued) = &self.queued_script_sender {/if let Some(queued) = \&None::<preck_broker::ProcessSender<ScriptThreadMessage>> {/' \
+    cargo test -p servo-constellation --features multiprocess --lib an_event_loop_of_a_process
+
+mutant "the constellation sends into a hang monitor's port with a plain send" \
+    components/constellation/event_loop.rs \
+    's/if let Some(queued) = &self.queued_hang_monitor_sender {/if let Some(queued) = \&None::<preck_broker::ProcessSender<BackgroundHangMonitorControlMsg>> {/' \
+    cargo test -p servo-constellation --features multiprocess --lib an_event_loop_of_a_process
 
 mutant "the body stream of a request is measured by serializing it (an Extract loses its receiver)" \
     components/shared/base/generic_channel/answers.rs \

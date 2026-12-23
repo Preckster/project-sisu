@@ -330,6 +330,7 @@ jobs:
 
       - name: Self-check of the browser window (preck-shell --check)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
 
       # The test of issue #78 that opening the new tab page and the welcome page causes no
@@ -340,6 +341,7 @@ jobs:
       # if the engine is asked to load anything but about:blank or reports any other address.
       - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
 
       # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
@@ -351,6 +353,7 @@ jobs:
       # pages are files, and nothing is fetched.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
@@ -363,6 +366,7 @@ jobs:
       # list", and Back leaves the page. The file must have the bytes the server sent.
       - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           profile="$RUNNER_TEMP/preck-downloads-profile"
           files="$RUNNER_TEMP/preck-downloads-files"
@@ -381,6 +385,7 @@ jobs:
       # position and choosing a town send nothing).
       - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
@@ -406,6 +411,7 @@ jobs:
       # already holds two pages that were visited, so that its list is read from the folder.
       - name: No network call while the window's own pages open (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
@@ -444,6 +450,7 @@ jobs:
       # notification sends nothing anywhere else.
       - name: No network call but the page's own while a notification is shown (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
@@ -475,6 +482,7 @@ jobs:
       # where the engine's own source asks GeoClue, was connected to.
       - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           sudo apt-get install -y --no-install-recommends strace
           trace="$RUNNER_TEMP/preck-shell-location.strace"
@@ -499,6 +507,7 @@ jobs:
       # answers without asking GeoClue.
       - name: The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           trace="$RUNNER_TEMP/preck-shell-system-location.strace"
           strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-system-location
@@ -522,6 +531,7 @@ jobs:
       # connection to D-Bus.
       - name: Choosing a town sends nothing (preck-shell --check-place, strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
         run: |
           sudo apt-get install -y --no-install-recommends strace
           profile="$RUNNER_TEMP/preck-place-strace-profile"

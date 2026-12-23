@@ -8199,7 +8199,9 @@ name = "preck-js-measure"
 version = "0.1.0"
 dependencies = [
  "boa_engine",
+ "nix",
  "preck-js",
+ "servo-allocator",
 ]
 
 [[package]]
