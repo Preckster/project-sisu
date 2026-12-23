@@ -885,7 +885,7 @@ The note is the record's own, holds 1,024 answers (`MOST_KEPT_ANSWERS`, the olde
 
 The first process reads many channels on one thread, `router-proxy`, and `ipc-channel`'s router catches no panic: a callback that panics ends the thread, and every route with it. A content process writes some of these channels itself. Two callbacks panicked on bytes that do not deserialize (`message.expect`, `message.unwrap`). Both now end their own channel only: the WebSocket is closed as failed, the request fails with a network error. The message is counted against the process as `(unreadable)` on `resource`, like one that a gate cannot read. Neither channel passes a gate, so `resource::rule` writes into every request whom the network tells (`RequestBuilder::unreadable_report`, a number that stands for the process's record). It writes over what the process put there.
 
-A request body that is collected before it is sent is not sent at all when it is not whole. This also ends a wait that had no end: the network looped for ever on a body whose channel the process closed without saying that it was done. A body that is streamed (no known length) has already begun; the server sees it end, and the page gets the network error.
+A request body that is collected before it is sent is not sent at all when a chunk of it cannot be read, or when its channel closes before it says that it is done. This also ends a wait that had no end: the network looped for ever on a body whose channel the process closed without saying that it was done. A body that is streamed (no known length) has already begun; the server sees it end, and the page gets the network error.
 
 **Every callback on a router of the first process**, and who can write into its channel:
 
@@ -893,7 +893,8 @@ A request body that is collected before it is sent is not sent at all when it is
 | --- | --- | --- |
 | A WebSocket's actions (`websocket_loader.rs`, `CallbackSetter::set_callback`) | **the content process** | the WebSocket fails; counted |
 | A request body's chunks (`http_loader.rs`) | **the content process** | the request fails; counted |
-| Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | logged and dropped, not counted; `paint::rule` has no `unwrap`, `expect`, index or assertion |
+| Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | logged and dropped, not counted. `paint::rule` has no `unwrap`, `expect`, index or assertion of its own, but two things that it calls on the same thread panic when the first process has no descriptors left: `gpu::interpose` (for `GenerateImageKey`) and the first use of the process's answer router, `RouterProxy::new` (for `GenerateFontKeys`). Neither depends on what the message holds. #532 settles both (pull request 713) |
+| The embedder's callback with one process (`ScriptToEmbedderChan::new`, `shared/embedder/lib.rs`) | the script threads of the one process. A content process of its own gets `new_checked` instead, which reads on a thread of its own | logged and dropped, as in `new_checked` |
 | A storage connection, towards the backend (`storage/connection.rs`) | **the content process** | logged and dropped, not counted |
 | The developer tools' channel (`script_to_devtools_callback`) | **the content process** | logged and dropped, not counted |
 | A shared worker manager's lifeline (`constellation/sharedworker.rs`) | **the worker's process** | the message is not looked at |

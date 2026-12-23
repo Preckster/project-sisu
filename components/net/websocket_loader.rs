@@ -193,6 +193,7 @@ fn setup_dom_listener(
                 return;
             },
         };
+        // A `Close` or `Abort` handled now would mark the closing as ours: no `Fail` for the page.
         if failed {
             return;
         }
