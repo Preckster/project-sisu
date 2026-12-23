@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, unbounded};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
+use ipc_channel::{IpcError, TryRecvError};
 use preck_broker::{LifelineTimes, ProcessRecord, watch_lifeline};
 use preck_process::{
     CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, enter_with,
@@ -175,6 +176,8 @@ fn start(role: Role) -> ChildProcess {
 }
 
 struct Watched {
+    /// The process holds the sending end as long as it lives.
+    alive: IpcReceiver<()>,
     record: std::sync::Arc<ProcessRecord>,
     ended: Receiver<()>,
     since: Instant,
@@ -200,10 +203,22 @@ fn watched(how: How) -> Watched {
         let _ = ended_sender.send(());
     });
     Watched {
+        alive: is_ready,
         record,
         ended,
         since,
     }
+}
+
+/// The process itself is gone, not only reported as ended.
+fn assert_gone(watched: &Watched) {
+    assert!(
+        matches!(
+            watched.alive.try_recv_timeout(AT_ONCE),
+            Err(TryRecvError::IpcError(IpcError::Disconnected))
+        ),
+        "the process is still running"
+    );
 }
 
 fn an_honest_process_is_left_to_end_by_itself() {
@@ -226,6 +241,7 @@ fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
         .ended
         .recv_timeout(TIMES.grace)
         .expect("the process is ended at once");
+    assert_gone(&watched);
     assert_eq!(watched.record.refused(), 1);
     assert_eq!(watched.record.refusals()[0].channel, "lifeline");
 }
@@ -240,6 +256,7 @@ fn a_process_that_closes_its_lifeline_and_runs_on_is_ended() {
         watched.since.elapsed() >= TIMES.grace,
         "the process had no time to end by itself"
     );
+    assert_gone(&watched);
     assert_eq!(watched.record.refused(), 0);
 }
 
@@ -269,6 +286,7 @@ fn half_a_message_is_refused_and_holds_up_no_other_process() {
         .ended
         .recv_timeout(PATIENCE)
         .expect("the process is ended");
+    assert_gone(&watched);
     assert_eq!(watched.record.refused(), 1);
     assert_eq!(
         watched.record.refusals()[0].reason,
