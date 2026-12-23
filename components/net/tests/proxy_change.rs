@@ -271,7 +271,7 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     let (memory, _memory) = generic_channel::channel().unwrap();
     let (embedder, _) = crossbeam_channel::unbounded();
     let directory = TempDir::new().unwrap();
-    let (thread, _private_thread) = new_core_resource_thread(
+    let (thread, private_thread) = new_core_resource_thread(
         None,
         ProfilerChan(Some(profiler)),
         MemProfilerChan(memory),
@@ -302,6 +302,10 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     let idle = fetch(&thread, "http://idle.invalid/idle");
     assert_eq!(end(&idle), Ok(()));
     request_of(&old);
+    // Private browsing has connections of its own, which are closed with the others.
+    let private_idle = fetch(&private_thread, "http://private.invalid/idle");
+    assert_eq!(end(&private_idle), Ok(()));
+    request_of(&old);
     let socket = open_websocket(&thread, "ws://socket.invalid/socket");
     assert!(request_of(&old).starts_with("CONNECT socket.invalid:80 "));
     assert!(request_of(&old).starts_with("GET /socket "));
@@ -331,12 +335,13 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     // The old proxy gets the end of each connection, and nothing else. The one of the WebSocket
     // is told apart by its last head, which is the handshake inside the tunnel.
     assert_eq!(
-        closed(&old, 5),
+        closed(&old, 6),
         [
             "CONNECT silent.invalid:443",
             "GET /socket",
             "GET http://download.invalid/slow",
             "GET http://idle.invalid/idle",
+            "GET http://private.invalid/idle",
             "GET http://unsized.invalid/unsized",
         ]
     );
