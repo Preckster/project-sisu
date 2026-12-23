@@ -84,7 +84,7 @@ fn answer(mut stream: TcpStream, port: u16, server: Arc<Server>) {
             );
             format!(
                 "<!doctype html><title>all</title>\
-                 <style>p { color: red }</style>\
+                 <style>p {{ color: red }}</style>\
                  <script>\
                  new FontFace('f', 'url(data:font/woff2;base64,AAAA)').load().catch(() => {{}});\
                  navigator.sendBeacon('{other}/beacon-{run}', 'x');\
@@ -310,7 +310,10 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
             .iter()
             .filter(|entry| entry.question.address.ends_with(&path))
             .collect();
-        assert!(!entries.is_empty(), "{name} was not asked about: {asked:#?}");
+        assert!(
+            !entries.is_empty(),
+            "{name} was not asked about: {asked:#?}"
+        );
         for entry in entries {
             assert_eq!(entry.answer, Answer::Stop, "{name}");
             assert_eq!(entry.question.kind, kind, "{name}");
