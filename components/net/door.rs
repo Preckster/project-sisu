@@ -28,9 +28,10 @@ use futures::{Future, TryFutureExt};
 use http::HeaderValue;
 use http::uri::{Authority, Uri as Destination};
 use hyper::rt::{Read, ReadBufCursor, Write};
-use hyper_util::client::legacy::connect::HttpConnector as HyperHttpConnector;
 use hyper_util::client::legacy::connect::proxy::Tunnel;
-use hyper_util::client::legacy::connect::{Connected, Connection};
+use hyper_util::client::legacy::connect::{
+    Connected, Connection, HttpConnector as HyperHttpConnector,
+};
 use hyper_util::rt::TokioIo;
 use ipnet::IpNet;
 use log::warn;

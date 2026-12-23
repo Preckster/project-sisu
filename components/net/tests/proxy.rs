@@ -413,16 +413,20 @@ const TUNNEL: &str = "HTTP/1.1 200 Connection established\r\n\r\n";
 
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-/// The lines of a request head that start with one of `names`, in any case.
+/// The lines of a request head that start with one of `names`, in any case. They are sorted:
+/// the order of the headers means nothing.
 fn lines_named<'a>(head: &'a str, names: &[&str]) -> Vec<&'a str> {
-    head.split("\r\n")
+    let mut lines: Vec<&str> = head
+        .split("\r\n")
         .filter(|line| {
             names.iter().any(|name| {
                 line.split_once(':')
                     .is_some_and(|(found, _)| found.eq_ignore_ascii_case(name))
             })
         })
-        .collect()
+        .collect();
+    lines.sort_unstable();
+    lines
 }
 
 #[test]
@@ -467,7 +471,10 @@ fn test_http_is_asked_of_the_proxy_in_absolute_form() {
 #[test]
 fn test_https_is_tunnelled_to_the_port_of_the_destination() {
     for (url, authority) in [
-        ("https://destination.invalid/page", "destination.invalid:443"),
+        (
+            "https://destination.invalid/page",
+            "destination.invalid:443",
+        ),
         (
             "https://destination.invalid:8443/page",
             "destination.invalid:8443",
@@ -510,10 +517,8 @@ fn test_the_password_of_the_proxy_is_not_given_to_a_destination() {
 /// request: it is not a page, and the password prompt for it is not built.
 #[test]
 fn test_a_407_of_the_proxy_fails_a_forwarded_request() {
-    let (address, _heads) = fake_proxy(&[
-        "HTTP/1.1 407 Proxy Authentication Required\r\n\
-         Proxy-Authenticate: Basic\r\nContent-Length: 0\r\n\r\n",
-    ]);
+    let (address, _heads) = fake_proxy(&["HTTP/1.1 407 Proxy Authentication Required\r\n\
+         Proxy-Authenticate: Basic\r\nContent-Length: 0\r\n\r\n"]);
     let response = get(manual(&address, ""), "http://destination.invalid/");
     assert_eq!(
         response.get_network_error(),
@@ -528,9 +533,8 @@ fn test_a_407_of_the_proxy_fails_a_forwarded_request() {
 /// What the proxy answers for an `http:` address, an error too, is the answer to the request.
 #[test]
 fn test_an_error_of_the_proxy_to_a_forwarded_request_is_its_answer() {
-    let (address, _heads) = fake_proxy(&[
-        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-    ]);
+    let (address, _heads) =
+        fake_proxy(&["HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
     let (port, reached) = trap();
     let response = get(manual(&address, ""), &format!("http://127.0.0.1:{port}/"));
     assert_eq!(
