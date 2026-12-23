@@ -86,6 +86,7 @@ impl ServoTest {
     }
 
     /// Spin the Servo event loop until the provided callback returns `false`.
+    #[allow(dead_code)] // Used by some tests and not others
     pub fn spin(&self, callback: impl Fn() -> bool) {
         self.spin_for(|| "a condition".to_owned(), callback);
     }
