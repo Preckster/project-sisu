@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>justify-content in a reversed flex container</title>
+<link rel="help" href="https://drafts.csswg.org/css-align/#positional-values">
+<link rel="help" href="https://drafts.csswg.org/css-align/#distribution-values">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  .box { display: flex; position: relative; width: 100px; height: 100px; }
+  .item { flex: none; width: 20px; height: 20px; }
+  .large { width: 120px; height: 120px; }
+</style>
+<div id="boxes"></div>
+<script>
+// Where the item begins, from the left or the top: in an ordinary container, and in a reversed one.
+const SMALL = {
+  "normal": [0, 80],
+  "flex-start": [0, 80],
+  "flex-end": [80, 0],
+  "start": [0, 0],
+  "end": [80, 80],
+  "center": [40, 40],
+  "space-between": [0, 80],
+  "space-around": [40, 40],
+  "stretch": [0, 80],
+};
+// The item is 20px larger than the container.
+const LARGE = {
+  "flex-start": [0, -20],
+  "flex-end": [-20, 0],
+  "start": [0, 0],
+  "end": [-20, -20],
+  "safe flex-start": [0, 0],
+  "safe flex-end": [0, 0],
+  "space-between": [0, -20],
+  "space-around": [0, 0],
+};
+
+function check(value, direction, writing, size, expected) {
+  test(t => {
+    const box = document.createElement("div");
+    box.className = "box";
+    box.style = `flex-direction: ${direction}; justify-content: ${value}; direction: ${writing}`;
+    box.innerHTML = `<div class="item ${size}"></div>`;
+    document.getElementById("boxes").append(box);
+    t.add_cleanup(() => box.remove());
+    const outer = box.getBoundingClientRect(), item = box.firstChild.getBoundingClientRect();
+    assert_equals(direction.startsWith("row") ? item.left - outer.left : item.top - outer.top, expected);
+  }, `${value}, ${direction}, ${writing}${size && ", " + size}`);
+}
+
+for (const [size, table] of [["", SMALL], ["large", LARGE]]) {
+  for (const [value, [ordinary, reversed]] of Object.entries(table)) {
+    for (const axis of ["row", "column"]) {
+      check(value, axis, "ltr", size, ordinary);
+      check(value, axis + "-reverse", "ltr", size, reversed);
+    }
+    // From right to left the row is a mirror image.
+    const mirror = start => (size ? -20 : 80) - start;
+    check(value, "row", "rtl", size, mirror(ordinary));
+    check(value, "row-reverse", "rtl", size, mirror(reversed));
+  }
+}
+for (const writing of ["ltr", "rtl"]) {
+  for (const direction of ["row", "row-reverse"]) {
+    check("left", direction, writing, "", 0);
+    check("right", direction, writing, "", 80);
+  }
+  for (const value of ["left", "right"]) {
+    check(value, "column", writing, "", 0);
+    check(value, "column-reverse", writing, "", 0);
+  }
+}
+</script>

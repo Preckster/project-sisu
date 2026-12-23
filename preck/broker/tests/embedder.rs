@@ -22,11 +22,12 @@ use embedder_traits::{
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
     GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, KeyboardEvent, LoadStatus,
     MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Notification,
-    PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PixelFormat,
-    PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest,
-    TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PromptResponse,
+    ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest, TouchEvent,
+    TouchEventType, TouchId, TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
+use pixels::PixelFormat;
 use preck_broker::{
     Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
     UserInput, WRITE_WINDOW, embedder,

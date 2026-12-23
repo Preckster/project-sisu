@@ -320,7 +320,6 @@ impl HTMLIFrameElement {
             browsing_context_id,
             webview_id,
             new_pipeline_id,
-            is_private: false, // FIXME
             inherited_secure_context: load_data.inherited_secure_context,
             history_handling,
             target_snapshot_params,
@@ -673,7 +672,6 @@ impl HTMLIFrameElement {
             browsing_context_id,
             webview_id,
             new_pipeline_id,
-            is_private: false, // FIXME
             inherited_secure_context: load_data.inherited_secure_context,
             history_handling: NavigationHistoryBehavior::Push,
             target_snapshot_params: snapshot_self(self),
@@ -1062,7 +1060,7 @@ impl HTMLIFrameElementMethods<crate::DomTypeHolder> for HTMLIFrameElement {
         element.set_attribute(
             cx,
             &local_name!("srcdoc"),
-            AttrValue::String(value.str().to_owned()),
+            AttrValue::String(String::from(value)),
         );
         Ok(())
     }

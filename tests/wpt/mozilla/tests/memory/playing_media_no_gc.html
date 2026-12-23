@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name="timeout" content="long">
 <title>Playing media elements with no references are not collected</title>
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>
@@ -18,9 +19,7 @@
         // Wait for the audio to finish playing
         await p2;
         // After it has finished playing
-        await TestUtils.gc();
-        await TestUtils.gc();
-        assert_equals(weakElem.deref(), undefined);
+        assert_true(await isCollected(weakElem));
     });
   </script>
 </body>

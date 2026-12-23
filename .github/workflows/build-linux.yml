@@ -663,6 +663,15 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-measure --no-default-features --features boa
 
+      # The protocol between a content process and its media process (issue #460, section 8.4 of
+      # docs/design/process-broker.md). Its tests run both ends with a pretended player; they need
+      # no media library. About a minute on top of what preck-broker builds.
+      - name: Unit tests of preck-media (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p preck-media
+
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       # The runner's AppArmor refuses a user namespace to an ordinary program, so the first run
@@ -700,6 +709,9 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
+        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
+        timeout-minutes: 60
         run: cargo test --locked -p preck-shell --test blocker_page
 
       # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
@@ -710,6 +722,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test clear_page
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
@@ -723,6 +736,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test downloads_page
 
       # The page test of the broken-site flow's engine side (issue #291, docs/checks.md): a host
@@ -733,6 +747,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test failure_pages
 
       # The page test of find in the page and zoom (issue #365, docs/checks.md): a word that
@@ -743,6 +758,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
 
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
@@ -753,6 +769,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test location_page
 
       # The page test of the question for the location (issue #375, docs/checks.md): a page asks for
@@ -764,6 +781,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test location_question_page
 
       # The page test of the system's location service (issue #376, test LT6 of
@@ -778,6 +796,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test location_system_page
 
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
@@ -789,6 +808,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test notification_page
 
       # The page test of permission questions (issue #322, docs/checks.md): a page asks for
@@ -799,6 +819,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test permission_page
 
       # The page test of the site button (issue #278, docs/checks.md): a page with a tracker is
@@ -809,6 +830,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test site_button_page
 
       # The page test of the tabs on the engine (issue #344, docs/checks.md): three tabs on three
@@ -820,6 +842,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test tabs_page
 
       # The page test of typing (issue #331, docs/checks.md): a page with a text field is typed
@@ -829,6 +852,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
 
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,

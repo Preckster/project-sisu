@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame below a sandboxed frame</title>
+<!-- The smoke test's check of `frame-ancestors` below a sandboxed frame, whose origin is opaque
+     (issue #659). The frame in the middle says what became of its frame; the test reads it. -->
+<pre id="state">opaque ancestor: waiting</pre>
+<script>
+  window.addEventListener("message", function (event) {
+    document.getElementById("state").textContent = "opaque ancestor: " + event.data + ".";
+  });
+</script>
+<iframe sandbox="allow-scripts" src="/opaque-middle.html"></iframe>

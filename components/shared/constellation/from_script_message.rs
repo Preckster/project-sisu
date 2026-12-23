@@ -44,6 +44,7 @@ use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
 use servo_canvas_traits::webgl::WebGLChan;
 use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
+use storage_traits::client_storage::connection::ToClient;
 use storage_traits::webstorage_thread::WebStorageType;
 use strum::IntoStaticStr;
 #[cfg(feature = "webgpu")]
@@ -539,8 +540,6 @@ pub struct IFrameLoadInfo {
     pub webview_id: WebViewId,
     /// The new pipeline ID that the iframe has generated.
     pub new_pipeline_id: PipelineId,
-    ///  Whether this iframe should be considered private
-    pub is_private: bool,
     ///  Whether this iframe should be considered secure
     pub inherited_secure_context: Option<bool>,
     /// Whether this load should replace the current entry (reload). If true, the current
@@ -718,6 +717,10 @@ pub enum ScriptToConstellationMessage {
     ),
     /// A global has stopped managing broadcast-channels.
     RemoveBroadcastChannelRouter(BroadcastChannelRouterId, ImmutableOrigin),
+    /// A global wants to open a connection to the client storage thread for
+    /// its origin. The constellation checks the origin and hands the client's
+    /// end of the connection over to the client storage thread.
+    NewClientStorageConnection(ImmutableOrigin, GenericCallback<ToClient>),
     /// A global started managing broadcast channels for a given channel-name.
     NewBroadcastChannelNameInRouter(BroadcastChannelRouterId, String, ImmutableOrigin),
     /// A global stopped managing broadcast channels for a given channel-name.

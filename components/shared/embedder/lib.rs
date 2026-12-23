@@ -30,7 +30,7 @@ use http::{HeaderMap, Method, StatusCode};
 use log::warn;
 use malloc_size_of::malloc_size_of_is_0;
 use malloc_size_of_derive::MallocSizeOf;
-use pixels::{Multiply, SharedRasterImage, transform_inplace};
+use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
@@ -394,21 +394,6 @@ impl TraversalId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
-}
-
-/// The pixel format of the buffer representing a raster image.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, MallocSizeOf)]
-pub enum PixelFormat {
-    /// Luminance channel only
-    K8,
-    /// Luminance + alpha
-    KA8,
-    /// RGB, 8 bits per channel
-    RGB8,
-    /// RGB + alpha, 8 bits per channel
-    RGBA8,
-    /// BGR + alpha, 8 bits per channel
-    BGRA8,
 }
 
 /// A raster image buffer.
@@ -1322,6 +1307,9 @@ pub struct NewWebViewDetails {
     pub webview_id: WebViewId,
     pub viewport_details: ViewportDetails,
     pub user_content_manager_id: Option<UserContentManagerId>,
+    /// Whether this is a private page. Read for a `WebView` that the embedder opens itself; one
+    /// that a page opened has its opener's kind.
+    pub is_private: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

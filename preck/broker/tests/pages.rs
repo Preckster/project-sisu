@@ -17,9 +17,9 @@ use std::thread;
 use embedder_traits::{AnimationState, ViewportDetails};
 use paint_api::PaintMessage;
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{ProcessRecord, paint};
+use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
-use servo_base::generic_channel::channel;
+use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PainterId, PipelineId, PipelineNamespace,
     PipelineNamespaceId, WebViewId,
@@ -32,7 +32,10 @@ use servo_constellation_traits::{
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
-use webrender_api::{IdNamespace, PipelineId as WebRenderPipelineId};
+use webrender_api::{
+    FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
+    IdNamespace, PipelineId as WebRenderPipelineId,
+};
 
 /// The namespace of the numbers that the content process makes for itself.
 const OWN_NAMESPACE: u32 = 9;
@@ -117,7 +120,6 @@ fn iframe_load(
             browsing_context_id: new_context,
             webview_id: webview,
             new_pipeline_id: new_pipeline,
-            is_private: false,
             inherited_secure_context: None,
             history_handling: NavigationHistoryBehavior::Push,
             target_snapshot_params: Default::default(),
@@ -449,6 +451,49 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
     ] {
         assert_eq!(says(&world, same), Ok(()), "{name} for its own site");
         assert!(says(&world, foreign).is_err(), "{name} for another site");
+    }
+}
+
+/// Checks 2 and 3 of the client-storage channel are not on a connection that the constellation
+/// hands to that thread (`NewClientStorageConnection`), so `constellation::check` refuses it: for
+/// another site and for the process's own. It names no other page.
+#[test]
+fn check_15_a_connection_to_storage_that_goes_round_the_gate_is_refused() {
+    let world = world();
+    for of in [own(), other()] {
+        // The end of the process: it learns that the connection is closed when the first
+        // process drops what it holds of it.
+        struct Dropped(std::sync::mpsc::Sender<()>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let (sender, dropped) = std::sync::mpsc::channel();
+        let guard = Dropped(sender);
+        let client = GenericCallback::new(move |_| {
+            let _ = &guard;
+        })
+        .expect("a callback");
+        let message = M::NewClientStorageConnection(origin(&of), client);
+        assert!(constellation::named(&message).is_empty());
+        let before = world.record.refused();
+        let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+        assert!(passed.is_none(), "a connection for {of}");
+        assert_eq!(world.record.refused(), before + 1);
+        let refusals = world.record.refusals();
+        let refusal = refusals.last().expect("a refusal");
+        assert_eq!(refusal.message, "NewClientStorageConnection");
+        assert!(
+            refusal.reason.contains("does not go through its gate"),
+            "{}",
+            refusal.reason
+        );
+        assert_eq!(
+            dropped.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(()),
+            "the process's end is closed"
+        );
     }
 }
 
@@ -1019,6 +1064,27 @@ fn check_13_a_page_asks_about_its_parent_in_another_process_as_one_of_its_own() 
 fn painting(world: &World, message: PaintMessage) -> Result<(), String> {
     paint::check(&world.record, &message)
         .map_err(|refused| format!("{}: {}", refused.message, refused.reason))
+}
+
+#[test]
+fn check_18_a_font_instance_names_few_variations() {
+    // `paint::check`: the instance of a web font does not pass the font service, so its
+    // variations are counted here.
+    let world = world();
+    let painter = PainterId::from(world.webview);
+    let instance = |count: usize| {
+        PaintMessage::AddFontInstance(
+            painter,
+            FontInstanceKey(IdNamespace(1), 1),
+            FontKey(IdNamespace(1), 1),
+            16.0,
+            FontInstanceOptions::default(),
+            FontInstancePlatformOptions::default(),
+            vec![FontVariation { tag: 0, value: 1.0 }; count],
+        )
+    };
+    assert_eq!(painting(&world, instance(MOST_FONT_VARIATIONS)), Ok(()));
+    assert!(painting(&world, instance(MOST_FONT_VARIATIONS + 1)).is_err());
 }
 
 #[test]
