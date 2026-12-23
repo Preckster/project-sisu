@@ -14,7 +14,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use embedder_traits::{EventLoopWaker, GenericEmbedderProxy};
-use net::async_runtime::spawn_task;
+use net::async_runtime::{init_async_runtime, spawn_task};
 use net::connector::CACertificates;
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_core_resource_thread;
@@ -265,6 +265,7 @@ impl EventLoopWaker for NoWaker {
 #[test]
 fn test_a_change_of_the_proxy_closes_the_old_connections() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _runtime = init_async_runtime();
     set_proxy("none", "", "");
 
     let (profiler, _profiler) = generic_channel::channel().unwrap();
