@@ -88,14 +88,15 @@ fn elements_from_point_of_an_old_document() {
     let answer = answer_of_old_document(
         "position: relative",
         true,
-        "old.elementsFromPoint(10, 10).length",
+        "String(old.elementsFromPoint(10, 10))",
     );
-    assert_eq!(answer, JSValue::Number(0.));
+    // The root element ends every answer. It does not come from layout.
+    assert_eq!(answer, JSValue::String("[object HTMLHtmlElement]".into()));
 }
 
 #[test]
 fn offset_parent_in_an_old_document() {
-    let answer = answer_of_old_document("position: relative", true, "child.offsetParent === null");
+    let answer = answer_of_old_document("position: relative", false, "child.offsetParent === null");
     assert_eq!(answer, JSValue::Boolean(true));
 }
 
