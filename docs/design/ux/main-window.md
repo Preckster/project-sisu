@@ -88,7 +88,7 @@ The dot on the menu button; the box of the update line with "Restart now"; Open 
 
 ![Sketch 7. Settings with a sidebar of Library and Settings, a search field, a filter button, the two protection modes and cards of settings with lists, a switch and arrows.](main-window/07-settings.png)
 
-The sidebar, "Library" (Bookmarks 24, History, Downloads 3) over "Settings" (General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About 1.4.3); "Search settings" and "Only settings that can send something"; the category's title and sentence; "Protection mode" as two circles of one choice; "What this mode sets" with three lists and "Changed by you" with "Put back"; "Blocking" with a switch and two rows with an arrow, "Sites where blocking is off" and "Clear browsing data". Built by #548; the choice of palette on "Appearance" is #550.
+The sidebar, "Library" (Bookmarks 24, History, Downloads 3) over "Settings" (General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About 1.4.3); "Search settings" and "Only settings that can send something"; the category's title and sentence; "Protection mode" as two circles of one choice; "What this mode sets" with three lists and "Changed by you" with "Put back"; "Blocking" with a switch and two rows with an arrow, "Sites where blocking is off" and "Clear browsing data". Built by #548; the choice of palette on "Appearance" is built by #550: four circles with a name, a sentence and four squares of the palette, as the design has no drawing of that page.
 
 ### 8. Downloads, bookmarks and history
 

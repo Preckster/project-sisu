@@ -21,7 +21,7 @@ use crate::history::page::{Page, Stop};
 use crate::icons::Icon;
 use crate::paint::Paint;
 use crate::popup::Popup;
-use crate::{fonts, list_view, look, sidebar_view};
+use crate::{fonts, list_view, look, sidebar_view, tap};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -59,7 +59,7 @@ struct Draw<'a, 'p, M> {
     around: Around<M>,
 }
 
-impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
+impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
     fn keyboard(&self, index: usize) -> bool {
         self.active && has_keyboard(self.page, &self.items[index])
     }
@@ -145,8 +145,8 @@ impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
         )
     }
 
-    /// One row: the time, the square, the name over the address, the dots and the cross.
-    /// `parts` are the places of the row's items, the row's own first.
+    /// One row: the time, the square, the name over the address, the dots and the cross. The
+    /// whole row opens the page. `parts` are the places of the row's items, the row's own first.
     fn line(&self, parts: std::ops::Range<usize>) -> Element<'a, M> {
         let head = parts.start;
         let mut open = None;
@@ -184,15 +184,7 @@ impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
                 one(self.items[open].label.clone(), look::TEXT).font(fonts::BOLD),
                 under,
             ];
-            let face = button(container(words).width(Fill).clip(true))
-                .width(Fill)
-                .padding(0)
-                .style(self.paint.menu_row(false))
-                .on_press(self.press(open));
-            line = line.push(self.placed(
-                open,
-                sidebar_view::ringed(self.paint, face, self.keyboard(open)),
-            ));
+            line = line.push(container(words).width(Fill).clip(true));
         }
         let mut buttons = row![].align_y(iced::Center);
         if let Some(index) = more {
@@ -254,19 +246,29 @@ impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
             ));
         }
         line = line.push(buttons);
-        self.placed(
-            head,
-            container(line)
-                .padding([look::LIST_ROW_PAD, look::ROW_SIDE])
-                .width(Fill),
-        )
+        let line = container(line)
+            .padding([look::LIST_ROW_PAD, look::ROW_SIDE])
+            .width(Fill);
+        match open {
+            // The row is the button of its page, so the ring goes round the row. Its own
+            // buttons keep their presses.
+            Some(open) => {
+                let face = button(line)
+                    .width(Fill)
+                    .padding(0)
+                    .style(self.paint.menu_row(self.keyboard(open)))
+                    .on_press(self.press(open));
+                self.placed(head, self.placed(open, face))
+            },
+            None => self.placed(head, line),
+        }
     }
 }
 
 /// The page: the search field, the head with "Clear browsing data", what there is to say, and
 /// the days, each a heading over a card of rows. It scrolls as one; the bar that says what was
 /// just done stands under it.
-pub fn page<'a, M: Clone + 'a>(
+pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     state: &'a Page,
     items: &'a [Item],
@@ -425,7 +427,7 @@ pub fn page<'a, M: Clone + 'a>(
     });
     let scrolling: Element<'a, M> = match rows {
         Some(rows) => sidebar_view::narrow_page(MAIN_ID, rows, content),
-        None => scrollable(content)
+        None => scrollable(tap::area(content, None))
             .id(MAIN_ID)
             .width(Fill)
             .height(Fill)

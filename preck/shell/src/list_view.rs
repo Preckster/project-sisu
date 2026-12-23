@@ -17,7 +17,7 @@ use crate::{fonts, look, settings_view, sidebar_view};
 
 /// The search field over the head, with its ring. The words of its name stand in it while it is
 /// empty and has not got the keyboard.
-pub fn search<'a, M: Clone + 'a>(
+pub fn search<'a, M: Clone + 'static>(
     paint: Paint,
     name: &str,
     value: &str,

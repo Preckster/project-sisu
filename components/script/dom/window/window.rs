@@ -3000,8 +3000,6 @@ impl Window {
             return Default::default();
         };
 
-        self.handle_accessibility_actions(reflow_result.pending_accessibility_actions, cx);
-
         debug!("script: layout complete");
         #[cfg(feature = "devtools")]
         if let Some(marker) = marker {
@@ -3035,6 +3033,13 @@ impl Window {
         }
 
         document.update_animations_post_reflow();
+
+        if let Some(addresses) = reflow_result.scroll_box_nodes {
+            self.process_scroll_box_nodes_post_reflow(addresses, &document);
+        }
+
+        // Last: these run script, and everything above takes node addresses from this reflow.
+        self.handle_accessibility_actions(reflow_result.pending_accessibility_actions, cx);
 
         (
             reflow_result.reflow_phases_run,
@@ -3199,6 +3204,12 @@ impl Window {
                 ReflowGoal::LayoutQuery(QueryMsg::FlushForUpdateTheRenderingQuery),
             );
         }
+    }
+
+    /// Whether the nodes that layout names in its answers can be used. The layout of a
+    /// document that is not fully active is not updated, so those nodes may be gone.
+    fn layout_may_name_nodes(&self) -> bool {
+        self.Document().is_fully_active()
     }
 
     /// Trigger a reflow that is required by certain queries.
@@ -3450,6 +3461,9 @@ impl Window {
         cx: &mut JSContext,
         node: &Node,
     ) -> (Option<DomRoot<Element>>, Rect<Au, CSSPixel>) {
+        if !self.layout_may_name_nodes() {
+            return Default::default();
+        }
         self.layout_reflow(cx, QueryMsg::OffsetParentQuery);
         let response = self
             .layout
@@ -3468,6 +3482,9 @@ impl Window {
         node: Option<&Node>,
         flags: ScrollContainerQueryFlags,
     ) -> Option<ScrollContainerResponse> {
+        if !self.layout_may_name_nodes() {
+            return None;
+        }
         self.layout_reflow(cx, QueryMsg::ScrollParentQuery);
         self.layout
             .borrow()
@@ -3515,6 +3532,9 @@ impl Window {
         node: &Node,
         point_in_viewport: Point2D<Au, CSSPixel>,
     ) -> Option<(DomRoot<Node>, Utf32CodeUnits)> {
+        if !self.layout_may_name_nodes() {
+            return None;
+        }
         self.layout_reflow(cx, QueryMsg::TextIndexOrSegmentQuery);
         let result = self
             .layout
@@ -3536,6 +3556,9 @@ impl Window {
         offset: Utf32CodeUnitsOrNodeOffset,
         granularity: SegmentGranularity,
     ) -> Option<(RootedSelectionBoundary, RootedSelectionBoundary)> {
+        if !self.layout_may_name_nodes() {
+            return None;
+        }
         self.layout_reflow(cx, QueryMsg::TextIndexOrSegmentQuery);
         let ((start_node, start_offset), (end_node, end_offset)) = self
             .layout()
@@ -3557,6 +3580,9 @@ impl Window {
         flags: HitTestFlags,
         point: LayoutPoint,
     ) -> layout_api::HitTestResult {
+        if !self.layout_may_name_nodes() {
+            return Default::default();
+        }
         self.layout_reflow(cx, QueryMsg::ElementsFromPoint);
         self.layout().hit_test(flags, point)
     }
@@ -4067,6 +4093,21 @@ impl Window {
         }
     }
 
+    /// Keep the nodes that have a scroll box, for the scroll reports that painting sends.
+    #[expect(unsafe_code)]
+    fn process_scroll_box_nodes_post_reflow(
+        &self,
+        addresses: Vec<UntrustedNodeAddress>,
+        document: &Document,
+    ) {
+        // Safety: these are nodes layout saw while it built this reflow's display list.
+        let nodes: Vec<_> = addresses
+            .into_iter()
+            .map(|address| unsafe { from_untrusted_node_address(address) })
+            .collect();
+        document.event_handler().set_scroll_box_nodes(&nodes);
+    }
+
     /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
     #[expect(unsafe_code)]
     fn process_lcp_candidate_post_reflow(&self, candidate: LCPCandidate, document: &Document) {
@@ -4221,10 +4262,22 @@ impl Window {
         actions: Vec<AccessibilityActionRequest>,
         cx: &mut JSContext,
     ) {
-        for action_request in actions {
-            let target_opaque = action_request.target;
-            let target = unsafe { from_untrusted_node_address(target_opaque.into()) };
-            match action_request.action {
+        // Turn every address into a node before the first action runs: an action runs script,
+        // which may remove the target of a later one and collect it.
+        let targets: Vec<_> = actions
+            .into_iter()
+            .map(|request| {
+                let target = unsafe { from_untrusted_node_address(request.target.into()) };
+                (request.action, target)
+            })
+            .collect();
+        let document = self.Document();
+        for (action, target) in targets {
+            // An earlier action may have removed this target or moved it to another document.
+            if !target.is_connected() || *target.owner_document() != *document {
+                continue;
+            }
+            match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
                 },

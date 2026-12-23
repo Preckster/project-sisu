@@ -113,6 +113,8 @@ pub struct Item {
     /// The mark "Changed by you" is on it.
     pub changed: bool,
     pub fixed: bool,
+    /// The control is greyed and does nothing; a line says why.
+    pub disabled: bool,
 }
 
 impl Item {
@@ -132,6 +134,7 @@ impl Item {
             place: None,
             changed: false,
             fixed: false,
+            disabled: false,
         }
     }
 
@@ -527,6 +530,61 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                 items.push(Item::new(depth + 1, region, Kind::Status, line));
             }
         },
+        Control::Choice if entry.id == "appearance.palette" => {
+            if page.facts.contrast_theme {
+                items.push(Item::new(
+                    depth,
+                    region,
+                    Kind::Status,
+                    words::CONTRAST_THEME,
+                ));
+            }
+            let value = page.value(entry.id);
+            items.push(
+                Item::new(depth, region, Kind::ModeGroup, name.clone()).with(|item| {
+                    item.value = page.context.words_of(entry, &value);
+                    item.description = description.clone();
+                    item.stop = Some(stop);
+                    item.changed = changed;
+                    item.fixed = fixed;
+                }),
+            );
+            for (stored, shown) in page.context.values_of(entry) {
+                let says = match stored.as_str() {
+                    "fjord" => words::PALETTE_FJORD_SAYS,
+                    "birch" => words::PALETTE_BIRCH_SAYS,
+                    "aurora" => words::PALETTE_AURORA_SAYS,
+                    _ => words::PALETTE_KAAMOS_SAYS,
+                };
+                items.push(
+                    Item::new(
+                        depth + 1,
+                        region,
+                        Kind::Mode {
+                            chosen: stored == value,
+                            moved: page.focus == stop &&
+                                page.on.as_deref() == Some(stored.as_str()),
+                        },
+                        shown,
+                    )
+                    .with(|item| {
+                        item.description = vec![says.to_owned()];
+                        item.stop = Some(stop);
+                        item.act = Act::Choose(entry.id, stored);
+                    }),
+                );
+            }
+            under(
+                page,
+                entry,
+                &name,
+                &description,
+                &lines,
+                changed,
+                items,
+                depth,
+            );
+        },
         Control::Choice => {
             let values = page.context.values_of(entry);
             if values.is_empty() {
@@ -557,6 +615,7 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                     item.act = Act::Press(stop);
                     item.changed = changed;
                     item.fixed = fixed;
+                    item.disabled = page.is_greyed(entry.id);
                 }),
             );
             if open {

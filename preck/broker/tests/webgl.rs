@@ -551,6 +551,26 @@ fn check_34_an_image_key_is_one_that_the_first_process_gave_the_process() {
     assert_eq!(gl.bogus(), 0);
 }
 
+/// Issue #780: the WebGL thread's `SetImageKey`, read after the process was collected.
+#[test]
+fn check_34_a_late_image_key_is_dropped_and_not_counted() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let own_key = ImageKey::new(IdNamespace(3), 7);
+    mine.record.hold_image_keys([own_key]);
+    mine.record.close();
+
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, own_key)]);
+    assert_eq!(gl.count(id.0, "SetImageKey"), 0, "passed on");
+    assert_eq!(mine.record.refused(), 0, "{:?}", mine.record.refusals());
+
+    let never_given = ImageKey::new(IdNamespace(3), 9);
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, never_given)]);
+    assert_eq!(mine.record.refused(), 1, "{:?}", mine.record.refusals());
+}
+
 #[test]
 fn check_34_only_the_pack_state_may_be_set_with_pixel_storei() {
     let gl = Gl::new();

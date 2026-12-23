@@ -548,9 +548,9 @@ struct Held {
     namespaces_given: VecDeque<Instant>,
     /// The names of the memory reporters that the process registered (check 31).
     reporters: HashSet<String>,
-    /// The names that the collection of the process took out of `reporters`, and whose
-    /// `UnregisterReporter` the process may still have on its way (check 31). Nothing is added to
-    /// `reporters` after the collection, so this holds at most [`MOST_REPORTERS`].
+    /// The names that the collection of the process took out of `reporters`, and those of a
+    /// `RegisterReporter` that was read after it, whose `UnregisterReporter` the process may
+    /// still have on its way (check 31). It holds at most [`MOST_REPORTERS`].
     collected_reporters: HashSet<String>,
     /// How many font keys and font instance keys the font service has given the process
     /// (check 32).
@@ -588,7 +588,7 @@ pub struct ProcessRecord {
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
     held: Mutex<Held>,
-    /// What the process was given of the things that draw (checks 33 to 35, `crate::gpu`).
+    /// What the process was given of the things that draw (checks 33 and 34, `crate::gpu`).
     pub(crate) gpu: Mutex<crate::gpu::Gpu>,
     /// Woken when the process's number is set or the record is closed.
     process_id_known: Condvar,
@@ -1749,6 +1749,17 @@ impl ProcessRecord {
         names
     }
 
+    /// **Check 31.** A `RegisterReporter` for `name` that is read after the record was closed:
+    /// remember the name, so that its `UnregisterReporter` is dropped without a refusal. False if
+    /// the name is remembered already, or the process has [`MOST_REPORTERS`] names. Call it only
+    /// for a closed record, or after [`add_reporter`](ProcessRecord::add_reporter) has failed,
+    /// which for a record that is not closed means that it has as many as that.
+    pub(crate) fn note_late_reporter(&self, name: &str) -> bool {
+        let mut held = self.held();
+        held.reporters.len() + held.collected_reporters.len() < MOST_REPORTERS &&
+            held.collected_reporters.insert(name.to_owned())
+    }
+
     /// Whether [`ProcessRecord::take_reporters`] took the reporter `name` out and the process
     /// has not unregistered it since.
     pub(crate) fn reporter_was_collected(&self, name: &str) -> bool {
@@ -1792,8 +1803,8 @@ impl ProcessRecord {
         self.process_id_known.notify_all();
         self.answers.close();
         COOKIE_LISTENERS.release_all(self.owner);
-        // The gates of the canvas, WebGL and GL player threads end with the process, and let go
-        // of what the process still held (checks 33 to 35).
+        // The gates of the canvas and WebGL threads end with the process, and let go
+        // of what the process still held (checks 33 and 34).
         self.close_gpu();
     }
 

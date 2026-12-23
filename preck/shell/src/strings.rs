@@ -60,6 +60,15 @@ pub const GO_TO_LAST_TAB_COMMAND: &str = "Go to the last tab";
 /// the command close it for an assistive tool).
 pub const CLOSE_TAB_BUTTON: &str = "Close tab";
 
+// The colours of a group of tabs (`docs/design/ux/tab-groups.md`, rule GR2). A group with no name
+// is called by its colour's.
+pub const GROUP_BLUE: &str = "Blue";
+pub const GROUP_GREEN: &str = "Green";
+pub const GROUP_ORANGE: &str = "Orange";
+pub const GROUP_PURPLE: &str = "Purple";
+pub const GROUP_PINK: &str = "Pink";
+pub const GROUP_TEAL: &str = "Teal";
+
 /// The label of the command that goes to the tab with this number (1 to 8).
 pub fn go_to_tab(number: u8) -> &'static str {
     match number {
