@@ -21,6 +21,7 @@ mod hsts;
 mod http_cache;
 mod http_loader;
 mod image_cache;
+mod proxy;
 mod request_details;
 mod resource_thread;
 mod subresource_integrity;
@@ -33,6 +34,7 @@ use devtools_traits::DevtoolsControlMsg;
 use embedder_traits::{AuthenticationResponse, EmbedderMsg, EmbedderProxy, GenericEmbedderProxy};
 use net::async_runtime::spawn_blocking_task;
 use net::connector::{CACertificates, create_http_client, create_tls_config};
+use net::door::ProxyConfig;
 use net::embedder::NetToEmbedderMsg;
 use net::fetch::cors_cache::CorsCache;
 use net::fetch::methods::{self, BackpressureListener, FetchContext};
@@ -128,11 +130,15 @@ fn create_http_state(
         cors_cache: RwLock::new(net::fetch::cors_cache::CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: net::http_cache::HttpCache::new(assignment),
-        client: create_http_client(create_tls_config(
-            net::connector::CACertificates::Default,
-            false, /* ignore_certificate_errors */
-            override_manager.clone(),
-        )),
+        client: create_http_client(
+            create_tls_config(
+                net::connector::CACertificates::Default,
+                false, /* ignore_certificate_errors */
+                override_manager.clone(),
+            ),
+            Arc::new(ProxyConfig::direct()),
+        ),
+        proxy: Arc::new(ProxyConfig::direct()),
         override_manager,
         embedder_proxy: fc.unwrap_or_else(|| create_generic_embedder_proxy()),
     }

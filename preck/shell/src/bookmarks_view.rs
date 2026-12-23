@@ -22,7 +22,7 @@ use crate::bookmarks::page::{Page, Stop};
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::strings::bookmarks as words;
-use crate::{fonts, look};
+use crate::{fonts, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -194,8 +194,9 @@ fn entry<'a, M: Clone + 'a>(
     index: usize,
     item: &'a Item,
     send: fn(Stop) -> M,
+    active: bool,
 ) -> Option<Element<'a, M>> {
-    let keyboard = has_keyboard(page, item);
+    let keyboard = active && has_keyboard(page, item);
     let press = |stop: &Option<Stop>| send(stop.clone().unwrap_or(Stop::Search));
     let widget: Element<'a, M> = match item.kind {
         Kind::Document | Kind::List | Kind::Group | Kind::Row => return None,
@@ -261,6 +262,8 @@ pub fn page<'a, M: Clone + 'a>(
     state: &'a Page,
     items: &'a [Item],
     send: fn(Stop) -> M,
+    active: bool,
+    rows: Option<Element<'a, M>>,
 ) -> Element<'a, M> {
     let mut top = column![].spacing(look::GAP);
     let mut list = column![].spacing(look::GAP / 2.0);
@@ -284,7 +287,7 @@ pub fn page<'a, M: Clone + 'a>(
             top = flush(top, &mut bar);
         }
         if !in_list {
-            if let Some(widget) = entry(paint, state, index, item, send) {
+            if let Some(widget) = entry(paint, state, index, item, send, active) {
                 // Buttons that follow one another stand side by side: "New folder", "Import"
                 // and "Export", and the two of a form.
                 if item.kind == Kind::Button {
@@ -302,7 +305,7 @@ pub fn page<'a, M: Clone + 'a>(
             list = flush(list, &mut line);
             continue;
         }
-        let Some(widget) = entry(paint, state, index, item, send) else {
+        let Some(widget) = entry(paint, state, index, item, send, active) else {
             continue;
         };
         if item.depth <= 3 && item.kind != Kind::Group {
@@ -314,14 +317,16 @@ pub fn page<'a, M: Clone + 'a>(
     }
     list = flush(list, &mut line);
     top = flush(top, &mut bar);
-    let body = scrollable(
-        container(list)
-            .padding(look::PAGE_PADDING / 2.0)
-            .max_width(look::PAGE_COLUMN * 1.5),
-    )
-    .id(MAIN_ID)
-    .width(Fill)
-    .height(Fill);
+    let list = container(list)
+        .padding(look::PAGE_PADDING / 2.0)
+        .max_width(look::PAGE_COLUMN * 1.5);
+    if let Some(rows) = rows {
+        let page = container(column![top, list].spacing(look::GAP * 2.0))
+            .padding(look::PAGE_PADDING)
+            .width(Fill);
+        return sidebar_view::narrow_page(MAIN_ID, rows, page);
+    }
+    let body = scrollable(list).id(MAIN_ID).width(Fill).height(Fill);
     container(column![top, body].spacing(look::GAP * 2.0))
         .padding(look::PAGE_PADDING)
         .width(Fill)

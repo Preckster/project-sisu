@@ -117,7 +117,7 @@ def main() -> int:
     failures = run(binary, "no proxy", f"http://127.0.0.1:{own}/page", {}, [])
     MEDIA = "http://media.invalid/"
     failures += run(binary, "proxy of the environment", "http://page.invalid/page", {"http_proxy": proxy_url}, [])
-    preference = ["--pref", f"network_http_proxy_uri={proxy_url}"]
+    preference = ["--pref", "network_proxy_mode=manual", "--pref", f"network_proxy_url={proxy_url}"]
     failures += run(binary, "proxy preference", "http://page.invalid/page", {}, preference)
 
     for failure in failures:
