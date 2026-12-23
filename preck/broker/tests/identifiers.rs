@@ -28,7 +28,10 @@ use net_traits::blob_url_store::{BlobBuf, BlobResolver, BlobURLStoreError, UrlWi
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
 };
-use net_traits::request::{Referrer, RequestBuilder, RequestId, RequestMode};
+use net_traits::request::{
+    InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources, RedirectMode,
+    Referrer, RequestBuilder, RequestClient, RequestId, RequestMode,
+};
 use net_traits::{
     BlobTokenRefreshRequest, BlobTokenRevocationRequest, CookieSource, CoreResourceMsg,
     FetchChannels, FetchResponseMsg, ResourceThreads,
@@ -239,6 +242,140 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
     let message = CoreResourceMsg::Fetch(refused, FetchChannels::Prefetch);
     assert!(resource::rule(&record, message).is_none());
     assert!(!record.made_request(&not_made));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 12: whose answer the network kept.
+
+/// A request of a page at `own()`, for `of`. Its answer is kept under `keep`, and its client names
+/// the numbers in `names` as kept answers, each for an address of its own.
+fn preloading(of: &ServoUrl, keep: Option<&PreloadId>, names: &[&PreloadId]) -> CoreResourceMsg {
+    let request = |address: &ServoUrl| {
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(address.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .mode(RequestMode::SameOrigin)
+    };
+    let preloaded_resources: PreloadedResources = names
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let address = url(&format!("http://www.own.example/{index}.json"));
+            (PreloadKey::new(&request(&address)), (*id).clone())
+        })
+        .collect();
+    let mut builder = request(of).client(RequestClient {
+        preloaded_resources,
+        policy_container: Default::default(),
+        origin: Origin::Origin(origin(&own())),
+        is_nested_browsing_context: false,
+        insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+        upgrade_insecure_navigations_set: Default::default(),
+        has_trustworthy_ancestor_origin: false,
+        network_partition_key: None,
+        top_level_url: None,
+    });
+    builder.preload_id = keep.cloned();
+    let callback = GenericCallback::new(|_: Result<FetchResponseMsg, _>| {}).expect("a callback");
+    CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
+}
+
+/// The kept answers that `message` still names when `record`'s gate has passed it on.
+fn names_passed_on(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Vec<PreloadId> {
+    let Some(CoreResourceMsg::Fetch(builder, _)) = resource::rule(record, message) else {
+        panic!("passed on: {:?}", record.refusals())
+    };
+    let client = builder.client.expect("the client goes on");
+    client.preloaded_resources.into_values().collect()
+}
+
+/// Check 12, `number_of_a_kept_answer_is_free` and `only_its_own_kept_answers` in
+/// `src/resource.rs`: the network has one store of kept answers for all processes.
+#[test]
+fn check_12_an_answer_that_was_kept_for_another_process_is_neither_named_nor_replaced() {
+    let (first, second) = (holding_one_site(), holding_one_site());
+    let (kept, others) = (PreloadId::default(), PreloadId::default());
+    resource::check(&second, &preloading(&own(), Some(&kept), &[])).expect("a number that is free");
+    for (record, id) in [(&first, &kept), (&second, &others)] {
+        assert!(resource::rule(record, preloading(&own(), Some(id), &[])).is_some());
+    }
+
+    // Each goes on with its own name only. The request itself is not refused.
+    let names = [&kept, &others];
+    assert_eq!(
+        names_passed_on(&first, preloading(&own(), None, &names)),
+        [kept.clone()]
+    );
+    assert_eq!(
+        names_passed_on(&second, preloading(&own(), None, &names)),
+        [others.clone()]
+    );
+    assert_eq!((first.refused(), second.refused()), (0, 0));
+
+    // Nobody uses a number again: not the other process, not its owner.
+    for record in [&second, &first] {
+        let again = || preloading(&own(), Some(&kept), &[]);
+        let reason = refused_as(resource::check(record, &again()), "Fetch");
+        assert!(reason.contains("used before"), "{reason}");
+        assert!(resource::rule(record, again()).is_none());
+        assert_eq!(record.refused(), 1);
+    }
+    assert!(first.owns_kept_answer(&kept));
+    assert!(!second.owns_kept_answer(&kept));
+
+    // The network keeps the answer when the process is gone, and so its number stays used.
+    first.close();
+    assert!(resource::rule(&second, preloading(&own(), Some(&kept), &[])).is_none());
+    assert!(names_passed_on(&second, preloading(&own(), None, &[&kept])).is_empty());
+}
+
+/// Check 12, `only_its_own_kept_answers`: a page notes the number of a preload that was refused as
+/// well, and its later requests, which all name it, go on.
+#[test]
+fn check_12_a_preload_that_was_refused_does_not_stop_the_later_requests_of_its_page() {
+    let record = holding_one_site();
+    let id = PreloadId::default();
+    let refused = preloading(&url("file:///etc/passwd"), Some(&id), &[]);
+    assert!(resource::rule(&record, refused).is_none());
+    assert!(names_passed_on(&record, preloading(&own(), None, &[&id])).is_empty());
+}
+
+/// Check 12, `number_of_a_kept_answer_is_free` for `FetchRedirect`: the same.
+#[test]
+fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
+    let record = holding_one_site();
+    let to = url("http://www.own.example/next.html");
+    let page = pipeline(1);
+    let redirect = |keep: &PreloadId| {
+        let mut builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(own()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(page))
+        .redirect_mode(RedirectMode::Manual);
+        builder.preload_id = Some(keep.clone());
+        let answer = net_traits::response::ResponseInit {
+            url: own(),
+            headers: http::HeaderMap::new(),
+            status_code: 302,
+            referrer: None,
+            location_url: Some(Ok(to.clone())),
+        };
+        let callback =
+            GenericCallback::new(|_: Result<FetchResponseMsg, _>| {}).expect("a callback");
+        CoreResourceMsg::FetchRedirect(builder, answer, callback)
+    };
+    let kept = PreloadId::default();
+    assert!(resource::rule(&record, preloading(&own(), Some(&kept), &[])).is_some());
+    record.hold_answer(page, &own(), Some(&to));
+    let reason = refused_as(resource::check(&record, &redirect(&kept)), "FetchRedirect");
+    assert!(reason.contains("used before"), "{reason}");
+    resource::check(&record, &redirect(&PreloadId::default())).expect("a number that is free");
 }
 
 /// Check 19, the memory of the record: the oldest request is forgotten first, and the number that

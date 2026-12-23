@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Who made an identifier that is a counter, not a random number.
+//! Who made an identifier that another process could name.
 //!
 //! A request is named by a random 128-bit number, and a file token by two of them: a process that
 //! has not been given one cannot guess it. A **history state** and a **cookie listener** are named
@@ -13,14 +13,20 @@
 //! it: another process that names it is refused (check 20 and check 21 of
 //! `docs/design/process-broker.md`).
 //!
+//! An answer that the network **keeps** (a preload) is named by a random number that the process
+//! makes, and the network has one store of them for all processes. No process should be safe only
+//! because nobody guesses its numbers, so their owners are kept here too (check 12).
+//!
 //! The owners are kept for the whole first process, not for one record, because the question is
 //! asked of a record about the **other** records' numbers.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use net_traits::request::PreloadId;
 use servo_base::id::{CookieStoreId, HistoryStateId};
 
 /// The number of a record, which says whose a thing is. One for each record, never reused.
@@ -39,7 +45,7 @@ pub(crate) struct Owners<T> {
     owners: Mutex<HashMap<T, Owner>>,
 }
 
-impl<T: Copy + Eq + Hash> Owners<T> {
+impl<T: Eq + Hash> Owners<T> {
     fn new() -> Self {
         Owners {
             owners: Mutex::new(HashMap::new()),
@@ -53,6 +59,23 @@ impl<T: Copy + Eq + Hash> Owners<T> {
     /// `owner` uses `id`. It becomes the owner if nobody is; says whether `owner` is the owner.
     pub(crate) fn claim(&self, id: T, owner: Owner) -> bool {
         *self.lock().entry(id).or_insert(owner) == owner
+    }
+
+    /// `owner` uses `id` for the first time. It becomes the owner only if nobody is, not even
+    /// `owner` itself; says whether it did.
+    pub(crate) fn claim_unused(&self, id: T, owner: Owner) -> bool {
+        match self.lock().entry(id) {
+            Entry::Vacant(free) => {
+                free.insert(owner);
+                true
+            },
+            Entry::Occupied(_) => false,
+        }
+    }
+
+    /// Whether anybody owns `id`.
+    pub(crate) fn is_owned(&self, id: &T) -> bool {
+        self.lock().contains_key(id)
     }
 
     /// Whether somebody other than `owner` owns `id`.
@@ -86,3 +109,8 @@ pub(crate) static HISTORY_STATES: LazyLock<Owners<HistoryStateId>> = LazyLock::n
 
 /// The cookie listeners that a process has registered. They go with the process.
 pub(crate) static COOKIE_LISTENERS: LazyLock<Owners<CookieStoreId>> = LazyLock::new(Owners::new);
+
+/// The answers that a process has had kept. They stay with their owner when the process is gone,
+/// because the network does not let go of them then either: a number that was freed could be
+/// registered by another process while the first one's answer is still on its way to it.
+pub(crate) static KEPT_ANSWERS: LazyLock<Owners<PreloadId>> = LazyLock::new(Owners::new);
