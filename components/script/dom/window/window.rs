@@ -153,6 +153,7 @@ use crate::dom::bindings::weakref::DOMTracker;
 #[cfg(feature = "bluetooth")]
 use crate::dom::bluetooth::BluetoothExtraPermissionData;
 use crate::dom::closewatchermanager::CloseWatcherManager;
+use crate::dom::console::Console;
 use crate::dom::cookiestore::cookiestore::CookieStore;
 use crate::dom::csp::GlobalCspReporting;
 use crate::dom::css::cssstyledeclaration::{CSSModificationAccess, CSSStyleOwner};
@@ -917,6 +918,10 @@ impl Window {
         response: PendingImageResponse,
         cx: &mut JSContext,
     ) {
+        if let Some(refusal) = &response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal.clone());
+        }
+
         // We take the images here, in order to prevent maintaining a mutable borrow when
         // image callbacks are called. These, in turn, can trigger garbage collection.
         // Normally this shouldn't trigger more pending image notifications, but just in

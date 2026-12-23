@@ -1046,6 +1046,50 @@ fn test_webview_load_with_headers() {
 }
 
 #[test]
+fn test_refused_svg_pictures_are_named_in_the_console() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+
+    // Each group uses the one before twice: 25 of them are 33 million shapes.
+    let picture = |name: &str| {
+        let groups: String = (1..=25)
+            .map(|level| {
+                let below = format!("<use href='%23l{}'/>", level - 1).repeat(2);
+                format!("<g id='l{level}'>{below}</g>")
+            })
+            .collect();
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' id='{name}' width='9' height='9'>\
+                <path id='l0' d='M0 0h1v1z'/>{groups}</svg>"
+        )
+    };
+    let address = |name: &str| format!("data:image/svg%2Bxml,{}", picture(name).replace('%', "%25"));
+    let page = format!(
+        "data:text/html,<!doctype html><img src=\"{}\">\
+            <div style=\"width:9px;height:9px;background:url(&quot;{}&quot;)\"></div>{}",
+        address("first"),
+        address("second"),
+        picture("third"),
+    );
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&page).unwrap())
+        .build();
+
+    // One for the `<img>`, one for the background and one for the inline `<svg>`.
+    let captured = delegate.clone();
+    servo_test.spin(move || captured.console_messages.borrow().len() < 3);
+    let messages = delegate.console_messages.borrow();
+    for (level, message) in messages.iter() {
+        assert!(
+            matches!(level, servo::ConsoleLogLevel::Warn),
+            "{message}"
+        );
+        assert!(message.contains("is not shown"), "{message}");
+    }
+}
+
+#[test]
 fn test_console_log_and_error_ordering() {
     let servo_test = ServoTest::new();
     let delegate = Rc::new(WebViewDelegateImpl::default());
