@@ -10,6 +10,7 @@ pub(crate) use crate::dom::node::Node;
 pub(crate) use crate::dom::storage::Storage;
 pub(crate) use crate::dom::testarguments::TestArguments;
 pub(crate) use crate::dom::testattributeextras::TestAttributeExtras;
+pub(crate) use crate::dom::testborrowedstrings::TestBorrowedStrings;
 pub(crate) use crate::dom::testbuffers::TestBuffers;
 pub(crate) use crate::dom::testcallbacks::TestCallbacks;
 pub(crate) use crate::dom::testdictionaries::TestDictionaries;

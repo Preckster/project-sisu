@@ -3,12 +3,15 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::realm::CurrentRealm;
-use js::rust::HandleObject;
+use js::rust::{HandleObject, HandleValue};
+use precis_profiles::OpaqueString;
+use precis_profiles::precis_core::profile::PrecisFastInvocation;
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
@@ -21,6 +24,7 @@ use servo_media::webrtc::{
     IceConnectionState, SdpType, SessionDescription, SignalingState, WebRtcController,
     WebRtcSignaller,
 };
+use servo_url::ServoUrl;
 
 use crate::conversions::Convert;
 use crate::dom::bindings::codegen::Bindings::RTCDataChannelBinding::RTCDataChannelInit;
@@ -32,7 +36,9 @@ use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::{
 use crate::dom::bindings::codegen::Bindings::RTCSessionDescriptionBinding::{
     RTCSdpType, RTCSessionDescriptionInit,
 };
-use crate::dom::bindings::codegen::UnionTypes::MediaStreamTrackOrString;
+use crate::dom::bindings::codegen::UnionTypes::{
+    MediaStreamTrackOrString, USVStringOrUSVStringSequence,
+};
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
@@ -43,6 +49,7 @@ use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::mediastream::MediaStream;
 use crate::dom::mediastreamtrack::MediaStreamTrack;
+use crate::dom::promise::promisenativehandler::{Callback, PromiseNativeHandler};
 use crate::dom::rtcdatachannel::RTCDataChannel;
 use crate::dom::rtcdatachannelevent::RTCDataChannelEvent;
 use crate::dom::rtcicecandidate::RTCIceCandidate;
@@ -64,6 +71,10 @@ pub(crate) struct RTCPeerConnection {
     configuration: DomRefCell<Option<RTCConfiguration>>,
     /// <https://w3c.github.io/webrtc-pc/#dfn-isclosed>
     is_closed: Cell<bool>,
+    /// <https://w3c.github.io/webrtc-pc/#dfn-operations>
+    operations: DomRefCell<VecDeque<ChainedOperation>>,
+    /// <https://w3c.github.io/webrtc-pc/#dfn-updatenegotiationneededflagonemptychain>
+    update_negotiation_needed_flag_on_empty_chain: Cell<bool>,
     /// <https://w3c.github.io/webrtc-pc/#dfn-lastcreatedoffer>
     last_created_offer: DomRefCell<TracedDOMString>,
     /// <https://w3c.github.io/webrtc-pc/#dfn-lastcreatedanswer>
@@ -175,6 +186,8 @@ impl RTCPeerConnection {
             controller: DomRefCell::new(None),
             configuration: DomRefCell::new(None),
             is_closed: Cell::new(false),
+            operations: DomRefCell::new(VecDeque::new()),
+            update_negotiation_needed_flag_on_empty_chain: Cell::new(false),
             last_created_offer: DomRefCell::new(TracedDOMString::default()),
             last_created_answer: DomRefCell::new(TracedDOMString::default()),
             signaling_state: Cell::new(RTCSignalingState::Stable),
@@ -206,11 +219,103 @@ impl RTCPeerConnection {
         peer_connection
     }
 
+    /// <https://w3c.github.io/webrtc-pc/#chain-an-asynchronous-operation>
+    fn chain_operation(&self, cx: &mut CurrentRealm, operation: Operation) -> RootedPromise {
+        // Step 1. Let connection be the RTCPeerConnection object.
+
+        // Step 2. If connection.[[IsClosed]] is true, return a promise rejected with a newly
+        // created InvalidStateError.
+        if self.is_closed.get() {
+            let promise = Promise::new_in_realm(cx);
+            promise.reject_error(cx, Error::InvalidState(Some("Connection is closed".into())));
+            return promise;
+        }
+
+        // Step 3. Let operation be the operation to be chained.
+
+        // Step 4. Let p be a new promise.
+        let promise = Promise::new_in_realm(cx);
+
+        // Prepare promise handlers performing Step 7.4, and append them to p.
+        rooted!(&in(cx) let mut chained_promise_fulfillment_handler =
+            Some(ChainedPromiseHandler {
+                connection: Dom::from_ref(self),
+            })
+        );
+        rooted!(&in(cx) let mut chained_promise_rejection_handler =
+            Some(ChainedPromiseHandler {
+                connection: Dom::from_ref(self),
+            })
+        );
+        let chained_promise_handler = PromiseNativeHandler::new(
+            cx,
+            &self.global(),
+            chained_promise_fulfillment_handler
+                .take()
+                .map(|handler| Box::new(handler) as Box<_>),
+            chained_promise_rejection_handler
+                .take()
+                .map(|handler| Box::new(handler) as Box<_>),
+        );
+        promise.append_native_handler(cx, &chained_promise_handler);
+
+        // Prepare promise handlers performing Step 7.1 to 7.3, for the promise returned by the
+        // operation.
+        rooted!(&in(cx) let mut operation_promise_fulfillment_handler =
+            Some(OperationPromiseFulfillmentHandler {
+                connection: Dom::from_ref(self),
+                promise: promise.to_traced(),
+            })
+        );
+        rooted!(&in(cx) let mut operation_promise_rejection_handler =
+            Some(OperationPromiseRejectionHandler {
+                connection: Dom::from_ref(self),
+                promise: promise.to_traced(),
+            })
+        );
+        let operation_promise_handler = PromiseNativeHandler::new(
+            cx,
+            &self.global(),
+            operation_promise_fulfillment_handler
+                .take()
+                .map(|handler| Box::new(handler) as Box<_>),
+            operation_promise_rejection_handler
+                .take()
+                .map(|handler| Box::new(handler) as Box<_>),
+        );
+
+        // Step 5. Append operation to [[Operations]].
+        self.operations
+            .safe_borrow_mut(cx.no_gc())
+            .push_back(ChainedOperation {
+                connection: Dom::from_ref(self),
+                operation,
+                promise_handler: Dom::from_ref(&operation_promise_handler),
+            });
+
+        // Step 6. If the length of [[Operations]] is exactly 1, execute operation.
+        //
+        // NOTE: The operation moved into [[Operations]] in Step 5. To execute it, we retrieve it
+        // back from [[Operations]].
+        let operations = self.operations.borrow();
+        if operations.len() == 1 &&
+            let Some(operation) = operations.front().map(|operation| operation.root())
+        {
+            operation.execute(cx);
+        }
+
+        // Step 7 is implemented as OperationPromiseFulfillmentHandler,
+        // OperationPromiseRejectionHandler and ChainedPromiseHandler.
+
+        // Step 8. Return p.
+        promise
+    }
+
     /// <https://w3c.github.io/webrtc-pc/#set-the-configuration>
     fn set_configuration(
         &self,
         cx: &mut JSContext,
-        configuration: &RTCConfiguration,
+        mut configuration: RTCConfiguration,
     ) -> ErrorResult {
         // Step 1. Let connection be the target RTCPeerConnection object.
 
@@ -256,17 +361,53 @@ impl RTCPeerConnection {
             }
         }
 
-        // TODO:
         // Step 4. Let iceServers be configuration.iceServers.
-        //
+        let ice_servers = &mut configuration.iceServers;
+
+        // TODO:
         // Step 5. Truncate iceServers to the maximum number of supported elements.
-        //
+
         // Step 6. For each server in iceServers, run the following steps:
-        // Step 6.1. Let urls be server.urls.
-        // Step 6.2. If urls is a string, set urls to a list consisting of just that string.
-        // Step 6.3. If urls is empty, throw a "SyntaxError" DOMException.
-        // Step 6.4. For each url in urls, run the validate an ICE server URL algorithm on url.
-        //
+        for server in ice_servers {
+            // Step 6.1. Let urls be server.urls.
+            let urls = &mut server.urls;
+
+            // Step 6.2. If urls is a string, set urls to a list consisting of just that string.
+            if let USVStringOrUSVStringSequence::USVString(url) = urls {
+                *urls = USVStringOrUSVStringSequence::USVStringSequence(vec![std::mem::take(url)]);
+            }
+
+            // Step 6.3. If urls is empty, throw a "SyntaxError" DOMException.
+            if let USVStringOrUSVStringSequence::USVStringSequence(urls) = urls &&
+                urls.is_empty()
+            {
+                return Err(Error::Syntax(Some(
+                    "An ICE server has an empty url list".into(),
+                )));
+            }
+
+            // Step 6.4. For each url in urls, run the validate an ICE server URL algorithm on url.
+            let USVStringOrUSVStringSequence::USVStringSequence(urls) = urls else {
+                unreachable!("Guaranteed by Step 6.2");
+            };
+            for url in urls {
+                validate_ice_server_url(
+                    url,
+                    server
+                        .username
+                        .as_ref()
+                        .map(|username| username.str())
+                        .as_deref(),
+                    server
+                        .credential
+                        .as_ref()
+                        .map(|username| username.str())
+                        .as_deref(),
+                )?;
+            }
+        }
+
+        // TODO:
         // Step 7. Set the ICE Agent's ICE transports setting to the value of
         // configuration.iceTransportPolicy. As defined in [RFC9429] (section 4.1.18.), if the new
         // ICE transports setting changes the existing setting, no action will be taken until the
@@ -287,7 +428,7 @@ impl RTCPeerConnection {
         // will be discarded, and new candidates will be gathered from the new servers.
 
         // Step 10. Store configuration in the [[Configuration]] internal slot.
-        *self.configuration.safe_borrow_mut(cx.no_gc()) = Some(configuration.clone());
+        *self.configuration.safe_borrow_mut(cx.no_gc()) = Some(configuration);
 
         Ok(())
     }
@@ -522,7 +663,11 @@ impl RTCPeerConnection {
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
-    fn create_offer(&self, cx: &mut CurrentRealm) -> RootedPromise {
+    fn create_offer(
+        &self,
+        cx: &mut CurrentRealm,
+        promise_handler: &PromiseNativeHandler,
+    ) -> RootedPromise {
         // Step 1. If connection.[[SignalingState]] is neither "stable" nor "have-local-offer",
         // return a promise rejected with a newly created InvalidStateError.
         if !matches!(
@@ -530,6 +675,7 @@ impl RTCPeerConnection {
             RTCSignalingState::Stable | RTCSignalingState::Have_local_offer
         ) {
             let promise = Promise::new_in_realm(cx);
+            promise.append_native_handler(cx, promise_handler);
             promise.reject_error(cx,Error::InvalidState(Some(
                 "The connection.[[SignalingState]] is neither \"stable\" nor \"have-local-offer\""
                     .into()
@@ -539,6 +685,7 @@ impl RTCPeerConnection {
 
         // Step 2. Let p be a new promise.
         let promise = Promise::new_in_realm(cx);
+        promise.append_native_handler(cx, promise_handler);
 
         // Step 3. In parallel, begin the in-parallel steps to create an offer given connection and
         // p.
@@ -630,7 +777,11 @@ impl RTCPeerConnection {
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-answer>
-    fn create_answer(&self, cx: &mut CurrentRealm) -> RootedPromise {
+    fn create_answer(
+        &self,
+        cx: &mut CurrentRealm,
+        promise_handler: &PromiseNativeHandler,
+    ) -> RootedPromise {
         // Step 1. If connection.[[SignalingState]] is neither "have-remote-offer" nor
         // "have-local-pranswer", return a promise rejected with a newly created InvalidStateError.
         if !matches!(
@@ -638,6 +789,7 @@ impl RTCPeerConnection {
             RTCSignalingState::Have_remote_offer | RTCSignalingState::Have_local_pranswer
         ) {
             let promise = Promise::new_in_realm(cx);
+            promise.append_native_handler(cx, promise_handler);
             promise.reject_error(
                 cx,
                 Error::InvalidState(Some(
@@ -651,6 +803,7 @@ impl RTCPeerConnection {
 
         // Step 2. Let p be a new promise.
         let promise = Promise::new_in_realm(cx);
+        promise.append_native_handler(cx, promise_handler);
 
         // Step 3. In parallel, begin the in-parallel steps to create an answer given connection and
         // p.
@@ -789,7 +942,7 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         // the configuration specified by configuration.
         //
         // NOTE: Internal slots are initialized by `RTCPeerConnection::new` in Step 2.
-        connection.set_configuration(cx, configuration)?;
+        connection.set_configuration(cx, configuration.clone())?;
 
         // TODO: The list of internal slots is incomplete.
         // Step 9. Let connection have an [[IsClosed]] internal slot, initialized to false.
@@ -923,10 +1076,7 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
 
         // Step 3. Return the result of chaining the result of creating an offer with connection to
         // connection's operations chain.
-        //
-        // FIXME: We have not yet implemented the mechanism of chaining operations. For now, we
-        // directly call the "creating an offer" algorithm.
-        self.create_offer(cx)
+        self.chain_operation(cx, Operation::CreateOffer)
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-createanswer>
@@ -943,10 +1093,7 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
 
         // Step 3. Return the result of chaining the result of creating an answer with connection to
         // connection's operations chain.
-        //
-        // FIXME: We have not yet implemented the mechanism of chaining operations. For now, we
-        // directly call the "creating an answer" algorithm.
-        self.create_answer(cx)
+        self.chain_operation(cx, Operation::CreateAnswer)
     }
 
     /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-localdescription>
@@ -1085,6 +1232,36 @@ impl RTCPeerConnectionMethods<crate::DomTypeHolder> for RTCPeerConnection {
         self.signaling_state.get()
     }
 
+    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-getconfiguration>
+    fn GetConfiguration(&self) -> RTCConfiguration {
+        // When this method is called, the user agent MUST return the RTCConfiguration object stored
+        // in the [[Configuration]] internal slot.
+        self.configuration
+            .borrow()
+            .as_ref()
+            .expect("Constructor guarantees the [[Configuration]] slot has a RTCConfiguration")
+            .clone()
+    }
+
+    /// <https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-setconfiguration>
+    fn SetConfiguration(
+        &self,
+        cx: &mut JSContext,
+        configuration: &RTCConfiguration,
+    ) -> ErrorResult {
+        // Step 1. Let connection be the RTCPeerConnection on which the method was invoked.
+
+        // Step 2. If connection.[[IsClosed]] is true, throw an InvalidStateError.
+        if self.is_closed.get() {
+            return Err(Error::InvalidState(Some("Connection is closed".into())));
+        }
+
+        // Step 3. Set the configuration specified by configuration.
+        self.set_configuration(cx, configuration.clone())?;
+
+        Ok(())
+    }
+
     /// <https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close>
     fn Close(&self, cx: &mut JSContext) {
         // Step 1
@@ -1205,4 +1382,267 @@ impl Convert<RTCSignalingState> for SignalingState {
             SignalingState::Closed => RTCSignalingState::Closed,
         }
     }
+}
+
+#[derive(Clone, JSTraceable, MallocSizeOf)]
+enum Operation {
+    /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
+    CreateOffer,
+    /// <https://w3c.github.io/webrtc-pc/#dfn-creating-an-answer>
+    CreateAnswer,
+}
+
+#[derive(Clone, JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct ChainedOperation {
+    connection: Dom<RTCPeerConnection>,
+    operation: Operation,
+    promise_handler: Dom<PromiseNativeHandler>,
+}
+
+impl ChainedOperation {
+    fn root(&self) -> RootedOperation {
+        RootedOperation {
+            connection: DomRoot::from_ref(&self.connection),
+            operation: self.operation.clone(),
+            promise_handler: DomRoot::from_ref(&self.promise_handler),
+        }
+    }
+}
+
+struct RootedOperation {
+    connection: DomRoot<RTCPeerConnection>,
+    operation: Operation,
+    promise_handler: DomRoot<PromiseNativeHandler>,
+}
+
+impl RootedOperation {
+    fn execute(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        // NOTE: Remember to append `&self.promise_handler` to the returned promise. If the returned
+        // promise is created in other functions called from here, remember to pass down the handler
+        // so that those functions can append the handler to their returned promises.
+        match &self.operation {
+            // <https://w3c.github.io/webrtc-pc/#dfn-creating-an-offer>
+            Operation::CreateOffer => self.connection.create_offer(cx, &self.promise_handler),
+            // <https://w3c.github.io/webrtc-pc/#dfn-creating-an-answer>
+            Operation::CreateAnswer => self.connection.create_answer(cx, &self.promise_handler),
+        }
+    }
+}
+
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct OperationPromiseFulfillmentHandler {
+    connection: Dom<RTCPeerConnection>,
+    promise: TracedPromise,
+}
+
+impl js::gc::Rootable for OperationPromiseFulfillmentHandler {}
+
+impl Callback for OperationPromiseFulfillmentHandler {
+    // Step 7.1 and 7.2 of <https://w3c.github.io/webrtc-pc/#chain-an-asynchronous-operation>
+    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
+        // Step 7.1. If connection.[[IsClosed]] is true, abort these steps.
+        if self.connection.is_closed.get() {
+            return;
+        }
+
+        // Step 7.2. If the promise returned by operation was fulfilled with a value, fulfill p with
+        // that value.
+        self.promise.resolve(cx, v)
+    }
+}
+
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct OperationPromiseRejectionHandler {
+    connection: Dom<RTCPeerConnection>,
+    promise: TracedPromise,
+}
+
+impl js::gc::Rootable for OperationPromiseRejectionHandler {}
+
+impl Callback for OperationPromiseRejectionHandler {
+    // Step 7.1 and 7.3 of <https://w3c.github.io/webrtc-pc/#chain-an-asynchronous-operation>
+    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
+        // Step 7.1. If connection.[[IsClosed]] is true, abort these steps.
+        if self.connection.is_closed.get() {
+            return;
+        }
+
+        // Step 7.3. If the promise returned by operation was rejected with a value, reject p with
+        // that value.
+        self.promise.reject(cx, v)
+    }
+}
+
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct ChainedPromiseHandler {
+    connection: Dom<RTCPeerConnection>,
+}
+
+impl js::gc::Rootable for ChainedPromiseHandler {}
+
+impl Callback for ChainedPromiseHandler {
+    // Step 7.4 of <https://w3c.github.io/webrtc-pc/#chain-an-asynchronous-operation>
+    fn callback(&self, cx: &mut CurrentRealm, _v: HandleValue) {
+        // Step 7.4.1. If connection.[[IsClosed]] is true, abort these steps.
+        if self.connection.is_closed.get() {
+            return;
+        }
+
+        // Step 7.4.2. Remove the first element of [[Operations]].
+        self.connection
+            .operations
+            .safe_borrow_mut(cx.no_gc())
+            .pop_front();
+
+        // Step 7.4.3. If [[Operations]] is non-empty, execute the operation represented by the
+        // first element of [[Operations]], and abort these steps.
+        if let Some(operation) = self
+            .connection
+            .operations
+            .borrow()
+            .front()
+            .map(|operation| operation.root())
+        {
+            operation.execute(cx);
+            return;
+        }
+
+        // Step 7.4.4. If connection.[[UpdateNegotiationNeededFlagOnEmptyChain]] is false, abort
+        // these steps.
+        if !self
+            .connection
+            .update_negotiation_needed_flag_on_empty_chain
+            .get()
+        {
+            return;
+        }
+
+        // Step 7.4.5. Set connection.[[UpdateNegotiationNeededFlagOnEmptyChain]] to false.
+        self.connection
+            .update_negotiation_needed_flag_on_empty_chain
+            .set(false);
+
+        // TODO:
+        // Step 7.4.6. Update the negotiation-needed flag for connection.
+    }
+}
+
+/// <https://w3c.github.io/webrtc-pc/#dfn-validate-an-ice-server-url>
+fn validate_ice_server_url(
+    url: &str,
+    username: Option<&str>,
+    credential: Option<&str>,
+) -> ErrorResult {
+    // Step 1. Let parsedURL be the result of parsing url.
+    // Step 2. If any of the following conditions apply, then throw a "SyntaxError" DOMException:
+    //     * parsedURL is failure
+    //     * parsedURL's scheme is neither "stun", "stuns", "turn", nor "turns"
+    //     * parsedURL does not have an opaque path
+    //     * parsedURL's opaque path contains one or more "/" or "@"
+    //     * parsedURL's fragment is non-null
+    //     * parsedURL's scheme is "stun" or "stuns", and parsedURL's query is non-null
+    let parsed_url = ServoUrl::parse(url)
+        .map_err(|_| Error::Syntax(Some("Failed to parse ICE server URL".into())))?;
+    if !matches!(parsed_url.scheme(), "stun" | "stuns" | "turn" | "turns") {
+        return Err(Error::Syntax(Some(
+            r#"ICE server URL's scheme is neither "stun", "stuns", "turn", nor "turns""#.into(),
+        )));
+    }
+    if !parsed_url.cannot_be_a_base() {
+        return Err(Error::Syntax(Some(
+            "ICE server URL's scheme does not have an opaque path".into(),
+        )));
+    }
+    if parsed_url.path().contains(['/', '@']) {
+        return Err(Error::Syntax(Some(
+            r#"ICE server URL's opaque path contains one or more "/" or "@""#.into(),
+        )));
+    }
+    if parsed_url.fragment().is_some() {
+        return Err(Error::Syntax(Some(
+            "ICE server URL's fragment is non-null".into(),
+        )));
+    }
+    if matches!(parsed_url.scheme(), "stun" | "stuns") && parsed_url.query().is_some() {
+        return Err(Error::Syntax(Some(
+            r#"ICE server URL's scheme is "stun" or "stuns", and query is non-null"#.into(),
+        )));
+    }
+
+    // Step 3. If parsedURL's scheme is not implemented by the user agent, then throw a
+    // NotSupportedError.
+    //
+    // NOTE: Support all of "stun", "stuns", "tunr" and "turns".
+
+    // Step 4. Let hostAndPortURL be result of parsing the concatenation of "https://" and
+    // parsedURL's path.
+    // Step 5. If hostAndPortURL is failure, then throw a "SyntaxError" DOMException.
+    let host_and_port_url = ServoUrl::parse(&format!("https://{}", parsed_url.path()))
+        .map_err(|_| Error::Syntax(Some("Failed to parse the hostAndPortURL".into())))?;
+
+    // If hostAndPortURL's path, username, or password is non-null, then throw a "SyntaxError"
+    // DOMException.
+    //
+    // NOTE: For HTTPS URLs, ServoUrl::path returns "/" when the path is empty or "/", which are
+    // considered as null paths. So, we should
+    // use
+    //     host_and_port_url.path() != "/"
+    // instead of
+    //     host_and_port_url.path() != ""
+    // to detect non-null paths.
+    //
+    // However, for HTTPS URLs, ServoUrl::path also returns "/" when the path is "\\" (a single
+    // backslash), which is consider as a non-null path. So, we should add an extra condition
+    //     parsed_url.path().contains('\\'))
+    // to rule out this case.
+    //
+    // See: https://searchfox.org/firefox-main/rev/cd555a874a30a49ae70d549ccda5f7b3766184b0/dom/media/webrtc/common/IceServerParser.cpp#133-150
+    if host_and_port_url.path() != "/" ||
+        parsed_url.path().contains('\\') ||
+        !host_and_port_url.username().is_empty() ||
+        host_and_port_url.password().is_some()
+    {
+        return Err(Error::Syntax(Some(
+            "The hostAndPortURL's path, username, or password is non-null".into(),
+        )));
+    }
+
+    // Step 6. If parsedURL's query is non-null and if parsedURL's query is different from either
+    // "transport=udp" or "transport=tcp", throw a "SyntaxError" DOMException.
+    if parsed_url
+        .query()
+        .is_some_and(|query| !matches!(query, "transport=udp" | "transport=tcp"))
+    {
+        return Err(Error::Syntax(Some(
+            concat!(
+                "ICE server URL's query is non-null and different from either ",
+                r#""transport=udp" or "transport=tcp\""#
+            )
+            .into(),
+        )));
+    }
+
+    // Step 7. If parsedURL's' scheme is "turn" or "turns", and either of server.username or
+    // server.credential are missing or their UTF-8 representations fail to conform to [RFC8489]
+    // section 14.3 and [RFC8265] section 4.1 respectively, then throw an InvalidAccessError.
+    //
+    // NOTE: precis_profiles::OpaqueString assumes the input is a password and thus reject an empty
+    // string. We should add an extra condition `username.is_empty()` to allow an empty string for
+    // username.
+    if matches!(parsed_url.scheme(), "turn" | "turns") &&
+        (username.is_none_or(|username| {
+            username.len() > 509 ||
+                !(OpaqueString::enforce(username).is_ok() || username.is_empty())
+        }) || credential.is_none_or(|credential| !OpaqueString::enforce(credential).is_ok()))
+    {
+        return Err(Error::InvalidAccess(Some(
+            "Invalid UTF-8 representations of ICE server username or credential".into(),
+        )));
+    }
+
+    Ok(())
 }
