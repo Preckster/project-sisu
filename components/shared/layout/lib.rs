@@ -728,6 +728,9 @@ pub struct ReflowResult {
     pub pending_accessibility_actions: Vec<AccessibilityActionRequest>,
     /// The containers whose painted area grew during this layout pass, if any.
     pub container_timing_records: Vec<ContainerTimingRecord>,
+    /// The nodes that have a scroll box in the display list built by this reflow. `None`
+    /// if this reflow built none.
+    pub scroll_box_nodes: Option<Vec<UntrustedNodeAddress>>,
 }
 
 bitflags! {

@@ -171,14 +171,15 @@ pub fn admit_worker_script_to_constellation(
 }
 
 /// The process's own way to `Paint` (issue #396): what it sends passes the rules of [`paint`],
-/// and then goes to `sender` (the one that `PaintProxy` holds), and wakes the first process.
+/// and then goes to `sender` (the one that `PaintProxy` holds), and wakes the first process. A
+/// thread of the process's own reads it, and reads the data of its display lists, so that the
+/// thread that paints waits for no content process (issue #645).
 pub fn admit_paint(
     record: &Arc<ProcessRecord>,
     sender: Sender<Result<PaintMessage, SendError>>,
     waker: Box<dyn EventLoopWaker>,
 ) -> CrossProcessPaintApi {
-    let checked = Arc::clone(record);
-    CrossProcessPaintApi::new_checked(sender, waker, move |message| paint::rule(&checked, message))
+    paint::gate(record, sender, waker)
 }
 
 /// The process's own channel to the memory profiler (check 31): what it sends passes the rules of

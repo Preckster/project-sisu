@@ -817,6 +817,7 @@ fn check_using(
         // script's own set of the same name takes its place (session fixation). Only WebDriver
         // sends it (follow-up F16).
         CoreResourceMsg::DeleteCookie(..) => first_process_only("DeleteCookie"),
+        CoreResourceMsg::ForgetPreloadsOfPage(_) => first_process_only("ForgetPreloadsOfPage"),
         CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
             first_process_only("EmbedderGetCookiesForUrl")
         },

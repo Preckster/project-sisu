@@ -259,25 +259,31 @@ fn handle(
         });
     }
 
-    if method == "POST" && (path == UPLOAD_PATH || redirect_status(&path).is_some()) {
-        // What came after the headers in the first read, and then the rest up to the length that
-        // the request announced.
-        let header_end = raw
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")
-            .map_or(raw.len(), |position| position + 4);
-        let wanted = content_length.min(LARGEST_UPLOAD);
-        let mut body = raw[header_end..].to_vec();
-        while body.len() < wanted {
-            let read = stream.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            body.extend_from_slice(&buffer[..read]);
+    // The whole body is read before any answer, also one that is refused or too long to keep:
+    // closing a connection with bytes of the request still unread resets it, and the client may
+    // then never see the answer (issue #709).
+    let header_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map_or(raw.len(), |position| position + 4);
+    // What came after the headers in the first read, and then the rest up to the length that the
+    // request announced. Only the first `LARGEST_UPLOAD` bytes are kept.
+    let mut body = raw[header_end..].to_vec();
+    let mut received = body.len();
+    while received < content_length {
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            break;
         }
-        body.truncate(wanted);
+        received += read;
+        let kept = read.min(LARGEST_UPLOAD.saturating_sub(body.len()));
+        body.extend_from_slice(&buffer[..kept]);
+    }
+    body.truncate(content_length.min(LARGEST_UPLOAD));
+
+    if method == "POST" && (path == UPLOAD_PATH || redirect_status(&path).is_some()) {
         if let Some(status) = redirect_status(&path) {
-            // The body was read first, as a server does that answers after it has it. The client
+            // The body was read, as by a server that answers after it has it. The client
             // asks for the body again (a 307 and a 308 keep the method and the body).
             return respond(
                 &mut stream,
@@ -721,6 +727,68 @@ mod tests {
         )
         .expect("request");
         assert_eq!(refused.status, 405);
+    }
+
+    // A connection that is closed while bytes of the request are unread is reset, and the client
+    // may then never see the answer (issue #709). So the server reads the whole body first.
+
+    #[test]
+    fn a_refused_post_with_a_long_body_is_answered_without_a_reset() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+        // Longer than the server's first read, so that some of it is surely still unread then.
+        let body = "x".repeat(5000);
+        let refused = http::request(
+            &address,
+            "POST",
+            "/data.json",
+            Some(body.as_bytes()),
+            Duration::from_secs(5),
+        )
+        .expect("request");
+        assert_eq!(refused.status, 405);
+    }
+
+    /// Sends a `POST` of `length` bytes but holds the last byte back for a moment, in which no
+    /// answer may come. Returns the answer that comes after the last byte.
+    fn post_holding_back_the_last_byte(path: &str, length: usize) -> http::Response {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start(dir.path()).expect("start");
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).expect("connect");
+        let head = format!("POST {path} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n");
+        stream.write_all(head.as_bytes()).expect("write the head");
+        stream
+            .write_all(&vec![b'x'; length - 1])
+            .expect("write the body");
+
+        stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("timeout");
+        let early = stream.read(&mut [0u8; 1]);
+        assert!(
+            early.is_err(),
+            "answered before the body was whole: {early:?}"
+        );
+
+        stream.write_all(b"x").expect("write the last byte");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read the answer");
+        http::parse_response(&raw).expect("parse the answer")
+    }
+
+    #[test]
+    fn a_refused_post_is_answered_after_its_body() {
+        assert_eq!(post_holding_back_the_last_byte("/data.json", 2).status, 405);
+    }
+
+    #[test]
+    fn an_upload_over_the_limit_is_read_whole_and_cut() {
+        let answer = post_holding_back_the_last_byte("/upload", LARGEST_UPLOAD + 1);
+        assert_eq!((answer.status, answer.body.len()), (200, LARGEST_UPLOAD));
     }
 
     #[test]
