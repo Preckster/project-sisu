@@ -1127,6 +1127,7 @@ impl App {
             },
             Message::Opened(id) => {
                 self.access.window = Some(id);
+                limit::step("attaching the accessibility adapter");
                 let own_title_bar = self.chrome.is_some();
                 window::run(id, move |window| {
                     // AccessKit's adapter first: it must be attached before the window is shown.
@@ -1152,6 +1153,7 @@ impl App {
                     eprintln!("preck-shell: AccessKit's adapter is attached to the window");
                 }
                 // The window was opened hidden for the adapter's sake. Show it now.
+                limit::step("showing the window");
                 let show = match self.access.window {
                     Some(id) if bridge::HIDE_UNTIL_INSTALLED => {
                         window::set_mode(id, window::Mode::Windowed)

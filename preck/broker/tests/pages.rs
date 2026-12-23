@@ -120,7 +120,6 @@ fn iframe_load(
             browsing_context_id: new_context,
             webview_id: webview,
             new_pipeline_id: new_pipeline,
-            is_private: false,
             inherited_secure_context: None,
             history_handling: NavigationHistoryBehavior::Push,
             target_snapshot_params: Default::default(),

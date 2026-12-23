@@ -22,6 +22,7 @@ impl App {
             dark: false,
             contrast: appearance::contrast(),
         };
+        limit::step("reading the profile");
         let (hook, site, blocker_failed) = start_blocker(&options);
         let context = settings_window::context();
         let loaded = settings_window::load(

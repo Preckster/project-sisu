@@ -1374,10 +1374,21 @@ fn add_interrupt_callback(cx: &mut JSContext) {
 /// Boa's counterpart (`interrupt`, a change to Boa that is not made before milestone 7, section 5 of
 /// `docs/design/boa-swap/milestone-4.md`).
 ///
-/// **A stub marked `7`.** No script runs in a worker on Boa before then.
+/// **A stub marked `7`,** for service workers too. No script reaches it, because no worker starts on Boa before then
+/// ([`check_that_workers_start`]).
 #[cfg(not(feature = "spidermonkey"))]
-fn add_interrupt_callback(_cx: &mut JSContext) {
+pub(crate) fn add_interrupt_callback(_cx: &mut JSContext) {
     js::boa_stub!("interrupting the script of a worker", "7")
+}
+
+/// What `new Worker()`, `new SharedWorker()` and `ServiceWorkerContainer.register()` ask on Boa before they make a
+/// thread: **a stub marked `7`,** which is always an error (decisions D6 and D8 of
+/// `docs/design/boa-swap/milestone-5.md`). So nothing that only a worker has, `importScripts()` for one, is reached.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) fn check_that_workers_start() -> ErrorResult {
+    Err(Error::NotSupported(Some(
+        js::boa_stub_message!("starting a worker", "7").to_owned(),
+    )))
 }
 
 #[cfg(feature = "spidermonkey")]
