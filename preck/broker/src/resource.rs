@@ -580,8 +580,9 @@ fn blob_of_a_held_site(
 fn every_field_is_known(builder: &RequestBuilder) {
     let RequestBuilder {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
-        // and its client (7), its mode (8, 12), its redirect mode and its page (8), the sender in
-        // its body (39, `replace_body_stream`), and its tab (42).
+        // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
+        // its answer is kept under (12, `number_of_a_kept_answer_is_free`), the sender in its body
+        // (39, `replace_body_stream`), and its tab (42).
         id: _,
         url: _,
         url_list: _,
@@ -590,13 +591,11 @@ fn every_field_is_known(builder: &RequestBuilder) {
         mode: _,
         redirect_mode: _,
         pipeline_id: _,
+        preload_id: _,
         body: _,
         target_webview_id: _,
         // No rule looks at these. None of them holds a sender or a number that the first process
         // gave to another process.
-        // The network keeps the answer under this number, for a later request whose client names
-        // it: `may_be_answered_opaquely`.
-        preload_id: _,
         method: _,
         headers: _,
         unsafe_request: _,
@@ -627,7 +626,7 @@ fn every_field_is_known(builder: &RequestBuilder) {
     if let Some(client) = client {
         let RequestClient {
             // Looked at: the origin (7), and the answers that were kept (12,
-            // `may_be_answered_opaquely`).
+            // `a_navigation_names_no_kept_answer` and `only_its_own_kept_answers`).
             origin: _,
             preloaded_resources: _,
             // No rule looks at these.
@@ -722,7 +721,7 @@ fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMs
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
 /// not filtered, and its address is believed: the process holds its site from then on (check 8).
 /// So a navigation (`Fetch` or `FetchRedirect`) may not name an answer that was kept of another
-/// request (see [`may_be_answered_opaquely`]). The network looks for one only for the modes
+/// request (see [`number_of_a_kept_answer_is_free`]). The network looks for one only for the modes
 /// `same-origin`, `cors` and `no-cors`; this does not depend on that. Servo's own navigations
 /// name none (`components/script/navigation.rs`).
 fn a_navigation_names_no_kept_answer(
@@ -740,6 +739,57 @@ fn a_navigation_names_no_kept_answer(
         ));
     }
     Ok(())
+}
+
+/// **Check 12, whose answer was kept.** The network keeps the answer to a request that has a
+/// `preload_id` under that number, in one store for all processes, and gives it to any later
+/// request whose client names the number. An answer that is not opaque, of a site that one process
+/// holds, would so go whole to another process that names it. So a number belongs to the process
+/// that used it first, and nobody uses it a second time: the network would put the new answer in
+/// the place of the old one, and the page that waits for its own would be given another process's.
+/// Servo makes a new number for each preload.
+///
+/// Two processes that use one number at once both pass a look; the claim decides.
+fn number_of_a_kept_answer_is_free(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    using: Use,
+) -> Result<(), Refused> {
+    let Some(id) = &builder.preload_id else {
+        return Ok(());
+    };
+    let is_free = match using {
+        Use::Look => !record.kept_answer_is_taken(id),
+        Use::UseUp => record.claim_kept_answer(id),
+    };
+    if is_free {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for {} to be kept under {id:?}, a number that was used before",
+            fetched_address(builder)
+        ),
+    ))
+}
+
+/// **Check 12, whose answer is named.** A request goes on with the names of those kept answers
+/// only that this process had kept ([`number_of_a_kept_answer_is_free`]). The others are taken
+/// out, and the network fetches the address as if there were no preload. The request is not
+/// refused, because an honest page names such a number too: it notes the number of each preload
+/// that it asks for, also of one that a rule refused (a `file:` address, say), and sends all of
+/// them with every request that it makes from then on.
+fn only_its_own_kept_answers(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
+        message &&
+        let Some(client) = &mut builder.client
+    {
+        client
+            .preloaded_resources
+            .retain(|_, id| record.owns_kept_answer(id));
+    }
 }
 
 /// **Check 12, the other way to read another site's answer whole.** The network gives a request
@@ -796,10 +846,12 @@ fn check_using(
         // The navigation is checked last: it uses up the name that it was given for.
         CoreResourceMsg::Fetch(builder, channels) => {
             request_rules(record, "Fetch", builder, channels)?;
+            number_of_a_kept_answer_is_free(record, "Fetch", builder, using)?;
             navigation_to_a_named_address(record, "Fetch", builder, using)
         },
         CoreResourceMsg::FetchRedirect(builder, answer, _) => {
             request_rules(record, "FetchRedirect", builder, &FetchChannels::Prefetch)?;
+            number_of_a_kept_answer_is_free(record, "FetchRedirect", builder, using)?;
             redirect_that_the_network_answered(record, "FetchRedirect", builder, answer, using)
         },
 
@@ -952,9 +1004,9 @@ enum Watching {
     /// A navigation of this pipeline: the address of each answer, and the one that a redirect
     /// leads to, are the network's word, and are put in the record (check 8).
     Navigation(PipelineId),
-    /// A request that may be answered opaquely: an opaque answer reaches the process only as far as
-    /// ORB lets it (check 12).
-    NoCors(Box<OpaqueResponseBlocking>),
+    /// Any other request: an opaque answer reaches the process only as far as ORB lets it (check
+    /// 12).
+    Opaque(Box<OpaqueResponseBlocking>),
 }
 
 /// The network's answer to a navigation names an address: the one that answered (`final_url`) and,
@@ -996,28 +1048,13 @@ fn watching(
                 note_answer(&record, *pipeline, &response);
                 let _ = target.send(response);
             },
-            Watching::NoCors(blocking) => {
+            Watching::Opaque(blocking) => {
                 for out in blocking.feed(response) {
                     let _ = target.send(out);
                 }
             },
         }
     })
-}
-
-/// **Check 12, which answers are filtered.** The network answers a `no-cors` request opaquely. It
-/// also answers a request of another mode with what it kept of an earlier one (a preload), if the
-/// request's client names the earlier one's number for it. The process writes that list, and the
-/// network does not compare the two modes, so a process could ask for another site's answer with
-/// `no-cors`, have it kept, and be given it whole as the answer to a request that is not
-/// `no-cors`. So a request whose client names any kept answer is filtered as well. The filter
-/// reads the network's word for whether the answer is opaque, and passes on one that is not.
-///
-/// The other ways to send a request: a navigation (`Fetch` in mode `Navigate`, `FetchRedirect`)
-/// may name no kept answer ([`a_navigation_names_no_kept_answer`]), and on the channels
-/// `WebSocket` and `Prefetch` the network sends the process no body.
-fn may_be_answered_opaquely(builder: &RequestBuilder) -> bool {
-    builder.mode == RequestMode::NoCors || names_a_kept_answer(builder)
 }
 
 /// Whether the request's client names an answer that the network kept (a preload).
@@ -1029,13 +1066,22 @@ fn names_a_kept_answer(builder: &RequestBuilder) -> bool {
 }
 
 /// A request that is passed on is watched where its answer is read: a navigation, for the
-/// address that it was answered with (check 8), and a request that may be answered opaquely, for
-/// what it may be answered with (check 12).
+/// address that it was answered with (check 8), and every other request, for what it may be
+/// answered with (check 12).
+///
+/// **Check 12, which answers are filtered: all but a navigation's.** The mode of a request does
+/// not say whether its answer is opaque. The network answers a `no-cors` request so, but also a
+/// request of another mode, with what it kept of a `no-cors` one (a preload), and a service worker
+/// could. The filter reads the network's word for whether the answer is opaque, and passes on
+/// whole one that is not, so no list of the ways that lead to an opaque answer is needed here.
+///
+/// The other ways to send a request: a navigation (`Fetch` in mode `Navigate`, `FetchRedirect`)
+/// may name no kept answer ([`a_navigation_names_no_kept_answer`]), and on the channels
+/// `WebSocket` and `Prefetch` the network sends the process no body.
 ///
 /// A navigation whose answer cannot be watched is still passed on: the process then holds no
-/// site that the redirect led to, which costs only the process. A request that may be answered
-/// opaquely and whose answer cannot be watched is **not** passed on: the answer would reach the
-/// process whole.
+/// site that the redirect led to, which costs only the process. Another request whose answer
+/// cannot be watched is **not** passed on: the answer would reach the process whole.
 fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match message {
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
@@ -1065,10 +1111,8 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             };
             Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
         },
-        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
-            if may_be_answered_opaquely(&builder) =>
-        {
-            match watching(record, callback.clone(), Watching::NoCors(Box::default())) {
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) => {
+            match watching(record, callback.clone(), Watching::Opaque(Box::default())) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),
@@ -1197,6 +1241,7 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
         Ok(()) => {
+            only_its_own_kept_answers(record, &mut message);
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {

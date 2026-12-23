@@ -1795,24 +1795,29 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
     assert_eq!(received.try_iter().count(), 2);
 }
 
-/// Check 12, whichever mode the request names: `may_be_answered_opaquely` in `src/resource.rs`.
-/// The network answers a request whose client names a kept answer (a preload) with that answer,
-/// opaque if the request that it was kept for was `no-cors`, and does not compare the modes.
+/// Check 12, whichever mode the request names, and whether or not its client names an answer that
+/// was kept: `watch` in `src/resource.rs`. The network answers a request whose client names a kept
+/// answer (a preload) with that answer, opaque if the request that it was kept for was `no-cors`,
+/// and does not compare the modes; a service worker could answer opaquely as well.
 #[test]
-fn check_12_an_opaque_answer_that_was_kept_is_filtered_for_a_request_of_any_mode() {
+fn check_12_an_opaque_answer_is_filtered_for_a_request_of_any_mode() {
     let record = holding_one_site();
     let id = net_traits::request::RequestId::default();
     let kept_at = "https://shop.other.example/account.json";
     let body: &'static [u8] = b"{\"name\":\"Ada\",\"balance\":100}";
-    let names_a_kept_answer = |mode: RequestMode| {
+    let asked = |mode: RequestMode, names_a_kept_answer: bool| {
         let (message, received) = watched_fetch(kept_at, mode);
         let CoreResourceMsg::Fetch(builder, channels) = message else {
             unreachable!("a fetch")
         };
         let mut client = client_of(Origin::Origin(origin(&own())));
-        client
-            .preloaded_resources
-            .insert(PreloadKey::new(&builder), PreloadId::default());
+        if names_a_kept_answer {
+            let kept = PreloadId::default();
+            assert!(record.claim_kept_answer(&kept));
+            client
+                .preloaded_resources
+                .insert(PreloadKey::new(&builder), kept);
+        }
         let message = CoreResourceMsg::Fetch(builder.client(client), channels);
         let network = network_side(resource::rule(&record, message).expect("passed on"));
         (network, received)
@@ -1840,13 +1845,16 @@ fn check_12_an_opaque_answer_that_was_kept_is_filtered_for_a_request_of_any_mode
         metadata.headers = Some(Serde(headers));
         metadata
     };
-    for mode in [
-        RequestMode::SameOrigin,
-        RequestMode::CorsMode,
-        RequestMode::NoCors,
+    for (mode, names_one) in [
+        (RequestMode::SameOrigin, true),
+        (RequestMode::CorsMode, true),
+        (RequestMode::NoCors, true),
+        (RequestMode::SameOrigin, false),
+        (RequestMode::CorsMode, false),
+        (RequestMode::NoCors, false),
     ] {
-        // What was kept is another site's opaque answer: nothing of it goes on.
-        let (network, received) = names_a_kept_answer(mode.clone());
+        // Another site's opaque answer: nothing of it goes on.
+        let (network, received) = asked(mode.clone(), names_one);
         answer(
             &network,
             FetchMetadata::Filtered {
@@ -1863,10 +1871,10 @@ fn check_12_an_opaque_answer_that_was_kept_is_filtered_for_a_request_of_any_mode
                     FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)
                 ]
             ),
-            "{mode:?}: {all:?}"
+            "{mode:?}, {names_one}: {all:?}"
         );
-        // An ordinary preload, of the page's own site or allowed by CORS, is the page's to read,
-        // and goes on whole.
+        // An answer of the page's own site or allowed by CORS, an ordinary preload among them, is
+        // the page's to read, and goes on whole.
         let exposed = || net_traits::ExposedMetadata::from(json());
         for readable in [
             FetchMetadata::Unfiltered(json()),
@@ -1880,7 +1888,7 @@ fn check_12_an_opaque_answer_that_was_kept_is_filtered_for_a_request_of_any_mode
             },
         ] {
             let said = format!("{readable:?}");
-            let (network, received) = names_a_kept_answer(mode.clone());
+            let (network, received) = asked(mode.clone(), names_one);
             answer(&network, readable);
             let all: Vec<FetchResponseMsg> = received.try_iter().collect();
             let [

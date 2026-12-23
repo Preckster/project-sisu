@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
-use net_traits::request::RequestId;
+use net_traits::request::{PreloadId, RequestId};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
@@ -35,7 +35,7 @@ use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 
 use crate::answers::{AnswerBounds, Answers};
-use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, KEPT_ANSWERS, Owner};
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -1811,6 +1811,22 @@ impl ProcessRecord {
     /// The process removes the cookie listener `id`.
     pub fn release_cookie_listener(&self, id: &CookieStoreId) {
         COOKIE_LISTENERS.release(id, self.owner);
+    }
+
+    /// The process has the network keep an answer under the number `id`. Says whether the number
+    /// was free: it is not if any process has used it before, this one included.
+    pub fn claim_kept_answer(&self, id: &PreloadId) -> bool {
+        KEPT_ANSWERS.claim_unused(id.clone(), self.owner)
+    }
+
+    /// Whether any process has had an answer kept under the number `id`.
+    pub fn kept_answer_is_taken(&self, id: &PreloadId) -> bool {
+        KEPT_ANSWERS.is_owned(id)
+    }
+
+    /// Whether this process had an answer kept under the number `id`.
+    pub fn owns_kept_answer(&self, id: &PreloadId) -> bool {
+        KEPT_ANSWERS.owns(id, self.owner)
     }
 
     /// The process sets the history state `id`. Says whether it is the process's: it is not if
