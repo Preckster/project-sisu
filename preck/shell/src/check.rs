@@ -762,9 +762,9 @@ impl Script {
             Stage::Edit { index, .. } if index >= edits("").len() => return None,
             Stage::Ring { index, .. } if index >= ring_steps().len() => return None,
             Stage::Tabbing { pressed } => (waited, pressed),
-            Stage::Tour { index, .. } |
-            Stage::Ring { index, .. } |
-            Stage::Edit { index, .. } => (waited, index + 1),
+            Stage::Tour { index, .. } | Stage::Ring { index, .. } | Stage::Edit { index, .. } => {
+                (waited, index + 1)
+            },
             Stage::TourShot { index } => ("a screenshot", index + 1),
             Stage::DownloadsShot { step } => ("a screenshot", step + 1),
             Stage::Report { step } |

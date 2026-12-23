@@ -123,7 +123,7 @@ mod tree;
 mod view;
 mod zoom;
 
-use self::view::{command_button, field_ring, ring};
+use self::view::{command_button, field_ring};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -851,9 +851,9 @@ impl App {
     /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
         let travels = match &message {
-            Message::Key(shortcut) => Some(
-                !shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6),
-            ),
+            Message::Key(shortcut) => {
+                Some(!shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6))
+            },
             Message::Chord(_) | Message::SettingsInput(_) => Some(false),
             Message::PointerDown => {
                 self.note(Cause::Pointer);
@@ -881,7 +881,7 @@ impl App {
     fn keyboard_place(&self) -> impl PartialEq + use<> {
         (
             self.focus,
-            self.settings.as_ref().map(|page| page.focus.clone()),
+            self.settings.as_ref().map(|page| page.focus),
             self.bookmarks.focus.clone(),
             self.history.focus.clone(),
         )
@@ -893,7 +893,9 @@ impl App {
     }
 
     fn show_rings(&mut self) {
-        self.paint = self.paint.with_rings(self.by_keyboard || self.keyboard_cues);
+        self.paint = self
+            .paint
+            .with_rings(self.by_keyboard || self.keyboard_cues);
     }
 
     fn act(&mut self, message: Message) -> Task<Message> {

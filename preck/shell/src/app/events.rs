@@ -41,8 +41,10 @@ impl App {
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
         subscriptions.push(system::theme_changes().map(Message::SystemMode));
         #[cfg(windows)]
-        subscriptions.push(Subscription::run(appearance::changes)
-            .map(|(contrast, cues)| Message::SystemContrast(contrast, cues)));
+        subscriptions.push(
+            Subscription::run(appearance::changes)
+                .map(|(contrast, cues)| Message::SystemContrast(contrast, cues)),
+        );
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
             // the time-out something to count with.
@@ -156,7 +158,11 @@ fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -
 }
 
 /// Reads a press of any mouse button, or a finger on the screen.
-fn pointer_down(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+fn pointer_down(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
     matches!(
         event,
         iced::Event::Mouse(mouse::Event::ButtonPressed(_)) |
