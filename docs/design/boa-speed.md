@@ -12,11 +12,11 @@
 
 **In short.**
 
-- **The benchmark is frozen:** the scripts of the 108 heaviest of the 193 recorded sites. One command runs it (section 1). A first visit to all of them takes 324.9 s of processor time, so the goal is 3.2 s.
-- **Now: 1.9 times on a first visit and 2.5 times on hot loops, both measured.** So 53 and 41 times are missing. A later visit is assumed to gain the same 1.9 times, because Boa keeps nothing between two processes; it was measured on ten sites only. Two steps are done (section 5).
-- **Half of all the instructions were one linear search for names** (measured on ten of the heaviest sites, with the C library's allocator). With it gone, half of the time on all 108 sites is the parser, and 46% of what is left is spent on functions that nobody calls.
-- **Next: check a function and parse it only when it is called** (section 8). The check is written as an experiment: it goes through all scripts of the 108 sites in 7.4 s, where the parser took 243 s, and refused each of them that the parser refused. It does not see every early error of Test262 yet.
-- **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what is left, about 50 s) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
+- **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
+- **Now: 3.4 times on a first visit, 3.3 on a later one and 2.3 on hot loops, all measured.** So 29, 30 and 43 times are missing. Three steps are done (section 5); the third is in review in the fork and not in the browser yet.
+- **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
+- **Parsing a script is 26% of a first visit now**, and was 55%. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan).
+- **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
 
 ## 1. The benchmark
 
@@ -281,15 +281,32 @@ Three topics of the fork, on top of step 1. Five runs in turns, processor time; 
 - Pages did not move either. They are measured with it because nothing may get slower there.
 - Test262 with both steps: 44,588 pass, 44,585 before. Nothing broke.
 
+### Step 3: a function is checked, and parsed when it is called
+
+One topic of the fork in three pull requests, on top of steps 1 and 2: the check of the syntax, the late compile, and the switch that turns it on. Section 8 says how it works. All 99 heavy sites of the second recording, five runs in turns, 23 December 2026. Processor time in milliseconds, median (smallest to largest).
+
+| | Before (`a15823b0`) | Steps 1 and 2 | With step 3 | Step 3 alone | All three |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | 372,323 (313,876 to 376,209) | 202,433 (168,079 to 218,065) | **109,340** (88,482 to 115,575) | **1.85** | **3.41** |
+| - of it `Script::parse` | 204,662 | 109,407 | 28,247 | 3.87 | 7.25 |
+| Later visit | 367,087 (313,287 to 374,467) | 206,828 (166,982 to 221,107) | **110,131** (87,768 to 117,730) | **1.88** | **3.33** |
+| Hot loops | 10,908 (10,719 to 19,271) | 4,721 (4,130 to 7,215) | 4,704 (3,903 to 7,018) | 1.00 | 2.32 |
+
+- **The machine was busy:** the runs differ by up to 20% on pages, and "before" took a fifth longer than in the baseline of the same day (306,353 ms). So the gains are read from the runs in turns, and never against section 2. An earlier measurement of the same day, with an older state of the check, gave 1.88 for step 3 and 3.52 for all three.
+- Every script that counts ended as before.
+- Three sites with the instructions counted (positions 53, 135 and 175): step 3 executes 1.19 times fewer on a first visit, all three steps 2.05 times fewer. The hot loops execute the same number (41,356 and 41,437 million). The three are among the sites where running weighs most, so step 3 gives less there than on the list.
+- The time that a function takes when it is parsed at its call is in the rows of the visits, but not in the row of `Script::parse`.
+- Measured with the fork's commit `fe7332aa`. The check changed once more in the review (`98669406`): it refuses fewer right scripts. Test262, the tests and the random programs ran again on that state, the times did not.
+
 ### The distance to 100 times
 
 | Measure | Now, against the baseline | Still missing |
 | --- | ---: | ---: |
-| First visit | 1.9 times, measured in turns on 108 sites | 53 times |
-| Later visit | 1.9 times, **assumed**: Boa keeps nothing between processes, so it is a first visit | 53 times |
-| Hot loops | 2.5 times, measured in the same run (2.1 to 2.8, see step 2) | 41 times |
+| First visit | 3.4 times, measured in turns on 99 sites | 29 times |
+| Later visit | 3.3 times, measured in the same run | 30 times |
+| Hot loops | 2.3 times, measured in the same run (2.1 to 2.8, see step 2) | 43 times |
 
-Step 1 is in the fork's branch `preck-0.22`; step 2 was in review there when this was written. Neither is in the browser before the next move of its pin.
+Steps 1 and 2 are in the fork's branch `preck-0.22`. Step 3 was in review there when this was written.
 
 ### Tried and not merged
 
@@ -304,16 +321,16 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | --- | --- | --- | --- | --- |
 | 1 | The scope search, the copies of the tree, the lexer, one loop for operators | first, later | **done: 1.90 times** | section 5 |
 | 2 | `JSON.parse`, regular expressions, the search in a text | hot loops | **done: 2.1 to 2.8 times** | section 5 |
-| 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | 1.6 to 1.8 times | section 8. The largest piece that is left on a first visit: functions that nobody calls are about 46% of it, which is 1.85 times at most, and the check and the second reading of the called ones take some back. Not measured yet |
+| 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | **done: 1.85 times** | sections 5 and 8 |
 | 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. Measure again after step 3. The profile-guided part makes the release build a two-step one, which is a question for whoever owns the release workflow |
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3 |
 | 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
-| 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured after step 3, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
+| 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
 | 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
 
 After step 3 the profile is taken again and the rest is put in order again.
 
-**What is still missing after steps 3 to 5 (an estimate, nothing of it measured):** a first visit would be at about 5 to 6 times, so **about 16 to 20 times are missing, and no step that is known brings them.** The sum: 1.9 times now; step 3 makes it 3.2 and step 4 3.9; half of what is left then is running, and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
+**What is still missing after steps 4 and 5 (an estimate, nothing of it measured):** a first visit would be at about 5.5 to 7 times, so **about 14 to 18 times are missing, and no step that is known brings them.** The sum: 3.4 times now; step 4 makes it 4.1; a little over half of what is left then is running (the 29% of section 3, of a sum that step 3 has nearly halved), and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
 
 **What step 5 can take from calls and from the collector.** Measured on 22 December 2026 on the counted scripts of the 108 sites, with counters in a build of the fork that is not kept. The raw output of the two tables is not in the repository.
 
@@ -415,6 +432,14 @@ It is not dead by the rule that was set before (a few percent for 10,000 functio
 
 ## 8. Step 3: check a function, and parse it when it is called
 
+**Where it stands, 23 December 2026: built, measured (section 5), in review in the fork.** The text below is the design with what came out of it. What was found while building it:
+
+- **A script is checked once, before the parser starts.** The parser then jumps over the body of each function that can wait. Parsed with the script are: a function that is called where it stands, the constructor of a class, a function with a direct `eval` in it, and a function inside one that holds a sloppy direct `eval`. The last was found by random programs: such an `eval` adds its variables to the scope that the compiler keeps, so what a function sees would depend on whether it was called before.
+- **The check may refuse what is right, never accept what is wrong.** Of the 8,596 recorded scripts it refuses one that the parser takes, and it accepts none that the parser refuses.
+- **Boa's parser refuses some scripts that are right** (`let a = 1`, line break, `, b = 2`). Without step 3 the whole script fails. With it, if this stands in a function that waits, the call of that function throws a `SyntaxError` and the rest of the script runs. That is not worse for a page, so the check does not have to copy these faults; issue #694 mends the parser.
+- **A page can write a script that is made to hurt the check.** It has limits for nesting, for reading again what may be the parameters of an arrow function, for the lists of names, and for searches (names that share one hash, names outside ASCII, rows of labels). Past a limit the parser decides.
+- **Test262:** the same with and without late functions, 44,779 pass.
+
 **The idea.** When the parser comes to the body of a function, a checker runs over it: is it right, where does it end, which names are in it. The function object keeps its place in the source. At its first call it is parsed, analysed and compiled as today. 90.6% of the functions never get that far.
 
 **What was missing was the price of the check.** The older document put it at the least a third of a parse (a lexer alone) and more likely half, and expected 5,000 to 8,000 lines in the parser. So it was written, as an experiment outside Boa: `check.rs`, about 2,400 lines without its tests, the whole grammar of a script and its early errors, with no tree and no copies of names.
@@ -445,16 +470,16 @@ The parser in this comparison is the one before step 1, because the tool is buil
 
 1. *Variables.* A skipped function must say which variables of the functions around it it uses, because those cannot live in registers. `check.rs` gives every name in the body, which is never too few and mostly too many. *Experiment:* let the scope analysis treat those names as captured, skip nothing, and time the running part. If it gets slower by more than a tenth, the checker has to resolve names itself (it already knows the declarations). *Result, 22 December 2026, all 108 sites, five runs in turns:* 70.8 s of running before (62.2 to 87.2) and 72.0 s with it (63.2 to 84.9), 1.018 times; 0.7% more calls make an environment object. Under the limit. The runs differ from each other by more than the result, so the five sites with the most to lose were counted in instructions as well: 0.2% to 1.6% more (positions 135, 131, 125, 119 and 133). The raw output is not in the repository.
 2. *A function that is called is read twice:* once by the checker and once by the parser. With one table for the script, one that is nested in others is not checked again for each that is called around it, only jumped over. *Experiment:* in the prototype. A function that is called on the spot, `(function () { ... })()`, is parsed at once and never checked first.
-3. *The whole gain:* the prototype in the fork on the frozen list.
+3. *The whole gain:* the prototype in the fork on the frozen list. *Result:* 1.85 times, section 5.
 
 **What could break, and what guards it:**
 
-- *An early error that the checker does not see* would come at the first call and not before the script starts. Guard: Test262, and the parser itself: when it parses a skipped body and finds an error, that is a fault of ours, and a debug build stops there.
+- *An early error that the checker does not see* would come at the first call and not before the script starts. Guard: Test262, a test that holds the check against the parser on some ten thousand changed scripts, and generated programs: of 84 million, 97,539 were accepted by the check and refused by the parser, and every one that was listed (56,000) is right for V8. (The first plan was that a debug build stops when the parser finds an error in a body that the check accepted. That is no longer right, because the parser refuses some bodies that are right.)
 - *A right script that is refused* breaks a page. Guard: when the checker refuses a body, the parser reads it and decides. The checker can then only cost time.
 - *`eval` in a skipped body* can read every variable around it. The body counts as using all of them, and the scope that holds the name of a function expression is one of them (#623 is that fault without any skipping). The `eval` counts wherever it is in the body: also in a method of an object or a class, in the value of a class field and in a static block. The tests of step 3 have to hold each of these.
 - *Positions* in messages of errors and `toString` must be those of the whole script.
 - *A function text that is compiled many times.* `items.map(function () { ... })` in a loop makes a thousand function objects of one text. "Not compiled yet" is therefore a state of the code block that they share, never of the function object. Step 3 brings a test that counts the compiles for 1,000 closures of one text; it has to be one.
-- *A late compile that fails though the text is right,* because the stack or the memory ends at that call. It throws at the call, and the code block stays as it was, so that a later call tries again. Only an error of the syntax is a fault of the checker and stops a debug build.
+- *A late compile that fails though the text is right,* because the stack or the memory ends at that call. It throws at the call, and the code block stays as it was, so that a later call tries again. If the body uses a variable that the check did not list, that is a fault of the check, and a debug build stops.
 - *A script that is made to hurt the checker.* It calls itself for each level of nesting and reads what looks like the parameters of an arrow function twice. Both have a limit, after which it refuses and the parser decides.
 - *Memory:* the source is kept anyway; a function that is not called costs its place in it and no tree.
 
