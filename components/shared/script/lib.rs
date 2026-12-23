@@ -23,7 +23,7 @@ use embedder_traits::{
     JavaScriptEvaluationId, MediaSessionActionType, MouseButton, PaintHitTestResult,
     PermissionFeature, ScriptToEmbedderChan, Theme, ViewportDetails, WebDriverScriptCommand,
 };
-use euclid::{Scale, Size2D};
+use euclid::{Rect, Scale, Size2D};
 use fonts_traits::{SystemFontServiceProxySender, WebFontLoadEvent};
 use keyboard_types::Modifiers;
 use malloc_size_of::malloc_size_of_is_0;
@@ -181,6 +181,10 @@ pub enum ScriptThreadMessage {
     UpdateWebViewState(WebViewState),
     /// Notifies script that window has been resized but to not take immediate action.
     ResizeInactive(PipelineId, ViewportDetails),
+    /// The part of this frame's viewport that the person can see, as the page that embeds the
+    /// frame says, in the frame's own coordinates. Sent only to a frame whose parent runs in
+    /// another script thread.
+    SetVisiblePart(PipelineId, Option<Rect<f32, CSSPixel>>),
     /// Window switched from fullscreen mode.
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.

@@ -364,6 +364,12 @@ pub(crate) struct Window {
     #[no_trace]
     unhandled_resize_event: DomRefCell<Option<(ViewportDetails, WindowSizeType)>>,
 
+    /// The part of this window's viewport that can be seen, as a parent page that runs in
+    /// another script thread said. See [`Window::visible_part`].
+    #[no_trace]
+    #[ignore_malloc_size_of = "plain numbers"]
+    visible_part: Cell<Option<Rect<f32, CSSPixel>>>,
+
     /// The viewport at the time of the last "run the resize steps".
     ///
     /// This allows us to detect ABA changes, and suppress firing the event in that case.
@@ -3810,6 +3816,18 @@ impl Window {
         self.dom_static.windowproxy_handler
     }
 
+    /// The part of this window's viewport that the person can see, as the page that embeds it
+    /// said, when that page runs in another script thread. `None` if no part is, or if nothing
+    /// has been said yet.
+    pub(crate) fn visible_part(&self) -> Option<Rect<f32, CSSPixel>> {
+        self.visible_part.get()
+    }
+
+    /// Set [`Self::visible_part`]. Returns whether it changed.
+    pub(crate) fn set_visible_part(&self, part: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.visible_part.replace(part) != part
+    }
+
     pub(crate) fn add_resize_event(&self, event: ViewportDetails, event_type: WindowSizeType) {
         if self.viewport_details() == event {
             return;
@@ -4429,6 +4447,7 @@ impl Window {
             #[cfg(feature = "bluetooth")]
             bluetooth_extra_permission_data: BluetoothExtraPermissionData::new(),
             unhandled_resize_event: Default::default(),
+            visible_part: Cell::new(None),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),

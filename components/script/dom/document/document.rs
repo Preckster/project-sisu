@@ -77,7 +77,7 @@ use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, WebViewId};
 use servo_base::{Epoch, generic_channel};
 use servo_config::pref;
 use servo_constellation_traits::{
-    NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
+    IFrameVisiblePart, NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
 };
 use servo_media::{ClientContextId, ServoMedia};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
@@ -192,7 +192,7 @@ use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
-use crate::dom::intersectionobserver::IntersectionObserver;
+use crate::dom::intersectionobserver::{IntersectionObserver, visible_part_of_iframe};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::largestcontentfulpaint::LargestContentfulPaint;
@@ -418,6 +418,9 @@ bitflags! {
         /// one more rendering update possibility after this happens, so that any potential screenshot
         /// reflects the up-to-date contents.
         const FontReadyPromiseFulfilled = 1 << 2;
+        /// The page that embeds this one, or one above it, said that another part of it can be
+        /// seen, which changes what `IntersectionObserver`s report here and in frames below.
+        const VisiblePartChanged = 1 << 3;
     }
 }
 
@@ -3873,6 +3876,49 @@ impl Document {
         // Step 1-2
         for intersection_observer in &*self.intersection_observers.borrow() {
             self.update_single_intersection_observer_steps(cx, intersection_observer, time);
+        }
+    }
+
+    /// Tell the page in each `<iframe>` of this document that runs in another script thread
+    /// what part of it can be seen, if that is not what it was told last.
+    pub(crate) fn tell_remote_iframes_their_visible_part(&self, cx: &mut JSContext) {
+        let remote_iframes: Vec<_> = self
+            .iframes()
+            .iter()
+            .filter(|iframe| {
+                iframe
+                    .pipeline_id()
+                    .is_some_and(|id| ScriptThread::find_document(id).is_none())
+            })
+            .collect();
+        if remote_iframes.is_empty() {
+            return;
+        }
+        self.window()
+            .reflow_for_non_flushing_update_the_rendering_queries(cx);
+
+        let mut parts = Vec::new();
+        for iframe in remote_iframes {
+            let (Some(pipeline_id), Some(browsing_context_id)) =
+                (iframe.pipeline_id(), iframe.browsing_context_id())
+            else {
+                continue;
+            };
+            // The size is unknown until layout has said it once.
+            let Some(size) = self.iframes().viewport_details(browsing_context_id) else {
+                continue;
+            };
+            let visible_part = visible_part_of_iframe(cx, iframe.upcast(), size.size);
+            if iframe.note_told_visible_part(pipeline_id, visible_part) {
+                parts.push(IFrameVisiblePart {
+                    browsing_context_id,
+                    visible_part,
+                });
+            }
+        }
+        if !parts.is_empty() {
+            self.window()
+                .send_to_constellation(ScriptToConstellationMessage::IFrameVisibleParts(parts));
         }
     }
 

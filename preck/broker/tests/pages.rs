@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
+use euclid::{Point2D, Rect, Size2D};
 use paint_api::PaintMessage;
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
@@ -25,9 +26,9 @@ use servo_base::id::{
     PipelineNamespaceId, WebViewId,
 };
 use servo_constellation_traits::{
-    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, KeyboardScroll, LoadData,
-    LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage as M,
-    SessionHistoryTraversalRequest, TraversalDirection,
+    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior,
+    ScriptToConstellationMessage as M, SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -865,6 +866,52 @@ impl Pages for Stranger {
     fn knows_page(&self, _: PipelineId) -> bool {
         false
     }
+}
+
+#[test]
+fn check_41_a_visible_part_is_a_rectangle_of_a_frame_of_the_process() {
+    // The `IFrameVisibleParts` arm of `constellation::check`, and `constellation::named`.
+    let world = world();
+    let frame = context(1, 10);
+    let message = |visible_part| {
+        (
+            world.webview,
+            world.page,
+            M::IFrameVisibleParts(vec![IFrameVisiblePart {
+                browsing_context_id: frame,
+                visible_part,
+            }]),
+        )
+    };
+    let rect =
+        |x, y, width, height| Some(Rect::new(Point2D::new(x, y), Size2D::new(width, height)));
+
+    assert!(constellation::check(&world.record, &message(None)).is_ok());
+    // Edge to edge is in view, as `IntersectionObserver` counts it.
+    assert!(constellation::check(&world.record, &message(rect(0., 0., 0., 0.))).is_ok());
+    assert!(constellation::check(&world.record, &message(rect(0., 300., 300., 100.))).is_ok());
+    for bad in [
+        rect(f32::NAN, 0., 1., 1.),
+        rect(0., f32::INFINITY, 1., 1.),
+        rect(0., 0., f32::NAN, 1.),
+        rect(0., 0., 1., f32::INFINITY),
+        rect(0., 0., -1., 1.),
+        rect(0., 0., 1., -1.),
+    ] {
+        assert!(
+            constellation::check(&world.record, &message(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+
+    let known = |frames: &[BrowsingContextId]| Known {
+        pipelines_in_group: HashSet::new(),
+        contexts_in_group: HashSet::new(),
+        iframes_of_the_process: frames.iter().copied().collect(),
+        top_level: true,
+    };
+    assert!(constellation::check_named(&known(&[frame]), &message(None)).is_ok());
+    assert!(constellation::check_named(&known(&[]), &message(None)).is_err());
 }
 
 #[test]

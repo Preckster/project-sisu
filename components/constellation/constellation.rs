@@ -171,14 +171,15 @@ use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
-    IFrameSizeMsg, LoadData, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
-    PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
-    ScreenshotReadinessResponse, ScriptToConstellationMessage, ScriptToConstellationSender,
-    ScrollStateUpdate, ServiceWorkerAlgorithm, ServiceWorkerManagerFactory,
-    ServiceWorkerManagerMsg, ServiceWorkerMsg, SessionHistoryTraversalRequest,
-    SharedWorkerClientMessage, SharedWorkerConnect, SharedWorkerManagerMessage,
-    SharedWorkerManagerSenders, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
-    UserContentManagerAction, WindowSizeType, WorkerAnimationFrameTick,
+    IFrameSizeMsg, IFrameVisiblePart, LoadData, LogEntry, MessagePortMsg,
+    NavigationHistoryBehavior, PaintMetricEvent, PortMessageTask, PortTransferInfo,
+    RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
+    ScriptToConstellationMessage, ScriptToConstellationSender, ScrollStateUpdate,
+    ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
+    SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
+    SharedWorkerManagerMessage, SharedWorkerManagerSenders, StructuredSerializedData,
+    TargetSnapshotParams, TraversalDirection, UserContentManagerAction, WindowSizeType,
+    WorkerAnimationFrameTick,
 };
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
@@ -2263,6 +2264,9 @@ where
             ScriptToConstellationMessage::IFrameSizes(iframe_sizes) => {
                 self.handle_iframe_size_msg(webview_id, iframe_sizes)
             },
+            ScriptToConstellationMessage::IFrameVisibleParts(parts) => {
+                self.handle_iframe_visible_parts_msg(parts)
+            },
             ScriptToConstellationMessage::ReportMemory(sender) => {
                 // get memory report and send it back.
                 self.mem_profiler_chan
@@ -4221,6 +4225,36 @@ where
         } in iframe_sizes
         {
             self.resize_browsing_context(webview_id, size, type_, browsing_context_id);
+        }
+    }
+
+    /// Pass what a page says about the visible part of its frames on to the pages in them.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_iframe_visible_parts_msg(&mut self, parts: Vec<IFrameVisiblePart>) {
+        for IFrameVisiblePart {
+            browsing_context_id,
+            visible_part,
+        } in parts
+        {
+            // Only a frame has a part to be told, and only while the page that embeds it is there.
+            let Some(pipeline) = self
+                .browsing_contexts
+                .get(&browsing_context_id)
+                .filter(|context| {
+                    context
+                        .parent_pipeline_id
+                        .is_some_and(|parent| self.pipelines.contains_key(&parent))
+                })
+                .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            else {
+                continue;
+            };
+            let _ = pipeline
+                .event_loop
+                .send(ScriptThreadMessage::SetVisiblePart(
+                    pipeline.id,
+                    visible_part,
+                ));
         }
     }
 
