@@ -3322,7 +3322,6 @@ impl ScriptThread {
         window.History(cx).remove_states(history_states);
     }
 
-    /// Window was resized, but this script was not active, so don't reflow yet
     /// The page that embeds `id`, which runs in another script thread, says what part of it
     /// can be seen.
     fn handle_set_visible_part(&self, id: PipelineId, visible_part: Option<Rect<f32, CSSPixel>>) {
@@ -3341,6 +3340,7 @@ impl ScriptThread {
         }
     }
 
+    /// Window was resized, but this script was not active, so don't reflow yet
     fn handle_resize_inactive_msg(&self, id: PipelineId, new_viewport_details: ViewportDetails) {
         let Some(window) = self.documents.borrow().find_window(id) else {
             // This can happen when a navigation away from about:blank begins
