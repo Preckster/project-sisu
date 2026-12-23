@@ -337,7 +337,11 @@ def self_test() -> int:
     expect("a step with always()", outliving("        if: ${{ always() }}\n"), 0)
     expect("not a workflow", outliving("    if: always()\n", "etc/a.py"), 0)
     expect("a folded condition", outliving("    if: >-\n      ${{ always() }}\n    runs-on: x\n"), 1)
-    expect("a folded step", outliving("      - if: >-\n          ${{ always() }}\n        if: >-\n          ${{ always() }}\n"), 0)
+    expect(
+        "a folded step",
+        outliving("      - if: >-\n          ${{ always() }}\n        if: >-\n          ${{ always() }}\n"),
+        0,
+    )
     expect("a step after a job's condition", outliving("    if: x\n    steps:\n      - if: always()\n"), 0)
     expect("a listed file that is gone", len(check(["x.rs"], lambda _: "")), len(READ_BY_TESTS))
 

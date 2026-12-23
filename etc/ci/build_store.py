@@ -123,7 +123,9 @@ def prune(system: str, environment: dict[str, str], api=gh) -> int:
             continue
         print(f"{store}: kept {kept['id']} ({kept['size_in_bytes']} bytes)")
         for artifact in older:
-            code, _, error = api(["api", "--method", "DELETE", f"repos/{repository}/actions/artifacts/{artifact['id']}"])
+            code, _, error = api(
+                ["api", "--method", "DELETE", f"repos/{repository}/actions/artifacts/{artifact['id']}"]
+            )
             if code == 0:
                 print(f"{store}: deleted {artifact['id']} ({artifact['size_in_bytes']} bytes)")
             elif "HTTP 404" not in error:
@@ -210,7 +212,9 @@ def self_test() -> int:
     }.items():
         expect(what, fetched([run(1, **other)], one), (False, [], []))
     both = {1: [artifact(10)], 2: [artifact(20)]}
-    expect("a newer pull request's store", fetched([run(2, event="pull_request"), run(1)], both), (True, ["entry"], ["1"]))
+    expect(
+        "a newer pull request's store", fetched([run(2, event="pull_request"), run(1)], both), (True, ["entry"], ["1"])
+    )
     expect("a run with no store yet", fetched([run(2), run(1)], one), (True, ["entry"], ["1"]))
     expect("an expired store", fetched([run(1)], {1: [artifact(10, True)]}), (False, [], []))
     expect("the list fails", fetched([run(1)], one, list_code=1), (False, [], []))
