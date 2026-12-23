@@ -44,6 +44,70 @@ use crate::probe::Probe;
 /// The program that is a child in these tests.
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-test-child");
 
+/// The media process's lockdown, with the child told to do to the descriptors what the test of
+/// the content child does.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod media {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ipc_channel::ipc;
+    use preck_process::{ChildKind, Confinement, Launcher, Lockdown, MediaLockdown};
+
+    use crate::media_probe::{BEFORE_VARIABLE, FLOOD_DESCRIPTORS, Tries};
+
+    const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-media-child");
+
+    struct Flood(MediaLockdown);
+
+    impl Lockdown for Flood {
+        fn prepare(&self, kind: ChildKind, command: &mut Command) -> std::io::Result<()> {
+            command.env(BEFORE_VARIABLE, FLOOD_DESCRIPTORS);
+            self.0.prepare(kind, command)
+        }
+    }
+
+    /// Start a media child that fills sockets with descriptors, and what it said of them. A start
+    /// is tried again as for the content child.
+    pub fn flood() -> (preck_process::ChildProcess, String) {
+        let mut attempt = 0;
+        loop {
+            let (reply, replies) = ipc::channel::<Vec<String>>().expect("a channel");
+            let tries = Tries {
+                reply,
+                directory: String::new(),
+                abstract_name: String::new(),
+                test_process: std::process::id() as i32,
+                threads_when: None,
+            };
+            let started = Launcher::new()
+                .program(Some(PathBuf::from(CHILD)))
+                .lockdown(Some(Arc::new(Flood(MediaLockdown::new()))))
+                .spawn(ChildKind::Media, Confinement::LockedDown, tries);
+            match started {
+                Ok(process) => {
+                    let said = replies
+                        .try_recv_timeout(Duration::from_secs(60))
+                        .unwrap_or_else(|_| panic!("the media child says what it did"));
+                    return (process, said.join(" "));
+                },
+                Err(error) if attempt < 30 => {
+                    eprintln!("a media child does not start (attempt {attempt}): {error:?}");
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_secs(2));
+                },
+                Err(error) => panic!("a media child starts: {error:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[path = "../test-support/media_probe.rs"]
+mod media_probe;
+
 /// The limit that the test gives its children: well above what a child needs to start, well below
 /// this process's own, and few enough that what is in flight does not touch what other jobs of
 /// the same user (which have 4,096 or more) need.
@@ -158,4 +222,20 @@ fn check_37_a_child_can_put_in_flight_no_more_than_its_limit_and_the_first_proce
         },
     }
     hostile.kill();
+    hostile.wait().expect("the content child's end can be read");
+
+    // The media process is started by the same launcher and has the same limit: under its own
+    // lockdown it is refused at that limit too.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        let (mut media, said) = media::flood();
+        assert_eq!(number(&said, "soft"), LIMIT, "{said}");
+        assert_eq!(number(&said, "hard"), LIMIT, "{said}");
+        assert!(
+            said.contains("code: 109"),
+            "the media child was not refused for too many descriptors in flight: {said}"
+        );
+        assert!(number(&said, "in_flight") <= LIMIT + 64, "{said}");
+        media.kill();
+    }
 }

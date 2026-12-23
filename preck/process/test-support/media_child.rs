@@ -9,6 +9,11 @@
 //! refuses, and reports what each call returned. On a system with no such lockdown it does
 //! nothing.
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod descriptors;
 mod media_probe;
 
 #[cfg(all(
@@ -29,7 +34,7 @@ mod linux {
     };
     use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
 
-    use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, Tries};
+    use crate::media_probe::{BEFORE_VARIABLE, FLOOD_DESCRIPTORS, HOLD_THREADS_ARGUMENT, Tries};
 
     /// The lockdown with something done before it, as the test asks.
     struct Hook {
@@ -761,6 +766,15 @@ mod linux {
             },
         };
         let tries = bootstrap.started().expect("the launcher is still there");
+
+        if before == FLOOD_DESCRIPTORS {
+            let said = crate::descriptors::report(Some("flood")).expect("a mode that is known");
+            tries.reply.send(vec![said]).expect("the test is still there");
+            // What was put in flight stays there until the test ends this process.
+            loop {
+                std::thread::park();
+            }
+        }
 
         let mut report = Report(Vec::new());
         state(&mut report);
