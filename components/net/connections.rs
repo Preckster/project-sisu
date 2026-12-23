@@ -630,7 +630,8 @@ mod tests {
 
             // Admitted, and given up before it saw that.
             let mut wait = Box::pin(limits.clone().place("b".into()));
-            assert!(futures::poll!(wait.as_mut()).is_pending());
+            let first_poll = std::future::poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)));
+            assert!(first_poll.await.is_pending());
             drop(first);
             assert_eq!(limits.open(), 1);
             drop(wait);
