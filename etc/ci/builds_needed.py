@@ -192,8 +192,9 @@ def code_to_read(files: list[str], read) -> list[str]:
     return outside
 
 
-# A job (not a step) with `always()` in its condition: the `if:` of a job is indented by four spaces.
-JOB_ALWAYS = re.compile(r"^    if:.*\balways\(\)", re.M)
+# A job (not a step) with `always()` in its condition: the `if:` of a job is indented by four spaces, and the lines that
+# a folded condition goes on in by more.
+JOB_ALWAYS = re.compile(r"^    if:(?:.*\n(?= {5}|\n))*?.*\balways\(\)", re.M)
 
 
 def jobs_that_outlive_their_run(files: list[str], read) -> list[str]:
@@ -335,6 +336,13 @@ def self_test() -> int:
     expect("a job with !cancelled()", outliving("    if: ${{ !cancelled() }}\n"), 0)
     expect("a step with always()", outliving("        if: ${{ always() }}\n"), 0)
     expect("not a workflow", outliving("    if: always()\n", "etc/a.py"), 0)
+    expect("a folded condition", outliving("    if: >-\n      ${{ always() }}\n    runs-on: x\n"), 1)
+    expect(
+        "a folded step",
+        outliving("      - if: >-\n          ${{ always() }}\n        if: >-\n          ${{ always() }}\n"),
+        0,
+    )
+    expect("a step after a job's condition", outliving("    if: x\n    steps:\n      - if: always()\n"), 0)
     expect("a listed file that is gone", len(check(["x.rs"], lambda _: "")), len(READ_BY_TESTS))
 
     for failure in failures:
