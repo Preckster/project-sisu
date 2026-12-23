@@ -27,7 +27,8 @@ use servo_media_player::StreamType;
 fn server_sleeps() -> u64 {
     for task in std::fs::read_dir("/proc/self/task").unwrap() {
         let task = task.unwrap().path();
-        if std::fs::read_to_string(task.join("comm")).is_ok_and(|name| name.trim() == "the server") {
+        if std::fs::read_to_string(task.join("comm")).is_ok_and(|name| name.trim() == "the server")
+        {
             return std::fs::read_to_string(task.join("status"))
                 .unwrap()
                 .lines()

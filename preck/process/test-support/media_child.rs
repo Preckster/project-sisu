@@ -769,7 +769,10 @@ mod linux {
 
         if before == FLOOD_DESCRIPTORS {
             let said = crate::descriptors::report(Some("flood")).expect("a mode that is known");
-            tries.reply.send(vec![said]).expect("the test is still there");
+            tries
+                .reply
+                .send(vec![said])
+                .expect("the test is still there");
             // What was put in flight stays there until the test ends this process.
             loop {
                 std::thread::park();

@@ -120,7 +120,8 @@ fn bytes_arrive_whole_and_in_order_while_the_player_is_full() {
     handle.full.store(true, Ordering::SeqCst);
     let mut sent = Vec::new();
     let sizes = [3, MAX_PUSH * 2 + 5, 1, 1, MAX_PUSH - 1, 7].into_iter();
-    for (number, size) in sizes.cycle().take(40).enumerate() {
+    // 15 MiB, less than `MAX_BACKLOG`: more than may be in flight, and none of it refused.
+    for (number, size) in sizes.cycle().take(30).enumerate() {
         let piece: Vec<u8> = (0..size).map(|at| (at + number) as u8).collect();
         sent.extend_from_slice(&piece);
         let player = element.player.lock().unwrap();
@@ -315,12 +316,7 @@ fn a_reader_that_panics_gives_every_player_an_error() {
 fn push_pieces(element: &Element, pieces: usize) -> usize {
     let mut taken = 0;
     for _ in 0..pieces {
-        match element
-            .player
-            .lock()
-            .unwrap()
-            .push_data(vec![7; MAX_PUSH])
-        {
+        match element.player.lock().unwrap().push_data(vec![7; MAX_PUSH]) {
             Ok(()) => taken += 1,
             Err(error) => assert_eq!(error, PlayerError::EnoughData),
         }
