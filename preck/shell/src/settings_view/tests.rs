@@ -224,7 +224,8 @@ fn the_cards_and_the_lines_outside_them_are_in_by_the_room_of_the_ring() {
 /// Appearance with light or dark changed by hand.
 fn changed() -> Page {
     let context = Context::model();
-    let profile = Profile::new(&context).with_own(&[("appearance.theme", "dark")]);
+    let profile = Profile::new(&context)
+        .with_own(&[("appearance.theme", "dark"), ("appearance.palette", "birch")]);
     let mut page = Page::open(
         context,
         Keymap::model(),
@@ -239,6 +240,11 @@ fn changed() -> Page {
 /// The places of "Colours": its sentence, the mark and "Put back" (with the room of its ring),
 /// with the widgets of the window, in a page this wide; and what a tap at a point sends.
 fn put_back_places(width: f32, at: Option<Point>) -> (Vec<Act>, [Rectangle; 3]) {
+    put_back_places_of("appearance.theme", width, at)
+}
+
+/// The same for any setting of Appearance that is changed.
+fn put_back_places_of(id: &str, width: f32, at: Option<Point>) -> (Vec<Act>, [Rectangle; 3]) {
     let page_state = changed();
     let items = describe(&page_state);
     let paint = Paint::new(Colours::new(
@@ -279,7 +285,7 @@ fn put_back_places(width: f32, at: Option<Point>) -> (Vec<Act>, [Rectangle; 3]) 
         .operate(&mut tree, Layout::new(&node), &renderer, &mut places);
     let button = items
         .iter()
-        .position(|item| item.stop == Some(Stop::PutBack("appearance.theme")))
+        .position(|item| matches!(item.stop, Some(Stop::PutBack(of)) if of == id))
         .expect("Put back");
     let found = [button - 2, button - 1, button].map(|index| place(&places, index));
     let mut said = Vec::new();
@@ -315,6 +321,19 @@ fn the_mark_and_put_back_stand_on_the_line_of_the_sentence() {
             "{sentence:?} {place:?}"
         );
     }
+}
+
+#[test]
+fn what_is_said_of_the_palettes_has_the_whole_width_of_its_row() {
+    let of = "appearance.palette";
+    let (_, [sentence, _, button]) = put_back_places_of(of, 1200.0, None);
+    // Just room for the sentence, the mark and "Put back", with as much at each side.
+    let width = button.x + button.width + sentence.x + 2.0;
+    let (_, [sentence, _, button]) = put_back_places_of(of, width, None);
+    assert!(
+        button.y < sentence.y + sentence.height,
+        "{sentence:?} {button:?}"
+    );
 }
 
 #[test]

@@ -493,6 +493,7 @@ fn row_of<'a, M: Clone + 'static>(
     }
     let mut left = column![].spacing(look::LINE_GAP).width(Fill);
     let mut right = column![].spacing(look::GAP).align_x(iced::Right);
+    let mut has_right = false;
     match items[head].kind {
         // The control says its value; the name stands at the left.
         Kind::Switch { .. } | Kind::Choice { .. } | Kind::Button => {
@@ -501,6 +502,7 @@ fn row_of<'a, M: Clone + 'static>(
                     .size(look::TEXT)
                     .font(fonts::BOLD),
             );
+            has_right |= widgets[head].is_some();
             right = right.extend(widgets[head].take());
         },
         // The line with the mark has its colours already.
@@ -523,13 +525,19 @@ fn row_of<'a, M: Clone + 'static>(
             Kind::Text | Kind::Status => {
                 left = left.push(container(widget).style(paint.quiet(true)))
             },
-            _ => right = right.push(widget),
+            _ => {
+                has_right = true;
+                right = right.push(widget);
+            },
         }
     }
-    row![left, right]
-        .spacing(look::ROW_SIDE)
-        .align_y(iced::Center)
-        .into()
+    // A row with nothing at its right has all of its width for what is at the left.
+    let beside = row![left].spacing(look::ROW_SIDE).align_y(iced::Center);
+    if has_right {
+        beside.push(right).into()
+    } else {
+        beside.into()
+    }
 }
 
 /// The sidebar round the page (`sidebar.rs`): the Library rows, and what draws the rows.
