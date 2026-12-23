@@ -16,7 +16,7 @@ use embedder_traits::{
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
 use image::RgbaImage;
-use log::{debug, error, info, warn};
+use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
     PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
@@ -41,7 +41,7 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, ResourceUpdate,
+    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks,
     SceneBuilderHooks, ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
@@ -59,6 +59,7 @@ use webrender_api::{
 use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
+use crate::font_resources::transaction_adding_font;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
 use crate::render_notifier::RenderNotifier;
@@ -639,6 +640,8 @@ impl Painter {
 
     pub(crate) fn send_transaction(&mut self, transaction: Transaction) {
         let _ = self.rendering_context.make_current();
+        // With the line in `RenderNotifier`, tells a frame never made from a report lost (#805).
+        trace!("Sending a transaction, {} frames pending.", self.pending_frames.get());
         self.webrender_api
             .send_transaction(self.webrender_document, transaction);
     }
@@ -1284,17 +1287,16 @@ impl Painter {
         // In single process mode, this avoids a copy, as it only clones the
         // GenericSharedMemory which has cheap clones.
         let data = Arc::unwrap_or_clone(data).into_arc_vec();
-        let mut transaction = Transaction::new();
-        transaction.update_resources(vec![ResourceUpdate::AddFont(webrender::AddFont::Raw(
+        self.send_transaction(transaction_adding_font(webrender::AddFont::Raw(
             font_key, data, index,
-        ))]);
-        self.send_transaction(transaction);
+        )));
     }
 
     pub(crate) fn add_system_font(&mut self, font_key: FontKey, native_handle: NativeFontHandle) {
-        let mut transaction = Transaction::new();
-        transaction.add_native_font(font_key, native_handle);
-        self.send_transaction(transaction);
+        self.send_transaction(transaction_adding_font(webrender::AddFont::Native(
+            font_key,
+            native_handle,
+        )));
     }
 
     pub(crate) fn add_font_instance(
