@@ -94,7 +94,7 @@ use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
     appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
-    licences, limit, look, notice_view, notification_view, question_view, report_view,
+    licences, limit, look, menu_view, notice_view, notification_view, question_view, report_view,
     settings_view, sidebar_view, site_view, start_view, strings, tab_view,
 };
 
@@ -108,6 +108,7 @@ mod find;
 mod focus_keys;
 mod history_page;
 mod location;
+mod menu;
 mod notices;
 mod page_input;
 mod permissions;
@@ -180,7 +181,7 @@ fn surveyed_parts(
             parts.push((site_view::control_id(control), Part::PanelControl(control)));
         }
     }
-    for command in access::BUTTONS.into_iter().chain(access::PAGE_BUTTONS) {
+    for command in access::BUTTONS {
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
     parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
@@ -562,6 +563,14 @@ enum Message {
     DownloadsPagePressed(usize),
     /// A click outside the downloads panel, which closes it and does nothing else.
     CloseDownloads,
+    /// The menu button was pressed with the pointer: the menu opens, or closes.
+    MenuButton,
+    /// A control of the menu was pressed with the pointer.
+    MenuPressed(crate::menu::Stop),
+    /// A click outside the menu, which closes it.
+    CloseMenu,
+    /// A click on the menu that is on none of its controls.
+    InMenu,
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -731,6 +740,8 @@ struct App {
     downloads: Downloads,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
+    /// Whether the menu is open, and the line about an update (`app/menu.rs`).
+    menu: menu::MenuState,
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
@@ -838,6 +849,10 @@ impl App {
             Some(moved) => Task::batch([task, moved]),
             None => task,
         };
+        // The menu is closed when the person leaves the tab (rule MN11).
+        if self.menu.on.is_some() && !self.menu_is_open() {
+            self.menu.on = None;
+        }
         // Whatever the message did, the window may now show something else. If it does, its
         // parts are looked for again, and the tree is made again from what is found.
         match self.survey_if_changed() {
@@ -886,6 +901,7 @@ impl App {
             Message::Command(command) => self.run(command),
             Message::StarPressed => {
                 self.site.close_panel();
+                self.leave_menu();
                 let moved = self.set_focus(Focus::Star);
                 Task::batch([moved, self.bookmark_this_page()])
             },
@@ -925,6 +941,7 @@ impl App {
                 // control closes the panel without taking the keyboard back to its own button
                 // (rule SK3).
                 self.site.close_panel();
+                self.leave_menu();
                 let moved = self.set_focus(Focus::Button(command));
                 Task::batch([moved, self.run(command)])
             },
@@ -936,6 +953,15 @@ impl App {
                 Task::batch([moved, self.downloads_page_press(index)])
             },
             Message::CloseDownloads => self.close_downloads_panel(),
+            Message::MenuButton => self.toggle_menu(false),
+            Message::MenuPressed(stop) => self.menu_press(stop),
+            // A click outside the menu closes it. On a control, the control says where the
+            // keyboard goes; elsewhere it is back on the menu button.
+            Message::CloseMenu => {
+                self.leave_menu();
+                Task::none()
+            },
+            Message::InMenu => Task::none(),
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
@@ -1097,8 +1123,7 @@ impl App {
                 Task::none()
             },
             Message::Width(width) => {
-                // Only the toolbar depends on it (the three buttons to the window's own pages
-                // move to a row of their own in a narrow window), and Iced draws it again.
+                // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
                 // The buttons of the title bar stand at the right edge: their places in the
                 // tree are looked for again.

@@ -11,8 +11,8 @@ use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
 use layout_api::{
-    ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, BoxAreaType, LayoutElement, LayoutNode,
-    SUPPORTED_ARIA_ROLES,
+    ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, BoxAreaType, LayoutElement,
+    LayoutElementType, LayoutNode, LayoutNodeType, SUPPORTED_ARIA_ROLES,
 };
 use log::trace;
 use num_traits::ToPrimitive;
@@ -40,6 +40,18 @@ fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
         rect.max_x().to_f64_px(),
         rect.max_y().to_f64_px(),
     )
+}
+
+/// Whether this element is a child of an `<svg>`. An inline SVG is drawn as one picture: what is in
+/// it has no boxes, so there is nothing that could be told of its place.
+#[expect(unsafe_code)]
+fn is_child_of_inline_svg(element: &ServoLayoutElement<'_>) -> bool {
+    // SAFETY: Only the type of the parent is read, and nothing is laid out at this time.
+    unsafe { element.as_node().dangerous_dom_parent() }.is_some_and(|parent| {
+        parent.as_element().is_some_and(|parent| {
+            parent.type_id() == Some(LayoutNodeType::Element(LayoutElementType::SVGSVGElement))
+        })
+    })
 }
 
 fn scroll_offset_to_affine(layout_vector: LayoutVector2D) -> Affine {
@@ -524,7 +536,7 @@ impl AccessibilityNode {
 
         let data = dom_element.element_data();
         let style = data.styles.primary();
-        if style.get_display().is_none() {
+        if style.get_display().is_none() || is_child_of_inline_svg(dom_element) {
             self.clear_bounds();
             local_damage.insert(self.set_hidden());
             return local_damage;

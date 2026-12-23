@@ -50,7 +50,7 @@ fn a_tree_that_lacks_a_control_is_noticed() {
 #[test]
 fn every_button_has_the_name_of_its_command() {
     let found = everything(&state());
-    for command in BUTTONS.into_iter().chain(PAGE_BUTTONS) {
+    for command in BUTTONS {
         assert!(
             named(&found, Role::Button, command.label()),
             "no button named {:?}",
@@ -79,7 +79,10 @@ fn every_command_has_a_button_or_says_it_has_none() {
             Command::PressFocused,
             Command::ShowSiteInformation,
             Command::ToggleBlocking,
+            Command::OpenSettings,
             Command::BookmarkPage,
+            Command::ShowBookmarks,
+            Command::ShowHistory,
             Command::ClearBrowsingData,
             Command::CloseTab,
             Command::NextTab,
@@ -106,7 +109,6 @@ fn every_command_has_a_button_or_says_it_has_none() {
         assert_eq!(
             button_node(command).is_some(),
             BUTTONS.contains(&command) ||
-                PAGE_BUTTONS.contains(&command) ||
                 [
                     Command::NewTab,
                     Command::FindPrevious,
@@ -122,7 +124,7 @@ fn every_command_has_a_button_or_says_it_has_none() {
 
 #[test]
 fn a_node_finds_its_command_and_only_a_button_does() {
-    for command in BUTTONS.into_iter().chain(PAGE_BUTTONS) {
+    for command in BUTTONS {
         let node = button_node(command).expect("a button");
         assert_eq!(command_of(node), Some(command));
     }
@@ -156,52 +158,6 @@ fn a_button_that_cannot_be_used_is_disabled_and_the_others_can_be_pressed() {
     assert!(node(FORWARD).is_disabled());
     assert!(!node(FORWARD).data().supports_action(Action::Click));
     assert!(node(RELOAD).data().supports_action(Action::Click));
-}
-
-/// W1 of the research plan (issue #472): the bookmarks, the history and the settings each have a
-/// button that a pointer can press, on every page, the three pages themselves included, and that
-/// sends the command of the key that reaches the same page.
-#[test]
-fn the_buttons_to_the_windows_own_pages_can_be_pressed_on_every_page() {
-    let wanted = [
-        (BOOKMARKS_BUTTON, Command::ShowBookmarks, "Bookmarks"),
-        (HISTORY_BUTTON, Command::ShowHistory, "History"),
-        (SETTINGS_BUTTON, Command::OpenSettings, "Settings"),
-    ];
-    assert_eq!(
-        PAGE_BUTTONS,
-        wanted.map(|(_, command, _)| command),
-        "the three, in the order they are drawn"
-    );
-    for address in [
-        "http://example.org/",
-        "about:blank",
-        "about:settings",
-        "about:bookmarks",
-        "about:history",
-        "about:downloads",
-    ] {
-        let mut state = state();
-        state.address = address.to_owned();
-        // A page that is loading, and one that cannot go back or reload, change nothing here.
-        state.can_go_back = false;
-        state.can_reload = false;
-        let tree = read(&state, &layout());
-        let tree_state = tree.state();
-        for (id, command, label) in wanted {
-            assert!(state.enabled(command), "{command:?} on {address}");
-            assert_eq!(command.label(), label);
-            let node = tree_state
-                .node_by_tree_local_id(id, TreeId::ROOT)
-                .expect("a button");
-            assert_eq!(node.role(), Role::Button, "{label} on {address}");
-            assert_eq!(node.label().as_deref(), Some(label));
-            assert!(!node.is_disabled(), "{label} on {address}");
-            assert!(node.data().supports_action(Action::Click));
-            assert!(node.data().supports_action(Action::Focus));
-            assert_eq!(command_of(id), Some(command));
-        }
-    }
 }
 
 #[test]
@@ -325,9 +281,7 @@ fn the_window_has_its_title_and_the_controls_are_in_the_order_they_are_drawn() {
             Role::Button,
             Role::TextInput,
             Role::Button,
-            // The buttons to the bookmarks, the history and the settings.
-            Role::Button,
-            Role::Button,
+            // The menu button.
             Role::Button
         ]
     );

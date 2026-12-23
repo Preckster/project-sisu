@@ -16,6 +16,7 @@ pub mod downloads;
 pub mod find;
 pub mod history;
 pub mod location;
+pub mod menu;
 pub mod permission;
 pub mod settings;
 pub mod sidebar;
@@ -348,7 +349,7 @@ pub struct Control {
 }
 
 /// Every control of the window.
-pub const CONTROLS: [Control; 11] = [
+pub const CONTROLS: [Control; 9] = [
     Control {
         name: BACK,
         role: Role::Button,
@@ -365,18 +366,8 @@ pub const CONTROLS: [Control; 11] = [
         name: NEW_TAB_COMMAND,
         role: Role::Button,
     },
-    // The buttons to the window's own pages at the right end of the toolbar (issue #472): the
-    // words are those of their commands.
     Control {
-        name: bookmarks::SHOW_BOOKMARKS,
-        role: Role::Button,
-    },
-    Control {
-        name: history::SHOW_HISTORY,
-        role: Role::Button,
-    },
-    Control {
-        name: OPEN_SETTINGS,
+        name: menu::MENU,
         role: Role::Button,
     },
     Control {

@@ -34,9 +34,7 @@ fn the_node_that_has_the_keyboard_follows_the_control_that_has_it() {
         (Focus::Button(Command::Reload), "Reload"),
         (Focus::Site, "Site information"),
         (Focus::Address, "Address"),
-        (Focus::Button(Command::ShowBookmarks), "Bookmarks"),
-        (Focus::Button(Command::ShowHistory), "History"),
-        (Focus::Button(Command::OpenSettings), "Settings"),
+        (Focus::MenuButton, "Menu"),
         (Focus::Page, "Page"),
     ];
     // Every control that Tab visits is there, and each is reported as the one that has the

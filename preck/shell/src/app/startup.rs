@@ -116,6 +116,7 @@ impl App {
                 Arc::new(wake),
             ),
             downloads_open: false,
+            menu: menu::MenuState::default(),
             downloads_said: None,
             options,
         };
