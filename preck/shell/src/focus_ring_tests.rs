@@ -1,0 +1,317 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Which rings are drawn after a key and after a press of the pointer (issue #730). The widgets
+//! are built as the window builds them, and the rings that are lit are counted as they are styled.
+
+use iced::widget::text_editor;
+
+use crate::bookmarks::model::Bookmarks;
+use crate::bookmarks::page as bookmarks_page;
+use crate::history::model::History;
+use crate::history::page as history_page;
+use crate::icons::Icon;
+use crate::look::{self, Colours, Scheme, System, Variant};
+use crate::paint::{LIT, Paint};
+use crate::report_page::{ReportPage, Stop as ReportStop};
+use crate::settings::describe::describe;
+use crate::settings::keys::Keymap;
+use crate::settings::page::{Facts, Key, ListButton, OpenAt, Page, Stop};
+use crate::settings::place;
+use crate::settings::profile::{Context, Profile};
+use crate::settings::tree::Cat;
+use crate::tab_row::Row;
+use crate::{bookmarks_view, history_view, report_view, settings_view, tab_view};
+
+fn paint(rings: bool) -> Paint {
+    Paint::new(Colours::new(
+        Scheme::Fjord,
+        Variant::Light,
+        &System::default(),
+    ))
+    .with_rings(rings)
+}
+
+/// How many rings were lit while `build` made its widgets.
+fn lit(build: impl FnOnce()) -> usize {
+    LIT.set(0);
+    build();
+    LIT.get()
+}
+
+fn settings() -> Page {
+    let mut profile = Profile::new(&Context::model());
+    profile.lists.keep = vec!["example.org".to_owned()];
+    Page::open(
+        Context::model(),
+        Keymap::model(),
+        profile,
+        Facts::default(),
+        OpenAt::Menu,
+    )
+}
+
+fn privacy() -> Page {
+    let mut page = settings();
+    page.cat = Cat::Privacy;
+    page
+}
+
+fn in_settings(page: &Page, rings: bool) -> usize {
+    let items = describe(page);
+    lit(|| {
+        let around = settings_view::Around {
+            sidebar: None,
+            focused: None,
+            narrow: false,
+            scale: 1.0,
+            active: true,
+            press: |_| (),
+        };
+        drop(settings_view::page(
+            paint(rings),
+            page,
+            &items,
+            |_| (),
+            around,
+        ));
+    })
+}
+
+fn in_history(page: &history_page::Page, rings: bool) -> usize {
+    let items = crate::history::describe::describe(page);
+    lit(|| {
+        drop(history_view::page(
+            paint(rings),
+            page,
+            &items,
+            |_| (),
+            true,
+            None,
+        ));
+    })
+}
+
+fn in_bookmarks(page: &bookmarks_page::Page, rings: bool) -> usize {
+    let items = crate::bookmarks::describe::describe(page);
+    lit(|| {
+        drop(bookmarks_view::page(
+            paint(rings),
+            page,
+            &items,
+            |_| (),
+            true,
+            None,
+        ));
+    })
+}
+
+#[test]
+fn a_text_field_of_settings_keeps_its_ring_after_a_click() {
+    let search = settings();
+    assert_eq!(search.focus, Stop::Search);
+    let mut adding = privacy();
+    adding.click_list_button("site_data.keep_for_sites", ListButton::Add);
+    assert!(adding.adding.is_some());
+    let mut placing = privacy();
+    placing.click(Stop::Thing(place::ID));
+    assert!(placing.placing.is_some());
+    for page in [&search, &adding, &placing] {
+        for rings in [true, false] {
+            assert_eq!(in_settings(page, rings), 1, "{:?}, {rings}", page.focus);
+        }
+    }
+    // A town that the arrows are on is no field: its ring is for the keyboard.
+    placing.type_place("Os");
+    placing.press(Key::Down);
+    assert_eq!(in_settings(&placing, true), 1);
+    assert_eq!(in_settings(&placing, false), 0);
+}
+
+#[test]
+fn after_a_click_history_has_a_ring_on_its_field_only() {
+    let mut page = history_page::Page::new(History::default(), None);
+    page.now = 1_800_000_000;
+    page.visit("https://example.org/", Some("Example"), 1_800_000_000 - 60);
+    let mut fields = 0;
+    for _ in 0..page.stops().len() {
+        let field = page.focus == history_page::Stop::Search;
+        fields += usize::from(field);
+        assert_eq!(in_history(&page, true), 1, "{:?}", page.focus);
+        assert_eq!(
+            in_history(&page, false),
+            usize::from(field),
+            "{:?}",
+            page.focus
+        );
+        page.press(history_page::Key::Tab);
+    }
+    assert_eq!(fields, 1);
+}
+
+#[test]
+fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
+    let mut bookmarks = Bookmarks::default();
+    bookmarks.add_link(&[], "Example", "https://example.org/", 1);
+    let filled = bookmarks_page::Page::new(bookmarks, None);
+    let mut import = filled.clone();
+    import.click(bookmarks_page::Stop::Import);
+    let mut fields = 0;
+    for mut page in [filled, import] {
+        for _ in 0..page.stops().len() {
+            let field = matches!(
+                page.focus,
+                bookmarks_page::Stop::Search | bookmarks_page::Stop::File
+            );
+            fields += usize::from(field);
+            assert_eq!(in_bookmarks(&page, true), 1, "{:?}", page.focus);
+            assert_eq!(
+                in_bookmarks(&page, false),
+                usize::from(field),
+                "{:?}",
+                page.focus
+            );
+            page.press(bookmarks_page::Key::Tab);
+        }
+    }
+    // The search field of each of the two, and the field of the file.
+    assert_eq!(fields, 3);
+}
+
+#[test]
+fn after_a_click_the_report_has_a_ring_on_its_two_fields_only() {
+    let screen = ReportPage::new(crate::broken::report::Facts::browser(
+        "1.4.2",
+        "windows-x86_64",
+    ))
+    .screen();
+    let report = text_editor::Content::with_text(&screen.text);
+    let build = |index, rings| {
+        lit(|| {
+            drop(report_view::page(
+                paint(rings),
+                &screen,
+                Some(index),
+                &report,
+                report_view::Handlers {
+                    choose: |_| (),
+                    tick: |_| (),
+                    describe: |_| (),
+                    edit: |_| (),
+                    press: |_| (),
+                },
+            ));
+        })
+    };
+    let mut fields = 0;
+    for (index, stop) in screen.stops.iter().enumerate() {
+        let field = matches!(stop, ReportStop::Describe | ReportStop::Text);
+        fields += usize::from(field);
+        assert_eq!(build(index, true), 1, "{stop:?}");
+        assert_eq!(build(index, false), usize::from(field), "{stop:?}");
+    }
+    assert_eq!(fields, 2);
+}
+
+#[test]
+fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
+    let labels = ["One".to_owned()];
+    let marks = [tab_view::Mark {
+        icon: Icon::NewTab,
+        site: None,
+        camera: false,
+    }];
+    let geometry = Row {
+        count: 1,
+        room: 600.0,
+        pad: look::RING_WIDTH,
+        least: look::TAB_MIN_WIDTH,
+        most: look::TAB_MAX_WIDTH,
+    };
+    let handlers = tab_view::Handlers {
+        moved: |_| (),
+        pressed: (),
+        released: (),
+        middle: (),
+        close: |_| (),
+        scrolled: |_| (),
+        open: (),
+        left: (),
+        context: (),
+    };
+    for (keyboard, button_keyboard) in [(Some(0), false), (None, true)] {
+        for rings in [true, false] {
+            let tabs = tab_view::Tabs {
+                labels: &labels,
+                shown: 0,
+                keyboard,
+                button_keyboard,
+                scale: 1.0,
+                marks: &marks,
+                pointed: None,
+            };
+            let count = lit(|| {
+                drop(tab_view::tab_row(
+                    paint(rings),
+                    &tabs,
+                    &geometry,
+                    &handlers,
+                ));
+            });
+            assert_eq!(count, usize::from(rings), "{keyboard:?}, {rings}");
+        }
+    }
+}
+
+#[test]
+fn the_arrows_of_settings_move_the_keyboards_place_and_typing_does_not() {
+    // The categories.
+    let mut page = settings();
+    page.focus_stop(Stop::Categories);
+    let before = page.keyboard_place();
+    page.press(Key::Down);
+    assert!(page.keyboard_place() != before, "categories");
+
+    // The two modes.
+    let mut page = privacy();
+    page.focus_stop(Stop::Thing("protection.mode"));
+    let before = page.keyboard_place();
+    page.press(Key::Down);
+    assert!(page.keyboard_place() != before, "modes");
+
+    // A list that opens: opening it, and the next value.
+    let mut page = settings();
+    page.cat = Cat::Appearance;
+    page.focus_stop(Stop::Thing("appearance.theme"));
+    let closed = page.keyboard_place();
+    page.press(Key::AltDown);
+    assert!(page.open);
+    let open = page.keyboard_place();
+    assert!(open != closed, "a list that was opened");
+    page.press(Key::Down);
+    assert!(page.keyboard_place() != open, "an open list");
+
+    // The buttons of a list.
+    let mut page = privacy();
+    page.focus_stop(Stop::Thing("site_data.keep_for_sites"));
+    let before = page.keyboard_place();
+    page.press(Key::Down);
+    assert!(page.keyboard_place() != before, "the buttons of a list");
+
+    // The towns, and typing before them.
+    let mut page = privacy();
+    page.click(Stop::Thing(place::ID));
+    let before = page.keyboard_place();
+    page.type_place("Os");
+    assert!(page.keyboard_place() == before, "typing a town");
+    page.press(Key::Down);
+    assert!(page.keyboard_place() != before, "the towns");
+
+    let mut page = settings();
+    let before = page.keyboard_place();
+    page.type_search("block");
+    assert!(page.keyboard_place() == before, "typing a search");
+}

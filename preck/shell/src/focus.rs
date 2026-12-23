@@ -1309,22 +1309,12 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_is_for_the_keyboard_on_the_page_a_button_a_tab_a_list_and_a_field() {
-        let places = [
-            Focus::Page,
-            Focus::Button(Command::Reload),
-            Focus::Tab(0),
-            // A row of a list on one of the window's own pages.
-            Focus::Stop(2),
-            Focus::Address,
-        ];
-        for place in places {
-            // By mouse: none, whatever it was before.
-            assert!(!led_by_keyboard(true, CLICK), "{place:?}");
-            // By keyboard: there, whether the key travels (Tab) or moved it (a shortcut).
-            for travels in [true, false] {
-                assert!(led_by_keyboard(false, moving_key(travels)), "{place:?}");
-            }
+    fn a_press_of_the_pointer_takes_the_ring_and_a_key_that_moves_brings_it() {
+        // By mouse: none, whatever it was before.
+        assert!(!led_by_keyboard(true, CLICK));
+        // By keyboard: there, whether the key travels (Tab) or moved it (a shortcut).
+        for travels in [true, false] {
+            assert!(led_by_keyboard(false, moving_key(travels)));
         }
     }
 

@@ -140,8 +140,8 @@ pub fn reduced_motion() -> bool {
 }
 
 /// What the system says now, each time it says something else: a contrast theme was switched on
-/// or off, or changed to another, or [`keyboard_cues`] changed. It does not say the first thing it finds; the window asks for
-/// that itself when it starts.
+/// or off, or changed to another, or [`keyboard_cues`] changed. It does not say the first thing
+/// it finds; the window asks for that itself when it starts.
 #[cfg(all(windows, feature = "window"))]
 pub fn changes() -> impl iced::futures::Stream<Item = (Option<SystemColours>, bool)> {
     use std::time::Duration;
