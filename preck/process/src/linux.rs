@@ -12,7 +12,7 @@
 //! for. It is a list of what to refuse, not of what to allow, so a system call that is not on the
 //! list works as before, and a child that tries hard enough gets round it.
 //!
-//! What it does, in the child, from [`Lockdown::enter`]:
+//! What it does, in the child, from [`Lockdown::enter`], besides the rule over paths below:
 //!
 //! 1. It installs a handler for `SIGSYS`.
 //! 2. It installs a system call filter (seccomp, through the crate `seccompiler`) that answers the
@@ -41,15 +41,17 @@
 //! on the list. A path that is not on the list is refused as before, and so is any open that
 //! writes, when it reaches the handler. **That is not all of what the descriptor lets through:**
 //! the filter passes every `openat` whose directory is the descriptor, whatever its path and
-//! flags, without the handler seeing it, so a process that finds the descriptor's number can open
-//! any file through it, for writing too (`openat(fd, "/etc/passwd", O_WRONLY)`; an absolute path
-//! ignores the directory but the call is still `openat`). This is a hole of a test tool, which
-//! only lists what to refuse; it is not how a lockdown that is a security boundary would be built
-//! (there the list would be answered by a broker, with no descriptor of `/` in the child). See
-//! `docs/design/process-lockdown-linux.md`, section 2.2.
+//! flags, without the handler seeing it.
+//!
+//! **So a kernel rule over paths holds the process too** (issue #621): before the descriptor is
+//! opened, a mount namespace, or Landlock where that is refused, leaves the process the short list
+//! of [`readable_paths`], to read only, as the media process's lockdown does with its own list.
+//! `/proc` of the first process and of every other process is not on it. Where neither works the
+//! child is not started. See `docs/design/process-lockdown-linux.md`, sections 2.2 and 2.5.
 
 use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
@@ -61,7 +63,7 @@ use seccompiler::{
 
 use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
-use crate::media_lockdown::MediaLockdown;
+use crate::media_lockdown::{self, MediaLockdown, PathRule};
 
 /// `prctl` options from `linux/prctl.h` (Linux 6.3). The `libc` crate does not have them.
 const PR_SET_MDWE: c_int = 65;
@@ -227,6 +229,7 @@ pub(crate) const ARCHITECTURE: TargetArch = TargetArch::aarch64;
 #[derive(Clone, Debug)]
 pub struct LinuxLockdown {
     forbid_new_machine_code: bool,
+    path_rule: PathRule,
 }
 
 impl LinuxLockdown {
@@ -235,7 +238,14 @@ impl LinuxLockdown {
     pub fn new() -> LinuxLockdown {
         LinuxLockdown {
             forbid_new_machine_code: true,
+            path_rule: PathRule::default(),
         }
+    }
+
+    /// Which kernel rule holds the paths. Default: a mount namespace, else Landlock.
+    pub fn path_rule(mut self, rule: PathRule) -> LinuxLockdown {
+        self.path_rule = rule;
+        self
     }
 
     /// Whether the child also bans new machine code (`prctl(PR_SET_MDWE)`, Linux 6.3). The ban
@@ -290,6 +300,11 @@ impl Lockdown for LinuxLockdown {
             "not banned (this engine makes machine code)"
         };
 
+        // Before the root directory is held, so that what is opened through it is under the
+        // same rule.
+        let held =
+            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true, || Ok(()))?;
+
         let root = open_root_directory()?;
         ROOT_DIRECTORY.store(root, Ordering::Relaxed);
 
@@ -306,14 +321,31 @@ impl Lockdown for LinuxLockdown {
         // and in the test `the_child_says_that_it_is_locked_down`.
         let line = format!(
             "preck-lockdown: {} {}: open, socket and exec are refused with EPERM and logged (a few files \
-             that describe the machine may be read); new \
+             that describe the machine may be read, held by {}); new \
              machine code is {machine_code}\n",
             kind.label(),
-            std::process::id()
+            std::process::id(),
+            held.name()
         );
         let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
         Ok(())
     }
+}
+
+/// What the kernel rule over paths leaves a content or worker process (issue #621): what the
+/// handler opens for it ([`is_machine_information`]), and nothing of another process. The two
+/// directories of `/sys` stand for the files of them that have a number or a group in their name.
+fn readable_paths() -> Vec<PathBuf> {
+    MACHINE_INFORMATION
+        .iter()
+        .chain(TIME_ZONE_DATABASES)
+        .chain(&[
+            "/proc/self/task",
+            "/sys/devices/system/cpu",
+            "/sys/fs/cgroup",
+        ])
+        .map(PathBuf::from)
+        .collect()
 }
 
 fn kind_code(kind: ChildKind) -> u8 {
@@ -851,9 +883,13 @@ fn describe_family(line: &mut Line, family: c_int) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::atomic::AtomicU64;
 
-    use super::{first_time, is_machine_information};
+    use super::{
+        MACHINE_INFORMATION, TIME_ZONE_DATABASES, first_time, is_machine_information,
+        readable_paths,
+    };
 
     #[test]
     fn a_refused_call_is_new_once() {
@@ -908,6 +944,30 @@ mod tests {
                 .count()
         });
         assert_eq!(new, 1);
+    }
+
+    /// Issue #621: what the handler opens, the rule over paths lets through. A core's capacity
+    /// is not on every machine, so the test with a real child cannot say this of it.
+    #[test]
+    fn the_rule_over_paths_holds_what_the_handler_opens() {
+        let listed = readable_paths();
+        for path in MACHINE_INFORMATION
+            .iter()
+            .chain(TIME_ZONE_DATABASES)
+            .chain(&[
+                "/proc/self/task/12/stat",
+                "/sys/devices/system/cpu/cpu3/cpu_capacity",
+                "/sys/fs/cgroup/user.slice/cpu.max",
+            ])
+        {
+            assert!(is_machine_information(path.as_bytes()), "{path}");
+            assert!(
+                listed
+                    .iter()
+                    .any(|allowed| Path::new(path).starts_with(allowed)),
+                "{path}"
+            );
+        }
     }
 
     #[test]

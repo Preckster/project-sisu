@@ -24,4 +24,23 @@ pub struct Tries {
     pub path: String,
     /// A program to start.
     pub program: String,
+    /// The first process and the made-up secret that it has, for the child to look for in
+    /// `/proc` (issue #621). With `None` the child makes the other tries.
+    pub look: Option<(u32, String)>,
 }
+
+/// The `cpu.max` of this process's control group, or of the nearest group above it that has one.
+/// The child and the test that starts it are in the same group.
+pub fn processor_limit_of_this_group() -> Option<std::path::PathBuf> {
+    // Not `/proc/self/status` or the like: the child may read only what is on the list.
+    let groups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    std::path::Path::new("/sys/fs/cgroup")
+        .join(group)
+        .ancestors()
+        .map(|directory| directory.join("cpu.max"))
+        .find(|limit| limit.exists())
+}
+
+/// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown.
+pub const RULE_VARIABLE: &str = "PRECK_LOCKDOWN_TEST_RULE";
