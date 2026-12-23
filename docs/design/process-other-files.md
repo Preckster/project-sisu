@@ -167,7 +167,7 @@ A name that is not on the list is withheld until somebody adds its group or its 
 | A media process | Section 3. Proposed issue below |
 | The unminify aids through the first process | Section 4.2: off, with a message |
 | The first process's own use of files, programs and the media library | The first process is the broker and is allowed. `Servo::new` still starts the media library there when the browser is not multi-process |
-| The window's graphics context handed to content processes for video (`player_context` in `InitialScriptState`, `event_loop.rs`) | A content process under `--sandbox` makes no player, so it never uses it, but it still receives it. Taking it away is part of the media process |
+| The window's graphics context handed to content processes for video (`player_context` in `InitialScriptState`, `event_loop.rs`) | Done by #840 (check 35 of [process-broker.md](process-broker.md)): it arrives inactive in a content process |
 | Other platforms | macOS and Windows: the media backend and the options are the same code, and `--sandbox` on Windows now also switches the aids off and runs the dummy backend; the Windows lockdown itself is #96. The list of section 5 is Linux's |
 | `/proc/self/maps`, `/proc/meminfo` and the like | Not read in any run of the smoke test, the aids run or the media probe. A new read is a refusal, the smoke test fails, and the list is the place to decide |
 | An allow list | Still a list of refusals with a short list of exceptions ([process-lockdown-linux.md, 6](process-lockdown-linux.md#6-what-this-does-not-do)) |

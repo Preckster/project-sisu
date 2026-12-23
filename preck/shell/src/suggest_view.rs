@@ -20,7 +20,7 @@ use crate::resting_view::RestingText;
 use crate::site_icon::SiteIcon;
 use crate::strings::{self, bookmarks as words};
 use crate::suggest::{EnterLine, Kind, Panel};
-use crate::{fonts, look};
+use crate::{fonts, look, tap};
 
 pub const SUGGESTIONS_ID: &str = "suggestions";
 pub const ENTER_LINE_ID: &str = "enter-line";
@@ -77,10 +77,8 @@ fn site<'a, M: 'a>(site: &SiteIcon) -> Element<'a, M> {
 }
 
 /// A line of the panel: a button as high as the design draws it, or, where `grows`, as high as
-/// what is in it. It acts when the mouse button goes down, not when it comes up: the same press
-/// takes the keyboard from the address field, which closes the panel before the button could be
-/// released. What is in the button takes the press; the button itself only gives the face under
-/// the pointer.
+/// what is in it. It acts when the mouse button or the finger lifts (the press area round the
+/// lines, [`tap`]).
 fn line<'a, M: Clone + 'a>(
     paint: Paint,
     content: impl Into<Element<'a, M>>,
@@ -101,7 +99,7 @@ fn line<'a, M: Clone + 'a>(
             .padding([0.0, look::SIDE_PAD]);
         (inside, Length::Fixed(look::SUGGESTION_ROW))
     };
-    let face = button(mouse_area(inside).on_press(press.clone()))
+    let face = button(inside)
         .width(Fill)
         .height(height)
         .padding(0)
@@ -154,6 +152,8 @@ fn enter_line<'a, M: Clone + 'a>(paint: Paint, said: &EnterLine, scale: f32) -> 
 }
 
 /// The panel, as wide as the address field. `icons` has the site icon of each row that has one.
+/// `held` is said when a press begins in the panel: the same press takes the keyboard from the
+/// address field, and the window has to keep the panel until the lift, or no line could act.
 pub fn panel<'a, M: Clone + 'a>(
     paint: Paint,
     open: &Panel,
@@ -161,6 +161,7 @@ pub fn panel<'a, M: Clone + 'a>(
     place: Place,
     choose: fn(usize) -> M,
     enter: M,
+    held: M,
 ) -> Element<'a, M> {
     let narrow = crate::sidebar::is_narrow(place.window_width);
     let said = open.enter_line();
@@ -250,7 +251,8 @@ pub fn panel<'a, M: Clone + 'a>(
         (look::SUGGESTIONS_LEFT, look::SUGGESTIONS_RIGHT)
     };
     // The page area already leaves room under the field.
-    container(card)
+    // The area outside the press area keeps the press from the page under the panel.
+    container(mouse_area(tap::area(card, None)).on_press(held))
         .width(Fill)
         .padding(iced::Padding {
             top: 0.0,

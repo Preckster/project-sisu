@@ -49,6 +49,7 @@ impl App {
             history_items: Vec::new(),
             history_store,
             suggestions: None,
+            suggestions_held: false,
             announced: Default::default(),
             typed_count: 0,
             engine: None,

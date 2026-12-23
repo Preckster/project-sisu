@@ -425,6 +425,7 @@ impl App {
                     },
                     Message::SuggestionPressed,
                     Message::Command(Command::GoToAddress),
+                    Message::SuggestionsHeld,
                 ))
                 .align_top(Fill),
             );

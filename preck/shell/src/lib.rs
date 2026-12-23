@@ -194,6 +194,8 @@ pub mod start_view;
 #[cfg(feature = "window")]
 pub mod tab_view;
 #[cfg(feature = "window")]
+pub mod tap;
+#[cfg(feature = "window")]
 pub mod title_bar_view;
 #[cfg(feature = "window")]
 pub mod watch;

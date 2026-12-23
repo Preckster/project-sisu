@@ -339,6 +339,7 @@ With a history row highlighted, Shift+Delete removes that page from history, and
 
 - A row has the icon of its site at its start where one is at hand. There is no store of icons on disk yet, so only a row of an open tab has one; every other row has a plain shape, one for each kind (G2, G9).
 - The panel is as wide as the field. The line that Enter is about has a face of its own; a highlighted row has the ring as well (A8).
+- A line of the panel acts when the mouse button or the finger lifts, as rows do in the rest of the window (issue #768). The panel stays while a press that began in it lasts, although that press takes the keyboard from the field.
 - The panel has the face of the menu: the window's colour and an edge. The design's soft shadow is not drawn, for the reason the menu has none: the software renderer lays it over the panel again with each redraw.
 
 What is not built: the switch of section 6 and the rows from the engine; the part of test T1 that fails on any local socket path that is not on a short list (the check looks for the two name services only); Alt+Enter, and a middle click or a click with Ctrl on a row (they open in this tab); the "Remove from history" button (Shift+Delete removes); private windows, which the browser does not have; the direction of the field following the first letter typed. The half second of A5 is counted from the last change of the text. The line that A6 puts under the field is, while the panel is open, the Enter line.

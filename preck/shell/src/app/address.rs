@@ -199,6 +199,14 @@ impl App {
         self.announced = Default::default();
     }
 
+    /// The press that began in the panel is over. If it took the keyboard from the field and no
+    /// line acted, the panel closes now.
+    pub(super) fn let_go_of_panel(&mut self) {
+        if std::mem::take(&mut self.suggestions_held) && self.focus != Focus::Address {
+            self.close_panel_of_field();
+        }
+    }
+
     /// The text of the field was typed or pasted. The text is shown at once; the panel follows.
     pub(super) fn type_address(&mut self, typed: String) -> Task<Message> {
         self.open_panel(&typed);

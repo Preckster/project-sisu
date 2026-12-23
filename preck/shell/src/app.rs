@@ -32,7 +32,7 @@ use iced::widget::{
 use iced::window::{self, Screenshot};
 use iced::{
     Element, Fill, Point, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse,
-    system, theme,
+    system, theme, touch,
 };
 use preck_blocker::hook::Hook;
 use preck_blocker::{Blocker, Named, Source, State};
@@ -534,6 +534,10 @@ enum Message {
     HistoryAct(HistoryStop),
     /// A row of the address field's suggestions was clicked, by its number.
     SuggestionPressed(usize),
+    /// A press began in the panel under the address field.
+    SuggestionsHeld,
+    /// A press is over: the left button was let go, or a finger left the screen.
+    SuggestionsLet,
     /// Half a second has gone by since the field was typed in this many times.
     TypingPaused(u64),
     /// The pointer moved over the row of tabs, this far from its left edge.
@@ -720,6 +724,8 @@ struct App {
     history_store: Option<HistoryStore>,
     /// The panel under the address field while it is open: what Enter will do, and the rows.
     suggestions: Option<Suggestions>,
+    /// Whether a press that began in that panel still lasts.
+    suggestions_held: bool,
     /// What a screen reader is told of that panel, once typing pauses (rule A5).
     announced: address_suggest::Announced,
     /// How many times the text of the field has been typed in, to know when it paused.
@@ -905,6 +911,14 @@ impl App {
             Message::BookmarksAct(stop) => self.bookmarks_act(stop),
             Message::HistoryAct(stop) => self.history_act(stop),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
+            Message::SuggestionsHeld => {
+                self.suggestions_held = true;
+                Task::none()
+            },
+            Message::SuggestionsLet => {
+                self.let_go_of_panel();
+                Task::none()
+            },
             Message::SettingsAct(act) => self.settings_act(act),
             Message::SidePressed(entry) => self.press_side(entry),
             Message::SettingsInput(input) => self.settings_input(input),
@@ -1028,7 +1042,10 @@ impl App {
                     }
                 } else if self.focus == Focus::Address {
                     self.focus = Focus::Page;
-                    self.close_panel_of_field();
+                    // A press that began in the panel keeps it until it is over.
+                    if !self.suggestions_held {
+                        self.close_panel_of_field();
+                    }
                 }
                 Task::none()
             },

@@ -250,11 +250,8 @@ impl App {
             return Task::none();
         }
         if let Some(engine) = &mut self.engine {
-            engine.close_tab(index);
-            // The list may pass a folded group by (rule GR9), which the engine does not know of.
-            if was_shown {
-                engine.select_tab(self.tabs.active_index());
-            }
+            // The list says which tab comes, which may be past a folded group (rule GR9).
+            engine.close_tab(index, self.tabs.active_index());
         }
         if was_shown {
             // Another tab is shown in its place: what the closed tab kept goes with it (what it
