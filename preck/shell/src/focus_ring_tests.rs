@@ -92,6 +92,11 @@ fn in_history(page: &history_page::Page, rings: bool) -> usize {
             |_| (),
             true,
             None,
+            history_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: (),
+            },
         ));
     })
 }
@@ -146,20 +151,46 @@ fn after_a_click_history_has_a_ring_on_its_field_only() {
     let mut page = history_page::Page::new(History::default(), None);
     page.now = 1_800_000_000;
     page.visit("https://example.org/", Some("Example"), 1_800_000_000 - 60);
-    let mut fields = 0;
-    for _ in 0..page.stops().len() {
-        let field = page.focus == history_page::Stop::Search;
-        fields += usize::from(field);
-        assert_eq!(in_history(&page, true), 1, "{:?}", page.focus);
-        assert_eq!(
-            in_history(&page, false),
-            usize::from(field),
-            "{:?}",
-            page.focus
-        );
-        page.press(history_page::Key::Tab);
+    page.visit("https://example.com/", Some("Other"), 1_800_000_000 - 30);
+    // The list, the menu of a row, and the list with the bar that offers "Undo".
+    let row = |page: &history_page::Page, wanted: fn(&history_page::Stop) -> bool| {
+        page.stops()
+            .into_iter()
+            .find(|stop| wanted(stop))
+            .expect("a row")
+    };
+    let mut menu = page.clone();
+    menu.click(row(&menu, |stop| {
+        matches!(stop, history_page::Stop::More(_))
+    }));
+    let mut deleted = page.clone();
+    deleted.click(row(&deleted, |stop| {
+        matches!(stop, history_page::Stop::Delete(_))
+    }));
+    assert!(deleted.stops().contains(&history_page::Stop::Undo));
+    for mut page in [page, menu, deleted] {
+        for _ in 0..page.stops().len() {
+            let field = page.focus == history_page::Stop::Search;
+            assert_eq!(in_history(&page, true), 1, "{:?}", page.focus);
+            assert_eq!(
+                in_history(&page, false),
+                usize::from(field),
+                "{:?}",
+                page.focus
+            );
+            page.press(history_page::Key::Tab);
+        }
     }
-    assert_eq!(fields, 1);
+}
+
+#[test]
+fn after_a_click_the_bar_has_no_ring() {
+    for variant in [Variant::Light, Variant::Dark] {
+        let colours = Colours::new(Scheme::Fjord, variant, &System::default());
+        let clicked = Paint::new(colours).with_rings(false);
+        let drawn = clicked.bar_ring(true)(&iced::Theme::Light);
+        assert_eq!(drawn.border.color, iced::Color::TRANSPARENT, "{variant:?}");
+    }
 }
 
 #[test]

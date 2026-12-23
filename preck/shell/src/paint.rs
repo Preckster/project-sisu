@@ -309,7 +309,7 @@ impl Paint {
         let ring = self.ring(focused);
         move |theme| {
             let mut style = ring(theme);
-            if focused && !self.colours.high_contrast() {
+            if focused && self.rings && !self.colours.high_contrast() {
                 style.border.color = self.colour(self.bar_colours().1);
             }
             style
@@ -426,6 +426,7 @@ impl Paint {
     /// rows stand as close as the design draws them; in high contrast too it has no other line,
     /// which the ring could be taken for.
     pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let focused = focused && self.rings;
         #[cfg(test)]
         if focused {
             LIT.set(LIT.get() + 1);
@@ -441,7 +442,7 @@ impl Paint {
             let mut style = tool(theme, status);
             style.border = Border {
                 color: self.colour(Role::Ring),
-                width: if focused && self.rings {
+                width: if focused {
                     look::RING_WIDTH
                 } else {
                     0.0
