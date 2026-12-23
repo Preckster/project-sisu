@@ -1,0 +1,222 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The cards of a category, laid out and pressed as in the window.
+
+use iced::advanced::layout::Layout;
+use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::{Shell, clipboard, layout};
+use iced::{Event, Font, Pixels, Point, Rectangle, Size, mouse, touch};
+
+use super::*;
+use crate::look::{Colours, Scheme, System, Variant};
+use crate::settings::describe::describe;
+use crate::settings::keys::Keymap;
+use crate::settings::page::{Facts, OpenAt};
+use crate::settings::profile::{Context, Profile};
+use crate::settings::tree::Cat;
+
+const WIDTH: f32 = 700.0;
+const HEIGHT: f32 = 3000.0;
+
+/// The place of each item that has a widget.
+struct Places {
+    items: usize,
+    found: Vec<(usize, Rectangle)>,
+}
+
+impl Operation for Places {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        let Some(id) = id else { return };
+        if let Some(index) = (0..self.items).find(|index| *id == item_id(*index)) {
+            self.found.push((index, bounds));
+        }
+    }
+}
+
+/// Lays the cards of a category out, gives the events of a finger at a point, and says what
+/// was sent.
+fn cards(items: &[Item], at: Option<Point>) -> (Vec<Act>, Places) {
+    let paint = Paint::new(Colours::new(
+        Scheme::Fjord,
+        Variant::Light,
+        &System::default(),
+    ));
+    let widgets = items
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            // What the page draws of an item, as far as a press is concerned: a switch, or a
+            // box of the item's size under its id.
+            let widget: Element<'_, Act> = match entry.kind {
+                Kind::Switch { on } => {
+                    switch(paint, on, entry.value.clone(), false, entry.act.clone())
+                },
+                Kind::Button => button(text(entry.label.clone()))
+                    .on_press(entry.act.clone())
+                    .into(),
+                _ => text(entry.name.clone()).into(),
+            };
+            (entry.region == Region::Main && drawn(entry))
+                .then(|| Element::from(container(widget).id(item_id(index))))
+        })
+        .collect();
+    let mut page: Element<'_, Act> = column(cards_of(paint, items, widgets, |act| act, None))
+        .width(Fill)
+        .into();
+    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+    let mut tree = Tree::new(&page);
+    let limits = layout::Limits::new(Size::ZERO, Size::new(WIDTH, HEIGHT));
+    let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let mut places = Places {
+        items: items.len(),
+        found: Vec::new(),
+    };
+    page.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut places);
+    let mut said = Vec::new();
+    if let Some(position) = at {
+        let id = touch::Finger(1);
+        for event in [
+            touch::Event::FingerPressed { id, position },
+            touch::Event::FingerLifted { id, position },
+        ] {
+            let mut shell = Shell::new(&mut said);
+            page.as_widget_mut().update(
+                &mut tree,
+                &Event::Touch(event),
+                Layout::new(&node),
+                mouse::Cursor::Available(position),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(Size::new(WIDTH, HEIGHT)),
+            );
+        }
+    }
+    (said, places)
+}
+
+fn opened() -> Page {
+    let context = Context::model();
+    let profile = Profile::new(&context);
+    Page::open(
+        context,
+        Keymap::model(),
+        profile,
+        Facts::default(),
+        OpenAt::Menu,
+    )
+}
+
+fn general() -> Vec<Item> {
+    describe(&opened())
+}
+
+fn place(places: &Places, index: usize) -> Rectangle {
+    places
+        .found
+        .iter()
+        .find(|(at, _)| *at == index)
+        .expect("a place")
+        .1
+}
+
+#[test]
+fn a_tap_anywhere_on_the_row_of_a_setting_turns_its_switch() {
+    let items = general();
+    let (_, places) = cards(&items, None);
+    let mut switches = 0;
+    for (index, item) in items.iter().enumerate() {
+        if !matches!(item.kind, Kind::Switch { .. }) {
+            continue;
+        }
+        switches += 1;
+        let drawn = place(&places, index);
+        // On the switch itself, and at the far left of its row, where the name is.
+        for x in [drawn.x + drawn.width - 20.0, 30.0] {
+            let (said, _) = cards(&items, Some(Point::new(x, drawn.center_y())));
+            assert_eq!(
+                said,
+                std::slice::from_ref(&item.act),
+                "{} at {x}",
+                item.name
+            );
+        }
+    }
+    assert!(switches > 0, "General has a switch");
+}
+
+#[test]
+fn a_tap_anywhere_on_the_row_of_a_palette_chooses_it() {
+    let mut appearance = opened();
+    appearance.show_category(Cat::Appearance);
+    let items = describe(&appearance);
+    let (_, places) = cards(&items, None);
+    let mut palettes = 0;
+    for (index, item) in items.iter().enumerate() {
+        if !matches!(item.act, Act::Choose("appearance.palette", _)) {
+            continue;
+        }
+        palettes += 1;
+        let drawn = place(&places, index);
+        for x in [30.0, WIDTH - 30.0] {
+            let (said, _) = cards(&items, Some(Point::new(x, drawn.center_y())));
+            assert_eq!(
+                said,
+                std::slice::from_ref(&item.act),
+                "{} at {x}",
+                item.name
+            );
+        }
+    }
+    assert_eq!(palettes, 4);
+}
+
+#[test]
+fn the_button_that_puts_all_back_begins_where_the_rest_does() {
+    let items = general();
+    let (_, places) = cards(&items, None);
+    let reset = items
+        .iter()
+        .position(|item| item.stop == Some(Stop::PutAllBack))
+        .expect("the button");
+    let heading = items
+        .iter()
+        .position(|item| item.kind == Kind::Heading(2))
+        .expect("a heading");
+    // The button stands inside the room of its ring, which the page draws round it.
+    assert_eq!(place(&places, reset).x, 0.0);
+    assert_eq!(place(&places, heading).x, look::RING_WIDTH + look::RING_GAP);
+}
+
+#[test]
+fn the_cards_and_the_lines_outside_them_are_in_by_the_room_of_the_ring() {
+    let ring = look::RING_WIDTH + look::RING_GAP;
+    let items = general();
+    let (_, places) = cards(&items, None);
+    let switch = items
+        .iter()
+        .position(|item| matches!(item.kind, Kind::Switch { .. }))
+        .expect("a switch");
+    // The switch stands at the end of its row, inside the card's line.
+    let drawn = place(&places, switch);
+    assert_eq!(
+        drawn.x + drawn.width,
+        WIDTH - ring - look::EDGE_WIDTH - look::ROW_SIDE
+    );
+    // A line that is said of the page is on no card.
+    let mut line = items[switch].clone();
+    line.kind = Kind::Status;
+    line.stop = None;
+    line.depth = 1;
+    let (_, places) = cards(std::slice::from_ref(&line), None);
+    assert_eq!(place(&places, 0).x, ring);
+}

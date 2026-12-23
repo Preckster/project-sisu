@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, Select};
 use log::debug;
 use preck_broker::{LifelineTimes, ProcessRecord};
 pub(crate) use preck_process::ChildProcess as Process;
-use profile_traits::mem::{ProfilerChan, ProfilerMsg};
+use profile_traits::mem::ProfilerChan;
 use servo_base::generic_channel::GenericReceiver;
 use servo_base::id::ScriptEventLoopId;
 
@@ -25,12 +25,7 @@ pub(crate) enum ProcessOwner {
 }
 
 pub(crate) struct ProcessManager {
-    processes: Vec<(
-        u32,
-        ProcessReceiver,
-        ProcessOwner,
-        Option<Arc<ProcessRecord>>,
-    )>,
+    processes: Vec<(ProcessReceiver, ProcessOwner)>,
     mem_profiler_chan: ProfilerChan,
 }
 
@@ -45,39 +40,48 @@ impl ProcessManager {
     /// Watch `process`, whose lifeline is `lifeline`, on threads of its own
     /// ([`preck_broker::watch_lifeline`]): the constellation hears of it only when it has ended.
     ///
-    /// `record` is what the first process knows of the process, if it checks what the process
-    /// sends: when the process is collected, the reporters that it registered with the memory
-    /// profiler are taken out of it (check 31).
+    /// `record` is what the first process knows of the process. Before the process is collected,
+    /// the reporters that it registered with the memory profiler are taken out of it and their
+    /// names are let go (check 31). That has to come first: `system-content-<number>` holds the
+    /// number of the process, which the system may give to the next process as soon as this one
+    /// is collected. A reporter whose registration is still on its way is one of a process that
+    /// is gone, and the profiler drops it at its next report.
     pub fn add(
         &mut self,
         lifeline: GenericReceiver<()>,
         process: Process,
         owner: ProcessOwner,
-        record: Option<Arc<ProcessRecord>>,
+        record: Arc<ProcessRecord>,
     ) {
         let pid = process.pid();
         debug!("Adding process pid={pid} for {owner:?}");
         let (ended_sender, ended_receiver) = crossbeam_channel::bounded(1);
+        let profiler = self.mem_profiler_chan.clone();
+        let released = record.clone();
         preck_broker::watch_lifeline(
             process,
             lifeline,
-            record.clone(),
+            Some(record),
             LifelineTimes::default(),
+            move || {
+                debug!("Removing process pid={pid}");
+                preck_broker::profilers::unregister_reporters(&released, &profiler);
+            },
             move || {
                 let _ = ended_sender.send(());
             },
         );
-        self.processes.push((pid, ended_receiver, owner, record));
+        self.processes.push((ended_receiver, owner));
     }
 
     pub fn register<'a>(&'a self, select: &mut Select<'a>) {
-        for (_, receiver, ..) in &self.processes {
+        for (receiver, _) in &self.processes {
             select.recv(receiver);
         }
     }
 
     pub fn receiver_at(&self, index: usize) -> &ProcessReceiver {
-        let (_, receiver, ..) = &self.processes[index];
+        let (receiver, _) = &self.processes[index];
         receiver
     }
 
@@ -85,30 +89,7 @@ impl ProcessManager {
     /// caller can tell whose work was lost.
     #[servo_tracing::instrument(skip_all)]
     pub fn remove(&mut self, index: usize) -> ProcessOwner {
-        let (pid, _, owner, record) = self.processes.swap_remove(index);
-        self.collected(pid, record.as_deref());
+        let (_, owner) = self.processes.swap_remove(index);
         owner
-    }
-
-    /// Let go of what a process that has ended and has been collected left behind.
-    pub(crate) fn collected(&self, pid: u32, record: Option<&ProcessRecord>) {
-        debug!("Removing process pid={pid}");
-        // Take what this process registered with the memory profiler out of it. A process that
-        // the first process checks has a record that knows every reporter it registered (its
-        // system reporter, its script thread's, its workers'); the names are let go with them,
-        // which the system's number needs, since it gives it again to a later process (check 31).
-        // This is after the process ended; a reporter that is left in the profiler by a
-        // registration that was still on its way is one of a process that is gone: the profiler
-        // drops it at its next report.
-        match record {
-            Some(record) => {
-                preck_broker::profilers::unregister_reporters(record, &self.mem_profiler_chan)
-            },
-            None => self
-                .mem_profiler_chan
-                .send(ProfilerMsg::UnregisterReporter(format!(
-                    "system-content-{pid}"
-                ))),
-        }
     }
 }

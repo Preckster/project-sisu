@@ -6,7 +6,8 @@
 
 //! The lifeline of a content process (issue #771): a process that sends into it, one that closes
 //! it and runs on, and one that sends half of a large message are all ended, and none of them
-//! holds up what another process sends.
+//! holds up what another process sends. The number of an ended process stays held until what is
+//! kept under it has been let go.
 //!
 //! This program is the first process of the test and, started again by the launcher, its content
 //! processes. That is why it has a `main` of its own (`harness = false`).
@@ -18,15 +19,23 @@ use crossbeam_channel::{Receiver, unbounded};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, TryRecvError};
-use preck_broker::{LifelineTimes, ProcessRecord, watch_lifeline};
+use net_traits::ResourceThreads;
+use preck_broker::{
+    LifelineRead, LifelineTimes, ProcessRecord, admit_worker, profilers, watch_lifeline,
+    watch_lifeline_reading, what_was_read,
+};
 use preck_process::{
     CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, enter_with,
 };
+use profile_traits::mem::{self, Reporter};
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{GenericReceiver, GenericSender, channel};
+use servo_base::generic_channel::{
+    GenericCallback, GenericReceiver, GenericSender, ReceiveError, TryReceiveError, channel,
+};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
+use servo_url::ServoUrl;
 
 const TIMES: LifelineTimes = LifelineTimes {
     tick: Duration::from_millis(200),
@@ -47,6 +56,8 @@ enum How {
     Sends,
     ClosesAndRunsOn,
     SendsHalf,
+    /// The same, but only when it is told to, after the watching has begun.
+    SendsHalfLater(IpcReceiver<()>),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -76,6 +87,8 @@ fn main() {
         return;
     }
 
+    only_a_closed_lifeline_is_a_closing();
+    println!("test only_a_closed_lifeline_is_a_closing ... ok");
     an_honest_process_is_left_to_end_by_itself();
     println!("test an_honest_process_is_left_to_end_by_itself ... ok");
     a_process_that_sends_into_its_lifeline_is_refused_and_ended();
@@ -84,6 +97,14 @@ fn main() {
     println!("test a_process_that_closes_its_lifeline_and_runs_on_is_ended ... ok");
     half_a_message_is_refused_and_holds_up_no_other_process();
     println!("test half_a_message_is_refused_and_holds_up_no_other_process ... ok");
+    half_a_message_that_begins_late_is_refused();
+    println!("test half_a_message_that_begins_late_is_refused ... ok");
+    a_reading_that_fails_is_a_refusal();
+    println!("test a_reading_that_fails_is_a_refusal ... ok");
+    silences_that_are_not_in_a_row_are_no_refusal();
+    println!("test silences_that_are_not_in_a_row_are_no_refusal ... ok");
+    a_worker_managers_refusal_is_counted_and_its_names_are_let_go();
+    println!("test a_worker_managers_refusal_is_counted_and_its_names_are_let_go ... ok");
 }
 
 // ---- The content processes --------------------------------------------------------------------
@@ -110,18 +131,12 @@ fn child(token: String) {
                 ready.send(()).expect("the test");
                 run_on();
             },
-            How::SendsHalf => {
-                // Nobody reads yet, so the send stops part of the way; then the thread that
-                // sends is stopped where it is, and the rest is never sent.
-                let sender = thread::spawn(move || {
-                    let _ = lifeline.send(vec![0; 32 * 1024 * 1024]);
-                    run_on();
-                });
-                thread::sleep(Duration::from_secs(1));
-                assert!(!sender.is_finished(), "the message was sent whole");
-                stop_thread(&sender);
+            How::SendsHalf => send_half(lifeline, Some(ready)),
+            How::SendsHalfLater(go) => {
                 ready.send(()).expect("the test");
-                run_on();
+                go.recv().expect("the test says when");
+                // `ready` is kept: the test sees the process's end by its closing.
+                send_half(lifeline, None);
             },
         },
         Role::Page { asked, answer } => {
@@ -130,6 +145,24 @@ fn child(token: String) {
             }
         },
     }
+}
+
+/// Begin a large message in `lifeline` and never finish it. Then say so in `ready`, if it is
+/// given.
+fn send_half(lifeline: GenericSender<Vec<u8>>, ready: Option<IpcSender<()>>) -> ! {
+    // Nobody can have read it all at once, so the send stops part of the way; then the thread
+    // that sends is stopped where it is, and the rest is never sent.
+    let sender = thread::spawn(move || {
+        let _ = lifeline.send(vec![0; 32 * 1024 * 1024]);
+        run_on();
+    });
+    thread::sleep(Duration::from_secs(1));
+    assert!(!sender.is_finished(), "the message was sent whole");
+    stop_thread(&sender);
+    if let Some(ready) = &ready {
+        ready.send(()).expect("the test");
+    }
+    run_on();
 }
 
 fn run_on() -> ! {
@@ -179,16 +212,27 @@ fn start(role: Role) -> ChildProcess {
         .expect("the content process starts")
 }
 
-struct Watched {
-    /// The process holds the sending end as long as it lives.
-    alive: IpcReceiver<()>,
-    record: std::sync::Arc<ProcessRecord>,
-    ended: Receiver<()>,
-    since: Instant,
+/// Whether the system still keeps the number `pid` for the process that had it.
+#[cfg(unix)]
+fn number_is_held(pid: u32) -> bool {
+    // There as long as the process runs or has not been collected.
+    std::path::Path::new(&format!("/proc/{pid}/stat")).exists()
 }
 
-/// Start a content process that does `how`, and watch it once it has done it.
-fn watched(how: How) -> Watched {
+#[cfg(windows)]
+fn number_is_held(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: the call takes numbers only, and the handle it returns is closed here.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        !handle.is_null() && CloseHandle(handle) != 0
+    }
+}
+
+/// A content process that holds the other end of a lifeline and does `how`.
+fn started(how: How) -> (ChildProcess, GenericReceiver<Vec<u8>>, IpcReceiver<()>) {
     let (lifeline, receiver): (GenericSender<Vec<u8>>, GenericReceiver<Vec<u8>>) =
         channel().expect("a channel");
     let (ready, is_ready) = ipc::channel().expect("a channel");
@@ -200,15 +244,58 @@ fn watched(how: How) -> Watched {
     is_ready
         .try_recv_timeout(PATIENCE)
         .expect("the content process is ready");
+    (process, receiver, is_ready)
+}
+
+struct Watched {
+    /// The process holds the sending end as long as it lives.
+    alive: IpcReceiver<()>,
+    record: std::sync::Arc<ProcessRecord>,
+    /// Says, at the step that lets go of what is kept under the process's number, whether the
+    /// number was still held then.
+    released: Receiver<bool>,
+    ended: Receiver<()>,
+    since: Instant,
+}
+
+impl Watched {
+    /// Wait for the end, and see that the number was let go before the process was collected.
+    fn wait_for_the_end(&self, patience: Duration) {
+        self.ended
+            .recv_timeout(patience)
+            .expect("the process is ended");
+        assert_eq!(
+            self.released.try_recv(),
+            Ok(true),
+            "the process was collected before what is kept under its number was let go"
+        );
+    }
+}
+
+/// Start a content process that does `how`, and watch it once it has done it.
+fn watched(how: How) -> Watched {
+    let (process, receiver, alive) = started(how);
+    let pid = process.pid();
     let record = ProcessRecord::quiet("a test content process");
+    let (released_sender, released) = unbounded();
     let (ended_sender, ended) = unbounded();
     let since = Instant::now();
-    watch_lifeline(process, receiver, Some(record.clone()), TIMES, move || {
-        let _ = ended_sender.send(());
-    });
+    watch_lifeline(
+        process,
+        receiver,
+        Some(record.clone()),
+        TIMES,
+        move || {
+            let _ = released_sender.send(number_is_held(pid));
+        },
+        move || {
+            let _ = ended_sender.send(());
+        },
+    );
     Watched {
-        alive: is_ready,
+        alive,
         record,
+        released,
         ended,
         since,
     }
@@ -225,12 +312,28 @@ fn assert_gone(watched: &Watched) {
     );
 }
 
+fn only_a_closed_lifeline_is_a_closing() {
+    let failed = |error| what_was_read::<()>(Err(TryReceiveError::ReceiveError(error)));
+    assert_eq!(
+        what_was_read::<()>(Err(TryReceiveError::Empty)),
+        LifelineRead::Waiting
+    );
+    assert_eq!(failed(ReceiveError::Disconnected), LifelineRead::Closed);
+    let sent = LifelineRead::Broken("a message was sent into it");
+    assert_eq!(what_was_read(Ok(())), sent);
+    assert_eq!(
+        failed(ReceiveError::DeserializationFailed("no".to_owned())),
+        sent
+    );
+    assert_eq!(
+        failed(ReceiveError::Io(std::io::Error::other("no"))),
+        LifelineRead::Broken("a message could not be read")
+    );
+}
+
 fn an_honest_process_is_left_to_end_by_itself() {
     let watched = watched(How::Honest);
-    watched
-        .ended
-        .recv_timeout(PATIENCE)
-        .expect("the process ends");
+    watched.wait_for_the_end(PATIENCE);
     assert!(
         watched.since.elapsed() >= TIMES.silence * 2,
         "a process that was only silent was ended after {:?}",
@@ -241,10 +344,8 @@ fn an_honest_process_is_left_to_end_by_itself() {
 
 fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
     let watched = watched(How::Sends);
-    watched
-        .ended
-        .recv_timeout(TIMES.grace)
-        .expect("the process is ended at once");
+    // At once: well before the grace would have ended it.
+    watched.wait_for_the_end(TIMES.grace);
     assert_gone(&watched);
     assert_eq!(watched.record.refused(), 1);
     assert_eq!(watched.record.refusals()[0].channel, "lifeline");
@@ -252,10 +353,7 @@ fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
 
 fn a_process_that_closes_its_lifeline_and_runs_on_is_ended() {
     let watched = watched(How::ClosesAndRunsOn);
-    watched
-        .ended
-        .recv_timeout(PATIENCE)
-        .expect("the process is ended");
+    watched.wait_for_the_end(PATIENCE);
     assert!(
         watched.since.elapsed() >= TIMES.grace,
         "the process had no time to end by itself"
@@ -286,10 +384,7 @@ fn half_a_message_is_refused_and_holds_up_no_other_process() {
         Ok(true),
         "the second process's message was not read"
     );
-    watched
-        .ended
-        .recv_timeout(PATIENCE)
-        .expect("the process is ended");
+    watched.wait_for_the_end(PATIENCE);
     assert_gone(&watched);
     assert_eq!(watched.record.refused(), 1);
     assert_eq!(
@@ -297,4 +392,137 @@ fn half_a_message_is_refused_and_holds_up_no_other_process() {
         "a message was begun in it and not finished"
     );
     page.kill();
+}
+
+fn half_a_message_that_begins_late_is_refused() {
+    let (go, told) = ipc::channel().expect("a channel");
+    let watched = watched(How::SendsHalfLater(told));
+    // As in the engine, where a process is taken over long after it started: the reader has
+    // said several times that it waits.
+    thread::sleep(TIMES.tick * 5);
+    go.send(()).expect("the content process");
+    watched.wait_for_the_end(PATIENCE);
+    assert_gone(&watched);
+    assert_eq!(watched.record.refused(), 1);
+    assert_eq!(
+        watched.record.refusals()[0].reason,
+        "a message was begun in it and not finished"
+    );
+}
+
+/// Watch a process that runs on, with `read` in place of the reading of its lifeline. Returns its
+/// record when it has been ended, which must be within `patience`.
+fn read_by(
+    read: impl FnMut() -> LifelineRead + Send + 'static,
+    times: LifelineTimes,
+    patience: Duration,
+) -> std::sync::Arc<ProcessRecord> {
+    let (process, _lifeline, alive) = started(How::ClosesAndRunsOn);
+    let record = ProcessRecord::quiet("a test content process");
+    let (ended_sender, ended) = unbounded();
+    watch_lifeline_reading(
+        process,
+        read,
+        Some(record.clone()),
+        times,
+        || {},
+        move || {
+            let _ = ended_sender.send(());
+        },
+    );
+    ended.recv_timeout(patience).expect("the process is ended");
+    assert!(matches!(
+        alive.try_recv_timeout(AT_ONCE),
+        Err(TryRecvError::IpcError(IpcError::Disconnected))
+    ));
+    record
+}
+
+fn a_reading_that_fails_is_a_refusal() {
+    let times = LifelineTimes {
+        grace: PATIENCE,
+        ..TIMES
+    };
+    let record = read_by(|| panic!("a reading that fails, on purpose"), times, AT_ONCE * 5);
+    assert_eq!(record.refused(), 1);
+    assert_eq!(
+        record.refusals()[0].reason,
+        "the reading of the lifeline failed"
+    );
+}
+
+fn silences_that_are_not_in_a_row_are_no_refusal() {
+    let times = LifelineTimes {
+        silence: Duration::from_secs(1),
+        ..TIMES
+    };
+    // Twice: silent for longer than one silence and less than two, then a word.
+    let mut words = 0;
+    let read = move || {
+        words += 1;
+        if words > 2 {
+            return LifelineRead::Closed;
+        }
+        thread::sleep(Duration::from_millis(1500));
+        LifelineRead::Waiting
+    };
+    let record = read_by(read, times, PATIENCE);
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
+/// As the constellation watches a service worker manager's process: with the record that
+/// `admit_worker` made, which its channel to the network checks with.
+fn a_worker_managers_refusal_is_counted_and_its_names_are_let_go() {
+    let (core, _network) = channel().expect("a channel");
+    let origin = ServoUrl::parse("https://own.example/")
+        .expect("an address")
+        .origin();
+    let record = admit_worker(
+        "a test worker manager".to_owned(),
+        &origin,
+        &ResourceThreads::new(core),
+    )
+    .record;
+    let (process, receiver, _alive) = started(How::Sends);
+    let pid = process.pid();
+    record.set_process_id(pid);
+    let name = format!("system-content-{pid}");
+    let register = |name: &str| {
+        let callback = GenericCallback::new(|_| {}).expect("a callback");
+        mem::ProfilerMsg::RegisterReporter(name.to_owned(), Reporter(callback))
+    };
+    assert!(profilers::memory_rule(&record, register(&name)).is_some());
+
+    // The next process that the system gives this number.
+    let next = ProcessRecord::quiet("the next process");
+    next.set_process_id(pid);
+    assert!(profilers::check_memory(&next, &register(&name)).is_err());
+
+    let (profiler, _told) = channel::<mem::ProfilerMsg>().expect("a channel");
+    let profiler = mem::ProfilerChan(profiler);
+    let (free_sender, free) = unbounded();
+    let (ended_sender, ended) = unbounded();
+    let (released, message) = (record.clone(), register(&name));
+    watch_lifeline(
+        process,
+        receiver,
+        Some(record.clone()),
+        TIMES,
+        move || {
+            profilers::unregister_reporters(&released, &profiler);
+            let free = profilers::check_memory(&next, &message).is_ok();
+            let _ = free_sender.send(free && number_is_held(pid));
+        },
+        move || {
+            let _ = ended_sender.send(());
+        },
+    );
+    ended.recv_timeout(PATIENCE).expect("the process is ended");
+    assert_eq!(
+        free.try_recv(),
+        Ok(true),
+        "the name was not free while the number was still held"
+    );
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+    assert!(record.is_closed());
 }

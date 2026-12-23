@@ -34,9 +34,9 @@ pub(crate) type SharedWorkerRecord = std::convert::Infallible;
 
 pub(crate) enum SharedWorkerManagerHost {
     Thread(JoinHandle<()>),
-    /// The number of the process. The thread of its lifeline owns the process.
+    /// The thread of its lifeline owns the process.
     #[cfg(feature = "multiprocess")]
-    Process(u32),
+    Process,
 }
 
 struct ManagerExit {
@@ -119,17 +119,18 @@ impl SharedWorkerUnprivilegedContent {
         #[cfg(feature = "multiprocess")]
         if let Some(lifeline_receiver) = lifeline_receiver {
             let process = spawn_multiprocess(UnprivilegedContent::SharedWorker(content))?;
-            let pid = process.pid();
             preck_broker::watch_lifeline(
                 process,
                 lifeline_receiver,
                 record,
                 preck_broker::LifelineTimes::default(),
+                // Nothing is kept under the number of a manager's process.
+                || {},
                 move || {
                     let _ = exit_sender.send(id);
                 },
             );
-            return Ok((sender, SharedWorkerManagerHost::Process(pid)));
+            return Ok((sender, SharedWorkerManagerHost::Process));
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (record, lifeline_receiver, exit_sender);
