@@ -186,7 +186,9 @@ fn end_with_lifeline<L, R>(
             Ok(LifelineRead::Closed) => break None,
             Ok(LifelineRead::Broken(reason)) => break Some(reason),
             // The reading thread has gone without a word: it panicked.
-            Err(RecvTimeoutError::Disconnected) => break Some("the reading of the lifeline failed"),
+            Err(RecvTimeoutError::Disconnected) => {
+                break Some("the reading of the lifeline failed");
+            },
             Err(RecvTimeoutError::Timeout) => {
                 silent += 1;
                 if silent == 2 {
