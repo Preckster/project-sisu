@@ -430,7 +430,12 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
 
         // No `fetch` with `keepalive` here: the engine does not yet hand that flag on from
         // `fetch()`, so such a request is ended with its tab and there is nothing to ask about.
-        let late = ["after-beacon", "after-framed", "after-boxed", "shared-after"];
+        let late = [
+            "after-beacon",
+            "after-framed",
+            "after-boxed",
+            "shared-after",
+        ];
         if switched_off {
             work(&engine, &mut seen, Duration::from_secs(60), || {
                 late.iter()
