@@ -1165,7 +1165,7 @@ impl Servo {
             devtools_sender,
             protocols,
             public_resource_threads.clone(),
-            private_resource_threads.clone(),
+            private_resource_threads,
             async_runtime,
             public_storage_threads.clone(),
             private_storage_threads,
