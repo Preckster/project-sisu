@@ -39,7 +39,6 @@ use rustc_hash::FxBuildHasher;
 use script_bindings::callback::RootedCallback;
 use script_bindings::cell::{DomRefCell, Ref, RefMut};
 use script_bindings::codegen::GenericBindings::AnimationBinding::AnimationMethods;
-use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::KeyframeEffectMethods;
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::DomObject;
@@ -89,6 +88,7 @@ use crate::dom::animation::Animation;
 use crate::dom::animations::keyframeeffect::KeyframeEffect;
 use crate::dom::attr::{Attr, is_relevant_attribute};
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions;
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::{
@@ -232,6 +232,10 @@ pub struct Element {
     #[conditional_malloc_size_of]
     #[no_trace]
     style_attribute: DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>>,
+    /// The values that script animations give the element, applied with the CSS animations.
+    #[conditional_malloc_size_of]
+    #[no_trace]
+    script_animation_values: DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>>,
     attr_list: MutNullableDom<NamedNodeMap>,
     class_list: MutNullableDom<DOMTokenList>,
     children: MutNullableDom<HTMLCollection>,
@@ -381,6 +385,7 @@ impl Element {
             attrs: Default::default(),
             id_attribute: Default::default(),
             style_attribute: DomRefCell::new(None),
+            script_animation_values: DomRefCell::new(None),
             attr_list: Default::default(),
             class_list: Default::default(),
             children: Default::default(),
@@ -1726,6 +1731,17 @@ impl<'dom> LayoutDom<'dom, Element> {
         unsafe { (self.unsafe_get()).style_attribute.borrow_for_layout() }
     }
 
+    #[expect(unsafe_code)]
+    pub(crate) fn script_animation_values(
+        self,
+    ) -> &'dom Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
+        unsafe {
+            (self.unsafe_get())
+                .script_animation_values
+                .borrow_for_layout()
+        }
+    }
+
     pub(crate) fn local_name(self) -> &'dom LocalName {
         &(self.unsafe_get()).local_name
     }
@@ -2053,6 +2069,13 @@ impl Element {
         &self,
     ) -> &DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>> {
         &self.style_attribute
+    }
+
+    pub(crate) fn set_script_animation_values(
+        &self,
+        values: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
+    ) {
+        *self.script_animation_values.borrow_mut() = values;
     }
 
     #[cfg(feature = "devtools")]
@@ -5244,7 +5267,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         cx: &mut JSContext,
         keyframes: *mut JSObject,
         options: UnrestrictedDoubleOrKeyframeAnimationOptions,
-    ) -> DomRoot<Animation> {
+    ) -> Fallible<DomRoot<Animation>> {
         let window = self.owner_window();
 
         // Step 1. Let target be the object on which this method was called.
@@ -5253,16 +5276,18 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Step 3. If options is a KeyframeAnimationOptions object, let timeline be the timeline member of
         // options or, if timeline member of options is missing, the default document timeline of the node document
         // of the element on which this method was called.
-        let timeline = match &options {
-            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(opts) => opts
-                .timeline
-                .as_ref()
-                .and_then(|inner| inner.as_ref().map(Dom::as_rooted)),
-            _ => None,
+        let (timeline, id) = match &options {
+            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(opts) => (
+                opts.timeline
+                    .as_ref()
+                    .map(|inner| inner.as_ref().map(Dom::as_rooted)),
+                Some(opts.id.clone()),
+            ),
+            _ => (None, None),
         };
         let timeline = timeline.unwrap_or_else(|| {
             let document = self.owner_document();
-            DomRoot::upcast(document.Timeline())
+            Some(DomRoot::upcast(document.Timeline()))
         });
 
         // Step 2. Construct a new KeyframeEffect object effect in the relevant Realm
@@ -5283,7 +5308,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             },
         };
         let effect =
-            KeyframeEffect::Constructor(cx, &window, None, Some(target), keyframes, parent_options);
+            KeyframeEffect::create(cx, &window, None, Some(target), keyframes, parent_options)?;
 
         // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
         // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
@@ -5293,16 +5318,44 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             &window,
             None,
             Some(effect.upcast()),
-            Some(Some(&timeline)),
+            Some(timeline.as_deref()),
         );
 
-        // TODO: Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
+        // Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
         // to animation’s id attribute.
+        if let Some(id) = id {
+            animation.set_id(id);
+        }
 
-        // TODO: Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        animation.play_animation(cx)?;
 
         // Step 7. Return animation.
-        animation
+        Ok(animation)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>
+    fn GetAnimations(
+        &self,
+        cx: &mut JSContext,
+        options: &GetAnimationsOptions,
+    ) -> Vec<DomRoot<Animation>> {
+        // Pseudo-elements are not told apart: none of their animations is listed.
+        if options.pseudoElement.is_some() {
+            return vec![];
+        }
+        let document = self.owner_document();
+        let this = self.upcast::<Node>();
+        document
+            .script_animations()
+            .get_animations(cx, &document, |node, on_pseudo_element| {
+                if options.subtree {
+                    node.inclusive_ancestors(ShadowIncluding::No)
+                        .any(|ancestor| &*ancestor == this)
+                } else {
+                    !on_pseudo_element && node == this
+                }
+            })
     }
 }
 

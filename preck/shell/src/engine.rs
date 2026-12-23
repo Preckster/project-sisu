@@ -889,6 +889,9 @@ impl Engine {
             "dom_async_clipboard_enabled",
             // Sites stay empty without it (issue #656). `preck-headless` switches it on too.
             "dom_intersection_observer_enabled",
+            // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
+            // without them (issue #663). `preck-headless` switches it on too.
+            "dom_web_animations_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }

@@ -234,7 +234,10 @@ impl Shell {
             .arg(dir_of("config"))
             // As in the browser window: sites stay empty without it (issue #656).
             .arg("--pref")
-            .arg("dom_intersection_observer_enabled");
+            .arg("dom_intersection_observer_enabled")
+            // Sites do not show dialogues and menus without it (issue #663).
+            .arg("--pref")
+            .arg("dom_web_animations_enabled");
         if options.profile_dir.is_none() {
             command.arg("--temporary-storage");
         }

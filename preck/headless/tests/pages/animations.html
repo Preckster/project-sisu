@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Animations that a script starts and asks for</title>
+<style>
+  #box, #css, #fade, #late, #filled, #listener, #kept, #half { width: 100px; height: 10px; }
+  #filled { opacity: 0.2; }
+  @keyframes slide { from { margin-left: 0 } to { margin-left: 100px } }
+  #css { animation: slide 100s linear; }
+  #fade { opacity: 1; transition: opacity 100s linear; }
+  #quick { opacity: 1; transition: opacity 0.1s linear; width: 100px; height: 10px; }
+</style>
+<pre id="out"></pre>
+<div id="box"></div>
+<div id="half"></div>
+<div id="filled"></div>
+<div id="css"></div>
+<div id="fade"></div>
+<div id="quick"></div>
+<div id="late"></div>
+<div id="listener"></div>
+<div id="kept"></div>
+<script>
+  const lines = {};
+  function say(name, text) {
+    lines[name] = text;
+    document.getElementById("out").textContent = Object.keys(lines).sort()
+      .map((key) => key + ": " + lines[key]).join("\n");
+  }
+  const element = (id) => document.getElementById(id);
+  const style = (id) => getComputedStyle(element(id));
+  function check(name, run) {
+    try {
+      say(name, run());
+    } catch (error) {
+      say(name, "threw " + error.name);
+    }
+  }
+
+  // A script animation gives values at once, and can be held anywhere.
+  check("held", () => {
+    const animation = element("box").animate(
+      [{ width: "100px" }, { width: "300px" }], 1000);
+    animation.pause();
+    const start = style("box").width;
+    animation.currentTime = 500;
+    const middle = style("box").width;
+    animation.cancel();
+    return `${start} ${middle} ${style("box").width} ${animation.playState}`;
+  });
+
+  // One list per property, an easing of the whole effect, and one keyframe only.
+  check("forms", () => {
+    const lists = element("half").animate({ width: ["100px", "200px"], opacity: [0, 1] },
+      { duration: 1000, easing: "steps(2, end)", fill: "both" });
+    lists.pause();
+    lists.currentTime = 750;
+    const first = `${style("half").width} ${style("half").opacity}`;
+    lists.cancel();
+    const single = element("half").animate({ width: "300px" }, { duration: 1000 });
+    single.pause();
+    single.currentTime = 500;
+    const second = style("half").width;
+    single.cancel();
+    return `${first} ${second}`;
+  });
+
+  // A held animation runs again with play().
+  check("played", () => {
+    const animation = element("box").animate({ width: ["100px", "300px"] }, 100000);
+    animation.pause();
+    animation.currentTime = 50000;
+    const held = animation.playState;
+    animation.play();
+    const running = animation.playState;
+    const width = parseFloat(style("box").width);
+    animation.cancel();
+    return `${held} ${running} ${width >= 200 && width < 250}`;
+  });
+
+  // A finished animation that fills forwards keeps its values; commitStyles keeps them for good.
+  check("filled", () => {
+    const animation = element("filled").animate(
+      [{ opacity: 0.4 }, { opacity: 0.6 }], { duration: 1000, fill: "forwards" });
+    animation.finish();
+    const during = style("filled").opacity;
+    animation.commitStyles();
+    animation.cancel();
+    return `${during} ${style("filled").opacity} ${element("filled").style.opacity}`;
+  });
+
+  check("errors", () => {
+    const caught = [];
+    for (const bad of [
+      () => element("box").animate([{ width: "1px", offset: 2 }], 10),
+      () => element("box").animate([], -1),
+      () => element("box").animate([], { duration: 1, easing: "no" }),
+    ]) {
+      try {
+        bad();
+        caught.push("nothing");
+      } catch (error) {
+        caught.push(error.name);
+      }
+    }
+    return caught.join(" ");
+  });
+
+  // What a page is told of: script, CSS animation and CSS transition.
+  check("listed", () => {
+    style("fade").opacity;
+    element("fade").style.opacity = "0";
+    const script = element("listener").animate({ opacity: [0, 1] }, { duration: 100000, id: "mine" });
+    const kind = (animation) => animation.constructor.name + " " +
+      (animation.animationName || animation.transitionProperty || animation.id);
+    const all = document.getAnimations();
+    const result = [
+      all.map(kind).join(", "),
+      element("css").getAnimations().map(kind).join(", "),
+      element("fade").getAnimations().map(kind).join(", "),
+      element("box").getAnimations().length,
+      document.body.getAnimations().length,
+      document.body.getAnimations({ subtree: true }).length,
+    ].join(" | ");
+    for (const animation of all) {
+      animation.finish();
+    }
+    return result + " | " + document.getAnimations().length +
+      " " + style("fade").opacity + " " + script.playState;
+  });
+
+  // The end of an animation reaches the page, by promise and by event.
+  const short = element("late").animate({ opacity: [0, 0.5] }, { duration: 100, fill: "forwards" });
+  short.onfinish = (event) => say("event", `${event.type} ${event.currentTime}`);
+  short.finished.then(() => say("promise", `${short.playState} ${style("late").opacity}`));
+
+  const canceled = element("kept").animate({ opacity: [0, 1] }, 100000);
+  canceled.finished.catch((error) => say("canceled", error.name));
+  canceled.oncancel = () => say("canceled event", "seen");
+  canceled.ready.then(() => canceled.cancel());
+
+  style("quick").opacity;
+  element("quick").style.opacity = "0";
+  Promise.all(element("quick").getAnimations().map((animation) => animation.finished))
+    .then((ended) => say("transition", `${ended.length} ${style("quick").opacity}`));
+</script>

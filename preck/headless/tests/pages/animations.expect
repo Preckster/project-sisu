@@ -1,0 +1,17 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+contains: canceled: AbortError
+contains: canceled event: seen
+contains: errors: TypeError TypeError TypeError
+contains: event: finish 100
+contains: filled: 0.6 0.6 0.6
+contains: forms: 150px 0.5 200px
+contains: held: 100px 200px 100px idle
+contains: listed: CSSTransition opacity, CSSAnimation slide, Animation mine | CSSAnimation slide | CSSTransition opacity | 0 | 0 | 3 | 0 0 finished
+contains: played: paused running true
+contains: promise: finished 0.5
+contains: transition: 1 0

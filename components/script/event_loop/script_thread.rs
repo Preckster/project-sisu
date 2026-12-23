@@ -1390,6 +1390,7 @@ impl ScriptThread {
             document.is_fully_active() &&
                 !document.window().throttled() &&
                 (document.animation_manager().running_animation_count() != 0 ||
+                    document.animation_manager().script_animations_present() ||
                     document.has_active_request_animation_frame_callbacks())
         });
 
@@ -3425,6 +3426,7 @@ impl ScriptThread {
             // Clear any active animations and unroot all of the associated DOM objects.
             debug!("{pipeline_id}: Clearing animations");
             document.animation_manager().clear();
+            document.script_animations().clear();
 
             if !document.window_detached() {
                 // We discard the browsing context after requesting layout shut down,
