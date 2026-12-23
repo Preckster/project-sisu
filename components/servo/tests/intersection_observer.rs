@@ -5,10 +5,12 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 //! An `IntersectionObserver` with a `delay` holds back the targets that are not due, and
-//! nothing else.
+//! nothing else. It asks them again when they are due, also on a page that stands still.
 mod common;
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use servo::{JSValue, WebView, WebViewBuilder};
 use servo_config::prefs::Preferences;
@@ -19,8 +21,31 @@ use crate::common::{
     show_webview_and_wait_for_rendering_to_be_ready,
 };
 
+/// Counts the rendering updates that the script thread plans for itself. A page that
+/// stands still must not have any, or the processor does not sleep.
+struct PlannedUpdates(AtomicUsize);
+
+static PLANNED_UPDATES: PlannedUpdates = PlannedUpdates(AtomicUsize::new(0));
+
+impl log::Log for PlannedUpdates {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target().starts_with("script::")
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) &&
+            record.args().to_string() == "Scheduling ScriptThread animation frame."
+        {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 /// Two elements in view. `observe(name, ids, options)` writes what an observer is told
 /// into `told`, and `frames` lets some rendering updates and the tasks after them pass.
+/// `sleep` waits without asking for a rendering update.
 const PAGE: &str = "data:text/html,<!DOCTYPE html>\
 <div id=a style='width:50px;height:50px'></div>\
 <div id=b style='width:50px;height:50px'></div>\
@@ -34,6 +59,7 @@ window.observe = (name, ids, options) => {\
   for (const id of ids) observer.observe(document.getElementById(id));\
   return observer;\
 };\
+window.sleep = ms => new Promise(resolve => setTimeout(resolve, ms));\
 window.frames_ = async () => {\
   for (let i = 0; i < 10; i++) {\
     await new Promise(resolve => requestAnimationFrame(resolve));\
@@ -43,7 +69,12 @@ window.frames_ = async () => {\
 </script>";
 
 /// Run `script` (the body of an async function) in [`PAGE`] and return what was told.
+/// Then leave the page alone for a second: with nothing left to tell, it must plan no
+/// rendering update.
 fn told_after(script: &str) -> String {
+    log::set_logger(&PLANNED_UPDATES).expect("Each test runs in its own process");
+    log::set_max_level(log::LevelFilter::Debug);
+
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
         preferences.dom_intersection_observer_enabled = true;
@@ -68,17 +99,27 @@ fn told_after(script: &str) -> String {
             Ok(JSValue::Boolean(true))
     });
 
-    match evaluate_javascript(&servo_test, webview, "told.join(' ')") {
+    assert!(
+        PLANNED_UPDATES.0.load(Ordering::Relaxed) > 0,
+        "The planning of rendering updates is not seen, so nothing can be said about it"
+    );
+    let told = match evaluate_javascript(&servo_test, webview, "told.join(' ')") {
         Ok(JSValue::String(told)) => told,
         other => panic!("Expected a string, got {other:?}"),
-    }
+    };
+
+    PLANNED_UPDATES.0.store(0, Ordering::Relaxed);
+    let quiet_since = Instant::now();
+    servo_test.spin(|| quiet_since.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        PLANNED_UPDATES.0.load(Ordering::Relaxed),
+        0,
+        "A page with nothing left to tell still plans rendering updates"
+    );
+    told
 }
 
 /// A target that is not due must not hold back the targets observed after it.
-///
-/// The delay is one minute on purpose. A registration's last update time starts at zero on
-/// the monotonic clock, so a delay longer than the machine has been running would also hold
-/// back the first report.
 #[test]
 fn test_delayed_target_does_not_hold_back_later_targets() {
     let told = told_after(
@@ -103,4 +144,90 @@ fn test_delayed_observer_does_not_hold_back_other_observers() {
          await frames_();",
     );
     assert_eq!(told, "before:a:false after:a:false");
+}
+
+/// The page stands still after the change, so nothing but the end of the delay can cause
+/// the rendering update that tells it.
+#[test]
+fn test_change_within_the_delay_is_told_when_the_delay_ends() {
+    let told = told_after(
+        "const a = document.getElementById('a');\
+         a.style.display = 'none';\
+         const times = [];\
+         new IntersectionObserver(([entry]) => {\
+           told.push(entry.isIntersecting);\
+           times.push(entry.time);\
+           a.style.display = '';\
+         }, { delay: 200 }).observe(a);\
+         await sleep(1500);\
+         told.push(times[1] - times[0] >= 200);",
+    );
+    assert_eq!(told, "false true true");
+}
+
+/// The longest delay there is: longer than the machine has been running.
+#[test]
+fn test_first_report_is_not_held_back() {
+    let told = told_after(
+        "observe('delayed', ['a'], { delay: 2147483647 });\
+         await frames_();",
+    );
+    assert_eq!(told, "delayed:a:true");
+}
+
+/// Two targets that are due at different times, and nothing changes: neither may ask for
+/// a rendering update, or each update would hold back the other one and ask again.
+#[test]
+fn test_unchanged_targets_do_not_keep_the_page_awake() {
+    let told = told_after(
+        "const observer = observe('delayed', ['a'], { delay: 500 });\
+         await sleep(250);\
+         observer.observe(document.getElementById('b'));\
+         await sleep(1500);",
+    );
+    assert_eq!(told, "delayed:a:true delayed:b:true");
+}
+
+/// Of the targets of an observer that are held back, the one that is due first sets the
+/// time: `a` must not wait for `b`.
+#[test]
+fn test_each_target_is_told_when_its_own_delay_ends() {
+    let told = told_after(
+        "const first = {};\
+         const observer = new IntersectionObserver(entries => {\
+           for (const { target: { id }, time } of entries) {\
+             if (!(id in first)) { first[id] = time; continue; }\
+             const gap = time - first[id];\
+             told.push(id + ':' + (gap >= 1500 && gap < 1900));\
+           }\
+         }, { delay: 1500 });\
+         observer.observe(document.getElementById('a'));\
+         await sleep(700);\
+         observer.observe(document.getElementById('b'));\
+         await sleep(100);\
+         document.getElementById('a').style.display = 'none';\
+         document.getElementById('b').style.display = 'none';\
+         await sleep(2500);",
+    );
+    assert_eq!(told, "a:true b:true");
+}
+
+/// The same between observers: the short delay must not wait for the long one.
+#[test]
+fn test_each_observer_is_told_when_its_own_delay_ends() {
+    let told = told_after(
+        "const watch = (name, delay, limit) => {\
+           let first;\
+           new IntersectionObserver(([{ time }]) => {\
+             if (first === undefined) { first = time; return; }\
+             told.push(name + ':' + (time - first >= delay && time - first < limit));\
+           }, { delay }).observe(document.getElementById('a'));\
+         };\
+         watch('short', 500, 2000);\
+         watch('long', 2500, 4000);\
+         await sleep(100);\
+         document.getElementById('a').style.display = 'none';\
+         await sleep(3500);",
+    );
+    assert_eq!(told, "short:true long:true");
 }
