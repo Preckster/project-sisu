@@ -69,6 +69,7 @@ fn in_settings(page: &Page, rings: bool) -> usize {
             narrow: false,
             scale: 1.0,
             active: true,
+            sample: Variant::Light,
             press: |_| (),
         };
         drop(settings_view::page(
