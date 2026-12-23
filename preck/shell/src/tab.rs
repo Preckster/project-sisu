@@ -10,6 +10,7 @@
 //! possible belong to a tab, not to the window. The window holds a list of tabs that is one long
 //! for now, and the toolbar shows the active one. Nothing here assumes a tab has a width.
 
+use crate::address;
 use crate::icons::Icon;
 use crate::page::PageState;
 use crate::report_page::ReportPage;
@@ -217,7 +218,7 @@ impl Tab {
             if url != "about:blank" {
                 self.content = Content::Web;
                 self.report = None;
-                self.address = url.clone();
+                self.address = address::shown_address(url);
                 self.address_edited = false;
                 self.notice = None;
                 remembered = Some(url.clone());
@@ -301,7 +302,7 @@ impl Tab {
     /// Puts the page's own address back in the field.
     pub fn restore_address(&mut self) {
         self.address = match self.content {
-            Content::Web => self.page.url.clone().unwrap_or_default(),
+            Content::Web => address::shown_address(self.page.url.as_deref().unwrap_or_default()),
             // The engine's own blank page is not an address a person typed or was given.
             Content::Start(_) => String::new(),
             Content::Report => REPORT_ADDRESS.to_string(),
@@ -555,6 +556,15 @@ mod tests {
         tab.page.crashed = Some("gone".to_string());
         assert!(tab.site_icon().is_none());
         assert_eq!(tab.own_icon(), Icon::Failed);
+        // The same for a page that failed to load and did not crash.
+        tab.page.crashed = None;
+        tab.page.failure = Some(LoadFailure {
+            kind: LoadFailureKind::Error,
+            reason: String::new(),
+            address: "https://example.org/".to_string(),
+        });
+        assert!(tab.site_icon().is_none());
+        assert_eq!(tab.own_icon(), Icon::Failed);
     }
 
     #[test]
@@ -627,6 +637,17 @@ mod tests {
         assert_eq!(tab.address, "https://example.org/");
         assert!(!tab.address_edited);
         assert!(tab.notice.is_none());
+    }
+
+    /// A link can carry a user name and a password: the field keeps neither (rule D3).
+    #[test]
+    fn a_page_with_a_user_name_is_kept_without_it() {
+        let mut tab = Tab::default();
+        tab.adopt(loaded("https://ana:secret@example.org/a", "A", 1));
+        assert_eq!(tab.address, "https://example.org/a");
+        tab.address = "typed".to_string();
+        tab.restore_address();
+        assert_eq!(tab.address, "https://example.org/a");
     }
 
     #[test]

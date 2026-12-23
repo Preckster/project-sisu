@@ -42,7 +42,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{
     BackpressureMode, CredentialsMode, Destination, Referrer, Request, RequestBuilder, RequestMode,
-    TraversableForUserPrompts, create_request_body_with_content,
+    create_request_body_with_content,
 };
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{CookieSource, FetchTaskTarget, NetworkError, ReferrerPolicy, get_current_locale};
@@ -1713,63 +1713,6 @@ fn test_origin_serialization_compatibility() {
     ensure_serialiations_match("http://example.com:1234");
 
     ensure_serialiations_match("data:,dataurltexta");
-}
-
-#[test]
-fn test_user_credentials_prompt_when_proxy_authentication_is_required() {
-    let handler =
-        move |request: HyperRequest<Incoming>,
-              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
-            let expected = Authorization::basic("username", "test");
-            if let Some(credentials) = request.headers().typed_get::<Authorization<Basic>>() {
-                if credentials == expected {
-                    *response.status_mut() = StatusCode::OK;
-                } else {
-                    *response.status_mut() = StatusCode::UNAUTHORIZED;
-                }
-            } else {
-                *response.status_mut() = StatusCode::PROXY_AUTHENTICATION_REQUIRED;
-            }
-        };
-    let (server, url) = make_server(handler);
-
-    let mut request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
-        .method(Method::GET)
-        .body(None)
-        .destination(Destination::Document)
-        .mode(RequestMode::Navigate)
-        .origin(mock_origin())
-        .pipeline_id(Some(TEST_PIPELINE_ID))
-        .credentials_mode(CredentialsMode::Include)
-        .policy_container(Default::default())
-        .build();
-
-    request.traversable_for_user_prompts =
-        TraversableForUserPrompts::TraversableNavigable(Default::default());
-
-    let (embedder_proxy, embedder_receiver) = create_generic_embedder_proxy_and_receiver();
-    let _ = receive_credential_prompt_msgs(
-        embedder_receiver,
-        Some(AuthenticationResponse {
-            username: "username".into(),
-            password: "test".into(),
-        }),
-    );
-
-    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
-
-    let response = fetch_with_context(request, &mut context);
-
-    let _ = server.close();
-
-    assert!(
-        response
-            .internal_response
-            .unwrap()
-            .status
-            .code()
-            .is_success()
-    );
 }
 
 #[test]

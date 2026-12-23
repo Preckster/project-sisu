@@ -15,9 +15,8 @@
 //! stands for the main thread and runs a frame every few milliseconds (the window of the first
 //! process), with a discovery of its own that grants inline sessions as `Paint`'s fallback does,
 //! and counts the devices that are alive. A test binary of its own, because the options are set
-//! once for a process (`multiprocess`, which makes the channels IPC channels). **Linux only**, as
-//! the descriptor tests are: the gates read through the IPC router on Windows (F32), and the
-//! reads that wait for a full socket were not tried there.
+//! once for a process (`multiprocess`, which makes the channels IPC channels). **Linux only**:
+//! one of them counts the threads of the program in `/proc`, and none was tried on Windows.
 #![cfg(target_os = "linux")]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

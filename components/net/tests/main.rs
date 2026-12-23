@@ -5,6 +5,7 @@
 #![cfg(test)]
 #![expect(dead_code)]
 
+mod certificates;
 mod connections;
 mod cookie;
 mod cookie_http_state;
@@ -136,6 +137,7 @@ fn create_http_state(
                 net::connector::CACertificates::Default,
                 false, /* ignore_certificate_errors */
                 override_manager.clone(),
+                &ProxyConfig::direct(),
             ),
             Arc::new(ProxyConfig::direct()),
         ),

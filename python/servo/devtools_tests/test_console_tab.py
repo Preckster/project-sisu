@@ -40,6 +40,23 @@ def evaluate_and_capture_console_log_output(js: str, timeout: float = 1) -> dict
         return evaluation_result.result(timeout)
 
 
+def capture_console_log_output(timeout: float = 1) -> dict:
+    """The first console message of the page, whether it was logged before the tools attached or after."""
+    with Devtools.connect() as devtools:
+        message = Future()
+
+        async def on_resource_available(data):
+            for resource in data["array"]:
+                if resource[0] == "console-message" and not message.done():
+                    message.set_result(resource[1][0])
+
+        devtools.client.add_event_listener(
+            devtools.targets[0]["actor"], Events.Watcher.RESOURCES_AVAILABLE_ARRAY, on_resource_available
+        )
+        devtools.watcher.watch_resources([Resources.CONSOLE_MESSAGE])
+        return message.result(timeout)
+
+
 class TestConsoleTab:
     def test_console_log_object_with_object_preview(self, run_servoshell, web_server_urls):
         run_servoshell(url=f"{web_server_urls[0]}/console/log_object.html")
@@ -252,6 +269,17 @@ class TestConsoleTab:
 
         assert result["level"] == "error"
         assert result["arguments"] == ["Unhandled promise rejection: 5"]
+
+    def test_console_trace_stack(self, run_servoshell, web_server_urls):
+        run_servoshell(url=f"{web_server_urls[0]}/console/trace.html")
+
+        # The page makes the call itself: a Boa build has no debugger, so it cannot evaluate a text for the tools.
+        result = capture_console_log_output()
+
+        # The innermost two calls are the page's functions. What follows is the script that called them.
+        calls = [(call["functionName"], call["filename"], call["lineNumber"]) for call in result["stacktrace"][:2]]
+        url = f"{web_server_urls[0]}/console/trace.html"
+        assert calls == [("inner", url, 8), ("outer", url, 11)]
 
     def test_console_actor_can_handle_self_referential_objects(self, run_servoshell, web_server_urls):
         run_servoshell(url="data:text/html,")

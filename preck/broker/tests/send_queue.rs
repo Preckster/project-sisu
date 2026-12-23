@@ -15,7 +15,7 @@
 //! `preck_broker::ProcessSender` puts the message into the process's own queue, which a thread of
 //! its own writes.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
@@ -103,7 +103,9 @@ fn check_f31_a_process_that_never_reads_its_port_does_not_stop_the_constellation
 }
 
 /// A process that reads gets every message, in the order in which they were sent, with none
-/// dropped: 1,000 messages of 64 KiB, read as they come.
+/// dropped: 1,000 messages of 64 KiB, read as they come. They are 64 MiB and the queue takes 32,
+/// so the sender waits while 16 MiB are unsent: the test is not about how fast a machine writes a
+/// pipe (on a Windows runner the sender once got more than 32 MiB ahead).
 #[test]
 fn check_f31_a_process_that_reads_its_port_gets_every_message_in_order() {
     let _one = ipc();
@@ -121,6 +123,15 @@ fn check_f31_a_process_that_reads_its_port_gets_every_message_in_order() {
         numbers
     });
     for number in 0..1_000 {
+        let start = Instant::now();
+        while sender.unsent() >= 256 {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the process reads, and still {} messages wait before message {number}",
+                sender.unsent()
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
         sender
             .send(message(number))
             .expect("the process reads, so the queue has room");
@@ -188,9 +199,10 @@ fn check_f31_a_full_port_does_not_stand_in_front_of_the_answer_a_script_waits_fo
     let record = ProcessRecord::quiet("busy-page");
     let (port, _unread) = channel::<String>().expect("a channel");
     let to_port = ProcessSender::new(&record, "test-port", port);
-    // 2,000 small messages: about 280 fit in the socket, the rest wait in the queue of the port,
-    // and its writer is stopped by the first that does not fit.
-    for number in 0..2_000 {
+    // 4,000 small messages: about 280 fit in the socket (Linux) and about 1,240 in the pipe
+    // (Windows), the rest wait in the queue of the port, and its writer is stopped by the first
+    // that does not fit.
+    for number in 0..4_000 {
         let _ = to_port.send(format!("tick {number:042}"));
     }
     // The writer of the port has written what fits and is stopped by the first that does not.

@@ -11,6 +11,15 @@
 //! sends no resize when only the scale factor changes, so the window works the width out again
 //! when the text size is taken ([`width_after_rescale`]).
 
+/// The width, in logical pixels, from which the downloads button has its words. Below it the
+/// words give way before the address field does (rule D12 of the address field).
+const DOWNLOAD_WORDS: f32 = 1000.0;
+
+/// Whether the downloads button has its words in a window of this width (in logical pixels).
+pub fn has_download_words(width: f32) -> bool {
+    width >= DOWNLOAD_WORDS
+}
+
 /// The width of the window in logical pixels after the scale factor (the text size) went from
 /// `old` to `new`. The window has the same number of physical pixels, so the number of logical
 /// ones is in proportion to the old scale and to the new one, the other way round: at 150% a

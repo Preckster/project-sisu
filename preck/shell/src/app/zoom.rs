@@ -20,8 +20,6 @@ use crate::zoom::{self, Indicator, Memory, Place};
 
 /// The id of the indicator in Iced, for the place the tree reports.
 pub(super) const INDICATOR_ID: &str = "zoom-indicator";
-/// How much room the indicator takes at the right end of the address field, left of the star.
-pub(super) const INDICATOR_ROOM: f32 = look::ZOOM_ROOM;
 /// How far the wheel turns for one step, in lines. A touchpad sends many small pixel deltas;
 /// they add up to this before the zoom takes a step.
 const LINES_PER_STEP: f32 = 1.0;
@@ -202,33 +200,28 @@ impl App {
         self.zoom.memory.indicator(tab.id, &place)
     }
 
-    /// The indicator, drawn over the address field's right end, left of the star: a press is
-    /// "Reset the zoom".
-    pub(super) fn zoom_overlay(&self, indicator: Indicator, focused: bool) -> Element<'_, Message> {
+    /// The zoom button in the address field, left of the star (rule PZ5).
+    pub(super) fn zoom_button(&self, indicator: Indicator, focused: bool) -> Element<'_, Message> {
         let paint = self.paint;
-        let face = button(text(indicator.shown()).size(look::SMALL_TEXT))
-            .padding(look::GAP / 2.0)
-            .style(paint.small_button())
-            .on_press(Message::Pressed(Command::ZoomReset));
+        let face = button(
+            text(indicator.shown())
+                .size(look::SMALL_TEXT)
+                .height(Fill)
+                .align_y(iced::Center),
+        )
+        .height(look::ZOOM_BUTTON)
+        .padding([0.0, look::ZOOM_PADDING])
+        .style(paint.small_button())
+        .on_press(Message::Pressed(Command::ZoomReset));
         let tip = container(text(indicator.description()).size(look::SMALL_TEXT))
             .padding(look::GAP)
             .style(paint.panel());
         container(
-            container(
-                container(tooltip(face, tip, tooltip::Position::Bottom))
-                    .padding(look::RING_WIDTH + look::RING_GAP)
-                    .style(paint.ring(focused)),
-            )
-            .id(widget::Id::new(INDICATOR_ID)),
+            container(tooltip(face, tip, tooltip::Position::Bottom))
+                .padding(look::RING_WIDTH + look::RING_GAP)
+                .style(paint.ring(focused)),
         )
-        .width(Fill)
-        .height(Fill)
-        .align_right(Fill)
-        .center_y(Fill)
-        .padding(iced::Padding {
-            right: look::GAP / 2.0 + bookmarks_view::STAR_ROOM,
-            ..iced::Padding::new(look::GAP / 2.0)
-        })
+        .id(widget::Id::new(INDICATOR_ID))
         .into()
     }
 }

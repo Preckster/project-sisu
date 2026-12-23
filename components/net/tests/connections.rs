@@ -37,7 +37,7 @@ fn client_through(
 ) -> (ServoClient, Arc<ConnectionLimits>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let limits = ConnectionLimits::new(total, per_site);
-    let tls = create_tls_config(CACertificates::Default, false, Default::default());
+    let tls = create_tls_config(CACertificates::Default, false, Default::default(), &proxy);
     let client = create_http_client_with_limits(tls, Arc::new(proxy), limits.clone());
     (client, limits)
 }
