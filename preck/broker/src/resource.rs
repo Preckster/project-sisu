@@ -622,6 +622,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         is_internal_request: _,
         backpressure_mode: _,
         purpose: _,
+        // Written over by the first process (`rule`), so that what the content process wrote in
+        // it is never used.
+        unreadable_report: _,
     } = builder;
     if let Some(client) = client {
         let RequestClient {
@@ -1153,11 +1156,23 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
     Some(Box::new(move || answer_refusal(message, &reason)))
 }
 
+/// The network reads the body of a request and the actions of a WebSocket from the process itself,
+/// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
+/// Every request is written over, so that a process cannot have its messages counted against
+/// another.
+fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
+    if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) = message
+    {
+        builder.unreadable_report = record.unreadable_report(CHANNEL);
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
         Ok(()) => {
             number_kept_answers(record, &mut message);
+            report_unreadable(record, &mut message);
             note_passed(record, &message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =

@@ -17,12 +17,14 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
-use net_traits::request::{PreloadId, PreloadedResources, RequestId};
+use net_traits::request::{
+    PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
+};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
@@ -602,6 +604,9 @@ pub struct ProcessRecord {
     /// answers into the senders that the process wrote without waiting for the process (F31,
     /// `crate::answers`).
     answers: Arc<Answers>,
+    /// Counts the messages of a request's own channel that the network could not read
+    /// ([`unreadable_report`](ProcessRecord::unreadable_report)).
+    unreadable: OnceLock<UnreadableListener>,
 }
 
 impl ProcessRecord {
@@ -610,6 +615,7 @@ impl ProcessRecord {
         let label = label.into();
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
+            unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -638,6 +644,7 @@ impl ProcessRecord {
         let label = label.into();
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, false, bounds)),
+            unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -1942,6 +1949,23 @@ impl ProcessRecord {
 
     pub fn may_select_files_for_testing(&self) -> bool {
         self.held().file_selection_for_testing
+    }
+
+    /// What goes into a request of this process that is passed on, so that the network can have a
+    /// message of the request's own channels counted against the process (issue #835): the body's
+    /// chunks and a WebSocket's actions are written by the process and read past the gates.
+    pub fn unreadable_report(self: &Arc<Self>, channel: &'static str) -> UnreadableReport {
+        self.unreadable
+            .get_or_init(|| {
+                // Not the record itself: a listener must not keep a lost process's record.
+                let record = Arc::downgrade(self);
+                UnreadableListener::new(move |error| {
+                    if let Some(record) = record.upgrade() {
+                        record.refuse(channel, "(unreadable)", error.to_owned());
+                    }
+                })
+            })
+            .report()
     }
 
     /// Say that a message was not passed on: keep it, count it, and write it to the log.

@@ -23,7 +23,7 @@ use headers::{
 use http::HeaderMap;
 use http::header::{self, HeaderName, HeaderValue};
 use log::{debug, trace, warn};
-use net_traits::request::{RequestBuilder, RequestMode};
+use net_traits::request::{RequestBuilder, RequestMode, UnreadableReport};
 use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetworkEvent};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
@@ -165,6 +165,8 @@ enum DomMsg {
     Abort,
     Send(Message),
     Close(Option<(u16, String)>),
+    /// The process wrote an action that cannot be read: the connection fails.
+    Fail,
 }
 
 /// Initialize a listener for DOM actions. These are routed from the IPC channel
@@ -172,11 +174,28 @@ enum DomMsg {
 fn setup_dom_listener(
     dom_action_receiver: CallbackSetter<WebSocketDomAction>,
     initiated_close: Arc<AtomicBool>,
+    unreadable_report: UnreadableReport,
 ) -> UnboundedReceiver<DomMsg> {
     let (sender, receiver) = unbounded_channel();
 
+    let mut failed = false;
+
     dom_action_receiver.set_callback(move |message| {
-        let dom_action = message.expect("Ws dom_action message to deserialize");
+        // The process writes these, and this runs on the router, which is one thread for every
+        // process: an action that cannot be read ends this WebSocket only.
+        let dom_action = match message {
+            Ok(dom_action) => dom_action,
+            Err(error) => {
+                warn!("A WebSocket action cannot be read: {error}");
+                unreadable_report.tell(&error.to_string());
+                failed = true;
+                let _ = sender.send(DomMsg::Fail);
+                return;
+            },
+        };
+        if failed {
+            return;
+        }
         trace!("handling WS DOM action: {:?}", dom_action);
         match dom_action {
             WebSocketDomAction::Abort => {
@@ -227,6 +246,10 @@ async fn run_ws_loop(
                 };
                 match dom_msg {
                     DomMsg::Abort => break,
+                    DomMsg::Fail => {
+                        let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
+                        break;
+                    },
                     DomMsg::Send(m) => {
                         if let Err(e) = stream.send(m).await {
                             warn!("error sending websocket message: {:?}", e);
@@ -318,7 +341,11 @@ pub(crate) async fn start_websocket(
     trace!("starting WS connection to {}", client.url());
 
     let initiated_close = Arc::new(AtomicBool::new(false));
-    let mut dom_receiver = setup_dom_listener(dom_action_receiver, initiated_close.clone());
+    let mut dom_receiver = setup_dom_listener(
+        dom_action_receiver,
+        initiated_close.clone(),
+        client.unreadable_report,
+    );
 
     let url = client.url();
     let host = url

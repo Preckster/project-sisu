@@ -2,7 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use content_security_policy::{self as csp};
 use http::header::{AUTHORIZATION, HeaderName};
@@ -32,6 +33,57 @@ use crate::response::{RedirectTaint, Response};
 /// A [network partition key](https://fetch.spec.whatwg.org/#network-partition-keys).
 /// Currently consists of a top-level site, or null if unpartitioned.
 pub type NetworkPartitionKey = Option<Site>;
+
+/// What an [`UnreadableReport`] tells, for each listener that lives.
+static UNREADABLE_LISTENERS: LazyLock<Mutex<FxHashMap<u64, Arc<dyn Fn(&str) + Send + Sync>>>> =
+    LazyLock::new(Default::default);
+
+/// Who the network tells that a message of a request's own channel (a chunk of its body, an
+/// action on its WebSocket) could not be read: the first process's gate of the content process
+/// that made the request, which counts it against that process (`preck-broker`).
+///
+/// It is a number, because the request is serialized again on its way from the gate to the
+/// network. The content process writes every field of a request; the gate writes this one over.
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct UnreadableReport(Option<u64>);
+
+impl UnreadableReport {
+    /// Tell the listener, if there is one.
+    pub fn tell(&self, error: &str) {
+        let Some(id) = self.0 else {
+            return;
+        };
+        // Not called under the lock.
+        let listener = UNREADABLE_LISTENERS.lock().get(&id).cloned();
+        if let Some(listener) = listener {
+            listener(error);
+        }
+    }
+}
+
+/// Listens for the reports of [`report`](UnreadableListener::report) until it is dropped.
+pub struct UnreadableListener(u64);
+
+impl UnreadableListener {
+    pub fn new(listener: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        UNREADABLE_LISTENERS.lock().insert(id, Arc::new(listener));
+        UnreadableListener(id)
+    }
+
+    pub fn report(&self) -> UnreadableReport {
+        UnreadableReport(Some(self.0))
+    }
+}
+
+impl Drop for UnreadableListener {
+    fn drop(&mut self) {
+        let listener = UNREADABLE_LISTENERS.lock().remove(&self.0);
+        // Dropped outside the lock.
+        drop(listener);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize)]
 /// An id to differentiate one network request from another.
@@ -598,6 +650,9 @@ pub struct RequestBuilder {
     /// Servo internal: why the engine made this request (reading ahead, a background refresh,
     /// or neither).
     pub purpose: RequestPurpose,
+    /// Servo internal: who is told that a message of one of the request's own channels could not
+    /// be read (issue #835).
+    pub unreadable_report: UnreadableReport,
 }
 
 impl RequestBuilder {
@@ -644,6 +699,7 @@ impl RequestBuilder {
             crash: None,
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
+            unreadable_report: UnreadableReport::default(),
         }
     }
 
@@ -872,6 +928,7 @@ impl RequestBuilder {
         request.is_internal_request = self.is_internal_request;
         request.backpressure_mode = self.backpressure_mode;
         request.purpose = self.purpose;
+        request.unreadable_report = self.unreadable_report;
         request
     }
 
@@ -967,6 +1024,9 @@ pub struct Request {
     /// Servo internal: why the engine made this request (reading ahead, a background refresh,
     /// or neither). The embedder is told in `WebResourceRequest`.
     pub purpose: RequestPurpose,
+    /// Servo internal: who is told that a message of one of the request's own channels could not
+    /// be read (issue #835).
+    pub unreadable_report: UnreadableReport,
 }
 
 impl Request {
@@ -1018,6 +1078,7 @@ impl Request {
             crash: None,
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
+            unreadable_report: UnreadableReport::default(),
         }
     }
 
