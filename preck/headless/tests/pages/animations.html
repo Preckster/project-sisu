@@ -112,6 +112,12 @@
     return caught.join(" ");
   });
 
+  // A CSS animation has an effect that tells of its target and timing.
+  check("css effect", () => {
+    const effect = element("css").getAnimations()[0].effect;
+    return `${effect.target.id} ${effect.getTiming().duration}`;
+  });
+
   // What a page is told of: script, CSS animation and CSS transition.
   check("listed", () => {
     style("fade").opacity;
@@ -134,6 +140,16 @@
     return result + " | " + document.getAnimations().length +
       " " + style("fade").opacity + " " + script.playState;
   });
+
+  // An animation that is moved to its end and back at once has not ended.
+  const back = element("late").animate({ width: ["100px", "100px"] }, 100000);
+  back.onfinish = () => say("back", "told of an end");
+  back.currentTime = 100000;
+  back.currentTime = 50000;
+  // One that stays there has.
+  const sought = element("late").animate({ width: ["100px", "100px"] }, 100000);
+  sought.onfinish = () => say("sought", "told of an end");
+  sought.currentTime = 100000;
 
   // The end of an animation reaches the page, by promise and by event.
   const short = element("late").animate({ opacity: [0, 0.5] }, { duration: 100, fill: "forwards" });

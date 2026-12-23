@@ -145,6 +145,20 @@ impl KeyframeEffect {
         Ok(effect)
     }
 
+    /// The effect of a CSS animation or transition. It tells of the target and the timing;
+    /// the style system gives the values, so it has no keyframes.
+    pub(crate) fn for_css(
+        cx: &mut JSContext,
+        window: &Window,
+        target: Option<&Element>,
+        pseudo_element: Option<DOMString>,
+    ) -> DomRoot<KeyframeEffect> {
+        let effect = Self::new_with_proto(cx, window, None);
+        effect.target_element.set(target);
+        *effect.pseudo_element.borrow_mut() = pseudo_element;
+        effect
+    }
+
     pub(crate) fn timing(&self) -> Timing {
         self.upcast::<AnimationEffect>().timing()
     }

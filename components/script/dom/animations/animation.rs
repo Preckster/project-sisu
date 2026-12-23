@@ -37,6 +37,8 @@ use crate::dom::node::{Node, NodeDamage};
 use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
 use crate::dom::types::{AnimationTimeline, Document, KeyframeEffect};
 use crate::dom::window::Window;
+use crate::realms::enter_auto_realm;
+use crate::runtime::job_queue::MicrotaskRunnable;
 
 /// The CSS animation or transition that an [`Animation`] stands for.
 #[derive(JSTraceable, MallocSizeOf)]
@@ -72,6 +74,21 @@ enum CssChange {
     Pause,
     Finish,
     Cancel,
+}
+
+/// The finish notification of an animation that a script has moved to its end. It waits for a
+/// microtask, so that a script that moves the animation back at once is not told of an end.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, expect(crown::unrooted_must_root))]
+struct FinishNotificationMicrotask {
+    animation: Dom<Animation>,
+}
+
+impl MicrotaskRunnable for FinishNotificationMicrotask {
+    fn handler(&self, cx: &mut JSContext) {
+        let mut realm = enter_auto_realm(cx, &*self.animation);
+        self.animation.finish_if_still_finished(&mut realm);
+    }
 }
 
 /// <https://drafts.csswg.org/web-animations-1/#animation>
@@ -268,10 +285,10 @@ impl Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#update-an-animations-finished-state>
-    pub(crate) fn update_finished_state(&self, cx: &mut JSContext, did_seek: bool) {
+    pub(crate) fn update_finished_state(&self, cx: &mut JSContext, did_seek: bool, at_once: bool) {
         if self.css.is_some() {
             let finished = self.play_state() == AnimationPlayState::Finished;
-            self.note_finished(cx, finished);
+            self.note_finished(cx, finished, at_once);
             return;
         }
         let rate = self.playback_rate.get();
@@ -315,18 +332,43 @@ impl Animation {
 
         let finished = self.pending.get() == PendingTask::None &&
             self.play_state() == AnimationPlayState::Finished;
-        self.note_finished(cx, finished);
+        self.note_finished(cx, finished, at_once);
     }
 
-    fn note_finished(&self, cx: &mut JSContext, finished: bool) {
-        if finished {
-            if !self.finish_notified.replace(true) {
-                self.resolve_promise(cx, &self.finished_promise);
-                self.queue_event(Atom::from("finish"), self.current_time());
+    fn note_finished(&self, cx: &mut JSContext, finished: bool, at_once: bool) {
+        if !finished {
+            if self.finish_notified.replace(false) {
+                // The next call of `finished` makes a new promise.
+                self.finished_promise.borrow_mut().take();
             }
-        } else if self.finish_notified.replace(false) {
-            // The next call of `finished` makes a new promise.
-            self.finished_promise.borrow_mut().take();
+        } else if at_once {
+            self.notify_finished(cx);
+        } else if !self.finish_notified.get() {
+            self.global().enqueue_microtask(
+                cx,
+                Box::new(FinishNotificationMicrotask {
+                    animation: Dom::from_ref(self),
+                }),
+            );
+        }
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#finish-notification-steps>
+    fn notify_finished(&self, cx: &mut JSContext) {
+        if !self.finish_notified.replace(true) {
+            self.resolve_promise(cx, &self.finished_promise);
+            self.queue_event(Atom::from("finish"), self.current_time());
+        }
+    }
+
+    fn finish_if_still_finished(&self, cx: &mut JSContext) {
+        if !self.finish_notified.get() &&
+            self.pending.get() == PendingTask::None &&
+            self.play_state() == AnimationPlayState::Finished
+        {
+            self.notify_finished(cx);
+            // Another rendering update has to send the event.
+            self.effect_changed();
         }
     }
 
@@ -365,7 +407,7 @@ impl Animation {
             self.hold_time.set(Some((now - start) * rate));
         }
         self.resolve_promise(cx, &self.ready_promise);
-        self.update_finished_state(cx, false);
+        self.update_finished_state(cx, false, true);
     }
 
     fn set_pending(&self, task: PendingTask) {
@@ -397,7 +439,7 @@ impl Animation {
             self.start_time.set(None);
         }
         self.set_pending(PendingTask::Play);
-        self.update_finished_state(cx, false);
+        self.update_finished_state(cx, false, false);
         self.effect_changed();
         Ok(())
     }
@@ -580,7 +622,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         // > Setting this attribute updates the object’s associated effect using
         // > the procedure to set the associated effect of an animation.
         self.set_the_associated_effect(effect);
-        self.update_finished_state(cx, false);
+        self.update_finished_state(cx, false, false);
         self.effect_changed();
     }
 
@@ -594,7 +636,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         // > Setting this attribute updates the object’s timeline using the procedure
         // > to set the timeline of an animation.
         self.set_the_timeline(timeline);
-        self.update_finished_state(cx, false);
+        self.update_finished_state(cx, false, false);
         self.effect_changed();
     }
 
@@ -625,7 +667,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         self.pending.set(PendingTask::None);
         self.resolve_promise(cx, &self.ready_promise);
         self.previous_current_time.set(None);
-        self.update_finished_state(cx, true);
+        self.update_finished_state(cx, true, false);
         self.effect_changed();
     }
 
@@ -652,7 +694,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             self.pending.set(PendingTask::None);
             self.resolve_promise(cx, &self.ready_promise);
         }
-        self.update_finished_state(cx, true);
+        self.update_finished_state(cx, true, false);
         self.effect_changed();
         Ok(())
     }
@@ -671,7 +713,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         if let Some(time) = previous {
             self.seek(time);
         }
-        self.update_finished_state(cx, false);
+        self.update_finished_state(cx, false, false);
         self.effect_changed();
     }
 
@@ -749,7 +791,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     fn Finish(&self, cx: &mut JSContext) -> ErrorResult {
         if self.css.is_some() {
             self.change_css(cx, CssChange::Finish);
-            self.update_finished_state(cx, true);
+            self.update_finished_state(cx, true, true);
             return Ok(());
         }
         let rate = self.playback_rate.get();
@@ -767,7 +809,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             self.pending.set(PendingTask::None);
             self.resolve_promise(cx, &self.ready_promise);
         }
-        self.update_finished_state(cx, true);
+        self.update_finished_state(cx, true, true);
         self.effect_changed();
         Ok(())
     }
@@ -802,7 +844,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             }
         }
         self.set_pending(PendingTask::Pause);
-        self.update_finished_state(cx, false);
+        self.update_finished_state(cx, false, false);
         self.effect_changed();
         Ok(())
     }

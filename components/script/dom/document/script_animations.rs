@@ -9,13 +9,15 @@
 
 use std::cell::Cell;
 
+use cssparser::ToCss;
 use html5ever::local_name;
 use js::context::JSContext;
 use script_bindings::cell::DomRefCell;
 use script_bindings::inheritance::Castable;
 use script_bindings::num::Finite;
+use script_bindings::str::DOMString;
 use servo_arc::Arc as ServoArc;
-use style::animation::{AnimationSetKey, AnimationState};
+use style::animation::{AnimationSetKey, AnimationState, KeyframesIterationState};
 use style::properties::animated_properties::AnimationValue;
 use style::properties::{Importance, OwnedPropertyDeclarationId, PropertyDeclarationBlock};
 use style::selector_parser::PseudoElement;
@@ -23,16 +25,22 @@ use style::values::computed::AnimationFillMode;
 use stylo_atoms::Atom;
 
 use crate::dom::animation::{Animation, CssSource};
+use crate::dom::animationeffect::AnimationEffect;
 use crate::dom::animationplaybackevent::AnimationPlaybackEvent;
 use crate::dom::bindings::codegen::Bindings::AnimationBinding::AnimationPlayState;
+use crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::{
+    FillMode, OptionalEffectTiming,
+};
 use crate::dom::bindings::codegen::Bindings::AnimationPlaybackEventBinding::AnimationPlaybackEventInit;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventInit;
+use crate::dom::bindings::codegen::UnionTypes::UnrestrictedDoubleOrString;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::cssanimation::CSSAnimation;
 use crate::dom::csstransition::CSSTransition;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
 use crate::dom::event::Event;
+use crate::dom::keyframeeffect::KeyframeEffect;
 use crate::dom::node::{Node, NodeDamage, NodeFlags, NodeTraits};
 
 type Values = Vec<(OwnedPropertyDeclarationId, AnimationValue)>;
@@ -170,7 +178,7 @@ impl ScriptAnimations {
             .collect();
         for animation in tracked {
             animation.run_pending_task(cx);
-            animation.update_finished_state(cx, false);
+            animation.update_finished_state(cx, false, true);
         }
         let canceled: Vec<DomRoot<Animation>> = self
             .canceled
@@ -393,7 +401,9 @@ impl ScriptAnimations {
     /// in effect, transitions first.
     fn css_animations(&self, cx: &mut JSContext, document: &Document) -> Vec<DomRoot<Animation>> {
         let manager = document.animation_manager();
-        let mut found: Vec<(bool, AnimationSetKey, Atom)> = vec![];
+        // In seconds: duration and delay, then the iteration count and whether it fills.
+        type Times = (f64, f64, f64, FillMode);
+        let mut found: Vec<(bool, AnimationSetKey, Atom, Times)> = vec![];
         for (key, set) in manager.sets().sets.read().iter() {
             for transition in &set.transitions {
                 if !matches!(
@@ -401,7 +411,13 @@ impl ScriptAnimations {
                     AnimationState::Canceled | AnimationState::Finished
                 ) {
                     let name = Atom::from(&*transition.property_animation.property_id().name());
-                    found.push((true, key.clone(), name));
+                    let times = (
+                        transition.property_animation.duration,
+                        transition.delay,
+                        1.,
+                        FillMode::Backwards,
+                    );
+                    found.push((true, key.clone(), name, times));
                 }
             }
             for animation in &set.animations {
@@ -412,28 +428,55 @@ impl ScriptAnimations {
                 if animation.state != AnimationState::Canceled &&
                     (animation.state != AnimationState::Finished || fills)
                 {
-                    found.push((false, key.clone(), animation.name.clone()));
+                    let iterations = match animation.iteration_state {
+                        KeyframesIterationState::Finite(_, max) => max,
+                        KeyframesIterationState::Infinite(_) => f64::INFINITY,
+                    };
+                    let fill = match animation.fill_mode {
+                        AnimationFillMode::None => FillMode::None,
+                        AnimationFillMode::Forwards => FillMode::Forwards,
+                        AnimationFillMode::Backwards => FillMode::Backwards,
+                        AnimationFillMode::Both => FillMode::Both,
+                    };
+                    let times = (animation.duration, animation.delay, iterations, fill);
+                    found.push((false, key.clone(), animation.name.clone(), times));
                 }
             }
         }
         // The sets are in a hash map: give the same order every time.
-        found.sort_by_key(|(is_transition, key, name)| {
+        found.sort_by_key(|(is_transition, key, name, _)| {
             (!is_transition, key.node.0, name.to_string())
         });
 
         found
             .into_iter()
-            .filter_map(|(is_transition, key, name)| {
-                let node = manager.animating_node(key.node)?;
-                Some(self.css_animation(
-                    cx,
-                    document,
-                    &node,
-                    key.pseudo_element,
-                    name,
-                    is_transition,
-                ))
-            })
+            .filter_map(
+                |(is_transition, key, name, (duration, delay, iterations, fill))| {
+                    let node = manager.animating_node(key.node)?;
+                    let animation = self.css_animation(
+                        cx,
+                        document,
+                        &node,
+                        key.pseudo_element,
+                        name,
+                        is_transition,
+                    );
+                    if let Some(effect) = animation.effect() {
+                        let mut timing = OptionalEffectTiming::empty();
+                        timing.duration = Some(UnrestrictedDoubleOrString::UnrestrictedDouble(
+                            duration * 1000.,
+                        ));
+                        timing.delay = Finite::new(delay * 1000.);
+                        timing.iterations = Some(iterations);
+                        timing.fill = Some(fill);
+                        // The style system has checked these values.
+                        let _ = effect
+                            .upcast::<AnimationEffect>()
+                            .update_the_timing_properties(&timing);
+                    }
+                    Some(animation)
+                },
+            )
             .collect()
     }
 
@@ -463,6 +506,12 @@ impl ScriptAnimations {
         if let Some(animation) = known {
             return animation;
         }
+        let effect = KeyframeEffect::for_css(
+            cx,
+            document.window(),
+            node.downcast::<Element>(),
+            pseudo_element.map(|pseudo| DOMString::from(pseudo.to_css_string())),
+        );
         let source = CssSource {
             node: Dom::from_ref(node),
             pseudo_element,
@@ -475,6 +524,7 @@ impl ScriptAnimations {
             DomRoot::upcast(CSSAnimation::new(cx, document.window(), source))
         };
         animation.set_the_timeline(Some(document.timeline().upcast()));
+        animation.set_the_associated_effect(Some(effect.upcast()));
         self.css.borrow_mut().push(Dom::from_ref(&*animation));
         animation
     }

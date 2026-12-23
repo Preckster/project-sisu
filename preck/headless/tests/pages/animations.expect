@@ -5,6 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 contains: canceled: AbortError
+contains: css effect: css 100000
 contains: canceled event: seen
 contains: errors: TypeError TypeError TypeError
 contains: event: finish 100
@@ -14,4 +15,6 @@ contains: held: 100px 200px 100px idle
 contains: listed: CSSTransition opacity, CSSAnimation slide, Animation mine | CSSAnimation slide | CSSTransition opacity | 0 | 0 | 3 | 0 0 finished
 contains: played: paused running true
 contains: promise: finished 0.5
+contains: sought: told of an end
+not-contains: back: told
 contains: transition: 1 0
