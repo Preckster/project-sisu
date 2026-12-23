@@ -27,11 +27,7 @@ pub(super) struct Run {
 
 impl Script {
     /// The page test of typing, on the two pages at these addresses. `enter` is the control.
-    pub fn typing(
-        pages: [String; 2],
-        enter: Option<&str>,
-        screenshot: Option<PathBuf>,
-    ) -> Self {
+    pub fn typing(pages: [String; 2], enter: Option<&str>, screenshot: Option<PathBuf>) -> Self {
         let steps = check_typing::plan(&pages[1], enter);
         Script {
             stage: Stage::Typing {

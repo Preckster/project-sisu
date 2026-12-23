@@ -16,7 +16,8 @@ use crate::address::{ENGINE_NAME, Typed, read_typed};
 use crate::bookmarks::model::{Bookmarks, Path, matches_all, same_page_key, words_of};
 use crate::bookmarks::suggest::{self as bookmark_suggest, rank, resting_form};
 use crate::history::model::History;
-use crate::strings::{self, bookmarks as bookmark_words, history as history_words, settings::fill};
+use crate::strings::settings::fill;
+use crate::strings::{self, bookmarks as bookmark_words, history as history_words};
 use crate::tab::TabId;
 
 /// The most rows there are (rule G5).
@@ -119,7 +120,13 @@ fn open_tabs(tabs: &[OpenTab], words: &[String], first: &str) -> Vec<Row> {
         .iter()
         .filter(|tab| matches_all(words, &tab.title, &tab.url))
         .collect();
-    found.sort_by_key(|tab| (rank(first, &tab.title, &tab.url), Reverse(tab.used), &tab.url));
+    found.sort_by_key(|tab| {
+        (
+            rank(first, &tab.title, &tab.url),
+            Reverse(tab.used),
+            &tab.url,
+        )
+    });
     let mut rows: Vec<Row> = Vec::new();
     for tab in found {
         // A page appears once (rule G8).
@@ -230,7 +237,10 @@ pub fn suggest(
 pub enum EnterLine {
     Search(String),
     /// Go to this address, which is drawn by the rules of section 3.
-    Go { url: String, dropped_user: bool },
+    Go {
+        url: String,
+        dropped_user: bool,
+    },
     Switch(String),
     /// Enter does nothing: why.
     Refused(String),

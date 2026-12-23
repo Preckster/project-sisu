@@ -185,10 +185,11 @@ impl App {
             Action::TypeInField(typed) => self.type_address(typed),
             Action::PressEnter => self.run(Command::GoToAddress),
             // The thread that sleeps wakes the window, which then looks at the script again.
-            Action::Pause => Task::perform(
-                async { std::thread::sleep(Duration::from_secs(5)) },
-                |()| Message::Wake,
-            ),
+            Action::Pause => {
+                Task::perform(async { std::thread::sleep(Duration::from_secs(5)) }, |()| {
+                    Message::Wake
+                })
+            },
             Action::FocusAddress => {
                 self.demo_panel = true;
                 self.run(Command::FocusAddress)

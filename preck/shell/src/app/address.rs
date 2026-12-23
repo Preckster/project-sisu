@@ -130,9 +130,12 @@ impl App {
                 let url = crate::address::shown_address(&url);
                 Some(OpenTab {
                     id: tab.id,
-                    title: tab.page.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(
-                        || crate::bookmarks::suggest::resting_form(&url),
-                    ),
+                    title: tab
+                        .page
+                        .title
+                        .clone()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| crate::bookmarks::suggest::resting_form(&url)),
                     url,
                     used: tab.used,
                 })
@@ -188,7 +191,10 @@ impl App {
         let Some(panel) = &self.suggestions else {
             return;
         };
-        let now = (std::mem::discriminant(&panel.enter_line()), panel.rows.len());
+        let now = (
+            std::mem::discriminant(&panel.enter_line()),
+            panel.rows.len(),
+        );
         if self.announced_as != Some(now) {
             self.announced = panel.announcement();
             self.announced_as = Some(now);
@@ -198,7 +204,10 @@ impl App {
     pub(super) fn submit_address(&mut self) -> Task<Message> {
         // The row of the panel that is highlighted is what Enter goes to (section 7.1 of the
         // address field's specification). Any other Enter closes the panel.
-        let chosen = self.suggestions.as_ref().and_then(|panel| panel.chosen().cloned());
+        let chosen = self
+            .suggestions
+            .as_ref()
+            .and_then(|panel| panel.chosen().cloned());
         self.close_panel_of_field();
         if let Some(row) = chosen {
             if let Some(place) = row.tab.and_then(|id| self.tabs.place_of(id)) {

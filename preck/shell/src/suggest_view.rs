@@ -94,11 +94,7 @@ fn line<'a, M: Clone + 'a>(
     container(face).id(id).into()
 }
 
-fn enter_line<'a, M: Clone + 'a>(
-    paint: Paint,
-    said: &EnterLine,
-    scale: f32,
-) -> Element<'a, M> {
+fn enter_line<'a, M: Clone + 'a>(paint: Paint, said: &EnterLine, scale: f32) -> Element<'a, M> {
     let shape = match said {
         EnterLine::Search(_) => Icon::Find,
         EnterLine::Go { .. } => Icon::Page,

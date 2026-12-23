@@ -254,9 +254,9 @@ fn file_address(text: &str) -> Option<Url> {
 fn is_four_numbers(host: &str) -> bool {
     let parts: Vec<&str> = host.split('.').collect();
     parts.len() == 4 &&
-        parts
-            .iter()
-            .all(|part| !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit()))
+        parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit())
+        })
 }
 
 /// Rule S8d: a top-level ending on the Public Suffix List, or one reserved for documents. The
@@ -443,7 +443,11 @@ mod tests {
             ("? rust.rs", "rust.rs"),
             ("https://example.org is down", "https://example.org is down"),
         ] {
-            assert_eq!(read_typed(typed), Typed::Search(text.to_owned()), "{typed:?}");
+            assert_eq!(
+                read_typed(typed),
+                Typed::Search(text.to_owned()),
+                "{typed:?}"
+            );
         }
         for typed in ["javascript:alert(1)", "JaVaScRiPt:alert(1)"] {
             assert_eq!(read_typed(typed), Typed::Refused(AddressError::Script));

@@ -33,11 +33,17 @@ pub struct Facts {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Want {
     /// This many tabs, the last of them on this page of the run's own, loaded.
-    Loaded { tabs: usize, page: Option<usize> },
+    Loaded {
+        tabs: usize,
+        page: Option<usize>,
+    },
     /// The field holds this text.
     Field(String),
     /// The panel is open, with at least this many rows and an Enter line that holds this.
-    Panel { rows: usize, line: &'static str },
+    Panel {
+        rows: usize,
+        line: &'static str,
+    },
     Closed,
     /// This tab is shown.
     Shown(usize),
@@ -99,18 +105,33 @@ fn typing(steps: &mut Vec<Step>, text: &str) {
 /// sent with Enter, which is the control: the trace of such a run must show the network.
 pub fn plan(second: &str, enter: Option<&str>) -> Vec<Step> {
     let mut steps = vec![
-        step(None, Want::Loaded { tabs: 1, page: Some(0) }),
+        step(
+            None,
+            Want::Loaded {
+                tabs: 1,
+                page: Some(0),
+            },
+        ),
         step(
             key(true, Key::Char('t')).ask,
-            Want::Loaded { tabs: 2, page: None },
+            Want::Loaded {
+                tabs: 2,
+                page: None,
+            },
         ),
         step(
             Some(Action::TypeAddress(second.to_owned())),
-            Want::Loaded { tabs: 2, page: Some(1) },
+            Want::Loaded {
+                tabs: 2,
+                page: Some(1),
+            },
         ),
         step(
             key(true, Key::Char('t')).ask,
-            Want::Loaded { tabs: 3, page: None },
+            Want::Loaded {
+                tabs: 3,
+                page: None,
+            },
         ),
     ];
     for (text, rows, line) in TEXTS {
@@ -202,8 +223,11 @@ mod tests {
                 .map(|(end, c)| text[..end + c.len_utf8()].to_owned())
                 .collect();
             let asked: Vec<&Action> = quiet.iter().filter_map(|s| s.ask.as_ref()).collect();
-            assert!(typed.iter().all(|t| asked
-                .contains(&&Action::TypeInField(t.clone()))));
+            assert!(
+                typed
+                    .iter()
+                    .all(|t| asked.contains(&&Action::TypeInField(t.clone())))
+            );
         }
         let enters = |steps: &[Step]| {
             steps

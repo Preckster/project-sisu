@@ -21,7 +21,6 @@ use crate::bookmarks::describe::{Item, Kind, has_keyboard};
 use crate::bookmarks::page::{Page, Stop};
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
-use crate::strings::bookmarks as words;
 use crate::suggest_view::{ENTER_LINE_ID, SUGGESTIONS_ID, suggestion_id};
 use crate::{fonts, look, sidebar_view};
 

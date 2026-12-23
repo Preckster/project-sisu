@@ -88,15 +88,15 @@ use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, OpenTab, Panel as Suggestions};
-use crate::suggest_view;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, check_typing, download_view, fonts, history, history_view,
-    licences, limit, look, menu_view, notice_view, notification_view, question_view, report_view,
-    settings_view, sidebar_view, site_view, start_view, strings, tab_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, check_typing, download_view, fonts, history,
+    history_view, licences, limit, look, menu_view, notice_view, notification_view, question_view,
+    report_view, settings_view, sidebar_view, site_view, start_view, strings, suggest_view,
+    tab_view,
 };
 
 mod address;
