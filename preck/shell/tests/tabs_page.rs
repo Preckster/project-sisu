@@ -345,7 +345,13 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         &["tab three", "watched", "tab three"],
     );
     assert!(engine.close_tab(0, 1), "the third tab comes");
-    load(&engine, 1, &mut site, &mut parked, &["watched", "tab three"]);
+    load(
+        &engine,
+        1,
+        &mut site,
+        &mut parked,
+        &["watched", "tab three"],
+    );
     // The watching page does see it when it is shown.
     engine.select_tab(0);
     load(
