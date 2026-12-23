@@ -1270,8 +1270,9 @@ impl Document {
                 }
                 // Step 4.6.2 Set document's page showing flag to true.
                 document.page_showing.set(true);
-                // Step 4.6.3 Update the visibility state of document to "visible".
-                document.update_visibility_state(cx, DocumentVisibilityState::Visible);
+                // Step 4.6.3 Update the visibility state of document to document's node
+                // navigable's traversable navigable's system visibility state.
+                document.update_visibility_state(cx, document.system_visibility_state());
                 // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                 // global object with true.
                 let event = PageTransitionEvent::new(
@@ -5663,6 +5664,29 @@ impl Document {
     }
     pub(crate) fn set_declarative_refresh(&self, refresh: DeclarativeRefresh) {
         *self.declarative_refresh.borrow_mut() = Some(refresh);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn system_visibility_state(&self) -> DocumentVisibilityState {
+        if self.window.webview_hidden() {
+            DocumentVisibilityState::Hidden
+        } else {
+            DocumentVisibilityState::Visible
+        }
+    }
+
+    /// Takes over the system visibility state in a document that no script has seen yet, so
+    /// there is nobody to tell.
+    pub(crate) fn set_initial_visibility_state(&self) {
+        self.visibility_state.set(self.system_visibility_state());
+    }
+
+    /// Updates a fully active document after its `WebView` was hidden or shown. One that is in
+    /// the history stays as it is until it is reactivated.
+    pub(crate) fn system_visibility_state_changed(&self, cx: &mut JSContext) {
+        if self.is_fully_active() {
+            self.update_visibility_state(cx, self.system_visibility_state());
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#visibility-state>

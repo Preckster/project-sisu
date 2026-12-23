@@ -164,6 +164,11 @@ pub struct Geolocation {
     /// Requests parked by step 5 of "request a position" because the document is hidden. They
     /// resume when it becomes visible again.
     deferred_until_visible: DomRefCell<Vec<RequestId>>,
+    /// The newest answer of the embedder for each request that came while the document was
+    /// hidden. It is handled when the document is shown.
+    #[no_trace]
+    #[ignore_malloc_size_of = "A few numbers and an error message"]
+    held_until_visible: DomRefCell<Vec<(RequestId, GeolocationResult)>>,
     /// <https://www.w3.org/TR/geolocation/#dfn-cachedposition>
     cached_position: MutNullableDom<GeolocationPosition>,
 }
@@ -177,6 +182,7 @@ impl Geolocation {
             requests: Default::default(),
             next_request_id: Cell::new(1),
             deferred_until_visible: Default::default(),
+            held_until_visible: Default::default(),
             cached_position: Default::default(),
         }
     }
@@ -265,6 +271,7 @@ impl Geolocation {
     /// not keep a location subscription alive for a pipeline that no longer exists.
     pub(crate) fn stop_all_watches(&self) {
         self.deferred_until_visible.borrow_mut().clear();
+        self.held_until_visible.borrow_mut().clear();
         self.watch_ids.borrow_mut().clear();
 
         for request in self.requests.borrow().values() {
@@ -286,6 +293,12 @@ impl Geolocation {
     fn document_can_receive_positions(&self) -> bool {
         let document = self.global().as_window().Document();
         document.is_fully_active() && document.VisibilityState() == DocumentVisibilityState::Visible
+    }
+
+    /// Whether the document is the active one and nobody can see it.
+    fn document_is_hidden(&self) -> bool {
+        let document = self.global().as_window().Document();
+        document.is_fully_active() && document.VisibilityState() == DocumentVisibilityState::Hidden
     }
 
     /// Queue a task on the geolocation task source that reports `completion` to the callbacks of
@@ -513,6 +526,12 @@ impl Geolocation {
             return;
         }
 
+        // The permission may have been answered after the document was hidden.
+        if self.document_is_hidden() {
+            self.deferred_until_visible.borrow_mut().push(request_id);
+            return;
+        }
+
         // Step 2. Let acquisitionTime be a new EpochTimeStamp that represents now.
         let acquisition_time = now_as_epoch_timestamp();
 
@@ -641,6 +660,16 @@ impl Geolocation {
             return;
         }
 
+        // A hidden page is told no position. The newest answer is kept until it is shown: the
+        // embedder may send it while the news that the page is shown is still on its way.
+        if self.document_is_hidden() {
+            self.disarm_timeout(request_id);
+            let mut held = self.held_until_visible.borrow_mut();
+            held.retain(|(id, _)| *id != request_id);
+            held.push((request_id, result));
+            return;
+        }
+
         // Step 7.5.2 of `request a position`: drop updates for documents that are not fully
         // active and visible.
         if is_watch && !self.document_can_receive_positions() {
@@ -728,6 +757,16 @@ impl Geolocation {
         let deferred = std::mem::take(&mut *self.deferred_until_visible.borrow_mut());
         for request_id in deferred {
             self.obtain_permission_then_acquire(request_id);
+        }
+        let held = std::mem::take(&mut *self.held_until_visible.borrow_mut());
+        for (request_id, result) in held {
+            let this = Trusted::new(self);
+            self.global()
+                .task_manager()
+                .geolocation_task_source()
+                .queue(task!(geolocation_held_position: move |cx| {
+                    this.root().handle_acquisition_result(cx, request_id, result);
+                }));
         }
     }
 }

@@ -170,6 +170,9 @@ impl Pipeline {
         if webview_hidden {
             pipeline.send_throttle_messages(true);
         }
+        // Sent either way: a frame that a script thread made has taken the state of its
+        // parent, which may have changed since.
+        pipeline.send_webview_hidden(webview_hidden);
 
         pipeline
     }
@@ -246,6 +249,16 @@ impl Pipeline {
         // If the active document has gone away, throttle the WebView.
         if !self.has_active_document {
             self.send_throttle_messages(true);
+        }
+    }
+
+    /// Tell the page whether its `WebView` is hidden.
+    pub(crate) fn send_webview_hidden(&self, hidden: bool) {
+        if let Err(error) = self
+            .event_loop
+            .send(ScriptThreadMessage::SetWebViewHidden(self.id, hidden))
+        {
+            warn!("Sending SetWebViewHidden to script failed ({error}).");
         }
     }
 
