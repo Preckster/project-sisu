@@ -14,15 +14,16 @@ workflows as text (no YAML library, no Rust, no build) and fails, naming the fil
 
 1. Every `uses:` of every workflow names a full commit (40 hexadecimal digits), so that no action can change under
    us. (A tag such as `@v4` or a branch can be moved; a commit cannot.)
-2. Only `build-linux.yml` and `build-windows.yml` use the cache action, and only as `actions/cache/restore` and
-   `actions/cache/save`. The combined `actions/cache` restores and saves in one step, on any run, so it is not
+2. Only `build-linux.yml`, `build-windows.yml` and `job.yml` use the cache action, and only as
+   `actions/cache/restore` and `actions/cache/save`; `job.yml` (a job started by hand, which runs a script of a
+   branch) only as `restore`. The combined `actions/cache` restores and saves in one step, on any run, so it is not
    allowed. Every `actions/cache/save` step has an `if:` that holds both `github.event_name == 'push'` and
    `github.ref == 'refs/heads/dev'` and nothing that names a pull request, so that a pull request reads the cache
    of `dev` and never writes it.
-3. No other workflow touches the cache: `release-build.yml`, which builds what is published, has no cache action and
+3. No workflow but these three touches the cache: `release-build.yml`, which builds what is published, has no cache action and
    does not switch sccache on (`sccache`, `SCCACHE`, `RUSTC_WRAPPER` or `CCACHE` anywhere in it).
 4. No workflow gives a secret to a step (`secrets.` anywhere), and a step that checks out the code has
-   `persist-credentials: false`. The sccache that the two jobs download is checked against a SHA-256 sum
+   `persist-credentials: false`. The sccache that the three workflows download is checked against a SHA-256 sum
    (`SCCACHE_SHA256`, 64 hexadecimal digits) before it is unpacked.
 
 5. `actions: write` (which deletes caches) and `write-all` are given only to a job `...-cache-prune` of the two build
@@ -31,7 +32,7 @@ workflows as text (no YAML library, no Rust, no build) and fails, naming the fil
    takes an artifact of another run itself; `etc/ci/build_store.py` does, and it chooses only a run of the build
    workflow for a push to `dev` of this repository (this script runs that choice on made-up runs).
 
-`--self-test` changes the workflows and that script in memory in twenty-nine ways and fails unless the check fails
+`--self-test` changes the workflows and that script in memory in thirty-one ways and fails unless the check fails
 each time.
 """
 
@@ -45,6 +46,8 @@ DEFAULT_ROOT = os.path.dirname(os.path.dirname(HERE))
 WORKFLOWS = os.path.join(".github", "workflows")
 STORE_SCRIPT = "etc/ci/build_store.py"
 CACHED = ("build-linux.yml", "build-windows.yml")
+# Read the cache and never save it.
+READERS = ("job.yml",)
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)")
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 SHA256 = re.compile(r"^\s*SCCACHE_SHA256:\s*([0-9a-f]{64})\s*$", re.M)
@@ -153,7 +156,8 @@ def check_store_script(source: str) -> list[str]:
 
 def check_workflow(name: str, text: str) -> list[str]:
     problems = check_permissions(name, text)
-    cached = name in CACHED
+    reader = name in READERS
+    cached = name in CACHED or reader
     for step_name, step in steps_of(text):
         where = f'{name}, step "{step_name}"'
         for line in step.split("\n"):
@@ -165,9 +169,11 @@ def check_workflow(name: str, text: str) -> list[str]:
                 problems.append(f"{where}: `{action}` is not pinned to a full commit")
             if action.startswith("actions/cache"):
                 if not cached:
-                    problems.append(f"{where}: only {' and '.join(CACHED)} may use the cache action")
+                    problems.append(f"{where}: only {', '.join(CACHED + READERS)} may use the cache action")
                 elif not re.match(r"^actions/cache/(restore|save)@", action):
                     problems.append(f"{where}: use actions/cache/restore and actions/cache/save, not `{action}`")
+                elif reader and not action.startswith("actions/cache/restore@"):
+                    problems.append(f"{where}: {name} reads the cache and must never save it")
                 elif action.startswith("actions/cache/save@"):
                     problems += check_save_condition(where, step)
             if action.startswith("actions/upload-artifact@") and "sccache-store-" in step:
@@ -203,7 +209,7 @@ def check_all(files: dict[str, str]) -> list[str]:
         problems += check_store_script(files[STORE_SCRIPT])
     else:
         problems.append(f"{STORE_SCRIPT}: the file is missing")
-    for name in CACHED:
+    for name in CACHED + READERS:
         if name not in files:
             problems.append(f"{name}: the file is missing")
     if "release-build.yml" not in files:
@@ -228,6 +234,7 @@ def read(root: str) -> dict[str, str]:
 def self_test(files: dict[str, str]) -> list[str]:
     """Break the workflows and the store's script, in memory; each must be found. Returns what was not."""
     linux, windows, release = files["build-linux.yml"], files["build-windows.yml"], files["release-build.yml"]
+    job = files["job.yml"]
     save = re.search(r"uses: actions/cache/save@\S+", linux)
     restore = re.search(r"uses: actions/cache/restore@\S+", linux)
     checkout = re.search(r"uses: actions/checkout@\S+", release)
@@ -305,6 +312,14 @@ def self_test(files: dict[str, str]) -> list[str]:
         },
         "a secret given to a step": {
             "build-linux.yml": linux.replace("steps:", "steps:\n      - run: echo ${{ secrets.TOKEN }}", 1)
+        },
+        "a save in the job started by hand, with the test of a push to dev": {
+            "job.yml": job
+            + "\n      - name: Save\n        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}\n"
+            + f"        {save.group(0)}\n"
+        },
+        "the combined cache action in the job started by hand": {
+            "job.yml": job.replace("actions/cache/restore@", "actions/cache@", 1)
         },
         "no sum for sccache": {
             "build-windows.yml": re.sub(r"SCCACHE_SHA256: [0-9a-f]{64}", "SCCACHE_SHA256: none", windows)

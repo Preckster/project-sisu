@@ -125,7 +125,7 @@ In the order in which I would do them: how many sites, how badly, and then how c
 | 4 | **Engine: no crash when a page with frames is left** | F | 1, and by chance many | S to M |
 | 5 | **Engine: the page's CSS reaches inline SVG** | B | 11 | L. A first step of size M: write the computed `fill`, `stroke`, `color`, `display` and `opacity` of each element into the picture. Done with issue #660: [`inline-svg-css.md`](inline-svg-css.md) |
 | 6 | **Engine: find out why site 45 uses up the memory**, and end such a page before the machine suffers | E | 1 | M, cause open |
-| 7 | **SVG `<use>`: `xlink:href`, pictures added later, and other files** | H | 2 | S for the first two, M for other files |
+| 7 | **SVG `<use>`: `xlink:href`, pictures added later, and other files** | H | 2 | S for the first two, M for other files. The first two are done with issue #662: [`inline-svg-css.md`](inline-svg-css.md) |
 | 8 | **Engine: `getAnimations`, and `Element.animate` switched on** | G | 1 to 3 | M |
 | 9 | **Layout: `-webkit-line-clamp`** | I | 2 | M |
 | 10 | **Fonts: switch variable fonts on**, after a run of their tests | J | 2 | S |
