@@ -220,7 +220,10 @@ fn loads(ca_certificates: CACertificates<'static>) -> bool {
     .origin(mock_origin())
     .policy_container(Default::default())
     .build();
-    fetch_with_context(request, &mut context).status.code() == http::StatusCode::OK
+    // The response to another origin is opaque, so its status is in the response inside. A
+    // refused certificate is a network error, which has no status.
+    let response = fetch_with_context(request, &mut context);
+    response.actual_response().status.try_code() == Some(http::StatusCode::OK)
 }
 
 #[test]
