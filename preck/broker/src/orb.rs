@@ -343,17 +343,52 @@ fn emptied_metadata(metadata: &Metadata) -> FetchMetadata {
 /// out: the cookies that the other site set in it.
 fn without_cookies(metadata: FetchMetadata) -> FetchMetadata {
     match metadata {
-        FetchMetadata::Filtered {
+        FetchMetadata::Filtered { filtered, unsafe_ } => FetchMetadata::Filtered {
             filtered,
-            mut unsafe_,
-        } => {
-            if let Some(headers) = &mut unsafe_.headers {
-                headers.0.remove(SET_COOKIE);
-                headers.0.remove("set-cookie2");
-            }
-            FetchMetadata::Filtered { filtered, unsafe_ }
+            unsafe_: what_goes_on(unsafe_),
         },
         other => other,
+    }
+}
+
+/// What of the metadata of an allowed opaque answer goes on to the content process.
+///
+/// Every field is named, on both sides and without `..`, so that a field that Servo adds to
+/// `Metadata` does not compile here until someone has said whether a process that has been taken
+/// over may have it. A new field can be more than a fact about the answer: it can hold a sender
+/// with which the process asks for the body, past this filter.
+fn what_goes_on(metadata: Metadata) -> Metadata {
+    let Metadata {
+        final_url,
+        location_url,
+        content_type,
+        charset,
+        mut headers,
+        status,
+        referrer,
+        referrer_policy,
+        timing,
+        redirected,
+        tls_security_info,
+        redirect_taint,
+    } = metadata;
+    if let Some(headers) = &mut headers {
+        headers.0.remove(SET_COOKIE);
+        headers.0.remove("set-cookie2");
+    }
+    Metadata {
+        final_url,
+        location_url,
+        content_type,
+        charset,
+        headers,
+        status,
+        referrer,
+        referrer_policy,
+        timing,
+        redirected,
+        tls_security_info,
+        redirect_taint,
     }
 }
 
@@ -1025,6 +1060,34 @@ mod tests {
         assert!(headers.0.get("etag").is_some());
         assert_eq!(orb.feed(chunk(b"a{}")).len(), 1);
         assert_eq!(orb.feed(end()).len(), 1);
+    }
+
+    #[test]
+    fn everything_else_that_the_network_says_of_an_allowed_answer_goes_on() {
+        // Each field has a value that is not its default, so that one that `what_goes_on` drops
+        // or mixes up shows.
+        let address = |text: &str| ServoUrl::parse(text).unwrap();
+        let headers = [("set-cookie", "sid=secret; HttpOnly"), ("etag", "x")];
+        let mut said = metadata(Some("text/css"), 203, &headers);
+        said.location_url = Some(Ok(address("https://bank.example/next")));
+        said.set_content_type(Some(&mime::TEXT_CSS));
+        said.charset = Some("utf-8".to_owned());
+        said.referrer = Some(address("https://own.example/"));
+        said.referrer_policy = net_traits::ReferrerPolicy::NoReferrer;
+        said.timing = Some(ResourceFetchTiming::new(ResourceTimingType::Resource));
+        said.redirected = true;
+        said.tls_security_info = Some(net_traits::TlsSecurityInfo {
+            weakness_reasons: vec!["a reason".to_owned()],
+            ..Default::default()
+        });
+        said.redirect_taint = net_traits::response::RedirectTaint::CrossSite;
+
+        let mut expected = said.clone();
+        expected.headers.as_mut().unwrap().0.remove(SET_COOKIE);
+        assert_eq!(
+            format!("{:?}", what_goes_on(said)),
+            format!("{expected:?}")
+        );
     }
 
     #[test]

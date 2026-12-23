@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
-    BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestId, RequestMode,
+    BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId, RequestMode,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -572,6 +572,76 @@ fn blob_of_a_held_site(
     Ok(())
 }
 
+/// **Every field of a request is known here.** The content process writes all of them, and the
+/// network does what they say. This names each one, and each one of the request's client, without
+/// `..`, so that a field that Servo adds does not compile here until someone has said what it lets
+/// a process ask for. It refuses nothing itself, and a field in the second list of either is one
+/// that no rule looks at, not one that was shown to be harmless.
+fn every_field_is_known(builder: &RequestBuilder) {
+    let RequestBuilder {
+        // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
+        // and its client (7), its mode (8, 12), its redirect mode and its page (8), and the sender
+        // in its body (39, `replace_body_stream`).
+        id: _,
+        url: _,
+        url_list: _,
+        origin: _,
+        client,
+        mode: _,
+        redirect_mode: _,
+        pipeline_id: _,
+        body: _,
+        // No rule looks at these. None of them holds a sender or a number that the first process
+        // gave to another process, but for the tab (`target_webview_id`, F44).
+        target_webview_id: _,
+        // The network keeps the answer under this number, for a later request whose client names
+        // it: `may_be_answered_opaquely`.
+        preload_id: _,
+        method: _,
+        headers: _,
+        unsafe_request: _,
+        reload_navigation: _,
+        history_navigation: _,
+        service_workers_mode: _,
+        destination: _,
+        synchronous: _,
+        cache_mode: _,
+        use_cors_preflight: _,
+        keep_alive: _,
+        credentials_mode: _,
+        use_url_credentials: _,
+        policy_container: _,
+        user_activation: _,
+        referrer: _,
+        referrer_policy: _,
+        integrity_metadata: _,
+        cryptographic_nonce_metadata: _,
+        parser_metadata: _,
+        initiator: _,
+        response_tainting: _,
+        crash: _,
+        is_internal_request: _,
+        backpressure_mode: _,
+        purpose: _,
+    } = builder;
+    if let Some(client) = client {
+        let RequestClient {
+            // Looked at: the origin (7), and the answers that were kept (12,
+            // `may_be_answered_opaquely`).
+            origin: _,
+            preloaded_resources: _,
+            // No rule looks at these.
+            policy_container: _,
+            is_nested_browsing_context: _,
+            insecure_requests_policy: _,
+            upgrade_insecure_navigations_set: _,
+            has_trustworthy_ancestor_origin: _,
+            network_partition_key: _,
+            top_level_url: _,
+        } = client;
+    }
+}
+
 /// Everything that is checked of a request.
 fn request_rules(
     record: &ProcessRecord,
@@ -579,6 +649,7 @@ fn request_rules(
     builder: &RequestBuilder,
     channels: &FetchChannels,
 ) -> Result<(), Refused> {
+    every_field_is_known(builder);
     no_address_of_the_browser(message, builder)?;
     file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;
@@ -796,8 +867,8 @@ enum Watching {
     /// A navigation of this pipeline: the address of each answer, and the one that a redirect
     /// leads to, are the network's word, and are put in the record (check 8).
     Navigation(PipelineId),
-    /// A `no-cors` request: an opaque answer reaches the process only as far as ORB lets it
-    /// (check 12).
+    /// A request that may be answered opaquely: an opaque answer reaches the process only as far as
+    /// ORB lets it (check 12).
     NoCors(Box<OpaqueResponseBlocking>),
 }
 
@@ -849,13 +920,29 @@ fn watching(
     })
 }
 
+/// **Check 12, which answers are filtered.** The network answers a `no-cors` request opaquely. It
+/// also answers a request of another mode with what it kept of an earlier one (a preload), if the
+/// request's client names the earlier one's number for it. The process writes that list, and the
+/// network does not compare the two modes, so a process could ask for another site's answer with
+/// `no-cors`, have it kept, and be given it whole as the answer to a request that is not
+/// `no-cors`. So a request whose client names any kept answer is filtered as well. The filter
+/// reads the network's word for whether the answer is opaque, and passes on one that is not.
+fn may_be_answered_opaquely(builder: &RequestBuilder) -> bool {
+    builder.mode == RequestMode::NoCors ||
+        builder
+            .client
+            .as_ref()
+            .is_some_and(|client| !client.preloaded_resources.is_empty())
+}
+
 /// A request that is passed on is watched where its answer is read: a navigation, for the
-/// address that it was answered with (check 8), and a `no-cors` request, for what it may be
-/// answered with (check 12).
+/// address that it was answered with (check 8), and a request that may be answered opaquely, for
+/// what it may be answered with (check 12).
 ///
 /// A navigation whose answer cannot be watched is still passed on: the process then holds no
-/// site that the redirect led to, which costs only the process. A `no-cors` request whose answer
-/// cannot be watched is **not** passed on: the answer would reach the process whole.
+/// site that the redirect led to, which costs only the process. A request that may be answered
+/// opaquely and whose answer cannot be watched is **not** passed on: the answer would reach the
+/// process whole.
 fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match message {
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
@@ -886,7 +973,7 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
-            if builder.mode == RequestMode::NoCors =>
+            if may_be_answered_opaquely(&builder) =>
         {
             match watching(record, callback.clone(), Watching::NoCors(Box::default())) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(

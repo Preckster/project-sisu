@@ -25,8 +25,8 @@ use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    BodySource, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer,
-    RequestBody, RequestBuilder, RequestClient, RequestMode,
+    BodySource, InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources,
+    RedirectMode, Referrer, RequestBody, RequestBuilder, RequestClient, RequestMode,
 };
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg,
@@ -1782,6 +1782,94 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
         .send(FetchResponseMsg::ProcessResponseChunk(id, body.into()))
         .expect("the body");
     assert_eq!(received.try_iter().count(), 2);
+}
+
+/// Check 12, whichever mode the request names: `may_be_answered_opaquely` in `src/resource.rs`.
+/// The network answers a request whose client names a kept answer (a preload) with that answer,
+/// opaque if the request that it was kept for was `no-cors`, and does not compare the modes.
+#[test]
+fn check_12_an_opaque_answer_that_was_kept_is_filtered_for_a_request_of_any_mode() {
+    let record = holding_one_site();
+    let id = net_traits::request::RequestId::default();
+    let kept_at = "https://shop.other.example/account.json";
+    let body: &'static [u8] = b"{\"name\":\"Ada\",\"balance\":100}";
+    let names_a_kept_answer = |mode: RequestMode| {
+        let (message, received) = watched_fetch(kept_at, mode);
+        let CoreResourceMsg::Fetch(builder, channels) = message else {
+            unreachable!("a fetch")
+        };
+        let mut client = client_of(Origin::Origin(origin(&own())));
+        client
+            .preloaded_resources
+            .insert(PreloadKey::new(&builder), PreloadId::default());
+        let message = CoreResourceMsg::Fetch(builder.client(client), channels);
+        let network = network_side(resource::rule(&record, message).expect("passed on"));
+        (network, received)
+    };
+    let answer = |network: &GenericCallback<FetchResponseMsg>, metadata: FetchMetadata| {
+        for message in [
+            FetchResponseMsg::ProcessResponse(id, Ok(metadata)),
+            FetchResponseMsg::ProcessResponseChunk(id, body.into()),
+            FetchResponseMsg::ProcessResponseEOF(
+                id,
+                Ok(()),
+                net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+            ),
+        ] {
+            network.send(message).expect("the answer");
+        }
+    };
+    let json = || {
+        let mut metadata = Metadata::default(url(kept_at));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        metadata.headers = Some(Serde(headers));
+        metadata
+    };
+    for mode in [
+        RequestMode::SameOrigin,
+        RequestMode::CorsMode,
+        RequestMode::NoCors,
+    ] {
+        // What was kept is another site's opaque answer: nothing of it goes on.
+        let (network, received) = names_a_kept_answer(mode.clone());
+        answer(
+            &network,
+            FetchMetadata::Filtered {
+                filtered: FilteredMetadata::Opaque,
+                unsafe_: json(),
+            },
+        );
+        let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+        assert!(
+            matches!(
+                all[..],
+                [
+                    FetchResponseMsg::ProcessResponse(_, Err(_)),
+                    FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)
+                ]
+            ),
+            "{mode:?}: {all:?}"
+        );
+        // An answer that is not opaque is the page's to read, and goes on whole.
+        let (network, received) = names_a_kept_answer(mode.clone());
+        answer(&network, FetchMetadata::Unfiltered(json()));
+        let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+        assert!(
+            matches!(
+                &all[..],
+                [
+                    FetchResponseMsg::ProcessResponse(_, Ok(_)),
+                    FetchResponseMsg::ProcessResponseChunk(_, chunk),
+                    FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)
+                ] if chunk[..] == *body
+            ),
+            "{mode:?}: {all:?}"
+        );
+    }
 }
 
 /// Check 12, the step that needs a JavaScript parser: `orb::judge` (`Verdict::Empty`) and
