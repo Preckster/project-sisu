@@ -403,6 +403,10 @@ impl Paint {
     /// rows stand as close as the design draws them; in high contrast too it has no other line,
     /// which the ring could be taken for.
     pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        #[cfg(test)]
+        if focused {
+            LIT.set(LIT.get() + 1);
+        }
         let tool = self.tool_button(look::BUTTON_RADIUS);
         move |theme, status| {
             // The key beside the words is in the quieter colour, which a pressed face is too

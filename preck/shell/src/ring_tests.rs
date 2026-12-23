@@ -264,7 +264,15 @@ fn every_stop_of_history_draws_one_ring() {
     filled.visit("https://example.org/", Some("Example"), 1_800_000_000 - 60);
     let mut form = filled.clone();
     form.click(history_page::Stop::ClearOpen);
-    for mut page in [history, filled, form] {
+    let mut menu = filled.clone();
+    let dots = menu
+        .stops()
+        .into_iter()
+        .find(|stop| matches!(stop, history_page::Stop::More(_)))
+        .expect("a row");
+    menu.click(dots);
+    assert!(matches!(menu.focus, history_page::Stop::NewTab(_)));
+    for mut page in [history, filled, form, menu] {
         for _ in 0..page.stops().len() {
             let items = crate::history::describe::describe(&page);
             for paint in looks() {
