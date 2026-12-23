@@ -2644,7 +2644,7 @@ fn test_accessibility_actions_after_an_earlier_one_removed_their_target() {
     assert_eq!(clicked(), servo::JSValue::Number(1.));
 }
 
-/// The same, when the first action moves the node that the second names into another document.
+/// The same, when the first action moves the nodes that the later ones name into another document.
 #[test]
 fn test_accessibility_focus_after_an_earlier_action_moved_its_target() {
     let servo_test = ServoTest::new_with_builder(|builder| {
@@ -2657,13 +2657,17 @@ fn test_accessibility_focus_after_an_earlier_action_moved_its_target() {
     let url = "data:text/html,<!DOCTYPE html>\
         <button id=b0>0</button>\
         <input id=i>\
+        <button id=b1>1</button>\
         <iframe></iframe>\
         <script>\
           window.moved = false;\
+          window.reached = 0;\
           window.input = document.getElementById('i');\
+          window.button = document.getElementById('b1');\
+          input.onfocus = button.onclick = () => reached++;\
           window.frame = document.querySelector('iframe');\
           document.getElementById('b0').onclick = () => {\
-            frame.contentDocument.body.append(input);\
+            frame.contentDocument.body.append(input, button);\
             moved = true;\
           };\
         </script>";
@@ -2678,6 +2682,7 @@ fn test_accessibility_focus_after_an_earlier_action_moved_its_target() {
     let requests = vec![
         action_request(&updates, "b0", Action::Click),
         action_request(&updates, "i", Action::Focus),
+        action_request(&updates, "b1", Action::Click),
     ];
     forward_in_one_batch(&servo_test, &webview, requests);
 
@@ -2685,6 +2690,9 @@ fn test_accessibility_focus_after_an_earlier_action_moved_its_target() {
         evaluate_javascript(&servo_test, webview.clone(), script).expect("The script should run")
     };
     servo_test.spin(|| run("moved") == servo::JSValue::Boolean(false));
+    // Neither the focus nor the click reaches a node that has moved. The parent's
+    // `activeElement` cannot show the focus: it never names another document's node.
+    assert_eq!(run("reached"), servo::JSValue::Number(0.));
     assert_eq!(
         run("document.activeElement !== input && frame.contentDocument.activeElement !== input"),
         servo::JSValue::Boolean(true)
