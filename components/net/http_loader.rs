@@ -2321,8 +2321,18 @@ async fn http_network_fetch(
                 fetch_terminated_sender,
             );
 
-            // This will only get the headers, the body is read later
-            let (response_stream, msg) = match response_future.await {
+            // This will only get the headers, the body is read later. A server may never send
+            // them, so a cancelled fetch stops waiting here and drops the connection.
+            let cancelled = context
+                .cancellation_listener
+                .clone()
+                .cancellation_notified();
+            let response = tokio::select! {
+                biased;
+                _ = cancelled => Err(NetworkError::LoadCancelled),
+                response = response_future => response,
+            };
+            let (response_stream, msg) = match response {
                 Ok(wrapped_response) => wrapped_response,
                 Err(error) => return Response::network_error(error),
             };
