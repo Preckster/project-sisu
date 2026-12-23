@@ -223,6 +223,28 @@ fn test_distrusted_built_in_root_is_removed() {
     assert_eq!(count(&[], &[D_ROOT]), built_in);
 }
 
+/// A certificate that does not name itself as its issuer, in the system's or the person's roots
+/// and distrusted at the same time: it is not matched by name and key, so it must be left out as
+/// a certificate.
+#[test]
+fn test_distrusted_certificate_is_not_taken_as_a_root() {
+    let count = |local: &[&[u8]], added: &[&[u8]], distrusted: &[&[u8]]| {
+        let certificates =
+            |list: &[&[u8]]| list.iter().map(|pem| certificate(pem)).collect::<Vec<_>>();
+        trusted_roots(
+            certificates(local),
+            certificates(added),
+            &certificates(distrusted),
+        )
+        .len()
+    };
+    let built_in = count(&[], &[], &[]);
+    assert_eq!(count(&[D_CROSS], &[], &[]), built_in + 1);
+    assert_eq!(count(&[], &[D_CROSS], &[]), built_in + 1);
+    assert_eq!(count(&[D_CROSS], &[], &[D_CROSS]), built_in);
+    assert_eq!(count(&[], &[D_CROSS], &[D_CROSS]), built_in);
+}
+
 /// A certificate that is in one of the system's stores until this is dropped.
 #[cfg(windows)]
 struct Stored(Option<schannel::cert_context::CertContext>);
@@ -265,6 +287,17 @@ fn test_certificate_in_the_disallowed_store_is_refused() {
         ))
     };
     let _root = Stored::new(CertStore::open_local_machine("Root").unwrap(), D_ROOT);
+    // The verifier that connections without added certificates share reads the stores once in a
+    // process, and each test has its own, so it reads them here.
+    let distrusted = Stored::new(
+        CertStore::open_local_machine("Disallowed").unwrap(),
+        D_INTERMEDIATE,
+    );
+    assert!(!accepts(verifier_of(
+        VerifierChoice::BuiltInAndLocalRoots,
+        CACertificates::Default,
+    )));
+    drop(distrusted);
     assert!(accepted());
     for store in [
         CertStore::open_local_machine("Disallowed").unwrap(),
