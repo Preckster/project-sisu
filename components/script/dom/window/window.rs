@@ -4187,8 +4187,7 @@ impl Window {
 
         let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
             if svg.update_serialized_subtree(cx) {
-                svg.upcast::<Node>()
-                    .dirty(cx.no_gc(), NodeDamage::Other);
+                svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
         };
         let restyled_svgs: Vec<_> = pending_svg_element_for_serialization

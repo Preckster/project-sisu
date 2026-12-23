@@ -120,7 +120,10 @@ fn remove_doubled_attributes(cx: &mut JSContext, root: &Node) {
                         })
                 })
                 .map(|(_, attribute)| {
-                    (attribute.namespace().clone(), attribute.local_name().clone())
+                    (
+                        attribute.namespace().clone(),
+                        attribute.local_name().clone(),
+                    )
                 })
                 .collect()
         };
