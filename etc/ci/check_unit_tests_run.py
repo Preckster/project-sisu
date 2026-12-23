@@ -12,7 +12,9 @@ Cargo builds no test program for a target (`[lib]`, `[[bin]]`, `[[test]]`, `[[ex
 `[[bench]]`) whose `Cargo.toml` says `test = false`, so a `#[test]` in its sources is not even
 compiled, and nothing says so. For every such target of every `Cargo.toml` that git tracks, the
 script reads the target's root file and every file that it declares with `mod name;`, and exits
-with 1 when one of them holds a test. It does not follow `include!`.
+with 1 when one of them holds a test. It also exits with 1 for a `mod name;` that it cannot
+follow: one whose file it does not find, or an indented one, which is inside a block and so has
+its file in another folder. It does not follow `include!`.
 
 `--self-test` runs the check on made-up crates.
 """
@@ -56,29 +58,36 @@ def targets_without_tests(manifest: dict, crate: str):
                     break
 
 
-def files_with_tests(root_file: str) -> list[str]:
-    """The files of the module tree under `root_file` that hold a test."""
-    found, seen = [], set()
+def read_module_tree(root_file: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """The files of the module tree under `root_file` that hold a test, and the declarations
+    (file, module name) that cannot be followed."""
+    found, lost, seen = [], [], set()
     # A root file and a `mod.rs` keep their modules beside them, any other file in a folder of its name.
     waiting = [(root_file, os.path.dirname(root_file))]
     while waiting:
         path, folder = waiting.pop()
-        if path in seen or not os.path.isfile(path):
+        if path in seen:
             continue
         seen.add(path)
         with open(path, encoding="utf-8") as file:
             code = re.sub(r"^\s*//.*$", "", file.read(), flags=re.MULTILINE)
         if TEST.search(code):
             found.append(path)
-        for attributes, name in MODULE.findall(code):
+        for declaration in MODULE.finditer(code):
+            attributes, name = declaration.groups()
+            before = code[code.rfind("\n", 0, declaration.start()) + 1 : declaration.start()]
             renamed = PATH.search(attributes)
             if renamed:
                 child = os.path.normpath(os.path.join(os.path.dirname(path), renamed[1]))
-                waiting.append((child, os.path.dirname(child)))
-                continue
-            waiting.append((os.path.join(folder, f"{name}.rs"), os.path.join(folder, name)))
-            waiting.append((os.path.join(folder, name, "mod.rs"), os.path.join(folder, name)))
-    return sorted(found)
+                candidates = [(child, os.path.dirname(child))]
+            else:
+                inner = os.path.join(folder, name)
+                candidates = [(f"{inner}.rs", inner), (os.path.join(inner, "mod.rs"), inner)]
+            children = [candidate for candidate in candidates if os.path.isfile(candidate[0])]
+            if not children or before.isspace():
+                lost.append((path, name))
+            waiting.extend(children)
+    return sorted(found), sorted(lost)
 
 
 def check(root: str, manifests: list[str]) -> list[str]:
@@ -88,10 +97,14 @@ def check(root: str, manifests: list[str]) -> list[str]:
             content = tomllib.load(file)
         crate = os.path.dirname(os.path.join(root, manifest))
         for target in targets_without_tests(content, crate):
-            for path in files_with_tests(target):
+            found, lost = read_module_tree(target)
+            where = f"{manifest} says `test = false` for the target {os.path.relpath(target, root)}"
+            for path in found:
+                problems.append(f"{os.path.relpath(path, root)} holds a test that never runs: {where}")
+            for path, name in lost:
                 problems.append(
-                    f"{os.path.relpath(path, root)} holds a test that never runs: {manifest} "
-                    f"says `test = false` for the target {os.path.relpath(target, root)}"
+                    f"{os.path.relpath(path, root)} declares `mod {name};`, which this check cannot "
+                    f"follow, so a test there would go unseen: {where}"
                 )
     return problems
 
@@ -110,6 +123,12 @@ def self_test() -> int:
         ),
         ("beside a file", {"Cargo.toml": lib, "lib.rs": "mod a;", "a.rs": "mod b;", "a/b.rs": test}, ["a/b.rs"]),
         ("in a renamed module", {"Cargo.toml": lib, "lib.rs": '#[path = "x.rs"]\nmod a;', "x.rs": test}, ["x.rs"]),
+        ("in an inline module", {"Cargo.toml": lib, "lib.rs": "mod a { mod b; }", "a/b.rs": test}, ["lib.rs"]),
+        (
+            "in an inline module, with a file of the same name beside",
+            {"Cargo.toml": lib, "lib.rs": "mod a {\n    mod b;\n}", "b.rs": "", "a/b.rs": test},
+            ["lib.rs"],
+        ),
         ("an async test", {"Cargo.toml": lib, "lib.rs": "#[tokio::test]\nasync fn t() {}"}, ["lib.rs"]),
         ("a property test", {"Cargo.toml": lib, "lib.rs": "proptest! {}"}, ["lib.rs"]),
         ("a binary", {"Cargo.toml": '[[bin]]\nname = "b"\ntest = false\n', "src/main.rs": test}, ["src/main.rs"]),
