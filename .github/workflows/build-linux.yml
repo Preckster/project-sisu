@@ -834,6 +834,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test permission_page
 
+      # The search field of the settings page holds a long text in one line, inside the field, with
+      # its end in view (issue #548). The field is laid out as the window lays it out; no display
+      # and no engine are needed.
+      - name: A long text in the search field of Settings (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test settings_search_field
+
       # The page test of the site button (issue #278, docs/checks.md): a page with a tracker is
       # loaded in the engine from a server on the loopback address; the count is shown, the
       # switch turns blocking off and the tracker loads, the site is in the list, and the switch
@@ -866,15 +876,6 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
-
-      # The search field of the settings page holds a long text in one line, inside the field, with
-      # its end in view (issue #548). The field is laid out as the window lays it out; no display
-      # and no engine are needed.
-      - name: A long text in the search field of Settings (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-shell --test settings_search_field
 
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,
       # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
