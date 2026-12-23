@@ -230,12 +230,10 @@ where
                 if !cursor.is_over(layout.bounds()) {
                     return;
                 }
-                let quiet = press.held.is_empty() && said.is_empty();
                 for message in press.held.into_iter().chain(said) {
                     shell.publish(message);
                 }
-                if quiet &&
-                    !press.taken &&
+                if !press.taken &&
                     let Some(message) = &self.on_tap
                 {
                     shell.publish(message.clone());

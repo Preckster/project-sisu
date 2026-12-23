@@ -103,17 +103,20 @@ fn cards(items: &[Item], at: Option<Point>) -> (Vec<Act>, Places) {
     (said, places)
 }
 
-fn general() -> Vec<Item> {
+fn opened() -> Page {
     let context = Context::model();
     let profile = Profile::new(&context);
-    let page = Page::open(
+    Page::open(
         context,
         Keymap::model(),
         profile,
         Facts::default(),
         OpenAt::Menu,
-    );
-    describe(&page)
+    )
+}
+
+fn general() -> Vec<Item> {
+    describe(&opened())
 }
 
 fn place(places: &Places, index: usize) -> Rectangle {
@@ -139,7 +142,12 @@ fn a_tap_anywhere_on_the_row_of_a_setting_turns_its_switch() {
         // On the switch itself, and at the far left of its row, where the name is.
         for x in [drawn.x + drawn.width - 20.0, 30.0] {
             let (said, _) = cards(&items, Some(Point::new(x, drawn.center_y())));
-            assert_eq!(said, std::slice::from_ref(&item.act), "{} at {x}", item.name);
+            assert_eq!(
+                said,
+                std::slice::from_ref(&item.act),
+                "{} at {x}",
+                item.name
+            );
         }
     }
     assert!(switches > 0, "General has a switch");
@@ -160,4 +168,28 @@ fn the_button_that_puts_all_back_begins_where_the_rest_does() {
     // The button stands inside the room of its ring, which the page draws round it.
     assert_eq!(place(&places, reset).x, 0.0);
     assert_eq!(place(&places, heading).x, look::RING_WIDTH + look::RING_GAP);
+}
+
+#[test]
+fn the_cards_and_the_lines_outside_them_are_in_by_the_room_of_the_ring() {
+    let ring = look::RING_WIDTH + look::RING_GAP;
+    let items = general();
+    let (_, places) = cards(&items, None);
+    let switch = items
+        .iter()
+        .position(|item| matches!(item.kind, Kind::Switch { .. }))
+        .expect("a switch");
+    // The switch stands at the end of its row, inside the card's line.
+    let drawn = place(&places, switch);
+    assert_eq!(
+        drawn.x + drawn.width,
+        WIDTH - ring - look::EDGE_WIDTH - look::ROW_SIDE
+    );
+    // A line that is said of the page is on no card.
+    let mut line = items[switch].clone();
+    line.kind = Kind::Status;
+    line.stop = None;
+    line.depth = 1;
+    let (_, places) = cards(std::slice::from_ref(&line), None);
+    assert_eq!(place(&places, 0).x, ring);
 }
