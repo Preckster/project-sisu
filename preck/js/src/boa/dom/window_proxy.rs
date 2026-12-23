@@ -9,7 +9,8 @@
 //! It is Boa's `Proxy` of an empty object. The empty object's data says which `Window`'s global object the proxy
 //! forwards to now, so that a navigation can change that while the proxy keeps its identity. It is the `this`
 //! and the `globalThis` of the window's realm, and every value that would be the global object of a `Window` is
-//! the proxy instead ([`outer_object`]; SpiderMonkey's `ToWindowProxyIfWindow`), so that script holds no global
+//! the proxy instead ([`outer_object`]; SpiderMonkey's `ToWindowProxyIfWindow`), also the `this` of a getter or
+//! setter that a name alone reaches (our fork's topic `global-accessor-this`), so that script holds no global
 //! object of a window.
 //!
 //! **It is the boundary between origins.** Every trap, and every generated member that is called on a window
@@ -18,8 +19,26 @@
 //! check set, no other realm may. The traps are functions that run in the realm of their caller
 //! (`FunctionObjectBuilder::in_callers_realm`, our fork's topic `caller-realm`): that realm is the one that asks.
 //!
+//! So the host must not ask from the window's own realm on behalf of another page. `AutoRealm::new` and
+//! `EnterRealm` do not enter the realm of a window proxy that the current realm may not reach, and a callback
+//! interface object that is a window proxy is called in the realm of whoever gave it
+//! (`script_bindings::callback`), as SpiderMonkey's wrapper is in that page's compartment.
+//!
 //! Script that a `Window` may not be reached from gets a `SecurityError` for every operation. The members that
-//! another origin may reach (`postMessage`, `closed` and so on) stay 6e's.
+//! another origin may reach (`postMessage`, `closed` and so on) stay 6e's. What 6e must keep, each with the test
+//! that it needs:
+//!
+//! - The members are made in the realm of the page that asks, never in the asked one; the host's own calls too
+//!   (above). `other.close` is a function of the asking realm.
+//! - They are kept for each pair of realms: `other.close === other.close`.
+//! - Arguments are converted and exceptions made in the asking realm (`postMessage`'s message and transfer list).
+//! - `then`, `@@toStringTag`, `@@hasInstance` and `@@isConcatSpreadable` give `undefined`
+//!   (`CrossOriginPropertyFallback`): `Promise.resolve(other)` fulfils. Today it rejects.
+//! - `[[GetPrototypeOf]]` gives `null`, `[[SetPrototypeOf]]` is `SetImmutablePrototype`, `[[IsExtensible]]` gives
+//!   `true` and `[[PreventExtensions]]` `false`, none with a `SecurityError`: `Object.getPrototypeOf(other) === null`.
+//! - `ownKeys` is `CrossOriginOwnPropertyKeys` (the frame indices, the members, the three symbols):
+//!   `Reflect.ownKeys(other)` is that list.
+//! - `Location` (issue #626).
 //!
 //! **Known differences.** Every property that the proxy reports is `configurable: true`, also a `var` and a
 //! `[LegacyUnforgeable]` member of `Window` (ECMAScript's invariants allow no other answer about a property that
@@ -557,6 +576,21 @@ pub(crate) fn proxied_global(object: &JsObject) -> Option<JsObject> {
     window_data(object)?
         .downcast_ref::<WindowProxyData>()
         .and_then(|data| data.target.borrow().clone())
+}
+
+/// Whether `object` is a window proxy's object whose window the current realm may not reach. No realm is entered
+/// for such an object (`realm_to_enter`): the window's own realm would pass the check that the current one fails.
+pub(crate) fn is_unreachable_window_proxy(ctx: &mut Context, object: &JsObject) -> bool {
+    proxied_global(object).is_some_and(|global| may_access(ctx, &global).is_err())
+}
+
+/// Whether `object` is a window proxy's object. A callback interface object that is one is called in the realm of
+/// whoever gave it (`script_bindings::callback`), as a cross-compartment wrapper is on SpiderMonkey.
+pub fn is_window_proxy(object: *mut JSObject) -> bool {
+    std::ptr::NonNull::new(object).is_some_and(|object| {
+        // SAFETY: the caller of a callback's API holds it rooted.
+        window_data(&unsafe { object_from_raw(object) }).is_some()
+    })
 }
 
 /// The global object of the `Window` that the window proxy `proxy` points at, or null if `proxy` is not a window

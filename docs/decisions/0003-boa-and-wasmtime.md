@@ -542,6 +542,8 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 
 **The pin after it, `c8bb833edba973ae3d5a1167b1c99cd5ad62ac8b`, adds:** a native function can run in its caller's realm, which the window proxy needs for its origin check ([#625](https://github.com/preck-dev/project-sisu/issues/625), Preckster/boa#48); `split` and `replace` of a regular expression with the flag `v` move by whole code points and no `lastIndex` ends the process ([#667](https://github.com/preck-dev/project-sisu/issues/667), Preckster/boa#45); and the read of a name alone has its source position (Preckster/boa#46). Test262 was not run again with this pin for the browser; the run in pull request 45 of the fork showed no change.
 
+**The pin after it, `6f830e47b6560b03aeed6aafa01f85739e7679c9`, adds:** a getter, a setter and a proxy trap that are reached through the global object get the realm's `this`, so that script holds no global object of a window ([#625](https://github.com/preck-dev/project-sisu/issues/625), the fork's topic `global-accessor-this`). Test262 was not run again for the browser.
+
 ### What `Intl` tells a page: locale and time zone
 
 Both are fingerprinting surface, so they are the host's to choose and not the engine's.

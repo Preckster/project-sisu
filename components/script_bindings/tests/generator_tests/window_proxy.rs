@@ -27,8 +27,11 @@ use js::dom::{
     reuse_window_proxy, set_window_proxy_target, window_proxy_object, window_proxy_target,
 };
 use js::jsapi::JSObject;
+use js::jsval::UndefinedValue;
 use js::realm::AutoRealm;
 use js::rooted;
+use script_bindings::callback::{ExceptionHandling, get_callable_property_of, in_callback_realm};
+use script_bindings::js::{JS_ClearPendingException, JS_GetPendingException};
 use script_bindings::principals::{ServoJSPrincipals, set_realm_principals};
 use servo_url::{ImmutableOrigin, MutableOrigin};
 
@@ -264,6 +267,53 @@ fn a_window_of_the_same_origin_is_reached() {
             set_realm_principals(&mut realm, &ServoJSPrincipals::new::<DomTypeHolder>(&fresh));
         }
         page.check("try { other.variable; } catch (error) { return error === 'SecurityError'; } return false;");
+    });
+}
+
+/// An accessor of the global object that script reaches by a name alone gets the proxy, never the global object
+/// (our fork's topic `global-accessor-this`).
+#[test]
+fn an_accessor_read_by_a_name_alone_gets_the_window() {
+    with_window_page_in(|page, _, _| {
+        page.check(
+            "Object.defineProperty(window, 'me', {
+                 get() { return this; }, set(value) { value.seen = this; }, configurable: true });
+             const box = {};
+             me = box;
+             return me === window && typeof me === 'object' && (() => me)() === window &&
+                 eval('me') === window && box.seen === window;",
+        );
+    });
+}
+
+/// What `call_setup` and `customElements.define` do with an object that script gave is to enter its realm and read
+/// it there. For a window of another origin that must not enter the window's realm, which would pass the check.
+#[test]
+fn entering_the_realm_of_a_window_of_another_origin_reads_nothing_of_it() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        for (their_origin, refused) in [(&stranger, true), (origin, false)] {
+            let _other = other_window(page, their_origin);
+            let proxy = page.eval_object("other");
+            rooted!(&in(page.cx()) let proxy = proxy);
+            page.in_the_realm(|cx| {
+                // SAFETY: the proxy is rooted above.
+                let found = unsafe {
+                    in_callback_realm(
+                        cx,
+                        proxy.get(),
+                        ExceptionHandling::Rethrow,
+                        |_| unreachable!(),
+                        |cx| get_callable_property_of(cx, proxy.get(), c"answer").is_ok(),
+                    )
+                };
+                assert_eq!(found, !refused);
+                rooted!(&in(cx) let mut exception = UndefinedValue());
+                assert_eq!(JS_GetPendingException(cx, exception.handle_mut()), refused);
+                JS_ClearPendingException(cx);
+            });
+        }
     });
 }
 

@@ -169,9 +169,9 @@ pub use self::weak::{
 };
 pub(crate) use self::window_proxy::outer_object;
 #[cfg(target_pointer_width = "64")]
-pub(crate) use self::window_proxy::proxied_global;
+pub(crate) use self::window_proxy::{is_unreachable_window_proxy, proxied_global};
 pub use self::window_proxy::{
-    WindowAccessCheck, check_window_access, new_window_proxy_object, reuse_window_proxy,
+    WindowAccessCheck, check_window_access, is_window_proxy, new_window_proxy_object, reuse_window_proxy,
     set_window_access_check, set_window_proxy_target, window_proxy_object, window_proxy_target,
 };
 pub use self::world::{

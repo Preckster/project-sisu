@@ -15,6 +15,7 @@
 
 use js::context::JSContext;
 use js::dom::interface::{Context, JsObject, JsResult, native_call};
+use js::error::throw_type_error;
 use js::interop::object_to_pointer;
 use js::realm::{AutoRealm, CurrentRealm};
 use js::rooted;
@@ -29,6 +30,11 @@ use crate::principals::realm_principals;
 pub fn check<D: DomTypes>(context: &mut Context, target: &JsObject) -> JsResult<()> {
     native_call(context, |cx| {
         if !same_origin_domain(cx, target) {
+            // A realm without principals is no page's: it may have no global that could make a `DOMException`.
+            if realm_principals(cx).is_none() {
+                throw_type_error(cx, c"this window may not be reached from here");
+                return;
+            }
             let mut realm = CurrentRealm::assert(cx);
             let global = D::GlobalScope::from_current_realm(&mut realm);
             let error = Error::Security(Some("This window is of another origin".into()));
