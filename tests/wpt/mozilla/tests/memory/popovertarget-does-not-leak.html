@@ -1,7 +1,9 @@
 <!DOCTYPE html>
+<meta name="timeout" content="long">
 <title>popoverTargetElement does not keep elements alive</title>
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>
+<script src="resources/leak-helpers.js"></script>
 <body>
 <script>
 function setupPopovertarget() {
@@ -16,9 +18,7 @@ function setupPopovertarget() {
 // Takes a callback so that no strong reference to the element exists
 async function assert_element_is_collected(createElement) {
   const weakRef = new WeakRef(createElement());
-  await TestUtils.gc();
-  await TestUtils.gc();
-  assert_equals(weakRef.deref(), undefined);
+  assert_true(await isCollected(weakRef));
 }
 
 promise_test(async () => {
