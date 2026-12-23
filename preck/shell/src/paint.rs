@@ -309,14 +309,6 @@ impl Paint {
         }
     }
 
-    /// The line under the toolbar.
-    pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
-        move |_| container::Style {
-            background: Some(Background::Color(self.colour(Role::Edge))),
-            ..container::Style::default()
-        }
-    }
-
     /// The line that moves along the lower edge of the toolbar while a page loads (rule NG1): one
     /// colour, of the palette, with no edge.
     pub fn loading(self) -> impl Fn(&Theme) -> container::Style {
