@@ -55,5 +55,8 @@ fn test_proxy_configuration_is_of_one_change() {
     writer.join().unwrap();
 
     assert!(mixed.is_none(), "parts of two changes: {mixed:?}");
-    assert!(seen[0] > 0 && seen[1] > 0, "the writer never came in between: {seen:?}");
+    assert!(
+        seen[0] > 0 && seen[1] > 0,
+        "the writer never came in between: {seen:?}"
+    );
 }
