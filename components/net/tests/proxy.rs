@@ -651,6 +651,72 @@ fn test_websocket_goes_through_the_proxy() {
     }
 }
 
+/// A proxy that opens one tunnel. It gives the head of the `CONNECT`, and then what comes through
+/// the tunnel first: the head of a request, or the single byte that starts a TLS handshake.
+fn tunnelling_proxy() -> (String, Receiver<String>, Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (connect_sender, connects) = channel();
+    let (inside_sender, inside) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let _ = connect_sender.send(read_head(&mut stream).unwrap());
+        stream.write_all(TUNNEL.as_bytes()).unwrap();
+        let mut first = vec![0];
+        stream.read_exact(&mut first).unwrap();
+        // 0x16 is a TLS handshake record; anything else is read on as a request head.
+        if first[0] != 0x16 {
+            first.extend(read_head(&mut stream).unwrap().into_bytes());
+        }
+        let _ = inside_sender.send(first);
+    });
+    (address, connects, inside)
+}
+
+/// The whole of a WebSocket goes to the proxy, to a destination that could be reached directly and
+/// to one whose name only the proxy is given: the `ws:` handshake and the TLS of `wss:` are inside
+/// the tunnel. The password of the proxy is in the `CONNECT` and not in the tunnel.
+#[test]
+fn test_websocket_reaches_only_the_proxy() {
+    let (port, reached) = trap();
+    for scheme in ["ws", "wss"] {
+        for host in ["127.0.0.1", "destination.invalid"] {
+            let (address, connects, inside) = tunnelling_proxy();
+            let proxy = format!("http://user:secret@{address}");
+            open_websocket(
+                system(&[("all_proxy", &proxy)]),
+                &format!("{scheme}://{host}:{port}/chat"),
+            );
+
+            let connect = connects.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(
+                connect.starts_with(&format!("CONNECT {host}:{port} HTTP/1.1\r\n")),
+                "{connect}"
+            );
+            assert_eq!(
+                lines_named(&connect, &["proxy-authorization"]),
+                ["Proxy-Authorization: Basic dXNlcjpzZWNyZXQ="],
+            );
+
+            let inside = inside.recv_timeout(Duration::from_secs(10)).unwrap();
+            if scheme == "wss" {
+                assert_eq!(inside, [0x16]);
+            } else {
+                let handshake = String::from_utf8(inside).unwrap();
+                assert!(handshake.starts_with("GET /chat "), "{handshake}");
+                assert!(
+                    lines_named(&handshake, &["proxy-authorization", "authorization"]).is_empty(),
+                    "{handshake}"
+                );
+            }
+        }
+    }
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn test_websocket_without_a_proxy_is_direct() {
     let (port, reached) = trap();
