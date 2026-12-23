@@ -874,6 +874,20 @@ A request body that is collected before it is sent is not sent at all when it is
 
 **Should the router also survive a panic in a callback?** As a second line of defence, **yes**, in our `ipc-channel` fork and as a change of its own: catch the panic, drop that one route and never call its callback again, and log it. For: the table above is only as good as the last reading of it, every merge of Servo may add an `unwrap`, and the cost of one that is missed is every page. Against: a callback that panicked may have left a lock poisoned or a count wrong, and a router that goes on can hide the fault from a test. It does not replace the handling here: a dropped route would neither fail the WebSocket nor count the message. Not built here.
 
+**Mutants** (Linux, each taken out alone; the five tests are `components/net/tests/unreadable_messages.rs`). All nine are caught:
+
+| Taken out or changed | Tests that fail |
+| --- | --- |
+| The fix in both callbacks (`expect` and `unwrap` as before) | the four that send a message that cannot be read |
+| `resource::rule` writes no report into the request | all five |
+| `resource::rule` keeps a report that the process put there | the one about what a process writes |
+| The WebSocket's message is not counted | both WebSocket tests |
+| The body's chunk is not counted | both body tests |
+| The WebSocket sends no failure event | the open WebSocket |
+| The body's failure does not end the fetch | the streamed body |
+| A collected body that is not whole is closed as if it were | the collected body |
+| A collected body that is not whole is waited for | the collected body |
+
 ### 4.2 One arm at a time
 
 A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 15 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:
