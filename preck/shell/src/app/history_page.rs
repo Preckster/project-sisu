@@ -37,10 +37,15 @@ impl App {
     }
 
     /// Does what the form asked for besides the history, which the page cleared itself (rule
-    /// CL2): the cookies and site data and the cache through the engine, the list of downloads,
-    /// and the answers given to sites. Nothing is sent (rule CL5).
+    /// CL2): the cookies and site data and the cache through the engine, the pages of closed tabs
+    /// that the engine keeps, the list of downloads, and the answers given to sites. Nothing is
+    /// sent (rule CL5).
     fn carry_out_clearing(&mut self, request: Request) {
         if let Some(engine) = &self.engine {
+            // Whatever the range: the list does not keep the time of a visit.
+            if request.has(Data::History) {
+                engine.forget_closed_tabs();
+            }
             if request.has(Data::Cookies) {
                 engine.clear_cookies_and_site_data();
             }
