@@ -479,8 +479,11 @@ pub fn page<'a, M: Clone + 'a>(
         );
     }
     let main = scrollable(main).id(MAIN_ID).width(Fill).height(Fill);
-    let content = container(column![top, main].spacing(look::GAP * 2.0))
-        .padding(look::PAGE_PADDING)
+    let top = container(top)
+        .padding([0.0, half - ring])
+        .max_width(look::PAGE_COLUMN * 1.5);
+    let content = container(column![top, main])
+        .padding([look::PAGE_PADDING, half])
         .width(Fill)
         .height(Fill);
     if categories.is_empty() && library.is_empty() {
