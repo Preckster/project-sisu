@@ -283,10 +283,10 @@ fn is_cut_off_in_handshake(error: &BoxError) -> bool {
         .is_some_and(|inner| {
             matches!(
                 inner.kind(),
-                io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::UnexpectedEof
+                io::ErrorKind::ConnectionReset |
+                    io::ErrorKind::ConnectionAborted |
+                    io::ErrorKind::BrokenPipe |
+                    io::ErrorKind::UnexpectedEof
             )
         })
 }
@@ -409,8 +409,8 @@ pub fn local_roots() -> Vec<CertificateDer<'static>> {
     let roots = store
         .certs()
         .filter(|certificate| {
-            certificate.is_time_valid().unwrap_or(false)
-                && match certificate.valid_uses() {
+            certificate.is_time_valid().unwrap_or(false) &&
+                match certificate.valid_uses() {
                     Ok(ValidUses::All) => true,
                     Ok(ValidUses::Oids(uses)) => {
                         uses.iter().any(|oid| oid == SERVER_AUTHENTICATION)
@@ -501,8 +501,8 @@ pub fn trusted_roots(
     );
     root_store.roots.retain(|root| {
         !distrusted_roots.roots.iter().any(|distrusted| {
-            distrusted.subject == root.subject
-                && distrusted.subject_public_key_info == root.subject_public_key_info
+            distrusted.subject == root.subject &&
+                distrusted.subject_public_key_info == root.subject_public_key_info
         })
     });
     root_store
