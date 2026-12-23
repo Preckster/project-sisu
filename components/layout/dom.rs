@@ -521,6 +521,8 @@ pub(crate) trait NodeExt<'dom> {
     fn is_html_br_element(&self) -> bool;
     /// Return true if the element is an HTML `<wbr>` element.
     fn is_html_wbr_element(&self) -> bool;
+    /// Return true if the element is an HTML `<fieldset>` element.
+    fn is_html_fieldset_element(&self) -> bool;
     /// Returns the relevant data wrapping into respective struct and its size in pixels.
     fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>)>;
     fn as_canvas(&self) -> Option<(CanvasInfo, PhysicalSize<f64>)>;
@@ -603,6 +605,11 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
     fn is_html_wbr_element(&self) -> bool {
         self.as_html_element()
             .is_some_and(|element| element.local_name() == &local_name!("wbr"))
+    }
+
+    fn is_html_fieldset_element(&self) -> bool {
+        self.as_html_element()
+            .is_some_and(|element| element.local_name() == &local_name!("fieldset"))
     }
 
     fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>)> {
@@ -930,8 +937,13 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
         // TODO: Use a `LazyCell` once `LazyCell::into_inner()` stabilizes.
         let contents = OnceCell::new();
         let compute_contents = || Contents::for_element(info.node, layout_context);
-        let display =
-            || display.used_value_for_contents(contents.get_or_init(compute_contents), &info);
+        let display = || {
+            display.used_value_for_contents(
+                contents.get_or_init(compute_contents),
+                &info,
+                layout_context,
+            )
+        };
         match layout_box {
             LayoutBox::DisplayContents(..) => false,
             LayoutBox::BlockLevel(block_level) => {
@@ -1028,7 +1040,10 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
                 let mut flex_level_box = flex_level_box.borrow_mut();
                 match &mut *flex_level_box {
                     FlexLevelBox::FlexItem(flex_item_box) => {
+                        // A child of a `-webkit-box` may stop being block-level. The box is then
+                        // no longer a flex container, so it has to be built again.
                         if info.style.get_box().position.is_absolutely_positioned() ||
+                            box_style.display.outside() != StyloDisplayOutside::Block ||
                             !flex_item_box.style().order_equals(&info.style)
                         {
                             return false;

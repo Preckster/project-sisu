@@ -864,6 +864,20 @@ fn check_using(
     }
 }
 
+/// Whether the process had the right to send `message`, which was read after its record was
+/// closed ([`crate::gate::Late`]): [`check`]. The number of a request that it had the right to
+/// make is noted, so that the `Cancel` that follows it is not counted either.
+pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
+    let honest = check(record, message).is_ok();
+    if honest &&
+        let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
+            message
+    {
+        record.note_request(builder.id);
+    }
+    honest
+}
+
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for
 /// ever: a request gets a network error, a cookie question gets an empty answer. What has no one
 /// waiting is dropped, and a reply channel in it closes.

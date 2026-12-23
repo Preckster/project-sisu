@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Text with a link, bold words and line breaks stays one text in a -webkit-box</title>
+<link rel="match" href="line-clamp-webkit-box-inline-content-ref.html">
+<style>
+  div { display: -webkit-box; width: 300px; margin-bottom: 8px; font: 16px/20px monospace; }
+  .vertical { -webkit-box-orient: vertical; -webkit-line-clamp: none; }
+</style>
+<div class="vertical">Some text with <a href="#">a link</a> and <b>bold words</b> in the middle of it.</div>
+<div>Some text with <a href="#">a link</a> and <b>bold words</b> in the middle of it.</div>
+<div class="vertical">one<br>two<br>three</div>
+<div>one<br>two<br>three</div>
