@@ -1532,6 +1532,9 @@ fn kept_preload_bytes(servo_test: &ServoTest) -> usize {
 #[test]
 fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
     const SIZE: usize = 100_000;
+    // For the whole test, and before the runner ends it after 20 seconds (`.config/nextest.toml`),
+    // so that a failure shows its own message.
+    let deadline = Instant::now() + Duration::from_secs(15);
     let servo_test = ServoTest::new();
     let handler =
         move |request: HyperRequest<Incoming>,
@@ -1553,7 +1556,6 @@ fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
     servo_test.spin(move || !delegate.load_status_changed.get());
 
     // The answer comes on its own time, after the page has loaded or before.
-    let deadline = Instant::now() + Duration::from_secs(30);
     while kept_preload_bytes(&servo_test) < SIZE {
         assert!(Instant::now() < deadline, "the preload was not kept");
     }
@@ -1564,7 +1566,6 @@ fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
         "document.querySelector('iframe').remove(); true",
     );
     assert_eq!(removed, Ok(Boolean(true)));
-    let deadline = Instant::now() + Duration::from_secs(30);
     while kept_preload_bytes(&servo_test) > 0 {
         assert!(
             Instant::now() < deadline,
