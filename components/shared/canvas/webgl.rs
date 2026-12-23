@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Deref;
+use std::time::Duration;
 
 use euclid::default::{Rect, Size2D};
 use glow::{
@@ -38,6 +39,14 @@ where
 {
     servo_base::generic_channel::channel()
 }
+
+/// `MAX_CLIENT_WAIT_TIMEOUT_WEBGL`: the longest that a `ClientWaitSync` may wait. The page is told
+/// it, and the first process's gate and the WebGL thread hold a content process to it.
+///
+/// It is zero, so a page can ask whether a fence is signalled and cannot wait for it. The thread
+/// that would wait is shared by every page, and waits of any length can be sent one after another.
+/// WebGL allows a limit of zero (WebGL 2.0, section 5, "clientWaitSync"), and Chromium has it.
+pub const MAX_CLIENT_WAIT_TIMEOUT_WEBGL: Duration = Duration::ZERO;
 
 /// Entry point channel type used for sending WebGLMsg messages to the WebGL renderer.
 #[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]

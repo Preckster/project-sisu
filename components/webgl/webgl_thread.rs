@@ -38,12 +38,13 @@ use servo_canvas_traits::webgl;
 use servo_canvas_traits::webgl::WebXRCommand;
 use servo_canvas_traits::webgl::{
     ActiveAttribInfo, ActiveUniformBlockInfo, ActiveUniformInfo, AlphaTreatment,
-    GLContextAttributes, GLLimits, GlType, InternalFormatIntVec, ProgramLinkInfo, TexDataType,
-    TexFormat, WebGLBufferId, WebGLChan, WebGLCommand, WebGLCommandBacktrace, WebGLContextId,
-    WebGLCreateContextResult, WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg,
-    WebGLMsgSender, WebGLProgramId, WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion,
-    WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
-    YAxisTreatment, bytes_per_pixel, tex_upload_len,
+    GLContextAttributes, GLLimits, GlType, InternalFormatIntVec, MAX_CLIENT_WAIT_TIMEOUT_WEBGL,
+    ProgramLinkInfo, TexDataType, TexFormat, WebGLBufferId, WebGLChan, WebGLCommand,
+    WebGLCommandBacktrace, WebGLContextId, WebGLCreateContextResult,
+    WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg, WebGLMsgSender, WebGLProgramId,
+    WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion, WebGLSamplerId, WebGLShaderId, WebGLSyncId,
+    WebGLTextureId, WebGLVersion, WebGLVertexArrayId, YAxisTreatment, bytes_per_pixel,
+    tex_upload_len,
 };
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{
@@ -2045,7 +2046,13 @@ impl WebGLImpl {
                 sender.send_or_warn(value);
             },
             WebGLCommand::ClientWaitSync(sync_id, flags, timeout, ref sender) => {
-                let value = unsafe { gl.client_wait_sync(sync_id.glow(), flags, timeout as _) };
+                let value = match client_wait_timeout(timeout) {
+                    Some(timeout) => unsafe { gl.client_wait_sync(sync_id.glow(), flags, timeout) },
+                    None => {
+                        warn!("ClientWaitSync: refused a wait of {timeout} ns");
+                        gl::WAIT_FAILED
+                    },
+                };
                 sender.send_or_warn(value);
             },
             WebGLCommand::WaitSync(sync_id, flags, timeout) => {
@@ -4032,11 +4039,39 @@ fn read_pixels_bytes_per_pixel(format: u32, pixel_type: u32) -> Option<usize> {
     }
 }
 
+/// The time limit of a `ClientWaitSync` as `glow` takes it, or `None` if it is longer than the page
+/// is told that it may be. `glow` takes an `i32` and hands the driver a `u64`: a number cut down
+/// to 32 bits with the top one set would become a wait without end, for every page
+/// (docs/design/process-broker.md, F39 (h)).
+fn client_wait_timeout(nanoseconds: u64) -> Option<i32> {
+    if u128::from(nanoseconds) > MAX_CLIENT_WAIT_TIMEOUT_WEBGL.as_nanos() {
+        return None;
+    }
+    i32::try_from(nanoseconds).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use servo_canvas_traits::webgl::{TexDataType, TexFormat};
 
     use super::*;
+
+    /// Check 34 (#858): the driver is given the number that the process sent, or none.
+    #[test]
+    fn check_34_the_time_limit_of_a_wait_keeps_its_value_or_is_refused() {
+        assert_eq!(client_wait_timeout(0), Some(0));
+        for refused in [
+            1,
+            1_000_000_000,
+            0x7FFF_FFFF,
+            0x8000_0000,
+            0xFFFF_FFFF,
+            0x1_0000_0000,
+            u64::MAX,
+        ] {
+            assert_eq!(client_wait_timeout(refused), None, "{refused} ns");
+        }
+    }
 
     /// `prepare_pixels` of a 2 by 2 upload with `len` bytes, aligned to 4 unless said.
     fn prepare(
@@ -4878,6 +4913,37 @@ mod tests {
             context.apply(upload(65_535, 16_384));
             assert_eq!(context.error(), gl::NO_ERROR);
             assert_eq!(context.read_pixels(), 16_384);
+        }
+
+        /// A `ClientWaitSync` that asks whether the fence is signalled reaches GL; one that would
+        /// wait does not. The fence is signalled, so that a wait that is made answers at once, and
+        /// with another answer than a refusal.
+        #[test]
+        fn check_34_a_wait_for_a_fence_is_no_longer_than_the_page_is_told() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::FenceSync(sender));
+            let sync = receiver.recv().expect("a fence");
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::Finish(sender));
+            receiver.recv().expect("an answer");
+
+            let mut wait = |timeout| {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::ClientWaitSync(sync, 0, timeout, sender));
+                receiver.recv().expect("an answer")
+            };
+            assert_eq!(wait(0), gl::ALREADY_SIGNALED);
+            for timeout in [
+                1,
+                1_000_000_000,
+                0x8000_0000,
+                0xFFFF_FFFF,
+                0x1_0000_0000,
+                u64::MAX,
+            ] {
+                assert_eq!(wait(timeout), gl::WAIT_FAILED, "{timeout} ns");
+            }
         }
 
         /// A draw that reads from the address that the process names, rather than from a buffer,
