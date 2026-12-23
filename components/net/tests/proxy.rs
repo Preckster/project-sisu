@@ -411,35 +411,137 @@ fn open_websocket(config: ProxyConfig, url: &str) -> Response {
 
 const TUNNEL: &str = "HTTP/1.1 200 Connection established\r\n\r\n";
 
+const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// The lines of a request head that start with one of `names`, in any case. They are sorted:
+/// the order of the headers means nothing.
+fn lines_named<'a>(head: &'a str, names: &[&str]) -> Vec<&'a str> {
+    let mut lines: Vec<&str> = head
+        .split("\r\n")
+        .filter(|line| {
+            names.iter().any(|name| {
+                line.split_once(':')
+                    .is_some_and(|(found, _)| found.eq_ignore_ascii_case(name))
+            })
+        })
+        .collect();
+    lines.sort_unstable();
+    lines
+}
+
 #[test]
-fn test_fetch_through_the_proxy_of_the_environment() {
-    let (address, heads) = fake_proxy(&[
-        TUNNEL,
-        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-    ]);
-    let url = format!("http://user:secret@{address}");
-    // Only the proxy can answer for this name.
+fn test_http_is_asked_of_the_proxy_in_absolute_form() {
+    for (url, line, host) in [
+        (
+            "http://destination.invalid/page?q=1",
+            "GET http://destination.invalid/page?q=1 HTTP/1.1",
+            "destination.invalid",
+        ),
+        (
+            "http://destination.invalid:8001/",
+            "GET http://destination.invalid:8001/ HTTP/1.1",
+            "destination.invalid:8001",
+        ),
+        // Neither the user name and password of the address nor the fragment is for the proxy.
+        (
+            "http://name:word@destination.invalid/page#part",
+            "GET http://destination.invalid/page HTTP/1.1",
+            "destination.invalid",
+        ),
+    ] {
+        let (address, heads) = fake_proxy(&[OK]);
+        let proxy = format!("http://user:secret@{address}");
+        // Only the proxy can answer for this name.
+        let response = get(system(&[("http_proxy", &proxy)]), url);
+        assert!(response.get_network_error().is_none(), "{response:?}");
+
+        let head = heads.recv().unwrap();
+        assert_eq!(head.split("\r\n").next(), Some(line), "{head}");
+        assert_eq!(
+            lines_named(&head, &["host", "proxy-authorization"]),
+            [
+                format!("Host: {host}").as_str(),
+                "Proxy-Authorization: Basic dXNlcjpzZWNyZXQ="
+            ],
+            "{head}"
+        );
+    }
+}
+
+#[test]
+fn test_https_is_tunnelled_to_the_port_of_the_destination() {
+    for (url, authority) in [
+        (
+            "https://destination.invalid/page",
+            "destination.invalid:443",
+        ),
+        (
+            "https://destination.invalid:8443/page",
+            "destination.invalid:8443",
+        ),
+    ] {
+        let (address, heads) = fake_proxy(&[TUNNEL]);
+        let proxy = format!("http://user:secret@{address}");
+        get(system(&[("https_proxy", &proxy)]), url);
+
+        assert_eq!(
+            heads.recv().unwrap(),
+            format!(
+                "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\
+                 Proxy-Authorization: Basic dXNlcjpzZWNyZXQ=\r\n\r\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn test_the_password_of_the_proxy_is_not_given_to_a_destination() {
+    // The destination is an exception, so the request goes to it directly.
+    let (address, heads) = fake_proxy(&[OK]);
+    let dead = format!("http://user:secret@{}", nothing_listens());
     let response = get(
-        system(&[("http_proxy", &url)]),
-        "http://destination.invalid/page",
+        system(&[("http_proxy", &dead), ("no_proxy", "127.0.0.1")]),
+        &format!("http://{address}/page"),
     );
     assert!(response.get_network_error().is_none(), "{response:?}");
 
-    let connect = heads.recv().unwrap();
+    let head = heads.recv().unwrap();
+    assert!(head.starts_with("GET /page HTTP/1.1\r\n"), "{head}");
     assert!(
-        connect.starts_with("CONNECT destination.invalid:"),
-        "{connect}"
+        lines_named(&head, &["proxy-authorization", "authorization"]).is_empty(),
+        "{head}"
     );
-    assert!(
-        connect.contains("Proxy-Authorization: Basic dXNlcjpzZWNyZXQ=\r\n"),
-        "{connect}"
+}
+
+/// A 407 to a request that the proxy was asked to forward is the proxy's own. It fails the
+/// request: it is not a page, and the password prompt for it is not built.
+#[test]
+fn test_a_407_of_the_proxy_fails_a_forwarded_request() {
+    let (address, _heads) = fake_proxy(&["HTTP/1.1 407 Proxy Authentication Required\r\n\
+         Proxy-Authenticate: Basic\r\nContent-Length: 0\r\n\r\n"]);
+    let response = get(manual(&address, ""), "http://destination.invalid/");
+    assert_eq!(
+        response.get_network_error(),
+        Some(&NetworkError::HttpError(
+            "The proxy asks for a user name and password, or did not accept them, so the \
+             page was not loaded."
+                .into()
+        ))
     );
-    let request = heads.recv().unwrap();
-    assert!(request.starts_with("GET /page "), "{request}");
-    assert!(
-        !request.to_lowercase().contains("proxy-authorization"),
-        "{request}"
+}
+
+/// What the proxy answers for an `http:` address, an error too, is the answer to the request.
+#[test]
+fn test_an_error_of_the_proxy_to_a_forwarded_request_is_its_answer() {
+    let (address, _heads) =
+        fake_proxy(&["HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
+    let (port, reached) = trap();
+    let response = get(manual(&address, ""), &format!("http://127.0.0.1:{port}/"));
+    assert_eq!(
+        response.actual_response().status,
+        http::StatusCode::BAD_GATEWAY
     );
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -457,7 +559,6 @@ fn test_fetch_of_an_exception_is_direct() {
 fn test_a_proxy_that_fails_never_leads_to_a_direct_connection() {
     let failing = [
         nothing_listens(),
-        fake_proxy(&["HTTP/1.1 502 Bad Gateway\r\n\r\n"]).0,
         fake_proxy(&["HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"]).0,
         fake_proxy(&["this is not HTTP\r\n\r\n"]).0,
         fake_proxy(&[""]).0,

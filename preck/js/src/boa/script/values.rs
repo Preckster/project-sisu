@@ -491,7 +491,7 @@ pub mod rust {
     }
 
     /// An uncaught exception, as the page's error handler is told of it (`mozjs::rust::ErrorInfo`).
-    #[derive(Debug, Default)]
+    #[derive(Clone, Debug, Default)]
     pub struct ErrorInfo {
         /// The message.
         pub message: String,

@@ -5,9 +5,10 @@
 //! The client storage registry: storage sheds, shelves, buckets, bottles and the databases created
 //! in them, persisted in a SQLite database.
 
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
@@ -50,7 +51,42 @@ pub trait RegistryEngine {
 pub struct SqliteEngine {
     connection: Connection,
     base_dir: PathBuf,
+    /// For an engine that writes no file: a connection to each database, which keeps it in
+    /// memory while no one else has it open. `None` for an engine that creates directories.
+    in_memory: Option<HashMap<PathBuf, Connection>>,
 }
+
+/// What the "directory" of a database of [`SqliteEngine::without_files`] begins with. It names
+/// no place on disk.
+const IN_MEMORY_DIRECTORY: &str = "/vedro-memory/";
+
+/// What to open with SQLite for the database whose directory is `directory`, as
+/// [`RegistryEngine::create_database`] gave it: a file in the directory, or, if the engine
+/// writes no file, a database in memory that every connection of this process shares by name.
+pub fn database_in(directory: &Path, file_name: &str) -> PathBuf {
+    match directory.to_str() {
+        Some(name) if name.starts_with(IN_MEMORY_DIRECTORY) => {
+            PathBuf::from(format!("file:{name}/{file_name}?vfs=memdb"))
+        },
+        _ => directory.join(file_name),
+    }
+}
+
+/// Stop SQLite from writing files of its own for a database that is held in memory: the journal
+/// of a transaction, and the temporary tables of a large statement. Does nothing for a database
+/// that is a file.
+pub fn keep_in_memory(connection: &Connection, database: &Path) -> rusqlite::Result<()> {
+    if database
+        .to_str()
+        .is_some_and(|database| database.ends_with("?vfs=memdb"))
+    {
+        connection.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")?;
+    }
+    Ok(())
+}
+
+/// The file name of the one database that lives in a database's directory.
+pub const DATABASE_FILE: &str = "indexeddb.sqlite";
 
 impl SqliteEngine {
     pub fn new(base_dir: PathBuf) -> rusqlite::Result<Self> {
@@ -60,6 +96,20 @@ impl SqliteEngine {
         Ok(SqliteEngine {
             connection,
             base_dir,
+            in_memory: None,
+        })
+    }
+
+    /// Creates a registry that writes no file: it and the databases created in it are held in
+    /// memory, and are gone when it is dropped and every connection to them is closed.
+    pub fn without_files() -> rusqlite::Result<Self> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch("PRAGMA temp_store = MEMORY;")?;
+        Self::init(&connection)?;
+        Ok(SqliteEngine {
+            connection,
+            base_dir: PathBuf::from(IN_MEMORY_DIRECTORY),
+            in_memory: Some(HashMap::new()),
         })
     }
 
@@ -73,6 +123,7 @@ impl SqliteEngine {
         Ok(SqliteEngine {
             connection,
             base_dir,
+            in_memory: None,
         })
     }
 
@@ -369,7 +420,11 @@ fn set_bucket_mode(bucket_id: i64, mode: BucketMode, tx: &Transaction) -> rusqli
 ///
 /// This cannot be an exact amount as user agents might, and are encouraged to, use deduplication,
 /// compression, and other techniques that obscure exactly how much bytes a storage shelf uses.
-fn storage_usage_for_bucket(bucket_id: i64, tx: &Transaction) -> Result<u64, String> {
+fn storage_usage_for_bucket(
+    bucket_id: i64,
+    in_memory: Option<&HashMap<PathBuf, Connection>>,
+    tx: &Transaction,
+) -> Result<u64, String> {
     let mut stmt = tx
         .prepare(
             "SELECT directories.path
@@ -386,9 +441,19 @@ fn storage_usage_for_bucket(bucket_id: i64, tx: &Transaction) -> Result<u64, Str
 
     let mut usage = 0_u64;
     for path in rows {
-        usage += directory_size(&PathBuf::from(path.map_err(|error| error.to_string())?))?;
+        let path = PathBuf::from(path.map_err(|error| error.to_string())?);
+        usage += match in_memory.and_then(|databases| databases.get(&path)) {
+            Some(database) => database_size(database).map_err(|error| error.to_string())?,
+            None => directory_size(&path)?,
+        };
     }
     Ok(usage)
+}
+
+fn database_size(database: &Connection) -> rusqlite::Result<u64> {
+    let pages: i64 = database.query_row("PRAGMA page_count;", [], |row| row.get(0))?;
+    let page_size: i64 = database.query_row("PRAGMA page_size;", [], |row| row.get(0))?;
+    Ok(pages.saturating_mul(page_size).try_into().unwrap_or(0))
 }
 
 /// <https://storage.spec.whatwg.org/#storage-quota>
@@ -465,12 +530,15 @@ impl RegistryEngine for SqliteEngine {
         }
 
         let dir = Uuid::new_v4().to_string();
-        let cluster = dir.chars().last().unwrap();
-        let path = self
-            .base_dir
-            .join("bottles")
-            .join(cluster.to_string())
-            .join(dir);
+        let path = if self.in_memory.is_some() {
+            PathBuf::from(format!("{IN_MEMORY_DIRECTORY}{dir}"))
+        } else {
+            let cluster = dir.chars().last().unwrap();
+            self.base_dir
+                .join("bottles")
+                .join(cluster.to_string())
+                .join(dir)
+        };
 
         let path_str = path.to_str().ok_or_else(|| {
             ClientStorageError::Internal(rusqlite::Error::InvalidParameterName(String::from(
@@ -486,7 +554,14 @@ impl RegistryEngine for SqliteEngine {
 
         tx.commit().map_err(ClientStorageError::Internal)?;
 
-        std::fs::create_dir_all(&path).map_err(|_| ClientStorageError::DirectoryCreationFailed)?;
+        match &mut self.in_memory {
+            Some(databases) => {
+                let database = Connection::open(database_in(&path, DATABASE_FILE))?;
+                databases.insert(path.clone(), database);
+            },
+            None => std::fs::create_dir_all(&path)
+                .map_err(|_| ClientStorageError::DirectoryCreationFailed)?,
+        }
 
         Ok((path, true))
     }
@@ -526,7 +601,13 @@ impl RegistryEngine for SqliteEngine {
         // Delete the directory on disk.
         // Note: on Windows this needs to be done outside of the transaction,
         // because the transaction holds a file lock.
-        std::fs::remove_dir_all(&path).map_err(|_| ClientStorageError::DirectoryDeletionFailed)?;
+        match &mut self.in_memory {
+            Some(databases) => {
+                databases.remove(Path::new(&path));
+            },
+            None => std::fs::remove_dir_all(&path)
+                .map_err(|_| ClientStorageError::DirectoryDeletionFailed)?,
+        }
 
         Ok(())
     }
@@ -632,7 +713,8 @@ impl RegistryEngine for SqliteEngine {
         let shelf = obtain_a_local_storage_shelf(origin, &tx)?;
 
         // Let usage be storage usage for shelf.
-        let usage = storage_usage_for_bucket(shelf.default_bucket_id, &tx)?;
+        let usage =
+            storage_usage_for_bucket(shelf.default_bucket_id, self.in_memory.as_ref(), &tx)?;
         // Let quota be storage quota for shelf.
         let quota = storage_quota_for_bucket(shelf.default_bucket_id, &tx)?;
 

@@ -17,6 +17,9 @@
 #                                   for Windows, where the lockdown writes no line (issue #633)
 #   check-page.sh same  A.png B.png                 the two files are the same bytes
 #
+# PAGE can be `http:` and the name of the file: python3 then serves this folder on a free port of 127.0.0.1 for the
+# run, for a page that needs an origin (build-check-stubs.html, issue 631). Arguments after PAGE are servoshell's.
+#
 # Since issue 540 the folder also has build-check-slots.html, which has a <details> with content and a shadow tree
 # with a slotted node: the nodes that layout reads through a slot (a Boa build once read them through a cast that is
 # undefined behaviour).
@@ -42,17 +45,34 @@ is_png() {
     [[ "$(head -c 8 "${1}" | od -An -tx1 | tr -d ' \n')" == "89504e470d0a1a0a" ]]
 }
 
+# Serves this folder until the script ends, and sets `served` to its address.
+serve() {
+    local log="${1}" port=""
+    python3 -u -m http.server --bind 127.0.0.1 --directory "${here}" 0 >"${log}" 2>&1 &
+    # shellcheck disable=SC2064 # The process of now.
+    trap "kill ${!}" EXIT
+    for _ in $(seq 100); do
+        port="$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "${log}")"
+        [[ -z "${port}" ]] || break
+        sleep 0.1
+    done
+    [[ -n "${port}" ]] || fail "python3 did not serve ${here}: $(cat "${log}")"
+    served="http://127.0.0.1:${port}"
+}
+
 render() {
-    local mode="${1}" program="${2}" output="${3}" page="${here}/${4:-build-check.html}"
-    local options=(--headless --exit --output "${output}")
+    local mode="${1}" program="${2}" output="${3}" page="${4:-build-check.html}"
+    local options=(--headless --exit --output "${output}" "${@:5}")
     if [[ "${mode}" != plain ]]; then
         options=(--multiprocess --sandbox "${options[@]}")
     fi
-    local log="${output}.log"
-    local url="file://${page}"
+    local log="${output}.log" url="file://${here}/${page}"
+    if [[ "${page}" == http:* ]]; then
+        serve "${output}.server.log"
+        url="${served}/${page#http:}"
     # Git's bash on Windows names a folder /d/a/..., which the program does not know.
-    if command -v cygpath >/dev/null; then
-        url="file:///$(cygpath -m "${page}")"
+    elif command -v cygpath >/dev/null; then
+        url="file:///$(cygpath -m "${here}/${page}")"
     fi
     rm -f "${output}"
     local status=0
@@ -79,8 +99,8 @@ render() {
 
 case "${1:-}" in
 plain | ban | processes)
-    [[ "${#}" -eq 3 || "${#}" -eq 4 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png [PAGE]"
-    [[ -z "${4:-}" || -f "${here}/${4}" ]] || fail "no page ${4} in ${here}"
+    [[ "${#}" -ge 3 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png [PAGE [OPTION...]]"
+    [[ -z "${4:-}" || -f "${here}/${4#http:}" ]] || fail "no page ${4} in ${here}"
     render "${@}"
     ;;
 same)
@@ -89,6 +109,6 @@ same)
     echo "check-page.sh: same: ${2} and ${3} are the same $(wc -c <"${2}") bytes, sha256 $(sha256sum "${2}" | cut -d' ' -f1)"
     ;;
 *)
-    fail "usage: check-page.sh plain|ban|processes SERVOSHELL OUT.png [PAGE], or check-page.sh same A.png B.png"
+    fail "usage: check-page.sh plain|ban|processes SERVOSHELL OUT.png [PAGE [OPTION...]], or check-page.sh same A.png B.png"
     ;;
 esac

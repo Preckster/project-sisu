@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame of another origin</title>
+<!-- The frame of intersection.html that is of another origin but runs in the same script thread
+     as the page: it sets document.domain, which the page does not. The frame's address ends in
+     #below or #screen. (Not named .html, so that the smoke test does not take it for a page of
+     its own.) -->
+<p id="target">text</p>
+<div id="box" style="height: 20px; overflow: auto">
+  <div style="height: 40px"></div>
+  <img id="image" loading="lazy" width="10" height="10" alt="">
+</div>
+<script>
+  document.domain = location.hostname;
+  const place = location.hash.slice(1);
+  const image = document.getElementById("image");
+  function say(name, text) {
+    parent.postMessage({ name: place + " " + name, text }, "*");
+  }
+  function watch(name, target, options) {
+    new IntersectionObserver((entries) => say(name,
+      "intersecting " + entries[0].isIntersecting +
+      ", rootBounds " + (entries[0].rootBounds ? "given" : "null")), options).observe(target);
+  }
+  const box = document.getElementById("box");
+  if (place === "below") {
+    watch("root margin", document.getElementById("target"), { rootMargin: "10000px" });
+  } else {
+    watch("text", document.getElementById("target"), {});
+    watch("scroll margin", image, { scrollMargin: "600px" });
+    watch("own root", image, { root: box, rootMargin: "600px" });
+    image.onload = () => say("lazy image", "loaded");
+    image.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>";
+  }
+</script>

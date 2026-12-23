@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CStr;
 use std::mem;
 use std::ops::{Deref, Index};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -166,6 +166,7 @@ use crate::scripting::fetching_options::ScriptFetchOptions;
 #[cfg(feature = "boa")]
 use crate::scripting::fetching_options::{BaseScript, while_running};
 use crate::scripting::import_map::ImportMap;
+use crate::scripting::module_loading::LoadState;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_execution::{
     ScriptOptions, fill_compile_options, maybe_associate_with_script,
@@ -291,6 +292,11 @@ pub(crate) struct GlobalScope {
     #[allow(clippy::vec_box)]
     consumed_rejections: DomRefCell<Vec<Box<Heap<*mut JSObject>>>>,
 
+    /// Module graph loads that may still be in flight. See [`GlobalScope::tear_down`].
+    #[ignore_malloc_size_of = "Weak references"]
+    #[no_trace]
+    pending_module_loads: RefCell<Vec<Weak<LoadState>>>,
+
     /// Identity Manager for WebGPU resources
     #[ignore_malloc_size_of = "defined in wgpu"]
     #[no_trace]
@@ -361,6 +367,14 @@ impl GlobalScope {
             cookie_store.clean_up();
         }
         self.with_module_map(|module_map| std::mem::take(&mut *module_map.borrow_mut()));
+
+        // Without the module map's callbacks an unfinished module graph load never settles,
+        // and what it holds, such as its `<script>` element, would keep this global alive.
+        for load_state in self.pending_module_loads.take() {
+            if let Some(load_state) = load_state.upgrade() {
+                load_state.abandon();
+            }
+        }
 
         // Dedicated and shared workers have their own font context (service workers share one),
         // so free the WebRender font resources it created.
@@ -473,6 +487,7 @@ impl GlobalScope {
             abort_signal_dependents: Default::default(),
             uncaught_rejections: Default::default(),
             consumed_rejections: Default::default(),
+            pending_module_loads: Default::default(),
             #[cfg(feature = "webgpu")]
             gpu_id_hub,
             #[cfg(feature = "webgpu")]
@@ -2146,6 +2161,13 @@ impl GlobalScope {
     #[allow(clippy::vec_box)]
     pub(crate) fn get_consumed_rejections(&self) -> &DomRefCell<Vec<Box<Heap<*mut JSObject>>>> {
         &self.consumed_rejections
+    }
+
+    /// Remember a module graph load, so that [`GlobalScope::tear_down`] can abandon it.
+    pub(crate) fn add_pending_module_load(&self, load_state: &Rc<LoadState>) {
+        let mut loads = self.pending_module_loads.borrow_mut();
+        loads.retain(|load_state| load_state.strong_count() > 0);
+        loads.push(Rc::downgrade(load_state));
     }
 
     pub(crate) fn with_module_map<T>(
