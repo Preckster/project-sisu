@@ -581,12 +581,21 @@ mod tests {
             }
         };
         assert!(holds(&steps[10], &typed, 0));
-        assert!(!holds(&steps[11], &typed, 0));
+        assert!(!holds(&steps[12], &typed, 0));
         let on_town = Facts {
             field_chosen: Some(0),
+            by_keyboard: true,
             ..typed.clone()
         };
-        assert!(holds(&steps[11], &on_town, 0));
+        // Step 11 is the press of the mouse, after which there is no ring.
+        assert!(holds(&steps[11], &typed, 0));
+        assert!(!holds(&steps[11], &on_town, 0));
+        let no_ring = Facts {
+            by_keyboard: false,
+            ..on_town.clone()
+        };
+        assert!(!holds(&steps[12], &no_ring, 0));
+        assert!(holds(&steps[12], &on_town, 0));
         assert!(!holds(&steps[10], &on_town, 0));
         // More than the town listed, a line under the field, or the place already changed fails.
         for broken in [
@@ -617,8 +626,8 @@ mod tests {
             told_to_engine: Some(KEPT_TOWN.to_owned()),
             ..at_place()
         };
-        assert!(!holds(&steps[12], &town_kept, QUIET_REDRAWS - 1));
-        assert!(holds(&steps[12], &town_kept, QUIET_REDRAWS));
+        assert!(!holds(&steps[13], &town_kept, QUIET_REDRAWS - 1));
+        assert!(holds(&steps[13], &town_kept, QUIET_REDRAWS));
         // Back: the page is shown again and told the point of the town.
         let back = Facts {
             title: Some(title_told_town()),
