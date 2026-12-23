@@ -17,8 +17,8 @@ use std::net::TcpListener;
 use std::sync::Arc;
 
 use net::connector::{
-    CACertificates, VerifierChoice, choose_verifier, create_http_client, create_tls_config,
-    roots_verifier, verifier_for, verifier_of,
+    CACertificates, CertificateErrorOverrideManager, VerifierChoice, choose_verifier,
+    create_http_client, create_tls_config, roots_verifier, verifier_for, verifier_of,
 };
 use net::door::ProxyConfig;
 use net_traits::request::{Referrer, RequestBuilder};
@@ -98,6 +98,26 @@ fn test_verifier_that_is_built_for_each_choice() {
         assert!(
             built(choice).starts_with("WebPkiServerVerifier"),
             "{choice:?}"
+        );
+    }
+}
+
+/// The configuration that connections are made with holds the verifier of its proxy.
+#[test]
+fn test_tls_config_takes_the_verifier_of_its_proxy() {
+    // Installs the crypto provider of the tests.
+    let _context = new_fetch_context(None, None, None);
+    for config in [ProxyConfig::direct(), manual("")] {
+        let tls_config = create_tls_config(
+            CACertificates::Default,
+            false,
+            CertificateErrorOverrideManager::new(),
+            &config,
+        );
+        assert_eq!(
+            format!("{tls_config:?}").contains("main_verifier: WebPkiServerVerifier"),
+            verifier_for(&config) != VerifierChoice::Platform,
+            "{config:?}"
         );
     }
 }
