@@ -43,6 +43,11 @@ const D_INTERMEDIATE: &[u8] = include_bytes!("certificates/distrust_intermediate
 const D_LEAF: &[u8] = include_bytes!("certificates/distrust_leaf.crt");
 /// The name and key of `D_ROOT` in a certificate that another root issued.
 const D_CROSS: &[u8] = include_bytes!("certificates/distrust_cross.crt");
+/// The twins of three of these: the same signed part, and the ECDSA signature `(r, n - s)`
+/// instead of `(r, s)`, which is as valid. Anybody can make one without a key.
+const D_INTERMEDIATE_TWIN: &[u8] = include_bytes!("certificates/distrust_intermediate_twin.crt");
+const D_LEAF_TWIN: &[u8] = include_bytes!("certificates/distrust_leaf_twin.crt");
+const D_CROSS_TWIN: &[u8] = include_bytes!("certificates/distrust_cross_twin.crt");
 /// A root that is built in, as a certificate: ISRG Root X1.
 const BUILT_IN: &[u8] = include_bytes!("certificates/isrg_root_x1.crt");
 
@@ -208,6 +213,36 @@ fn test_chain_with_a_distrusted_certificate_is_refused() {
     }
 }
 
+/// A distrusted certificate stays distrusted when the bytes outside its signed part are changed.
+#[test]
+fn test_twin_of_a_distrusted_certificate_is_refused() {
+    // Installs the crypto provider of the tests.
+    let _context = new_fetch_context(None, None, None);
+    let accepted = |distrusted: &[&[u8]], leaf: &[u8], intermediate: &[u8]| {
+        roots_verifier(
+            vec![certificate(D_ROOT)],
+            Vec::new(),
+            distrusted.iter().map(|pem| certificate(pem)).collect(),
+        )
+        .verify_server_cert(
+            &certificate(leaf),
+            &[certificate(intermediate)],
+            &ServerName::try_from("localhost").unwrap(),
+            &[],
+            UnixTime::now(),
+        )
+        .is_ok()
+    };
+    for (twin, original) in [(D_LEAF_TWIN, D_LEAF), (D_INTERMEDIATE_TWIN, D_INTERMEDIATE)] {
+        assert_ne!(certificate(twin), certificate(original));
+    }
+    // The twins are valid certificates.
+    assert!(accepted(&[], D_LEAF_TWIN, D_INTERMEDIATE));
+    assert!(accepted(&[], D_LEAF, D_INTERMEDIATE_TWIN));
+    assert!(!accepted(&[D_LEAF], D_LEAF_TWIN, D_INTERMEDIATE));
+    assert!(!accepted(&[D_INTERMEDIATE], D_LEAF, D_INTERMEDIATE_TWIN));
+}
+
 #[test]
 fn test_distrusted_built_in_root_is_removed() {
     let count = |local: &[&[u8]], distrusted: &[&[u8]]| {
@@ -243,6 +278,9 @@ fn test_distrusted_certificate_is_not_taken_as_a_root() {
     assert_eq!(count(&[], &[D_CROSS], &[]), built_in + 1);
     assert_eq!(count(&[D_CROSS], &[], &[D_CROSS]), built_in);
     assert_eq!(count(&[], &[D_CROSS], &[D_CROSS]), built_in);
+    // Its twin is the same certificate.
+    assert_eq!(count(&[D_CROSS_TWIN], &[], &[D_CROSS]), built_in);
+    assert_eq!(count(&[], &[D_CROSS_TWIN], &[D_CROSS]), built_in);
 }
 
 /// A certificate that is in one of the system's stores until this is dropped.

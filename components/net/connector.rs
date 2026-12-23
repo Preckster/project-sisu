@@ -466,6 +466,40 @@ pub fn local_distrusted() -> Vec<CertificateDer<'static>> {
     Vec::new()
 }
 
+/// The first DER element of `der`, and its content. Certificates have one-byte tags and definite
+/// lengths.
+fn der_element(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let first = *der.get(1)?;
+    let (header, length) = match first {
+        0..=0x7f => (2, usize::from(first)),
+        0x81..=0x84 => {
+            let bytes = der.get(2..2 + usize::from(first & 0x7f))?;
+            let length = bytes
+                .iter()
+                .fold(0, |length, &byte| length << 8 | usize::from(byte));
+            (2 + bytes.len(), length)
+        },
+        _ => return None,
+    };
+    let element = der.get(..header.checked_add(length)?)?;
+    Some((element, &element[header..]))
+}
+
+/// The signed part of a certificate (TBSCertificate), or all of it if it cannot be taken apart.
+fn signed_part(certificate: &[u8]) -> &[u8] {
+    der_element(certificate)
+        .and_then(|(_, content)| der_element(content))
+        .map_or(certificate, |(signed, _)| signed)
+}
+
+/// Whether `certificate` is one of the `distrusted` ones. Only the signed parts are compared: the
+/// rest can be changed without a key (an ECDSA signature has a second valid form), and the
+/// certificate stays as good as before.
+fn is_distrusted(certificate: &[u8], distrusted: &[CertificateDer<'static>]) -> bool {
+    let signed = signed_part(certificate);
+    distrusted.iter().any(|other| signed_part(other) == signed)
+}
+
 /// The roots of the engine's own verifier: the built-in ones, the `local` ones of the system and
 /// those `added` by the person, without the `distrusted` ones.
 pub fn trusted_roots(
@@ -479,10 +513,10 @@ pub fn trusted_roots(
     root_store.add_parsable_certificates(
         local
             .into_iter()
-            .filter(|certificate| !distrusted.contains(certificate)),
+            .filter(|certificate| !is_distrusted(certificate, distrusted)),
     );
     for certificate in added {
-        if !distrusted.contains(&certificate) && root_store.add(certificate).is_err() {
+        if !is_distrusted(&certificate, distrusted) && root_store.add(certificate).is_err() {
             log::error!("Could not add an override certificate.");
         }
     }
@@ -546,13 +580,13 @@ impl ServerCertVerifier for RootsVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        if self.distrusted.contains(end_entity) {
+        if is_distrusted(end_entity, &self.distrusted) {
             return Err(rustls::CertificateError::Revoked.into());
         }
         // Without the distrusted ones, no path that is found can hold one.
         let intermediates: Vec<_> = intermediates
             .iter()
-            .filter(|certificate| !self.distrusted.contains(certificate))
+            .filter(|certificate| !is_distrusted(certificate, &self.distrusted))
             .cloned()
             .collect();
         self.webpki
