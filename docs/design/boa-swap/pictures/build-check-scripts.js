@@ -8,5 +8,7 @@
 log("external ran: 6 x 7 = " + 6 * 7);
 // The string is a script with this file's URL, which its error names.
 setTimeout("log('timer ran'); null.x;", 0);
-setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 20);
+setTimeout(() => more(), 20);
+// Muted: the page is not told of this.
+Promise.reject("muted rejection");
 null.x;

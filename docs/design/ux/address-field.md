@@ -76,6 +76,8 @@ Names such as `example.com`, `example.org`, `evil.test` and `tripwire.invalid` a
 - **Resting:** short, and built to answer one question at a glance: whose page is this?
 - **Focused:** the whole address, so that it can be read, copied and edited. Focusing the field selects all of it ([section 8, item 9 of the UX direction](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)).
 
+**As built (issue [#545](https://github.com/Preckster/project-sisu/issues/545)).** The resting form is drawn by `preck/shell/src/resting.rs`, with the examples of section 3.4 about misleading addresses among its tests. Where it does less than the rules below, it shows more of the coded form, never less of the site's name: every host is shown in the `xn--` form the parser gives (the look-alike check of D6 is not built), and nothing after the host is decoded (D9), so the case of D10 does not arise. The words "Not secure" of D4 are those of the site button, which now stands inside the field. The line of D13 about an address that is too long is not built.
+
 ### 3.2 The rules
 
 **D1. The address comes from the tab, as a parsed address.** The field shows the address of the document that is on screen in the active tab. Every part it shows (scheme, host, port, path) is asked of the parser. No rule below is carried out by cutting up a string.
@@ -103,7 +105,7 @@ Names such as `example.com`, `example.org`, `evil.test` and `tripwire.invalid` a
 | Kind | Shown | Strong | Why |
 | --- | --- | --- | --- |
 | `file:` | The whole address, scheme included: `file:///home/ana/notes/draft.html`. No "Not secure" label: there is no connection. | Nothing | A file has no site. |
-| Our own pages | An `about:` address with one word: `about:settings`, `about:history`. The scheme is a neutral one, so no name of ours is in it. | All of it | The page is the browser's. A web page must not be able to open one or put one in a frame, apart from `about:blank`. |
+| Our own pages | An `about:` address with one word: `about:settings`, `about:history`. The scheme is a neutral one, so no name of ours is in it. | All of it | The page is the browser's. A web page must not be able to open one or put one in a frame, apart from `about:blank`. It is in the strong colour and the regular face, not bold: there is no site name to tell apart. |
 | The new tab page | Nothing, in either form. The field is empty, with the placeholder "Search or enter an address", and has focus ([section 5.5 of the UX direction](../ux-direction.md#55-the-new-tab-page)). | | The person is about to type. |
 | `about:blank` | `about:blank` | All of it | |
 | `data:` | `data:`, the media type, and `…`: `data:text/html,…`. Never the content. | `data:` | The content is written by whoever made the address and can spell out another site's address.[16] |
@@ -118,8 +120,9 @@ What the site button shows for each of these is for #75.
 1. The end is cut first: the fragment, the query and the path go, from the right. The host and the port are never cut from the right.
 2. If the host, the port and `/…` do not fit, everything after the port is left out, and labels are taken from the front of the host, one whole label at a time, with `…` in their place: `…session.login.evil.test`. Both the URL Standard and Chromium's guidelines ask for the front to go first, so that `example.com.evil.test` can never be shown as `example.com.…`.[1][2]
 3. The site name stays whole.[1]
-4. Only if the site name alone does not fit is its first label cut, in the middle, keeping its beginning, its end and the public suffix: `not-really-ex…ation-centre.com`. Cutting at either end would show a different name with nothing to say so.
-5. A `file:` address is cut in the middle, keeping `file:///` and the name of the file.
+4. Only if the site name alone does not fit is its first label cut, in the middle, keeping its beginning, its end and the public suffix: `not-really-ex…ation-centre.com`. Cutting at either end would show a different name with nothing to say so. If the public suffix alone is wider than the field, the whole name is cut in its middle, so that its end is still seen.
+5. A `file:` address is cut in the middle, keeping `file:///` and the name of the file. Its query and fragment are cut first: they are no part of the name.
+6. An `about:` address is cut at its end only and always begins with `about:`; its query and fragment are dim. Whoever wrote it chose the letters after the scheme, so no later part of it may stand for the whole.
 
 **The field's width (the second part of D12).** The field is kept at least 24 characters wide, which is about 200 pixels, down to the least width of the window, which is 600 pixels; the window is not made narrower than that. When the room is short, things give way in this order, and nothing else does:
 
