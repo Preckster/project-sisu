@@ -139,6 +139,8 @@ use paint_api::{
     WebRenderExternalImageIdManager,
 };
 use pixels::ImageCodec;
+#[cfg(feature = "multiprocess")]
+use preck_media::MediaProcessRequest;
 use profile_traits::mem::ProfilerMsg;
 use profile_traits::{mem, time};
 use rand::rngs::SmallRng;
@@ -200,6 +202,8 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
+#[cfg(feature = "multiprocess")]
+use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
@@ -352,6 +356,17 @@ pub struct Constellation<STF, SWF> {
     /// via a per-process installer.
     namespace_receiver: RoutedReceiver<PipelineNamespaceRequest>,
     pub(crate) namespace_ipc_sender: GenericSender<PipelineNamespaceRequest>,
+
+    /// What content processes say about their media processes, through their gates.
+    #[cfg(feature = "multiprocess")]
+    media_receiver: RoutedReceiver<MediaProcessRequest>,
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_ipc_sender: GenericSender<MediaProcessRequest>,
+    /// Where it is `None`, content processes are given no media process.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_process: Option<MediaProcessSetup>,
+    #[cfg(feature = "multiprocess")]
+    media_processes: MediaProcesses,
 
     /// A [`Vec`] of all [`EventLoop`]s that have been created for this [`Constellation`].
     /// This will be cleaned up periodically. This stores weak references so that [`EventLoop`]s
@@ -687,6 +702,10 @@ pub struct InitialConstellationState {
 
     /// The wake lock provider for acquiring and releasing OS-level screen wake locks.
     pub wake_lock_provider: Box<dyn WakeLockDelegate>,
+
+    /// What media processes are started with, if content processes are to have them.
+    #[cfg(feature = "multiprocess")]
+    pub media_process: Option<MediaProcessSetup>,
 }
 
 /// The number of warnings to include in each crash report.
@@ -718,6 +737,12 @@ where
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+
+                #[cfg(feature = "multiprocess")]
+                let (media_ipc_sender, media_ipc_receiver) =
+                    generic_channel::channel().expect("ipc channel failure");
+                #[cfg(feature = "multiprocess")]
+                let media_receiver = media_ipc_receiver.route_preserving_errors();
 
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
@@ -787,6 +812,14 @@ where
                     service_workers_pending_update: Default::default(),
                     namespace_receiver,
                     namespace_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    media_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_process: state.media_process,
+                    #[cfg(feature = "multiprocess")]
+                    media_processes: Default::default(),
                     script_sender: script_ipc_sender,
                     background_hang_monitor_sender: background_hang_monitor_ipc_sender,
                     background_hang_monitor_receiver,
@@ -1295,6 +1328,8 @@ where
             ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
+            #[cfg(feature = "multiprocess")]
+            MediaProcess(MediaProcessRequest),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
             BackgroundHangMonitor(HangAlert),
             Embedder(EmbedderToConstellationMessage),
@@ -1321,6 +1356,11 @@ where
         sel.recv(&self.shared_worker_exit_receiver);
         sel.recv(&self.private_sw_manager_receiver);
 
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.media_receiver);
+
+        // The lifelines of the processes come after the receivers above.
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 8 } else { 7 };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
@@ -1360,9 +1400,14 @@ where
                     .recv(&self.private_sw_manager_receiver)
                     .expect("Unexpected service worker manager channel panic in constellation")
                     .map(|message| Request::ServiceWorkerManager(message, true)),
+                #[cfg(feature = "multiprocess")]
+                7 => oper
+                    .recv(&self.media_receiver)
+                    .expect("Unexpected media process channel panic in constellation")
+                    .map(Request::MediaProcess),
                 _ => {
                     // This can only be a error reading on a closed lifeline receiver.
-                    let process_index = index - 7;
+                    let process_index = index - FIRST_LIFELINE;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
                     Ok(Request::RemoveProcess(process_index))
@@ -1400,6 +1445,8 @@ where
             Request::PipelineNamespace(message) => {
                 self.handle_request_for_pipeline_namespace(message)
             },
+            #[cfg(feature = "multiprocess")]
+            Request::MediaProcess(message) => self.handle_media_process_request(message),
             Request::Embedder(message) => self.handle_request_from_embedder(message),
             Request::Script(message) => {
                 self.handle_request_from_script(message);
@@ -1414,6 +1461,7 @@ where
                 if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
                     self.process_manager.remove(index)
                 {
+                    self.media_processes.end(event_loop_id);
                     self.handle_event_loop_lost(
                         event_loop_id,
                         "The content process of this page ended unexpectedly".to_string(),
@@ -1422,6 +1470,42 @@ where
             },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
+        }
+    }
+
+    /// A content process asks for a media process, or says that its own is of no more use. The
+    /// gate has written the event loop and the number (check 19).
+    #[cfg(feature = "multiprocess")]
+    fn handle_media_process_request(&mut self, request: MediaProcessRequest) {
+        match request {
+            MediaProcessRequest::Start {
+                event_loop,
+                number,
+                reply,
+            } => {
+                let record = self
+                    .event_loops
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|live| Some(live.id()) == event_loop)
+                    .and_then(|live| live.process_record().cloned());
+                match (event_loop, record, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(setup)) => {
+                        let registry = setup.registry.clone();
+                        self.media_processes
+                            .start(event_loop, number, record, registry, reply)
+                    },
+                    // The content process is gone meanwhile.
+                    _ => {
+                        let _ = reply.send(None);
+                    },
+                }
+            },
+            MediaProcessRequest::Lost { event_loop, .. } => {
+                if let Some(event_loop) = event_loop {
+                    self.media_processes.end(event_loop);
+                }
+            },
         }
     }
 

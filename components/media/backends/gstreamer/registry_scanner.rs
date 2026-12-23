@@ -27,6 +27,19 @@ impl GStreamerRegistryScanner {
         registry_scanner
     }
 
+    /// The containers and the codecs, each in order.
+    pub(crate) fn supported_types(&self) -> (Vec<String>, Vec<String>) {
+        let sorted = |set: &HashSet<&'static str>| {
+            let mut list: Vec<String> = set.iter().map(|entry| (*entry).to_owned()).collect();
+            list.sort();
+            list
+        };
+        (
+            sorted(&self.supported_mime_types),
+            sorted(&self.supported_codecs),
+        )
+    }
+
     pub fn is_container_type_supported(&self, container_type: &str) -> bool {
         self.supported_mime_types.contains(container_type)
     }

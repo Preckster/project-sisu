@@ -32,6 +32,8 @@ const TESTS: &[(&str, fn())] = &[
         test_multiprocess_preference_observer,
     ),
     ("test_notify_crashed", test_notify_crashed),
+    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+    ("test_media_process", test_media_process),
 ];
 
 /// The name of the environment variable that tells a content process where to write down its
@@ -206,6 +208,148 @@ fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str)
         spin_for_at_most(servo_test, Duration::from_millis(100), || true);
     }
     false
+}
+
+/// The sockets that a process holds, as the names that `/proc` gives them.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
+    std::fs::read_dir(format!("/proc/{process}/fd"))
+        .expect("The descriptors of the process should be readable")
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target.to_string_lossy().starts_with("socket:"))
+        .collect()
+}
+
+/// Whether `script` comes to answer `true` within 30 seconds.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
+            return true;
+        }
+        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
+    }
+    false
+}
+
+/// Issue #460: with the preference, the players of a locked-down content process run in a media
+/// process. `canPlayType` is answered without one; a clip with sound plays to its end, with its
+/// picture in the page; the first process holds no end of the channel; and after the media
+/// process is killed the element gets an error and the next one a new process.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn test_media_process() {
+    let list = PathBuf::from(
+        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
+            .expect("The test program should have been started with a list of content processes"),
+    );
+    let folder = tempfile::tempdir().expect("A directory for the page");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/movie_5.webm"),
+        folder.path().join("clip.webm"),
+    )
+    .expect("The clip should be copied");
+    std::fs::write(
+        folder.path().join("page.html"),
+        r#"<!doctype html><title>media</title><body><script>
+        function play() {
+            window.video = document.body.appendChild(document.createElement("video"));
+            window.started = performance.now();
+            video.onended = () => { window.seconds = (performance.now() - started) / 1000; };
+            video.src = "clip.webm";
+            video.play();
+        }
+        function drawn() {
+            const canvas = document.createElement("canvas");
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const context = canvas.getContext("2d");
+            context.drawImage(video, 0, 0);
+            const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+            return data.some((value, i) => i % 4 != 3 && value > 32);
+        }
+        </script>"#,
+    )
+    .expect("The page should be written");
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        opts.sandbox = true;
+        opts.hard_fail = false;
+        let mut prefs = prefs::Preferences::default();
+        prefs.media_process_enabled = true;
+        builder.opts(opts).preferences(prefs)
+    });
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(Url::from_file_path(folder.path().join("page.html")).expect("A file URL"))
+        .delegate(delegate.clone())
+        .build();
+    assert!(wait_for_title(&servo_test, &webview, "media"));
+
+    let can_play = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        r#"document.createElement("video").canPlayType('video/webm; codecs="vp8, vorbis"')"#,
+    );
+    assert_eq!(can_play, Ok(JSValue::String("probably".into())));
+    let before = content_processes(&list);
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    assert!(
+        comes_true(&servo_test, &webview, "video.ended"),
+        "The clip should play to its end: {:?}",
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "`${video.error && video.error.message} ${video.readyState} ${video.currentTime}`"
+        )
+    );
+    let seconds = evaluate_javascript(&servo_test, webview.clone(), "window.seconds");
+    let duration = evaluate_javascript(&servo_test, webview.clone(), "video.duration");
+    let (Ok(JSValue::Number(seconds)), Ok(JSValue::Number(duration))) = (seconds, duration) else {
+        panic!("The end and the duration should be known");
+    };
+    assert!(
+        seconds > duration * 0.9 && seconds < duration * 1.5 + 2.0,
+        "The clip of {duration} s should play at the clock's pace, not in {seconds} s"
+    );
+    assert!(
+        comes_true(&servo_test, &webview, "drawn()"),
+        "The picture should be in the page"
+    );
+
+    let started: Vec<u32> = content_processes(&list)
+        .into_iter()
+        .filter(|process| !before.contains(process))
+        .collect();
+    assert_eq!(
+        started.len(),
+        1,
+        "One media process should have been started"
+    );
+    let media = started[0];
+    let mine = sockets(std::process::id());
+    let theirs = sockets(media);
+    assert!(!theirs.is_empty());
+    assert!(
+        mine.is_disjoint(&theirs),
+        "The first process holds {:?} of the media process",
+        mine.intersection(&theirs).collect::<Vec<_>>()
+    );
+
+    kill(media);
+    assert!(
+        comes_true(&servo_test, &webview, "video.error !== null"),
+        "The element should get an error when its media process is killed"
+    );
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "window.seconds = 0; play()");
+    assert!(
+        comes_true(&servo_test, &webview, "video.ended"),
+        "The next element should play in a new media process"
+    );
+    assert_eq!(delegate.crashes.get(), 0);
 }
 
 /// What a content process does first: write its process id into the list that the test program

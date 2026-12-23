@@ -16,6 +16,8 @@ mod constellation_webview;
 mod embedder;
 mod event_loop;
 mod logging;
+#[cfg(feature = "multiprocess")]
+mod media_processes;
 mod pipeline;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
@@ -33,5 +35,7 @@ pub use crate::event_loop::EventLoop;
 #[cfg(feature = "multiprocess")]
 pub use crate::event_loop::NewScriptEventLoopProcessInfo;
 pub use crate::logging::{FromEmbedderLogger, FromScriptLogger};
+#[cfg(feature = "multiprocess")]
+pub use crate::media_processes::{MediaProcessContent, MediaProcessInfo, MediaProcessSetup};
 #[cfg(feature = "multiprocess")]
 pub use crate::sandboxing::UnprivilegedContent;
