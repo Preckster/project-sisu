@@ -120,6 +120,10 @@ jobs:
       - name: Tests of the runner of a job started by hand (etc/ci/job_run.py)
         run: python3 etc/ci/job_run.py --self-test
 
+      # What names the tests that passed only on a retry in the two build workflows (issue #879).
+      - name: Tests of the list of retried tests (etc/ci/flaky_tests.py)
+        run: python3 etc/ci/flaky_tests.py --self-test
+
       # The build workflows skip their builds for a pull request that changes only documents. A document
       # that a build or a test reads must not be one of those: this reads the code for names of documents.
       - name: Documents that a build or a test reads (etc/ci/builds_needed.py)
