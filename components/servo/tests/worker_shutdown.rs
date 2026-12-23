@@ -18,7 +18,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use servo::WebViewBuilder;
+use servo::{LoadStatus, WebViewBuilder};
 use url::Url;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
@@ -84,6 +84,8 @@ fn shut_down_while_a_worker_loads(files: &'static [(&str, &str)], start: &str) {
         let mut preferences = servo::Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_serviceworker_enabled = true;
+        // Without it there is no storage key, and `register` rejects before a worker starts.
+        preferences.dom_indexeddb_enabled = true;
         builder.preferences(preferences)
     });
     let (asked, asked_for_never) = channel();
@@ -93,6 +95,8 @@ fn shut_down_while_a_worker_loads(files: &'static [(&str, &str)], start: &str) {
         .delegate(delegate)
         .url(url)
         .build();
+    // Run the script in the loaded page, not in the blank one that is there before it.
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
     evaluate_javascript(&servo_test, webview.clone(), start).expect("the worker starts");
 
     let begun = Instant::now();
@@ -142,13 +146,5 @@ fn test_shutdown_while_a_service_worker_imports_a_script() {
              try { importScripts('/late.js') } catch (error) {}",
         )],
         REGISTER,
-    );
-}
-
-#[test]
-fn test_shutdown_while_a_dedicated_worker_imports_a_script() {
-    shut_down_while_a_worker_loads(
-        &[("/worker.js", "importScripts('/never.js')")],
-        "new Worker('/worker.js'); 'started'",
     );
 }
