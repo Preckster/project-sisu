@@ -10,7 +10,7 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use script_bindings::reflector::{DomObject, reflect_weak_referenceable_dom_object};
 use script_bindings::weakref::WeakRef;
-use servo_base::generic_channel;
+use servo_base::generic_channel::GenericSharedMemory;
 use servo_canvas_traits::webgl::{
     WebGLBufferId, WebGLCommand, WebGLError, WebGLResult, webgl_channel,
 };
@@ -185,11 +185,9 @@ impl WebGLBuffer {
         self.reflector()
             .update_memory_size(self, self.capacity.get());
         self.usage.set(usage);
-        let (sender, receiver) = generic_channel::channel().unwrap();
+        let buffer = GenericSharedMemory::from_bytes(data);
         self.upcast()
-            .send_command(WebGLCommand::BufferData(target, receiver, usage));
-        let buffer = generic_channel::GenericSharedMemory::from_bytes(data);
-        sender.send(buffer).unwrap();
+            .send_command(WebGLCommand::BufferData(target, buffer.into(), usage));
         Ok(())
     }
 
