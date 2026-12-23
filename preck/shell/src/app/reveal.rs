@@ -180,7 +180,9 @@ mod tests {
         page.click(Stop::More(url.clone()));
         let items = describe(&page);
         let item = |stop: Stop| {
-            let at = items.iter().position(|item| item.stop.as_ref() == Some(&stop));
+            let at = items
+                .iter()
+                .position(|item| item.stop.as_ref() == Some(&stop));
             history_view::item_id(at.expect("the item is on the page"))
         };
         let dots = item(Stop::More(url.clone()));
@@ -192,7 +194,12 @@ mod tests {
             found: Vec::new(),
         };
         walk(&mut element, &mut tree, &mut places);
-        let row = places.found.iter().find(|(at, _)| *at == 0).expect("dots").1;
+        let row = places
+            .found
+            .iter()
+            .find(|(at, _)| *at == 0)
+            .expect("dots")
+            .1;
         let main = widget::Id::new(history_view::MAIN_ID);
         let mut turn = scroll_to::<()>(
             main.clone(),
@@ -212,7 +219,11 @@ mod tests {
         places.found.clear();
         walk(&mut element, &mut tree, &mut places);
         let of = |wanted: usize| {
-            let found: Vec<_> = places.found.iter().filter(|(at, _)| *at == wanted).collect();
+            let found: Vec<_> = places
+                .found
+                .iter()
+                .filter(|(at, _)| *at == wanted)
+                .collect();
             assert_eq!(found.len(), 1, "one place for {wanted}: {found:?}");
             found[0].1
         };
