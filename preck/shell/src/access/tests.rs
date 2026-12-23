@@ -272,6 +272,7 @@ fn settings_state() -> State {
         title: "Settings - Preck".to_owned(),
         tabs: vec!["Settings".to_owned()],
         active_tab: 0,
+        groups: Vec::new(),
         can_go_back: false,
         can_go_forward: false,
         can_reload: false,

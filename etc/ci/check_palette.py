@@ -340,7 +340,9 @@ def measure_colours(data: dict[str, Any]) -> tuple[list[str], list[str]]:
             found = ratio(opaque(colour, ground[:3]), ground[:3])
             lines.append(verdict_line(palette, f"ring_on_{name}_band", f"{ring} on {band}", found, EDGE_RATIO))
             if found < EDGE_RATIO:
-                failures.append(f"{palette}: ring_on_{name}_band: {ring} on {band} is {found:.2f} to 1, and {EDGE_RATIO} is needed")
+                failures.append(
+                    f"{palette}: ring_on_{name}_band: {ring} on {band} is {found:.2f} to 1, and {EDGE_RATIO} is needed"
+                )
     return lines, failures
 
 
