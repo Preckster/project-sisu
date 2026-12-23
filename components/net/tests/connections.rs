@@ -10,17 +10,20 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use ipc_channel::ipc;
 use net::connections::ConnectionLimits;
 use net::connector::{
     CACertificates, ServoClient, create_http_client_with_limits, create_tls_config,
 };
 use net::door::ProxyConfig;
+use net::fetch::methods::CancellationListener;
+use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::request::{BodySource, Referrer, RequestBody, RequestBuilder};
 use net_traits::response::{Response, ResponseBody};
 use servo_url::ServoUrl;
 
@@ -304,4 +307,152 @@ fn test_connections_to_a_proxy_count_for_their_destination() {
         let host = url.split('/').nth(2).unwrap();
         assert!(line.contains(host), "{line} is not for {host}");
     }
+}
+
+/// A fetch of `url` on a thread of its own, which can be cancelled.
+fn cancellable(
+    client: &ServoClient,
+    url: &str,
+    body: Option<RequestBody>,
+) -> (Arc<CancellationListener>, Receiver<Response>) {
+    let client = client.clone();
+    let mut context = new_fetch_context(None, None, None);
+    Arc::get_mut(&mut context.state).unwrap().client = client;
+    let cancellation = context.cancellation_listener.clone();
+    let mut builder = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(url).unwrap()),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default());
+    if body.is_some() {
+        builder = builder.method(http::Method::POST).body(body);
+    }
+    let request = builder.build();
+    let (report, response) = channel();
+    std::thread::spawn(move || {
+        let _ = report.send(fetch_with_context(request, &mut context));
+    });
+    (cancellation, response)
+}
+
+/// A server that takes connections, sends `start` on each and then says nothing more. It reports
+/// each connection on which a request has arrived.
+fn silent_server(start: &'static str) -> (String, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (report, asked) = channel();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                head.push(byte[0]);
+            }
+            let _ = stream.write_all(start.as_bytes());
+            let _ = report.send(());
+            held.push(stream);
+        }
+    });
+    (url, asked)
+}
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// Wait until no connection has a place or waits for one.
+fn assert_nothing_is_held(limits: &ConnectionLimits) {
+    let started = Instant::now();
+    while (limits.open(), limits.waiting()) != (0, 0) {
+        assert!(
+            started.elapsed() < WAIT,
+            "{} open, {} waiting",
+            limits.open(),
+            limits.waiting()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn test_a_fetch_cancelled_before_the_headers_gives_its_place_back() {
+    let (client, limits) = client(1, 1);
+    let (url, asked) = silent_server("");
+    let (cancellation, response) = cancellable(&client, &url, None);
+    asked.recv_timeout(WAIT).unwrap();
+    assert_eq!(limits.open(), 1);
+    cancellation.cancel();
+    let response = response.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        response.get_network_error(),
+        Some(&NetworkError::LoadCancelled)
+    );
+    assert_nothing_is_held(&limits);
+}
+
+#[test]
+fn test_a_fetch_cancelled_during_the_body_gives_its_place_back() {
+    let (client, limits) = client(1, 1);
+    let (url, asked) = silent_server(
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nAccess-Control-Allow-Origin: *\r\n\r\nstart",
+    );
+    let (cancellation, response) = cancellable(&client, &url, None);
+    asked.recv_timeout(WAIT).unwrap();
+    // Time for the headers to arrive; the rest of the body never does.
+    assert_eq!(
+        response.recv_timeout(Duration::from_secs(1)).err(),
+        Some(RecvTimeoutError::Timeout)
+    );
+    cancellation.cancel();
+    response.recv_timeout(WAIT).unwrap();
+    assert_nothing_is_held(&limits);
+}
+
+#[test]
+fn test_a_fetch_cancelled_in_the_queue_leaves_it() {
+    let (client, limits) = client(1, 1);
+    let (url, asked) = silent_server("");
+    let (first, first_response) = cancellable(&client, &url, None);
+    asked.recv_timeout(WAIT).unwrap();
+    let (other, _asked) = silent_server("");
+    let (second, second_response) = cancellable(&client, &other, None);
+    let started = Instant::now();
+    while limits.waiting() != 1 {
+        assert!(started.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    second.cancel();
+    second_response.recv_timeout(WAIT).unwrap();
+    assert_eq!((limits.open(), limits.waiting()), (1, 0));
+    first.cancel();
+    first_response.recv_timeout(WAIT).unwrap();
+    assert_nothing_is_held(&limits);
+}
+
+/// A server may answer before it has the whole body of the request; the fetch then waits for the
+/// rest of that body.
+#[test]
+fn test_a_fetch_cancelled_while_its_request_body_is_sent_gives_its_place_back() {
+    let (client, limits) = client(1, 1);
+    let (url, asked) = silent_server(
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+    );
+    // Nobody ever answers the requests for the chunks of this body.
+    let (body_sender, _body_receiver) = ipc::channel().unwrap();
+    let body = RequestBody::new(body_sender, BodySource::Null, None);
+    let (cancellation, response) = cancellable(&client, &url, Some(body));
+    asked.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        response.recv_timeout(Duration::from_secs(1)).err(),
+        Some(RecvTimeoutError::Timeout)
+    );
+    cancellation.cancel();
+    let response = response.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        response.get_network_error(),
+        Some(&NetworkError::LoadCancelled)
+    );
+    assert_nothing_is_held(&limits);
 }

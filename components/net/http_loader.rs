@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::iter::FromIterator;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -2313,6 +2313,14 @@ async fn http_network_fetch(
         // Let connection be the result of obtaining a connection, given networkPartitionKey,
         // request’s current URL, includeCredentials, and newConnection.
         _ => {
+            // Every wait for the server ends when the fetch is cancelled: what is dropped then
+            // holds a connection, or a place in the queue for one.
+            let mut cancelled = pin!(
+                context
+                    .cancellation_listener
+                    .clone()
+                    .cancellation_notified()
+            );
             let response_future = obtain_response(
                 fetch_params,
                 &context.state.client,
@@ -2324,10 +2332,31 @@ async fn http_network_fetch(
             );
 
             // This will only get the headers, the body is read later
-            let (response_stream, msg) = match response_future.await {
-                Ok(wrapped_response) => wrapped_response,
-                Err(error) => return Response::network_error(error),
+            let (response_stream, msg) = tokio::select! {
+                biased;
+                () = &mut cancelled => {
+                    return Response::network_error(NetworkError::LoadCancelled);
+                },
+                result = response_future => match result {
+                    Ok(wrapped_response) => wrapped_response,
+                    Err(error) => return Response::network_error(error),
+                },
             };
+
+            // Check if there was an error while streaming the request body. A server may answer
+            // before it has the whole body, so this is a wait as well.
+            let streamed = tokio::select! {
+                biased;
+                () = &mut cancelled => {
+                    return Response::network_error(NetworkError::LoadCancelled);
+                },
+                streamed = fetch_terminated_receiver.recv() => streamed,
+            };
+            match streamed {
+                Some(true) => return Response::network_error(NetworkError::ConnectionFailure),
+                Some(false) => {},
+                _ => warn!("Failed to receive confirmation request was streamed without error."),
+            }
             (response_stream, msg)
         },
     };

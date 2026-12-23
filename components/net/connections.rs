@@ -16,7 +16,7 @@
 //! idle is followed here: [`track`] marks the one that a request is put on until the body of the
 //! response has been read or dropped.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::io::{self, IoSlice};
 use std::net::IpAddr;
@@ -43,7 +43,7 @@ const MOST_CONNECTIONS: usize = 256;
 /// to a request that waited for it.
 const LEAST_IDLE: Duration = Duration::from_millis(250);
 
-/// How often a waiting connection looks again for one that has become idle.
+/// How often the queue looks again for connections that have become idle.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// The bound for a process that may have `descriptors` open, or `None` where the system names no
@@ -94,13 +94,32 @@ pub struct ConnectionLimits {
     total: usize,
     per_site: usize,
     state: Mutex<State>,
+    /// When the queue is to be looked over next. Its lock is the turn to do so.
+    due: tokio::sync::Mutex<Instant>,
 }
 
 #[derive(Default)]
 struct State {
     next_id: u64,
     open: HashMap<u64, Open>,
-    waiting: VecDeque<Waiting>,
+    /// The sites that have a connection open or waiting.
+    sites: HashMap<Arc<str>, Site>,
+    /// The sites that wait and have not used up their share, by the id of the one that has
+    /// waited longest: the first is the next to get a place.
+    ready: BTreeMap<u64, Arc<str>>,
+    /// How often the queue was looked over because it was time.
+    #[cfg(test)]
+    looks: usize,
+}
+
+/// The connections of one site, counted as they come and go.
+#[derive(Default)]
+struct Site {
+    open: usize,
+    /// Those of the open ones that were told to close.
+    closing: usize,
+    /// In the order they came: ids only grow.
+    waiting: BTreeMap<u64, oneshot::Sender<()>>,
 }
 
 struct Open {
@@ -110,12 +129,6 @@ struct Open {
     /// connection that never says that it is (WebSocket): neither is ever closed from here.
     idle_since: Option<Instant>,
     requests: usize,
-}
-
-struct Waiting {
-    id: u64,
-    site: Arc<str>,
-    admitted: oneshot::Sender<()>,
 }
 
 /// Tells a connection to end.
@@ -137,26 +150,31 @@ impl Closer {
 }
 
 impl State {
-    fn open_for(&self, site: &str) -> usize {
-        self.open
-            .values()
-            .filter(|open| *open.site == *site)
-            .count()
+    /// Change one site, and keep `ready` in step with it.
+    fn change(&mut self, name: &Arc<str>, per_site: usize, change: impl FnOnce(&mut Site)) {
+        let site = self.sites.entry(name.clone()).or_default();
+        if let Some(first) = site.waiting.keys().next() {
+            self.ready.remove(first);
+        }
+        change(site);
+        match site.waiting.keys().next().copied() {
+            Some(first) if site.open < per_site => {
+                self.ready.insert(first, name.clone());
+            },
+            None if site.open == 0 => {
+                self.sites.remove(name);
+            },
+            _ => {},
+        }
     }
 
-    /// The idle connection that has been idle the longest, of one site or of all.
-    fn oldest_idle(&self, site: Option<&str>) -> Option<u64> {
-        self.open
-            .iter()
-            .filter(|(_, open)| {
-                open.requests == 0 &&
-                    !open.closer.is_closing() &&
-                    site.is_none_or(|site| *open.site == *site)
-            })
-            .filter_map(|(id, open)| Some((open.idle_since?, *id)))
-            .filter(|(since, _)| since.elapsed() >= LEAST_IDLE)
-            .min()
-            .map(|(_, id)| id)
+    /// Tell an open connection to end.
+    fn close(&mut self, id: u64) {
+        let open = &self.open[&id];
+        open.closer.close();
+        if let Some(site) = self.sites.get_mut(&open.site) {
+            site.closing += 1;
+        }
     }
 }
 
@@ -167,6 +185,7 @@ impl ConnectionLimits {
             total,
             per_site,
             state: Default::default(),
+            due: tokio::sync::Mutex::new(Instant::now()),
         })
     }
 
@@ -186,69 +205,126 @@ impl ConnectionLimits {
         self.state.lock().open.len()
     }
 
+    /// The number of connections that wait for a place.
+    pub fn waiting(&self) -> usize {
+        let state = self.state.lock();
+        state.sites.values().map(|site| site.waiting.len()).sum()
+    }
+
     /// Give places to those that wait, in the order they came. One that waits only for its own
     /// site's share does not hold back the others.
     fn admit(&self, state: &mut State) {
-        let mut index = 0;
-        while index < state.waiting.len() && state.open.len() < self.total {
-            if state.open_for(&state.waiting[index].site) >= self.per_site {
-                index += 1;
-                continue;
-            }
-            let Some(waiting) = state.waiting.remove(index) else {
+        while state.open.len() < self.total {
+            let Some((&id, name)) = state.ready.first_key_value() else {
                 break;
             };
+            let name = name.clone();
+            let mut admitted = None;
+            state.change(&name, self.per_site, |site| {
+                admitted = site.waiting.remove(&id);
+                site.open += 1;
+            });
             state.open.insert(
-                waiting.id,
+                id,
                 Open {
-                    site: waiting.site,
+                    site: name,
                     closer: Default::default(),
                     idle_since: None,
                     requests: 0,
                 },
             );
             // Fails if the wait was given up; its `Queued` then gives the place back.
-            let _ = waiting.admitted.send(());
+            if let Some(admitted) = admitted {
+                let _ = admitted.send(());
+            }
         }
     }
 
     /// Close as many idle connections as those that wait need, counting those that are closing
     /// already.
-    fn reclaim(&self, state: &mut State) {
-        let closing = |state: &State, site: Option<&str>| {
-            state
-                .open
-                .values()
-                .filter(|open| {
-                    open.closer.is_closing() && site.is_none_or(|site| *open.site == *site)
-                })
-                .count()
-        };
-        let mut free = (self.total + closing(state, None)).saturating_sub(state.open.len());
-        // What is free for each site that waits, as the waiting ones before have left it.
-        let mut free_for_site = HashMap::<Arc<str>, usize>::new();
-        for index in 0..state.waiting.len() {
-            let site = state.waiting[index].site.clone();
-            let mut of_site = free_for_site.get(&site).copied().unwrap_or_else(|| {
-                (self.per_site + closing(state, Some(&site))).saturating_sub(state.open_for(&site))
-            });
-            if of_site == 0 {
-                let Some(id) = state.oldest_idle(Some(&site)) else {
-                    continue;
-                };
-                state.open[&id].closer.close();
-                of_site += 1;
-                free += 1;
+    ///
+    /// Its cost grows with the open connections, which have a bound, and not with those that
+    /// wait, which have none. Returns how many connections and sites it looked at.
+    fn reclaim(&self, state: &mut State) -> usize {
+        let mut steps = state.open.len();
+        let mut closing = 0;
+        let mut names = HashSet::new();
+        // Those that may be closed, the one that has been idle longest first.
+        let mut idle = Vec::new();
+        for (&id, open) in &state.open {
+            names.insert(open.site.clone());
+            if open.closer.is_closing() {
+                closing += 1;
+            } else if let Some(since) = open.idle_since &&
+                open.requests == 0 &&
+                since.elapsed() >= LEAST_IDLE
+            {
+                idle.push((since, id));
             }
-            if free == 0 {
-                let Some(id) = state.oldest_idle(None) else {
-                    continue;
-                };
-                state.open[&id].closer.close();
-                free += 1;
+        }
+        idle.sort_unstable();
+        let free = (self.total + closing).saturating_sub(state.open.len());
+
+        // How many places of the bound those that wait could use now. First the sites that have
+        // connections: what one cannot get within its share, it closes of its own.
+        let mut wanted = 0;
+        let mut own = HashMap::new();
+        for name in &names {
+            steps += 1;
+            let Some(site) = state.sites.get(name) else {
+                continue;
+            };
+            let room = (self.per_site + site.closing).saturating_sub(site.open);
+            let within = site.waiting.len().min(room);
+            wanted += within;
+            own.insert(name, site.waiting.len() - within);
+        }
+        // A connection closed here makes its own room, so it adds nothing to `wanted`.
+        idle.retain(|&(_, id)| {
+            steps += 1;
+            match own.get_mut(&state.open[&id].site) {
+                Some(over) if *over > 0 => {
+                    *over -= 1;
+                    state.close(id);
+                    false
+                },
+                _ => true,
             }
-            free -= 1;
-            free_for_site.insert(site, of_site - 1);
+        });
+        // Then those that have none, until there is nothing more to close for them.
+        for name in state.ready.values() {
+            if wanted >= free + idle.len() {
+                break;
+            }
+            steps += 1;
+            let site = &state.sites[name];
+            if site.open == 0 {
+                wanted += site.waiting.len().min(self.per_site);
+            }
+        }
+
+        for &(_, id) in idle.iter().take(wanted.saturating_sub(free)) {
+            state.close(id);
+        }
+        steps
+    }
+
+    /// Look the queue over every [`LOOK_AGAIN`], for as long as this is polled. Every waiting
+    /// connection polls this, and one at a time does the work; if that one leaves the queue,
+    /// the next takes over, at the time the look is due.
+    async fn look_again(&self) {
+        let mut due = self.due.lock().await;
+        loop {
+            tokio::time::sleep_until((*due).into()).await;
+            {
+                let mut state = self.state.lock();
+                #[cfg(test)]
+                {
+                    state.looks += 1;
+                }
+                self.reclaim(&mut state);
+            }
+            *due = Instant::now() + LOOK_AGAIN;
         }
     }
 
@@ -259,7 +335,9 @@ impl ConnectionLimits {
             let mut state = self.state.lock();
             state.next_id += 1;
             let id = state.next_id;
-            state.waiting.push_back(Waiting { id, site, admitted });
+            state.change(&site, self.per_site, |site| {
+                site.waiting.insert(id, admitted);
+            });
             self.admit(&mut state);
             self.reclaim(&mut state);
             id
@@ -267,13 +345,13 @@ impl ConnectionLimits {
         let mut queued = Queued {
             limits: self.clone(),
             id,
+            site,
             taken: false,
         };
-        loop {
-            tokio::select! {
-                _ = &mut wait => break,
-                () = tokio::time::sleep(LOOK_AGAIN) => self.reclaim(&mut self.state.lock()),
-            }
+        tokio::select! {
+            biased;
+            _ = &mut wait => {},
+            () = self.look_again() => {},
         }
         queued.taken = true;
         let closer = self.state.lock().open[&id].closer.clone();
@@ -284,10 +362,20 @@ impl ConnectionLimits {
         }
     }
 
-    fn give_back(&self, id: u64) {
+    /// Take a connection out, whether it has a place or still waits for one.
+    fn give_back(&self, id: u64, waits_for: Option<&Arc<str>>) {
         let mut state = self.state.lock();
-        state.waiting.retain(|waiting| waiting.id != id);
-        state.open.remove(&id);
+        if let Some(open) = state.open.remove(&id) {
+            let closing = open.closer.is_closing();
+            state.change(&open.site, self.per_site, |site| {
+                site.open -= 1;
+                site.closing -= usize::from(closing);
+            });
+        } else if let Some(name) = waits_for {
+            state.change(name, self.per_site, |site| {
+                site.waiting.remove(&id);
+            });
+        }
         self.admit(&mut state);
     }
 }
@@ -296,13 +384,14 @@ impl ConnectionLimits {
 struct Queued {
     limits: Arc<ConnectionLimits>,
     id: u64,
+    site: Arc<str>,
     taken: bool,
 }
 
 impl Drop for Queued {
     fn drop(&mut self) {
         if !self.taken {
-            self.limits.give_back(self.id);
+            self.limits.give_back(self.id, Some(&self.site));
         }
     }
 }
@@ -325,7 +414,7 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.limits.give_back(self.id);
+        self.limits.give_back(self.id, None);
     }
 }
 
@@ -626,7 +715,7 @@ mod tests {
             let limits = ConnectionLimits::new(1, 1);
             let first = place(&limits, "a").await.unwrap();
             assert!(place(&limits, "b").await.is_none());
-            assert!(limits.state.lock().waiting.is_empty());
+            assert_eq!(limits.waiting(), 0);
 
             // Admitted, and given up before it saw that.
             let mut wait = Box::pin(limits.clone().place("b".into()));
@@ -636,6 +725,146 @@ mod tests {
             assert_eq!(limits.open(), 1);
             drop(wait);
             assert_eq!(limits.open(), 0);
+        });
+    }
+
+    /// Put `count` into the queue without a task for each, for the sites that `site` names.
+    fn queue(limits: &ConnectionLimits, count: usize, site: impl Fn(usize) -> String) {
+        let mut state = limits.state.lock();
+        for index in 0..count {
+            let (admitted, _) = oneshot::channel();
+            state.next_id += 1;
+            let id = state.next_id;
+            state.change(&site(index).into(), limits.per_site, |site| {
+                site.waiting.insert(id, admitted);
+            });
+        }
+    }
+
+    /// `limits.total` connections, shared by four sites, and those four.
+    async fn full(limits: &Arc<ConnectionLimits>) -> Vec<Place> {
+        let mut held = Vec::new();
+        for index in 0..limits.total {
+            held.push(
+                place(limits, ["a", "b", "c", "d"][index % 4])
+                    .await
+                    .unwrap(),
+            );
+        }
+        held
+    }
+
+    #[test]
+    fn a_look_over_a_long_queue_costs_no_more_than_over_a_short_one() {
+        run(async {
+            // Four full sites, and 10,000 more for them: one pass over what is open.
+            let limits = ConnectionLimits::new(256, 64);
+            let _held = full(&limits).await;
+            queue(&limits, 10_000, |index| {
+                ["a", "b", "c", "d"][index % 4].into()
+            });
+            let steps = limits.reclaim(&mut limits.state.lock());
+            assert!(steps <= 2 * 256, "{steps} steps");
+
+            // 10,000 sites wait, and every connection is idle: all are closed for them.
+            let limits = ConnectionLimits::new(256, 64);
+            let held = full(&limits).await;
+            for place in &held {
+                place.handle().established();
+            }
+            tokio::time::sleep(LEAST_IDLE).await;
+            queue(&limits, 10_000, |index| format!("site{index}"));
+            let steps = limits.reclaim(&mut limits.state.lock());
+            assert!(steps <= 4 * 256, "{steps} steps");
+            assert!(held.iter().all(|place| place.closer.is_closing()));
+
+            // Those that are closing count as free: the next look takes no more.
+            let steps = limits.reclaim(&mut limits.state.lock());
+            assert!(steps <= 3 * 256, "{steps} steps");
+        });
+    }
+
+    #[test]
+    fn only_as_many_are_closed_as_can_be_used() {
+        run(async {
+            let limits = ConnectionLimits::new(8, 2);
+            let held = full(&limits).await;
+            for place in &held {
+                place.handle().established();
+            }
+            tokio::time::sleep(LEAST_IDLE).await;
+            // One full site waits with three, two new sites with one each.
+            queue(&limits, 3, |_| "a".into());
+            queue(&limits, 2, |index| format!("site{index}"));
+            limits.reclaim(&mut limits.state.lock());
+            limits.reclaim(&mut limits.state.lock());
+            let closing = held.iter().filter(|place| place.closer.is_closing());
+            // Its two own for the full site, and one for each new one.
+            assert_eq!(closing.count(), 4);
+        });
+    }
+
+    #[test]
+    fn the_queue_is_looked_over_by_one_and_not_by_each() {
+        run(async {
+            let limits = ConnectionLimits::new(1, 1);
+            let _first = place(&limits, "a").await.unwrap();
+            let waiting: Vec<_> = (0..50)
+                .map(|_| tokio::spawn(limits.clone().place("b".into())))
+                .collect();
+            tokio::time::sleep(LOOK_AGAIN * 4).await;
+            let looks = limits.state.lock().looks;
+            assert!((2..=6).contains(&looks), "{looks} looks");
+            waiting.iter().for_each(|wait| wait.abort());
+        });
+    }
+
+    #[test]
+    fn another_takes_over_the_looking_when_the_one_that_did_it_leaves() {
+        run(async {
+            let limits = ConnectionLimits::new(1, 1);
+            let busy = place(&limits, "a").await.unwrap();
+            busy.handle().established();
+            let request = busy.handle().begin_request();
+            // Each leaves before a whole wait of its own would be over: the looks go on.
+            let mut waiting = tokio::spawn(limits.clone().place("b".into()));
+            for _ in 0..8 {
+                tokio::time::sleep(LOOK_AGAIN / 2).await;
+                let next = tokio::spawn(limits.clone().place("b".into()));
+                tokio::task::yield_now().await;
+                waiting.abort();
+                waiting = next;
+            }
+            let looks = limits.state.lock().looks;
+            assert!(looks >= 3, "{looks} looks");
+
+            // The last one did not do the looking until now. It finds what has become idle.
+            let last = tokio::spawn(limits.clone().place("b".into()));
+            tokio::task::yield_now().await;
+            waiting.abort();
+            let _ = waiting.await;
+            drop(request);
+            tokio::time::sleep(LEAST_IDLE + LOOK_AGAIN * 3).await;
+            assert!(busy.closer.is_closing());
+            last.abort();
+        });
+    }
+
+    #[test]
+    fn a_wait_that_is_given_up_is_taken_out_of_the_queue() {
+        run(async {
+            let limits = ConnectionLimits::new(1, 1);
+            let first = place(&limits, "a").await.unwrap();
+            let second = tokio::spawn(limits.clone().place("b".into()));
+            tokio::task::yield_now().await;
+            let third = tokio::spawn(limits.clone().place("c".into()));
+            tokio::task::yield_now().await;
+            assert_eq!(limits.waiting(), 2);
+            second.abort();
+            let _ = second.await;
+            assert_eq!(limits.waiting(), 1);
+            drop(first);
+            third.await.unwrap();
         });
     }
 }
