@@ -48,6 +48,7 @@ use storage_traits::StorageThreads;
 use storage_traits::client_storage::connection::ToClient;
 use storage_traits::webstorage_thread::WebStorageType;
 use strum::IntoStaticStr;
+use style_traits::CSSPixel;
 #[cfg(feature = "webgpu")]
 use webgpu_traits::{WebGPU, WebGPUAdapterResponse};
 

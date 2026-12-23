@@ -60,6 +60,11 @@
     await report("scrolled into view", { "middle whole": whole, "inner text": inner,
                                          "middle picture": "loaded", "inner picture": "loaded" });
 
+    // Another page in the same frame, which does not move: it is told as well.
+    delete said["middle whole"];
+    frame.src = frame.src.replace("#", "?again#");
+    await report("frame loaded again", { "middle whole": whole });
+
     scrollTo(0, 0);
     await report("scrolled away", { "middle whole": none, "inner text": hidden });
 

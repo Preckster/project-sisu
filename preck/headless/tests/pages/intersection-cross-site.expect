@@ -13,6 +13,7 @@ contains: scrolled into view: middle whole: intersecting true, rootBounds null, 
 contains: scrolled into view: inner text: intersecting true, rootBounds given, 100x20 at 0,0
 contains: scrolled into view: middle picture: loaded
 contains: scrolled into view: inner picture: loaded
+contains: frame loaded again: middle whole: intersecting true, rootBounds null, 300x400 at 0,0
 contains: scrolled away: middle whole: intersecting false, rootBounds null, 0x0 at 0,0
 contains: scrolled away: inner text: intersecting false, rootBounds given, 0x0 at 0,0
 contains: top of the frame: middle whole: intersecting true, rootBounds null, 300x100 at 0,0
