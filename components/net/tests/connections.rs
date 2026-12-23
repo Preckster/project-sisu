@@ -24,8 +24,7 @@ use net_traits::request::{Referrer, RequestBuilder};
 use net_traits::response::{Response, ResponseBody};
 use servo_url::ServoUrl;
 
-use crate::http_loader::mock_origin;
-use crate::{fetch_with_context, new_fetch_context};
+use crate::{fetch_with_context, mock_origin, new_fetch_context};
 
 fn client(total: usize, per_site: usize) -> (ServoClient, Arc<ConnectionLimits>) {
     client_through(ProxyConfig::direct(), total, per_site)
