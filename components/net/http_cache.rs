@@ -1060,14 +1060,21 @@ impl HttpCache {
 
         let actual_response = response.actual_response();
 
+        // XP10: a load that a change of the proxy cuts off fails, for those who wait for it as
+        // well. The error of a body that was cut off is on `response` itself, which may be a
+        // filtered one around the actual response.
+        let changed = NetworkError::HttpError(Refusal::Changed.to_string());
+        let cut_off = response.get_network_error() == Some(&changed);
+
         // Ensure we only wake-up consumers of relevant resources,
         // ie we don't want to wake-up 200 awaiting consumers with a 206.
         let lock = cached_resources.read().await;
         let relevant_cached_resources = lock.iter().filter(|resource| {
+            if cut_off {
+                return resource.aborted.load(Ordering::Acquire);
+            }
             if actual_response.is_network_error() {
-                // An aborted one has a body, or a part of one, and its consumers wait too.
-                return *resource.body.lock() == ResponseBody::Empty ||
-                    resource.aborted.load(Ordering::Acquire);
+                return *resource.body.lock() == ResponseBody::Empty;
             }
             resource.status == actual_response.status
         });
@@ -1077,11 +1084,8 @@ impl HttpCache {
             if awaiting_consumers.is_empty() {
                 continue;
             }
-            let changed = NetworkError::HttpError(Refusal::Changed.to_string());
-            let to_send = if actual_response.get_network_error() == Some(&changed) {
-                // XP10: a load that a change of the proxy cuts off fails, for those who wait
-                // for it as well.
-                Data::Error(changed)
+            let to_send = if cut_off {
+                Data::Error(changed.clone())
             } else if cached_resource.aborted.load(Ordering::Acquire) {
                 // In the case of an aborted fetch,
                 // wake-up all awaiting consumers.
