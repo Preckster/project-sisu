@@ -154,7 +154,7 @@ fn enter_line<'a, M: Clone + 'a>(paint: Paint, said: &EnterLine, scale: f32) -> 
 /// The panel, as wide as the address field. `icons` has the site icon of each row that has one.
 /// `held` is said when a press begins in the panel: the same press takes the keyboard from the
 /// address field, and the window has to keep the panel until the lift, or no line could act.
-pub fn panel<'a, M: Clone + 'a>(
+pub fn panel<'a, M: Clone + 'static>(
     paint: Paint,
     open: &Panel,
     icons: &[Option<SiteIcon>],
