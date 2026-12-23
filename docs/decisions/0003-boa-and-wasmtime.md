@@ -540,6 +540,8 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 
 **The same pin, `662a199d0f467f98f81c35cc7cf1573154f179c3`, also holds:** no built-in keeps a borrow of an object while code of the script runs ([#611](https://github.com/Preckster/project-sisu/issues/611)); `get_function_realm` is public, and a callback is entered in the function's realm ([#616](https://github.com/Preckster/project-sisu/issues/616)); a direct `eval` finds the bindings around it from everywhere ([#623](https://github.com/Preckster/project-sisu/issues/623)); the text of an arrow function that ends in a template keeps its end ([#641](https://github.com/Preckster/project-sisu/issues/641)); and three further speed topics of [#561](https://github.com/Preckster/project-sisu/issues/561) (`JSON.parse`, regular expressions, a search in a string), of which `JSON.parse` now accepts a lone surrogate, has no limit of 128 levels and gives `Infinity` for a number that is too large, as the specification says.
 
+**The pin after it, `098b1f191436ae5c85f35aa00fbf735eaa96fe55`, adds for [#705](https://github.com/preck-dev/project-sisu/issues/705):** the cleanup job of a `FinalizationRegistry` is a type that the host can ask whether it is ready, and `Job` names every kind of job, so that a new kind does not compile in `preck/js/src/boa/jobs.rs`. The other topics that came with it are in the fork's `PRECK.md`.
+
 ### What `Intl` tells a page: locale and time zone
 
 Both are fingerprinting surface, so they are the host's to choose and not the engine's.

@@ -72,6 +72,8 @@ icons! {
     Downloads => "download",
     Failed => "circle-exclamation-point",
     Camera => "video",
+    Minimise => "minus",
+    Maximise => "square",
     General => "sliders-horizontal",
     Search => "search",
     Appearance => "palette",

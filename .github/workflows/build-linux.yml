@@ -1001,7 +1001,8 @@ jobs:
             build-check-stubs-expected.html
           for mode in plain ban; do
             bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/stubs-$mode.png" \
-              http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true
+              http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
+              --pref dom_worklet_enabled=true
             bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-$mode.png"
           done
           bash "$check" plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html

@@ -349,6 +349,159 @@ pub enum CACertificates<'de> {
     Override(Vec<CertificateDer<'de>>),
 }
 
+/// What a server's certificate is checked with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerifierChoice {
+    /// The system's own check. On Windows and macOS it may fetch revocation lists and missing
+    /// certificates by itself, outside the door.
+    Platform,
+    /// The engine's own verifier with the built-in roots. It fetches nothing.
+    BuiltInRoots,
+    /// The same, with the roots that the system holds locally as well (XP14).
+    BuiltInAndLocalRoots,
+}
+
+/// Rule XP14 of `docs/design/proxy.md`. `system_may_fetch` says whether the system's own check
+/// can use the network, `built_in_only` whether only the built-in roots are wanted.
+pub fn choose_verifier(
+    direct: bool,
+    system_may_fetch: bool,
+    built_in_only: bool,
+) -> VerifierChoice {
+    if !direct && system_may_fetch {
+        VerifierChoice::BuiltInAndLocalRoots
+    } else if built_in_only {
+        VerifierChoice::BuiltInRoots
+    } else {
+        VerifierChoice::Platform
+    }
+}
+
+/// [`choose_verifier`] for this system, these preferences and this proxy configuration.
+pub fn verifier_for(proxy: &ProxyConfig) -> VerifierChoice {
+    choose_verifier(
+        proxy.is_direct(),
+        cfg!(any(windows, target_os = "macos")),
+        // Android's verifier needs a setup that we cannot count on embedders to do (see
+        // `CertificateVerificationOverrideVerifier::new`).
+        cfg!(target_os = "android") || pref!(network_use_webpki_roots),
+    )
+}
+
+/// The roots that this system holds, read from its stores without using the network. On Windows
+/// this is the `ROOT` store of the user, which includes those of the machine and of its
+/// administrator, so a root that a workplace installed is among them. The store is read here and
+/// not through `rustls-native-certs`, which would read the file that `SSL_CERT_FILE` names
+/// instead of it.
+#[cfg(windows)]
+pub fn local_roots() -> Vec<CertificateDer<'static>> {
+    use schannel::cert_context::ValidUses;
+    use schannel::cert_store::CertStore;
+
+    const SERVER_AUTHENTICATION: &str = "1.3.6.1.5.5.7.3.1";
+    let store = match CertStore::open_current_user("ROOT") {
+        Ok(store) => store,
+        Err(error) => {
+            warn!("Could not read the system's root certificates: {error}");
+            return Vec::new();
+        },
+    };
+    let roots = store
+        .certs()
+        .filter(|certificate| {
+            certificate.is_time_valid().unwrap_or(false) &&
+                match certificate.valid_uses() {
+                    Ok(ValidUses::All) => true,
+                    Ok(ValidUses::Oids(uses)) => {
+                        uses.iter().any(|oid| oid == SERVER_AUTHENTICATION)
+                    },
+                    Err(_) => false,
+                }
+        })
+        .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
+        .collect();
+    roots
+}
+
+/// The roots that this system holds, read from its trust settings without using the network.
+#[cfg(target_os = "macos")]
+pub fn local_roots() -> Vec<CertificateDer<'static>> {
+    let result = rustls_native_certs::load_native_certs();
+    for error in &result.errors {
+        warn!("Could not read some of the system's root certificates: {error}");
+    }
+    result.certs
+}
+
+/// Elsewhere the system's own check fetches nothing, and it is the one that is used.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn local_roots() -> Vec<CertificateDer<'static>> {
+    Vec::new()
+}
+
+/// The engine's own verifier: the built-in roots, the `local` roots of the system and those
+/// `added` by the person. It fetches nothing: no revocation request, and no certificate that the
+/// server left out.
+pub fn roots_verifier(
+    local: Vec<CertificateDer<'static>>,
+    added: Vec<CertificateDer<'static>>,
+) -> Arc<dyn ServerCertVerifier> {
+    let mut root_store =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // A system's store may hold certificates that cannot be a root here; they are left out.
+    root_store.add_parsable_certificates(local);
+    for certificate in added {
+        if root_store.add(certificate).is_err() {
+            log::error!("Could not add an override certificate.");
+        }
+    }
+    rustls::client::WebPkiServerVerifier::builder_with_provider(
+        root_store.into(),
+        CRYPTO_PROVIDER_CACHE.clone(),
+    )
+    .build()
+    .expect("Could not initialize the certificate verifier.")
+}
+
+/// Reading the system's store is not free, and a configuration is made for every WebSocket.
+static LOCAL_ROOTS_VERIFIER_CACHE: LazyLock<Arc<dyn ServerCertVerifier>> =
+    LazyLock::new(|| roots_verifier(local_roots(), Vec::new()));
+
+/// The verifier of a [`VerifierChoice`].
+pub fn verifier_of(
+    choice: VerifierChoice,
+    ca_certificates: CACertificates<'static>,
+) -> Arc<dyn ServerCertVerifier> {
+    match choice {
+        VerifierChoice::Platform => match ca_certificates {
+            CACertificates::Default => RUSTLS_PLATFORM_VERIFIER_CACHE.clone(),
+            // Android doesn't support `Verifier::new_with_extra_roots`, but currently Android
+            // never uses the platform verifier at all.
+            CACertificates::Override(_certificates) => {
+                #[cfg(target_os = "android")]
+                unreachable!("Android should always use the WebPKI verifier.");
+                #[cfg(not(target_os = "android"))]
+                {
+                    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
+                        _certificates,
+                        CRYPTO_PROVIDER_CACHE.clone(),
+                    )
+                    .expect("Could not initialize platform certificate verifier");
+                    Arc::new(verifier)
+                }
+            },
+        },
+        VerifierChoice::BuiltInRoots => match ca_certificates {
+            CACertificates::Default => roots_verifier(Vec::new(), Vec::new()),
+            CACertificates::Override(added) => roots_verifier(Vec::new(), added),
+        },
+        VerifierChoice::BuiltInAndLocalRoots => match ca_certificates {
+            CACertificates::Default => LOCAL_ROOTS_VERIFIER_CACHE.clone(),
+            CACertificates::Override(added) => roots_verifier(local_roots(), added),
+        },
+    }
+}
+
 /// Create a [TlsConfig] to use for managing a HTTP connection. This currently creates
 /// a rustls [ClientConfig].
 ///
@@ -360,8 +513,10 @@ pub fn create_tls_config(
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
     override_manager: CertificateErrorOverrideManager,
+    proxy: &ProxyConfig,
 ) -> TlsConfig {
     let verifier = CertificateVerificationOverrideVerifier::new(
+        verifier_for(proxy),
         ca_certificates,
         ignore_certificate_errors,
         override_manager,
@@ -456,6 +611,7 @@ struct CertificateVerificationOverrideVerifier {
 
 impl CertificateVerificationOverrideVerifier {
     fn new(
+        choice: VerifierChoice,
         ca_certficates: CACertificates<'static>,
         ignore_certificate_errors: bool,
         override_manager: CertificateErrorOverrideManager,
@@ -468,48 +624,8 @@ impl CertificateVerificationOverrideVerifier {
         //
         // Since we cannot count on embedders to do this setup, just stick with webpki roots
         // on Android.
-        let use_webpki_roots = cfg!(target_os = "android") || pref!(network_use_webpki_roots);
-        let main_verifier = if !use_webpki_roots {
-            let verifier = match ca_certficates {
-                CACertificates::Default => RUSTLS_PLATFORM_VERIFIER_CACHE.clone(),
-                // Android doesn't support `Verifier::new_with_extra_roots`, but currently Android
-                // never uses the platform verifier at all.
-                CACertificates::Override(_certificates) => {
-                    #[cfg(target_os = "android")]
-                    unreachable!("Android should always use the WebPKI verifier.");
-                    #[cfg(not(target_os = "android"))]
-                    {
-                        let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
-                            _certificates,
-                            CRYPTO_PROVIDER_CACHE.clone(),
-                        )
-                        .expect("Could not initialize platform certificate verifier");
-                        Arc::new(verifier)
-                    }
-                },
-            };
-            verifier as Arc<dyn ServerCertVerifier>
-        } else {
-            let mut root_store =
-                rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            match ca_certficates {
-                CACertificates::Default => {},
-                CACertificates::Override(certificates) => {
-                    for certificate in certificates {
-                        if root_store.add(certificate).is_err() {
-                            log::error!("Could not add an override certificate.");
-                        }
-                    }
-                },
-            }
-            rustls::client::WebPkiServerVerifier::builder(root_store.into())
-                .build()
-                .expect("Could not initialize platform certificate verifier.")
-                as Arc<dyn ServerCertVerifier>
-        };
-
         Self {
-            main_verifier,
+            main_verifier: verifier_of(choice, ca_certficates),
             ignore_certificate_errors,
             override_manager,
         }

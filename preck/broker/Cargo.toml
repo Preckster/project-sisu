@@ -77,5 +77,9 @@ servo-default-resources = { workspace = true }
 stylo = { workspace = true }
 stylo_atoms = { workspace = true }
 
+# The flood tests count the handles of the test program on Windows.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [lints]
 workspace = true

@@ -1089,7 +1089,7 @@ dependencies = [
 [[package]]
 name = "boa_ast"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1105,7 +1105,7 @@ dependencies = [
 [[package]]
 name = "boa_engine"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -1178,7 +1178,7 @@ dependencies = [
 [[package]]
 name = "boa_gc"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "arrayvec",
  "boa_macros",
@@ -1192,7 +1192,7 @@ dependencies = [
 [[package]]
 name = "boa_icu_provider"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "icu_calendar",
  "icu_casemap",
@@ -1217,7 +1217,7 @@ dependencies = [
 [[package]]
 name = "boa_interner"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "boa_gc",
  "boa_macros",
@@ -1232,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "boa_macros"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "cfg-if",
  "cow-utils",
@@ -1245,12 +1245,13 @@ dependencies = [
 [[package]]
 name = "boa_parser"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "bitflags 2.13.2",
  "boa_ast",
  "boa_interner",
  "boa_macros",
+ "boa_string",
  "fast-float2",
  "icu_properties",
  "num-bigint 0.5.1",
@@ -1262,7 +1263,7 @@ dependencies = [
 [[package]]
 name = "boa_string"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "fast-float2",
  "itoa",
@@ -5534,7 +5535,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=4d0176de8af6f9756984440c9470a683caee5dab#4d0176de8af6f9756984440c9470a683caee5dab"
+source = "git+https://github.com/Preckster/ipc-channel?rev=e1bdbca7e8d3b2ff608279b57295626c40ef7493#e1bdbca7e8d3b2ff608279b57295626c40ef7493"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -8125,6 +8126,7 @@ dependencies = [
  "stylo_atoms",
  "uuid",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -10569,8 +10571,10 @@ dependencies = [
  "rusqlite",
  "rustc-hash 2.1.4",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "schannel",
  "sea-query",
  "sea-query-rusqlite",
  "serde",
@@ -11598,7 +11602,7 @@ dependencies = [
 [[package]]
 name = "small_btree"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 dependencies = [
  "arrayvec",
 ]
@@ -12148,7 +12152,7 @@ dependencies = [
 [[package]]
 name = "tag_ptr"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=662a199d0f467f98f81c35cc7cf1573154f179c3#662a199d0f467f98f81c35cc7cf1573154f179c3"
+source = "git+https://github.com/Preckster/boa?rev=098b1f191436ae5c85f35aa00fbf735eaa96fe55#098b1f191436ae5c85f35aa00fbf735eaa96fe55"
 
 [[package]]
 name = "tap"
