@@ -28,11 +28,18 @@ use crate::http_loader::mock_origin;
 use crate::{fetch_with_context, new_fetch_context};
 
 fn client(total: usize, per_site: usize) -> (ServoClient, Arc<ConnectionLimits>) {
+    client_through(ProxyConfig::direct(), total, per_site)
+}
+
+fn client_through(
+    proxy: ProxyConfig,
+    total: usize,
+    per_site: usize,
+) -> (ServoClient, Arc<ConnectionLimits>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let limits = ConnectionLimits::new(total, per_site);
     let tls = create_tls_config(CACertificates::Default, false, Default::default());
-    let client =
-        create_http_client_with_limits(tls, Arc::new(ProxyConfig::direct()), limits.clone());
+    let client = create_http_client_with_limits(tls, Arc::new(proxy), limits.clone());
     (client, limits)
 }
 
@@ -261,4 +268,41 @@ fn test_one_site_leaves_room_for_another() {
         step.send(()).unwrap();
     }
     assert_eq!(same_site.join().unwrap(), "here");
+}
+
+/// Behind a proxy every connection goes to one address; it still counts for its destination.
+#[test]
+fn test_connections_to_a_proxy_count_for_their_destination() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (report, asked) = channel();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                head.push(byte[0]);
+            }
+            let line = String::from_utf8_lossy(&head);
+            let _ = report.send(line.lines().next().unwrap_or_default().to_owned());
+            // Never answered.
+            held.push(stream);
+        }
+    });
+    let config = ProxyConfig::new("manual", &format!("http://{address}"), "", |_| None);
+    let (client, _) = client_through(config, 4, 1);
+    // Forwarded and tunnelled, each for two sites.
+    for url in [
+        "http://one.invalid/",
+        "http://two.invalid/",
+        "https://three.invalid/",
+        "https://four.invalid/",
+    ] {
+        let _ = get(&client, url.to_owned());
+        let line = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        let host = url.split('/').nth(2).unwrap();
+        assert!(line.contains(host), "{line} is not for {host}");
+    }
 }
