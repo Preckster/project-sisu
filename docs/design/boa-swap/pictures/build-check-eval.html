@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     A content security policy without 'unsafe-eval' (issue #630): what would compile a string is refused and
+     reported. Both builds must show what build-check-eval-expected.html shows. -->
+<html class="reftest-wait">
+<meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline' 'report-sample'">
+<title>Build check</title><pre id="log"></pre>
+<script>
+function log(text) {
+    document.getElementById("log").textContent += text + "\n";
+    console.log("check: " + text);
+}
+var ran = 0;
+var violations = [];
+document.addEventListener("securitypolicyviolation", e =>
+    violations.push(`${e.effectiveDirective} ${e.blockedURI} "${e.sample}" line ${e.lineNumber}`));
+
+function attempt(name, run) {
+    try {
+        log(`${name}: ${run()}`);
+    } catch (error) {
+        log(`${name}: ${error.name}`);
+    }
+}
+
+const of = f => Object.getPrototypeOf(f).constructor;
+attempt("direct eval", () => eval("ran = 1"));
+attempt("indirect eval", () => (0, eval)("ran = 2"));
+attempt("Function", () => Function("a", "b", "ran = 3"));
+attempt("new Function", () => new Function("ran = 4"));
+attempt("constructor of a function", () => (() => {}).constructor("ran = 5"));
+attempt("AsyncFunction", () => of(async () => {})("ran = 6"));
+attempt("GeneratorFunction", () => of(function* () {})("ran = 7"));
+attempt("AsyncGeneratorFunction", () => of(async function* () {})("ran = 8"));
+attempt("setTimeout of a string", () => setTimeout("ran = 9", 0));
+attempt("eval of a number", () => eval(6 * 7));
+const object = {};
+attempt("eval of an object", () => eval(object) === object);
+setTimeout(() => {
+    violations.forEach(log);
+    log(`ran ${ran}`);
+    document.documentElement.classList.remove("reftest-wait");
+}, 200);
+</script>
+</html>

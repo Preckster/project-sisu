@@ -76,11 +76,16 @@ pub fn label<'a, M: Clone + 'a>(
     ring(
         paint,
         container(
-            button(text(words.to_owned()).size(look::SMALL_TEXT))
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(press),
+            button(
+                text(words.to_owned())
+                    .size(look::SMALL_TEXT)
+                    .height(Fill)
+                    .align_y(iced::Center),
+            )
+            .height(look::FIELD_BUTTON)
+            .padding([0.0, look::ZOOM_PADDING])
+            .style(paint.button())
+            .on_press(press),
         )
         .id(Id::new(id)),
         focused,

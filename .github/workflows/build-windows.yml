@@ -488,6 +488,20 @@ jobs:
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
 
+      # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
+      # are found by name, Windows is told where they are and that a tab is not title bar, and
+      # the window is dragged, maximised, restored, minimised and closed with the mouse.
+      - name: The window's own title bar (check-title-bar.ps1)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 5
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo build --locked -p preck-uia-check
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build -p preck-uia-check failed' }
+          .\etc\ci\check-title-bar.ps1 -Shell target\debug\preck-shell.exe -Uia target\debug\uia-dump.exe
+          if ($LASTEXITCODE -ne 0) { throw 'check-title-bar.ps1 failed' }
+
       # The page of settings (issue #285), opened by its address with a profile folder of its own,
       # and a picture of it: the window must start on it, draw it and end. The picture is kept
       # with the others below.
@@ -648,6 +662,8 @@ jobs:
         timeout-minutes: 10
         env:
           RUSTFLAGS: -D warnings
+          # preck-shell says on standard error why a page could not be loaded (issue #833).
+          PRECK_PRINT_LOAD_ERRORS: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           cargo build --locked -p preck-uia-check
@@ -698,6 +714,26 @@ jobs:
             Get-Content $log -ErrorAction SilentlyContinue
             "--- what preck-shell printed as errors ($Label)"
             Get-Content $err -ErrorAction SilentlyContinue
+          }
+
+          # A small server on the loopback address for the pages of a case (issue #833). The step
+          # waits until it serves the page before it opens the window, and prints what it wrote
+          # when the cases are over, passed or not.
+          function Start-PageServer([int]$Port) {
+            $pages = Join-Path $PWD 'preck\shell\tests\pages'
+            Start-Process -FilePath python -ArgumentList @('-u', '-m', 'http.server', "$Port", '--bind', '127.0.0.1', '--directory', $pages) `
+              -RedirectStandardOutput "$env:RUNNER_TEMP\server-$Port.out" -RedirectStandardError "$env:RUNNER_TEMP\server-$Port.err" `
+              -PassThru -WindowStyle Hidden
+          }
+          function Wait-PageServer([string]$Url) {
+            python etc\ci\wait_for_server.py $Url
+            if ($LASTEXITCODE -ne 0) { throw "the server of the pages did not answer: $Url" }
+          }
+          function Stop-PageServer($Server, [int]$Port) {
+            Stop-Process -Id $Server.Id -Force -ErrorAction SilentlyContinue
+            Wait-Process -Id $Server.Id -Timeout 10 -ErrorAction SilentlyContinue
+            "--- what the server on port $Port wrote"
+            Get-Content "$env:RUNNER_TEMP\server-$Port.out", "$env:RUNNER_TEMP\server-$Port.err" -ErrorAction SilentlyContinue
           }
 
           # The window is given about:blank. With no address it opens on the new tab page (issue
@@ -832,10 +868,9 @@ jobs:
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $findProfile
           New-Item -ItemType Directory -Force -Path $findProfile | Out-Null
           [System.IO.File]::WriteAllText((Join-Path $findProfile 'zoom.json'), '{"form":1,"sites":{"127.0.0.1":150}}')
-          $pages = Join-Path $PWD 'preck\shell\tests\pages'
-          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8733', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          $server = Start-PageServer 8733
           try {
-            Start-Sleep -Seconds 2
+            Wait-PageServer 'http://127.0.0.1:8733/find.html'
             Read-Window 'find' @('--profile', $findProfile, 'http://127.0.0.1:8733/find.html') @(
               'expect', 'Edit', 'Address',
               'sleep', '3000',
@@ -857,7 +892,7 @@ jobs:
               'dump'
             )
           } finally {
-            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            Stop-PageServer $server 8733
           }
 
           # The window opened on an address on a port that browsers do not connect to (issue
@@ -962,10 +997,9 @@ jobs:
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsFiles
           $downloadsProfile = Join-Path $env:RUNNER_TEMP 'uia-downloads-profile'
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsProfile
-          $pages = Join-Path $PWD 'preck\shell\tests\pages'
-          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8732', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          $server = Start-PageServer 8732
           try {
-            Start-Sleep -Seconds 2
+            Wait-PageServer 'http://127.0.0.1:8732/download-sample.bin'
             Read-Window 'downloads' @('--profile', $downloadsProfile, '--downloads-folder', $downloadsFiles, 'http://127.0.0.1:8732/download-sample.bin') @(
               'expect', 'Button', 'Downloads',
               'sleep', '3000',
@@ -987,7 +1021,7 @@ jobs:
               'dump'
             )
           } finally {
-            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            Stop-PageServer $server 8732
           }
           $sample = Join-Path $downloadsFiles 'download-sample.bin'
           if (-not (Test-Path -LiteralPath $sample)) { throw "the downloaded file is not in $downloadsFiles" }
@@ -1033,10 +1067,9 @@ jobs:
           $questionProfile = Join-Path $env:RUNNER_TEMP 'uia-question-profile'
           New-Item -ItemType Directory -Force -Path $questionProfile | Out-Null
           Set-Content -Path (Join-Path $questionProfile 'settings.json') -Encoding utf8 -Value '{"form":1,"mode":"user-friendly","lists":{"taken back":[{"host":"127.0.0.1:8731","what":"Show notifications","day":"2026-12-01"}]}}'
-          $pages = Join-Path $PWD 'preck\shell\tests\pages'
-          $server = Start-Process -FilePath python -ArgumentList @('-m', 'http.server', '8731', '--bind', '127.0.0.1', '--directory', $pages) -PassThru -WindowStyle Hidden
+          $server = Start-PageServer 8731
           try {
-            Start-Sleep -Seconds 2
+            Wait-PageServer 'http://127.0.0.1:8731/question.html'
             Read-Window 'question' @('--profile', $questionProfile, 'http://127.0.0.1:8731/question.html') @(
               'expect', 'Button', 'Site information',
               'expect', 'Edit', 'Address',
@@ -1127,7 +1160,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'preck-shell --after-notification --screenshot failed' }
             if (-not (Test-Path $picture)) { throw 'the picture of the notification was not made' }
           } finally {
-            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            Stop-PageServer $server 8731
           }
 
           $left = @(Get-Process -Name preck-shell, servoshell -ErrorAction SilentlyContinue)
@@ -1166,14 +1199,29 @@ jobs:
             Get-Content $_.FullName
           }
 
+      # Rule XP14 of docs/design/proxy.md (issue #585): a root that a workplace installed must
+      # still be trusted while a proxy is set. This root was made for the test and its key does
+      # not exist; it is in the runner's store for the unit tests only, and the step below takes
+      # it out again. Takes about a second.
+      - name: Install the test root (XP14)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: |
+          $added = Import-Certificate -FilePath components\net\tests\certificates\root.crt -CertStoreLocation Cert:\LocalMachine\Root
+          "PRECK_TEST_ROOT_THUMBPRINT=$($added.Thumbprint)" >> $env:GITHUB_ENV
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 3
+          PRECK_TEST_ROOT_INSTALLED: 1
         run: |
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+
+      - name: Remove the test root (XP14)
+        if: ${{ always() && env.PRECK_TEST_ROOT_THUMBPRINT != '' }}
+        run: Remove-Item "Cert:\LocalMachine\Root\$env:PRECK_TEST_ROOT_THUMBPRINT"
 
       # The Boa build on Windows (issue #633, issue 12 of milestone 5 of the Boa plan,
       # docs/design/boa-swap/milestone-5.md, decision D9), so that what Boa breaks on Windows is
@@ -1508,7 +1556,10 @@ jobs:
   windows:
     name: Windows build and test
     needs: [changes, parts]
-    if: ${{ always() }}
+    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
+    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
+    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:

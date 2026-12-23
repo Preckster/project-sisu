@@ -32,6 +32,9 @@ pub const MAX_PUSH: usize = 1 << 20;
 /// The most `PushData` of one player that the media process has not yet answered with
 /// [`FromMedia::Taken`].
 pub const MAX_PUSHES_IN_FLIGHT: usize = 8;
+/// The most bytes of one player that the content process keeps for later: above it
+/// `push_data` says that there is enough.
+pub const MAX_BACKLOG: usize = 16 * MAX_PUSH;
 /// The most players that are live at once.
 pub const MAX_PLAYERS: usize = 64;
 /// The most bytes of one video frame (4096 x 4096 pixels of BGRA8).

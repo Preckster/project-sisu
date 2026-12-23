@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>onerror may change the handler whose attribute has just failed to compile</title>
+<link rel="help" href="https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body>
+<script>
+setup({allow_uncaught_exception: true});
+
+let calls = [];
+
+// What `onerror` does to the element, what is called by a click after it and what the handler is then.
+const actions = [
+  ["sets a handler", element => { element.onclick = window.set = () => calls.push("set"); },
+   ["before", "set"], element => assert_equals(element.onclick, window.set)],
+  ["adds a listener", element => element.addEventListener("click", () => calls.push("added")),
+   ["before", "added"], element => assert_equals(element.onclick, null)],
+  ["removes the attribute", element => element.removeAttribute("onclick"),
+   ["before"], element => assert_equals(element.onclick, null)],
+  ["changes the attribute", element => element.setAttribute("onclick", "calls.push('changed')"),
+   ["before", "changed"], element => assert_equals(typeof element.onclick, "function")],
+  ["removes the element", element => element.remove(),
+   ["before"], element => assert_equals(element.onclick, null)],
+];
+
+// The two ways in which an attribute is compiled.
+const ways = [
+  ["the handler is read", element => assert_equals(element.onclick, null)],
+  ["an event is dispatched", element => element.click()],
+];
+
+for (const [way, compile] of ways) {
+  for (const [name, action, secondClick, check] of actions) {
+    test(t => {
+      const element = document.createElement("div");
+      document.body.appendChild(element);
+      t.add_cleanup(() => element.remove());
+      calls = [];
+      element.addEventListener("click", () => calls.push("before"));
+      element.setAttribute("onclick", "}");
+      let errors = 0;
+      window.onerror = () => {
+        errors++;
+        action(element);
+      };
+      t.add_cleanup(() => { window.onerror = null; });
+
+      compile(element);
+      assert_equals(errors, 1);
+      calls = [];
+      element.click();
+      assert_array_equals(calls, secondClick);
+      assert_equals(errors, 1);
+      check(element);
+    }, `When ${way}: onerror ${name}`);
+  }
+}
+</script>
+</body>

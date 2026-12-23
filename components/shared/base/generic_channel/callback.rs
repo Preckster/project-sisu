@@ -156,13 +156,13 @@ where
     /// reads is replaced by one that the first process answers into without waiting for the
     /// process (see [`read_answers_through`](crate::generic_channel::read_answers_through)).
     ///
-    /// On Windows, and in single-process mode, this is [`new`](Self::new).
+    /// In single-process mode this is [`new`](Self::new).
     pub fn new_read_on_thread<F: FnMut(Result<T, SendError>) + Send + 'static>(
         name: String,
         scope: std::sync::Arc<dyn crate::generic_channel::AnswerScope>,
         mut callback: F,
     ) -> Result<Self, SendError> {
-        if !use_ipc() || cfg!(windows) {
+        if !use_ipc() {
             let _ = (&name, &scope);
             return Self::new(callback);
         }

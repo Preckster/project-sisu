@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "662a199d0f467f98f81c35cc7cf1573154f179c3", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "662a199d0f467f98f81c35cc7cf1573154f179c3", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "5167f338fc4f48d5f1ad4cb4571829cb6f6be279", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "5167f338fc4f48d5f1ad4cb4571829cb6f6be279", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -145,7 +145,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "4d0176de8af6f9756984440c9470a683caee5dab" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "586e4cd9eff4d69ee2111c041e92b263f242026f" }
 ipnet = "2"
 itertools = "0.15"
 jiff = "1.0.0"
@@ -242,19 +242,21 @@ rusqlite = { version = "0.38", features = ["bundled"] }
 rustc-demangle = "0.1"
 rustc-hash = "2.1.2"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
+rustls-native-certs = "0.8"
 rustls-pki-types = "1.14"
 rustls-platform-verifier = "0.7.0"
+schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 sea-query-rusqlite = "0.8.0"
 seccompiler = { version = "0.5.0", default-features = false }
-selectors = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
+selectors = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 serde = "1.0.228"
 serde_bytes = "0.11"
 serde_core = "1.0.226"
 serde_json = "1.0"
 serde_test = "1.0"
 serde_with = "3.13"
-servo_arc = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
+servo_arc = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
@@ -265,12 +267,12 @@ speexdsp-resampler = "0.1.0"
 sponge-cursor = "0.1"
 string_cache = "0.11"
 strum = { version = "0.28", features = ["derive"] }
-stylo = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_atoms = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_dom = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_malloc_size_of = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_traits = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
+stylo = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 surfman = "0.14.0"
 svgtypes = "0.16"
 swapper = "0.1"
@@ -537,7 +539,7 @@ wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f00
 #
 # Or for Stylo:
 #
-# [patch."https://github.com/servo/stylo"]
+# [patch."https://github.com/Preckster/stylo"]
 # selectors = { path = "../stylo/selectors" }
 # servo_arc = { path = "../stylo/servo_arc" }
 # stylo = { path = "../stylo/style" }

@@ -88,7 +88,7 @@ The dot on the menu button; the box of the update line with "Restart now"; Open 
 
 ![Sketch 7. Settings with a sidebar of Library and Settings, a search field, a filter button, the two protection modes and cards of settings with lists, a switch and arrows.](main-window/07-settings.png)
 
-The sidebar, "Library" (Bookmarks 24, History, Downloads 3) over "Settings" (General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About 1.4.3); "Search settings" and "Only settings that can send something"; the category's title and sentence; "Protection mode" as two circles of one choice; "What this mode sets" with three lists and "Changed by you" with "Put back"; "Blocking" with a switch and two rows with an arrow, "Sites where blocking is off" and "Clear browsing data". Built by #548; the choice of palette on "Appearance" is #550.
+The sidebar, "Library" (Bookmarks 24, History, Downloads 3) over "Settings" (General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About 1.4.3); "Search settings" and "Only settings that can send something"; the category's title and sentence; "Protection mode" as two circles of one choice; "What this mode sets" with three lists and "Changed by you" with "Put back"; "Blocking" with a switch and two rows with an arrow, "Sites where blocking is off" and "Clear browsing data". Built by #548; the choice of palette on "Appearance" is built by #550: four circles with a name, a sentence and four squares of the palette, as the design has no drawing of that page.
 
 ### 8. Downloads, bookmarks and history
 
@@ -294,7 +294,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [BK5](bookmarks.md#2-what-we-do-and-why) | A row has two buttons, "Edit" and "Delete" | A button with three dots that opens a menu with both | #549 |
 | [BK10](bookmarks.md#2-what-we-do-and-why) | No bookmarks bar | Still none in the window. The bookmarks page has two parts, "Bookmarks bar" and "Other bookmarks" | #549 |
 | [HI4](history.md#2-what-we-do-and-why) | One list; "3 hours ago"; buttons "Delete" and "Delete all from this site" | Days as headings, the time before each row, a cross for "Delete", a menu with "Open in a new tab" and "Delete all from this site". The times need the system's time zone, which the window does not read yet | #549 |
-| [EL2](settings.md#32-the-rules) | At the left the seven categories | A sidebar with "Library" (Bookmarks, History, Downloads, with counts) over "Settings", shared by the four pages, with icons; "About" shows the version. "Put all settings back" stays under the list, though not drawn | #548 |
+| [EL2](settings.md#32-the-rules) | At the left the seven categories | A sidebar with "Library" (Bookmarks, History, Downloads, with counts) over "Settings", shared by the four pages, with icons; "About" shows the version. "Put all settings back", which is not drawn, stands at the end of General | #548 |
 | [EF11](settings.md#61-the-rules) | A button under the search field, "Show the settings that can send something from this computer" | Beside the field, "Only settings that can send something". Its name is the words on it; the long sentence becomes its description | #548 |
 | [EP1](settings.md#52-privacy-and-protection) | Two choices; tick boxes in the window of today | Circles of one choice, in one card; other settings as rows in cards | #548 |
 | [Settings 5.4](settings.md#54-appearance) | Colours: light, dark or the system's | Also one of the four palettes, each with a sample | #550 |
@@ -327,6 +327,8 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
 11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
 
+**Built by #545, and not yet as drawn:** the toolbar's buttons are 8 apart and not 4, because every control has room for its ring round it; the line that fills the downloads button is there only while a file is coming.
+
 ### Words
 
 The drawn words replace the specified ones. Where a shorter label loses a fact that a person needs to decide, the label stays as drawn and the fact goes into the sentence under the setting, or into the list's entry when it is open. A name for a screen reader stays complete where the drawn word only makes sense beside its heading. The issue named changes the specification.
@@ -344,7 +346,7 @@ The drawn words replace the specified ones. Where a shorter label loses a fact t
 | "Clear browsing data", with "History, cookies, cached files" | "Clear data" | The form says what else it can clear | #548 |
 | "Only settings that can send something" | "Show the settings that can send something from this computer" | The long sentence as the description (EF11) | #548 |
 | "What sites may store and see, and what is blocked." | no sentence | | #548 |
-| The modes: "You stay signed in to sites when you close the browser. A page without encryption opens, marked “Not secure”." and "Cookies and site data are deleted every time you close the browser. A page without encryption opens only after you agree." | `uf_1` to `uf_3` and `pf_1` to `pf_3` of [the first-run screen](../first-run.md#12-every-word-of-the-screen) | What a mode does to embedded sites' cookies is in the comparison, and in Settings in the setting below | #548, #553 |
+| The modes: "You stay signed in to sites when you close the browser. A page without encryption opens, marked “Not secure”." and "Cookies and site data are deleted every time you close the browser. A page without encryption opens only after you agree." | `uf_1` to `uf_3` and `pf_1` to `pf_3` of [the first-run screen](../first-run.md#12-every-word-of-the-screen) | What a mode does to embedded sites' cookies is in the comparison, and in Settings in the setting below | #553 |
 | "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
 | "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
 

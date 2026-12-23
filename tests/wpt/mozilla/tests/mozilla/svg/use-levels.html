@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>Many levels of use elements, and a symbol that uses itself, do not hang the page</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .empty { position: absolute; }
+</style>
+<svg class="sprite">
+  <symbol id="itself" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use xlink:href="#itself"/></symbol>
+  <symbol id="green" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol>
+</svg>
+<div id="levels"></div>
+
+<svg viewBox="0 0 10 10"><use xlink:href="#green"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use xlink:href="#itself"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+
+<!-- There is nothing in these symbols to show. -->
+<svg class="empty" viewBox="0 0 10 10"><use xlink:href="#long-0"/></svg>
+<svg class="empty" viewBox="0 0 10 10"><use xlink:href="#wide-0"/></svg>
+<script>
+  // Each symbol uses the next one: "long" once, 2000 levels deep, and "wide" two times, so that the
+  // last of its 40 levels is used 2^40 times.
+  const symbols = [];
+  const add = (name, levels, uses) => {
+    for (let level = 0; level < levels; level++) {
+      const use = `<use xlink:href="#${name}-${level + 1}"/>`;
+      symbols.push(`<symbol id="${name}-${level}">${use.repeat(uses)}</symbol>`);
+    }
+  };
+  add("long", 2000, 1);
+  add("wide", 40, 2);
+  document.getElementById("levels").innerHTML = `<svg class="sprite">${symbols.join("")}</svg>`;
+  window.onload = () => setTimeout(() => {
+    document.documentElement.classList.remove("reftest-wait");
+  }, 1000);
+</script>
+</html>

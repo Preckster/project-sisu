@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Who made an identifier that is a counter, not a random number.
+//! Who made an identifier that another process could name.
 //!
 //! A request is named by a random 128-bit number, and a file token by two of them: a process that
 //! has not been given one cannot guess it. A **history state** and a **cookie listener** are named
@@ -12,6 +12,10 @@
 //! write for any other process's. Whoever uses such a number first, through the first process, owns
 //! it: another process that names it is refused (check 20 and check 21 of
 //! `docs/design/process-broker.md`).
+//!
+//! The number of an answer that the network **keeps** (a preload) is not here, although the network
+//! has one store of them for all processes: the first process makes that number itself, and each
+//! record notes its own (`ProcessRecord::keep_answer`, check 12).
 //!
 //! The owners are kept for the whole first process, not for one record, because the question is
 //! asked of a record about the **other** records' numbers.
@@ -39,7 +43,7 @@ pub(crate) struct Owners<T> {
     owners: Mutex<HashMap<T, Owner>>,
 }
 
-impl<T: Copy + Eq + Hash> Owners<T> {
+impl<T: Eq + Hash> Owners<T> {
     fn new() -> Self {
         Owners {
             owners: Mutex::new(HashMap::new()),

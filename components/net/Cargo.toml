@@ -13,7 +13,6 @@ autotests = false # Inhibit lookup for tests/*.rs without [[test]] sections
 [lib]
 name = "net"
 path = "lib.rs"
-test = false
 doctest = false
 
 [features]
@@ -88,7 +87,7 @@ sha2 = { workspace = true }
 smallvec = { workspace = true }
 tempfile = { workspace = true }
 time = { workspace = true }
-tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true }
 tokio-util = { workspace = true, features = ["codec", "io"] }
@@ -100,6 +99,13 @@ uuid = { workspace = true }
 walkdir = { workspace = true }
 webpki-roots = { workspace = true }
 webrender_api = { workspace = true }
+
+# Rule XP14 of docs/design/proxy.md: the roots that the system holds.
+[target.'cfg(windows)'.dependencies]
+schannel = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustls-native-certs = { workspace = true }
 
 [dev-dependencies]
 flate2 = { workspace = true }
@@ -119,3 +125,8 @@ workspace = true
 [[test]]
 name = "main"
 path = "tests/main.rs"
+
+# Its own program: it changes the proxy preferences of the whole process again and again.
+[[test]]
+name = "proxy_preferences"
+path = "tests/proxy_preferences.rs"

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>An event handler attribute looks a name up in the element, its form owner, then the document</title>
+<link rel="help" href="https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body onclick="if (event.target === this) window.result = [inElement, inForm, inDocument, inWindow]">
+<form id="form">
+  <button id="in_form" type="button" onclick="window.result = [inElement, inForm, inDocument, inWindow]"></button>
+  <div id="not_form_associated" onclick="window.result = [inElement, inForm, inDocument, inWindow]"></div>
+</form>
+<button id="by_attribute" type="button" form="form" onclick="window.result = [inElement, inForm, inDocument, inWindow]"></button>
+<div id="without_form" onclick="window.result = [inElement, inForm, inDocument, inWindow]"></div>
+<script>
+// Each name is on its holder and on everything further out, so the value says where it was found.
+function define(element) {
+  const form = document.getElementById("form");
+  Object.assign(window, {inElement: "window", inForm: "window", inDocument: "window", inWindow: "window"});
+  Object.assign(document, {inElement: "document", inForm: "document", inDocument: "document"});
+  Object.assign(form, {inElement: "form", inForm: "form"});
+  element.inElement = "element";
+}
+
+function lookUp(element) {
+  define(element);
+  window.result = null;
+  element.click();
+  return window.result;
+}
+
+for (const [id, description] of [
+  ["in_form", "A form control inside a form"],
+  ["by_attribute", "A form control with a form attribute"],
+]) {
+  test(() => {
+    assert_array_equals(lookUp(document.getElementById(id)), ["element", "form", "document", "window"]);
+  }, description);
+}
+
+for (const [id, description] of [
+  ["not_form_associated", "An element inside a form that has no form owner"],
+  ["without_form", "An element without a form"],
+]) {
+  test(() => {
+    const element = document.getElementById(id);
+    const form = document.getElementById("form");
+    define(element);
+    // Only the element is in the chain before the document: what the form has must not be seen.
+    delete document.inForm;
+    window.result = null;
+    element.click();
+    assert_array_equals(window.result, ["element", "window", "document", "window"]);
+  }, description);
+}
+
+test(() => {
+  define(document.body);
+  delete document.inForm;
+  window.result = null;
+  document.body.click();
+  assert_array_equals(window.result, ["element", "window", "document", "window"]);
+}, "The body element's own handler");
+</script>
+</body>

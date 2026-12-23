@@ -43,6 +43,10 @@ pub(crate) struct PositioningFragment {
     /// Whether or not this [`PositioningFragment`] is a line box.
     is_line_box: bool,
 
+    /// Whether this fragment has no content but still takes up scrollable overflow: the
+    /// room of the lines that `-webkit-line-clamp` hides.
+    is_scrollable_space: bool,
+
     /// The containing spatial tree node of this [`PositioningFragment`]. This is assigned
     /// during `StackingContextTree` construction, so isn't available before that time.
     /// This is used to for determining final viewport size and position of this node and
@@ -98,6 +102,18 @@ impl PositioningFragment {
         )
     }
 
+    /// An empty fragment that only adds its size to the scrollable overflow.
+    pub(crate) fn new_scrollable_space(
+        style: ServoArc<ComputedValues>,
+        content_size: PhysicalSize<Au>,
+    ) -> Arc<Self> {
+        let mut fragment = Self::new_empty(BaseFragmentInfo::anonymous(), content_size, style);
+        Arc::get_mut(&mut fragment)
+            .expect("A new fragment has only one owner")
+            .is_scrollable_space = true;
+        fragment
+    }
+
     fn new_with_base_fragment_info(
         base_fragment_info: BaseFragmentInfo,
         style: ServoArc<ComputedValues>,
@@ -113,6 +129,7 @@ impl PositioningFragment {
             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
             cumulative_parent_content_rect: Default::default(),
             is_line_box,
+            is_scrollable_space: false,
             spatial_tree_node: Default::default(),
         })
     }
@@ -158,6 +175,9 @@ impl PositioningFragment {
     }
 
     fn calculate_scrollable_overflow(&self) -> PhysicalRect<Au> {
+        if self.is_scrollable_space {
+            return self.base.rect();
+        }
         self.children
             .iter()
             .fold(PhysicalRect::zero(), |acc, child| {

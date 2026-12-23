@@ -25,6 +25,7 @@ use crate::panel::Control;
 use crate::permission::Answer;
 use crate::permission::question::next_answer;
 use crate::sidebar::Entry;
+use crate::title_bar::WindowButton;
 
 /// A place of the question that a site's request brings up (rules PK3 and PK4 of
 /// `docs/design/ux/permission-prompts.md`): its sentence, where the keyboard lands, and its three
@@ -44,6 +45,9 @@ pub enum QuestionStop {
 pub enum Focus {
     /// The tab with this number.
     Tab(usize),
+    /// One of the window's three buttons, while it draws its own title bar: after the button
+    /// that opens a tab, which stands before them in the row.
+    Window(WindowButton),
     /// A button of the toolbar, by the command it sends.
     Button(Command),
     /// The site button, between Reload and the address field (section 9.1 of
@@ -132,6 +136,13 @@ impl Focus {
             .map(Focus::Tab)
             .chain([Focus::Button(Command::NewTab)])
             .chain(
+                state
+                    .window_buttons
+                    .map(|_| WindowButton::ALL.map(Focus::Window))
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
                 BUTTONS
                     .into_iter()
                     .filter(|command| state.enabled(*command))
@@ -209,9 +220,12 @@ impl Focus {
                     Focus::Page
                 }
             },
-            Focus::Button(_) | Focus::Site | Focus::Address | Focus::Star | Focus::Stop(_) => {
-                Focus::Address
-            },
+            Focus::Window(_) |
+            Focus::Button(_) |
+            Focus::Site |
+            Focus::Address |
+            Focus::Star |
+            Focus::Stop(_) => Focus::Address,
             // The bar has been closed under the field: the keyboard is in the page.
             Focus::Find => Focus::Page,
             // The label that stood beside the site button has gone: the keyboard is on the
@@ -441,9 +455,11 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
 mod tests {
     use super::*;
     use crate::commands::{Key, Shortcut};
+    use crate::download_page::Bar;
     use crate::panel::{Facts, Panel, View};
     use crate::site::Connection;
     use crate::site_button::Blocking;
+    use crate::zoom::Indicator;
 
     fn state() -> State {
         State {
@@ -604,6 +620,47 @@ mod tests {
         state.focus = Focus::Button(Command::Back);
         key(&mut state, press(false, Key::Tab));
         assert_eq!(state.focus, Focus::MenuButton);
+    }
+
+    /// Sketch 12 of the design: the tabs and the button that opens one, Back and Reload
+    /// (Forward cannot be pressed), the site button, the address, the zoom, the star, the
+    /// downloads, and only then what follows the toolbar.
+    #[test]
+    fn the_order_of_the_toolbar_is_that_of_the_design() {
+        let mut state = state();
+        state.can_go_back = true;
+        state.can_go_forward = false;
+        state.zoom = Some(Indicator {
+            percent: 125,
+            default_percent: 100,
+        });
+        state.star.available = true;
+        state.downloads = Some(Bar {
+            name: String::new(),
+            fraction: None,
+            failed: false,
+            running: false,
+            panel: None,
+        });
+        let order = Focus::order(&state);
+        let from = order
+            .iter()
+            .position(|focus| *focus == Focus::Button(Command::NewTab))
+            .expect("the button that opens a tab");
+        assert_eq!(
+            order[from..from + 9],
+            [
+                Focus::Button(Command::NewTab),
+                Focus::Button(Command::Back),
+                Focus::Button(Command::Reload),
+                Focus::Site,
+                Focus::Address,
+                Focus::Button(Command::ZoomReset),
+                Focus::Star,
+                Focus::Downloads,
+                Focus::MenuButton,
+            ]
+        );
     }
 
     #[test]

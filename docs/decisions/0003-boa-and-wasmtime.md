@@ -7,7 +7,7 @@
 # 0003: How Boa and Wasmtime enter the tree
 
 - **Status:** proposed; it becomes the decision when its pull request is merged
-- **Date:** 9 December 2026; section 10 added on 21 December 2026 (issue [#516](https://github.com/Preckster/project-sisu/issues/516))
+- **Date:** 9 December 2026; section 10 added on 21 December 2026 (issue [#516](https://github.com/Preckster/project-sisu/issues/516)); section 11 added on 23 December 2026 (issue [#708](https://github.com/preck-dev/project-sisu/issues/708))
 - **Issue:** [#34](https://github.com/Preckster/project-sisu/issues/34)
 - **Builds on:** [the plan for replacing SpiderMonkey with Boa](../design/boa-swap.md), section 3, and [0001](0001-servo-fork-layout.md)
 - **Used by:** #36 (the two engines behind the `boa` feature), #37 (baselines), #38 (Test262), #39 (the first slice of the stand-in), #40 (the no-new-machine-code test), #42 (the first monthly merge)
@@ -540,6 +540,8 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 
 **The same pin, `662a199d0f467f98f81c35cc7cf1573154f179c3`, also holds:** no built-in keeps a borrow of an object while code of the script runs ([#611](https://github.com/Preckster/project-sisu/issues/611)); `get_function_realm` is public, and a callback is entered in the function's realm ([#616](https://github.com/Preckster/project-sisu/issues/616)); a direct `eval` finds the bindings around it from everywhere ([#623](https://github.com/Preckster/project-sisu/issues/623)); the text of an arrow function that ends in a template keeps its end ([#641](https://github.com/Preckster/project-sisu/issues/641)); and three further speed topics of [#561](https://github.com/Preckster/project-sisu/issues/561) (`JSON.parse`, regular expressions, a search in a string), of which `JSON.parse` now accepts a lone surrogate, has no limit of 128 levels and gives `Infinity` for a number that is too large, as the specification says.
 
+**The pin after it, `098b1f191436ae5c85f35aa00fbf735eaa96fe55`, adds for [#705](https://github.com/preck-dev/project-sisu/issues/705):** the cleanup job of a `FinalizationRegistry` is a type that the host can ask whether it is ready, and `Job` names every kind of job, so that a new kind does not compile in `preck/js/src/boa/jobs.rs`. The other topics that came with it are in the fork's `PRECK.md`.
+
 ### What `Intl` tells a page: locale and time zone
 
 Both are fingerprinting surface, so they are the host's to choose and not the engine's.
@@ -561,6 +563,44 @@ Both are fingerprinting surface, so they are the host's to choose and not the en
 - **Each monthly merge of Servo** looks at `icu_capi` as section 1 says, and now also at `icu_experimental` (the compact decimal formatter) and `timezone_provider`.
 - **When `mozjs` leaves the tree** (milestone 10), the fork goes to a newer ICU4X line: the topic `intl` is applied again on `preck-0.23` with the 2.3 spellings (the table above, read backwards), `temporal_rs` comes back with `Temporal`, and the data file of the compact formatter is dropped (it is in `icu_decimal`'s data from 2.2).
 - **The gaps of `Intl`** above were a ticket: [#523](https://github.com/Preckster/project-sisu/issues/523) did the first five topics; the lines under "Not done" are left for later tickets.
+
+## 11. A large regular expression, and a slow one (issue [#708](https://github.com/preck-dev/project-sisu/issues/708), 23 December 2026)
+
+Boa leaves regular expressions to the crate `regress`. Two faults came from there: `new RegExp('a|'.repeat(100000))` ended the process, and `/(?:a|b)*c/` on a text of 200,000 characters ran for minutes.
+
+**Decision: the change for the first fault is in front of `regress`, in our fork of Boa. `regress` is not forked.** It is the topic `regexp-stack` ([Preckster/boa#63](https://github.com/Preckster/boa/pull/63), merged into `preck-0.22` as `6722b91b13c29c03f3a172b026cc47da34189e48`). The browser has it once its pin is at that commit or a later one.
+
+### Why the process ended, and what was done
+
+`regress` makes N alternatives into a chain of nodes N deep, and walks and drops that chain by recursion. Groups add to the depth. Its `main` branch still did so on 23 December 2026 (`a0dceab168`).
+
+- A pattern with more than 128 `|` and `(` is compiled, and parsed where Boa only checks it, on a thread whose stack is sized to it: 4 MiB and 1 KiB for each of them. A level was measured at 820 to 950 bytes with `opt-level = 0` and at most about 180 in a release build. On wasm there is no thread, as before.
+- A pattern with more than 262,144 of them is a `SyntaxError`.
+- The optimiser of `regress` takes time with the square of the length of a list: in a release build `'a|'` repeated 16,384 times took 0.69 s, 100,000 times 38 s and 262,144 times 285 s. A pattern where the number of `|` and `(` times its length is over 2^26 is therefore compiled without the optimiser. The same three then take 0.009, 0.053 and 0.136 s. Matching can be slower without it: 0.28 s in place of 0.18 s for `a*c` after 4,096 alternatives, on 5,000 characters.
+
+**Why not a fork of `regress`.** A fork is a cost for years. The check in front needs no new source in `deny.toml` and no second project whose releases we follow. It does not take the recursion away: it gives it room. A change to `regress` that walks the chain without recursion would.
+
+### Why the match is slow
+
+A pattern that is not anchored is tried at each of the n start positions, and each try of this one runs to the end of the text and back: the time grows with the square of n. The engine of today does the same. Seconds, on a text with no match:
+
+| characters | 12,500 | 25,000 | 50,000 | 200,000 |
+| --- | ---: | ---: | ---: | ---: |
+| `regress` 0.12.0, release | 5.2 | 16 | 71 | over 200 |
+| SpiderMonkey, JIT | 0.7 | 2.6 | 11.4 | 166 |
+| SpiderMonkey, no JIT | 3.9 | 16.8 | 69 | 206 |
+
+The time was not cut.
+
+### Stopping such a match
+
+The criterion of #708 that a page in such a match can still be stopped is **not met**. Boa cannot stop any running script yet (milestone 7, the topic `interrupt`). `regress` matches in a loop of its own, so a stop that only the interpreter looks at would not reach it: it has to reach into the match too. This is issue [#855](https://github.com/preck-dev/project-sisu/issues/855), which also decides how (a hook in `regress`, a limit on steps, or a fork of it).
+
+### What was checked
+
+- Test262, before and after the topic, the same results in the regular expression, string and Annex B parts that were run: none lost. This was on a head before the optimiser was switched off for large patterns, and it was not run again.
+- The recorded sites were not timed. Of 9,039 compiles of regular expression literals in their scripts, 5 have more than 128 `|` and `(` (the largest has 424). Those now take a thread, about 40 µs each, and none is large enough to lose the optimiser. Patterns given to `new RegExp` were not counted.
+- Not checked: the content process inside its sandbox or under a memory limit of a control group, and Windows.
 
 ## Rejected options
 
