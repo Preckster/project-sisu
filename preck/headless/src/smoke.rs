@@ -1071,8 +1071,9 @@ fn check_back_over_a_frame(
         .push("session_history_max_length=1".to_owned());
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(&options).and_then(|mut run| {
-            // The page takes about 25 seconds by its own delays and pauses.
-            let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
+            // The page takes about 25 seconds by its own delays and pauses. On Windows each load
+            // from `localhost`, the other site, takes some seconds more.
+            let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
                 !page.text.contains("waiting")
             });
             run.finish();
