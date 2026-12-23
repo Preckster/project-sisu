@@ -55,7 +55,7 @@ fn row_of(count: usize, window_width: f32, own_buttons: bool, edge: f32) -> TabR
     let button = look::NEW_TAB_TARGET + 2.0 * pad;
     TabRow {
         count,
-        room: (width - button).max(0.0),
+        room: (width - button - 0.0 * taken).max(0.0),
         pad,
         least: look::TAB_MIN_WIDTH,
         most: look::TAB_MAX_WIDTH,
