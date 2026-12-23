@@ -143,6 +143,39 @@ Added by [#456](https://github.com/Preckster/project-sisu/issues/456), after the
 - When the 256 places are taken, a call that has none is written each time, up to the 5,000 lines.
 - A child made with `fork` starts with a copy of the places; its lines have its own process number, so its first refusal of each thing is written.
 
+### 2.8 Logging what an allow list would refuse
+
+Issue [#935](https://github.com/preck-dev/project-sisu/issues/935). The list of system calls that a content process needs is measured, not guessed. A developer's build has a mode for it, switched on by a variable in the environment of the first process, with `--sandbox`:
+
+| `PRECK_LOCKDOWN_LOG` | What is written |
+| --- | --- |
+| `unlisted` | each call that is **not** on the list; the call then goes on |
+| `all` | every call, listed or not, to find entries of the list that nothing uses |
+| not set | nothing; the lockdown is as before |
+
+Any other value starts no child. A line names the kind of the process, its number, the call and the arguments that matter (flags, commands, families; no address and no path), and goes to the standard error of the first process:
+
+```
+preck-lockdown-log: content process 4242: prctl(option=0x3) is not on the list
+```
+
+Each call is written **once for each process and each set of those arguments**, not each time it is made, and at most 10,000 lines for a process: a log of every single call would fill a disk within one page load, and which calls are made is what the list needs. `preck-headless smoke --sandbox` shows the lines with the other lines of the lockdown.
+
+**The list** that calls are measured against is that of the media process's lockdown ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with `clone` for a new thread only. It is where the list of a content process starts from ([#937](https://github.com/preck-dev/project-sisu/issues/937)).
+
+**How it works.** After the filters of the lockdown the child installs one more, which answers a call that is to be written with `SECCOMP_RET_USER_NOTIF`, and sends the filter's listener to the process that started it over a socket pair that the launcher made. A thread of the first process, one for each child, reads each notification, writes the line and answers "continue". The kernel takes the strictest answer of all filters, so **what the lockdown refuses stays refused** (and is logged by the handler of 2.2 as before); such a call is not in this log.
+
+**The probe.** `SECCOMP_RET_USER_NOTIF` with "continue" does what is needed: it needs no rights beyond `no_new_privs`, which the child has; the process that started the child can read it; and it sees calls that are made while signals are blocked, where a `SECCOMP_RET_TRAP` would end the process. The tests of `preck/process/tests/lockdown_log.rs` hold these on Linux 7.0 and on the runner of the checks. No other way was needed.
+
+**What it needs and what it does not do.**
+
+- Linux 5.5 for "continue". From 5.19 a signal does not interrupt a call that waits for its answer (`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`); on an older kernel a call can be started again or end with `EINTR` because of it.
+- A process can have one listener. Where something around the browser already has one, the child does not start and says why.
+- It is slow with `all`: each system call waits for the first process. Time limits of a test run may need to be longer.
+- It is no boundary. "Continue" must not be used to decide whether a call is allowed: a second thread can change what an argument points to.
+- **A release build does not contain it:** the code is compiled only with debug assertions. `cargo test --release -p preck-process --test lockdown_log`, a check, looks for it in a program that has the whole lockdown. To measure with optimised code, use the profile `checked-release`, which has debug assertions.
+- Only with glibc. Not the media process, which has its allow list and logs its refusals.
+
 ## 3. The crate
 
 **`seccompiler` 0.5.0** (`rust-vmm/seccompiler`, Apache-2.0 OR BSD-3-Clause), at the workspace's `Cargo.toml` with `default-features = false`.

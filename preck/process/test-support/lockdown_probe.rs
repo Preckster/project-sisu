@@ -27,6 +27,9 @@ pub struct Tries {
     /// What the child is to look for and to do to the first process (issue #621). With `None`
     /// the child makes the other tries.
     pub look: Option<Look>,
+    /// Make calls that an allow list would and would not let through (issue #935), instead of
+    /// the other tries.
+    pub unlisted: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
