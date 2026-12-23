@@ -271,3 +271,140 @@ fn test_largest_contentful_paint_js_api_with_mouse_click_and_reload() {
     }
     assert_eq!(lcp_entry_count(&servo_test, &webview), 1);
 }
+
+/// Open `DATA_URL_FOR_PAGE_WITH_SINGLE_RED_SQUARE` with the testing hooks, and wait for the
+/// image's LCP entry.
+fn open_page_with_one_lcp_entry(servo_test: &ServoTest) -> WebView {
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(DATA_URL_FOR_PAGE_WITH_SINGLE_RED_SQUARE).unwrap())
+        .build();
+    show_webview_and_wait_for_rendering_to_be_ready(servo_test, &webview, &delegate);
+    run(servo_test, &webview, OBSERVER_SCRIPT);
+    wait_for_lcp_entries(servo_test, &webview, 1);
+    webview
+}
+
+fn lcp_test_with_hooks() -> ServoTest {
+    ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.largest_contentful_paint_enabled = true;
+        preferences.dom_servo_helpers_enabled = true;
+        preferences.dom_testutils_enabled = true;
+        builder.preferences(preferences)
+    })
+}
+
+fn run(servo_test: &ServoTest, webview: &WebView, script: &str) -> JSValue {
+    evaluate_javascript(servo_test, webview.clone(), script).expect("The script should run")
+}
+
+fn wait_for_lcp_entries(servo_test: &ServoTest, webview: &WebView, count: usize) {
+    while lcp_entry_count(servo_test, webview) < count {
+        sleep(Duration::from_millis(1));
+    }
+}
+
+/// Lay the page out `times` times, each time after a change.
+fn lay_out(servo_test: &ServoTest, webview: &WebView, times: usize) {
+    run(
+        servo_test,
+        webview,
+        &format!(
+            "for (let i = 0; i < {times}; i++) {{ \
+                 document.body.style.background = i % 2 ? 'white' : 'silver'; \
+                 ServoTestUtils.forceLayout(); \
+             }}"
+        ),
+    );
+}
+
+fn lcp_candidate_count(servo_test: &ServoTest, webview: &WebView) -> JSValue {
+    run(servo_test, webview, "ServoTestUtils.lcpCandidateCount()")
+}
+
+#[test]
+fn test_layouts_do_not_keep_a_reported_lcp_candidate() {
+    let servo_test = lcp_test_with_hooks();
+    let webview = open_page_with_one_lcp_entry(&servo_test);
+
+    lay_out(&servo_test, &webview, 1000);
+
+    assert_eq!(
+        lcp_candidate_count(&servo_test, &webview),
+        JSValue::Number(0.)
+    );
+}
+
+#[test]
+fn test_layouts_do_not_keep_replaced_lcp_candidates() {
+    let servo_test = lcp_test_with_hooks();
+    let webview = open_page_with_one_lcp_entry(&servo_test);
+
+    // 50 candidates, each larger than the one before, and 20 layouts after each.
+    for candidate in 1..=50 {
+        run(
+            &servo_test,
+            &webview,
+            &format!(
+                "{{ const div = document.createElement('div'); \
+                    div.style = 'position: absolute; top: 0; left: 0; font: 8px/8px monospace'; \
+                    div.innerHTML = 'wwwwwwwwwwwwwwwwwwwwwwwwwwwwww<br>'.repeat({candidate}); \
+                    document.body.append(div); }}"
+            ),
+        );
+        wait_for_lcp_entries(&servo_test, &webview, candidate + 1);
+        lay_out(&servo_test, &webview, 20);
+    }
+
+    assert_eq!(
+        lcp_candidate_count(&servo_test, &webview),
+        JSValue::Number(0.)
+    );
+}
+
+#[test]
+fn test_removed_lcp_element_can_be_collected() {
+    let servo_test = lcp_test_with_hooks();
+    let webview = open_page_with_one_lcp_entry(&servo_test);
+
+    run(
+        &servo_test,
+        &webview,
+        "{ const div = document.createElement('div'); \
+           div.style = 'font-size: 40px'; \
+           div.textContent = 'a larger candidate '.repeat(20); \
+           document.body.append(div); }",
+    );
+    wait_for_lcp_entries(&servo_test, &webview, 2);
+    lay_out(&servo_test, &webview, 2);
+    assert_eq!(
+        run(
+            &servo_test,
+            &webview,
+            "window.ref = new WeakRef(window.lcpEntries[1].element); \
+             window.lcpEntries[1].element === document.body.lastElementChild",
+        ),
+        JSValue::Boolean(true)
+    );
+
+    run(
+        &servo_test,
+        &webview,
+        "document.body.lastElementChild.remove()",
+    );
+    lay_out(&servo_test, &webview, 2);
+    while run(
+        &servo_test,
+        &webview,
+        "TestUtils.gc(), window.ref.deref() === undefined",
+    ) != JSValue::Boolean(true)
+    {
+        sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        run(&servo_test, &webview, "window.lcpEntries[1].element"),
+        JSValue::Null
+    );
+}

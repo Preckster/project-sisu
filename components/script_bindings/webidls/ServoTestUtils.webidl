@@ -33,6 +33,10 @@ namespace ServoTestUtils {
   // Take a scroll report from painting that names `scrollId`.
   [Exposed=Window]
   undefined reportScroll(unsigned long long scrollId);
+
+  // How many Largest Contentful Paint candidates the document holds.
+  [Exposed=Window]
+  unsigned long lcpCandidateCount();
 };
 
 [Exposed=Window, Pref="dom_servo_helpers_enabled"]

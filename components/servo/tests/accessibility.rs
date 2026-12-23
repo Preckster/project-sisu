@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use accesskit::{Action, ActionRequest, Affine, NodeId, Rect, Role, TreeId, TreeUpdate};
 use accesskit_consumer::TreeChangeHandler;
@@ -165,6 +166,68 @@ fn test_accessibility_after_navigate_and_back() {
 }
 
 // TODO(accessibility): write test for resend a11y tree when clicking back or forward
+
+/// How often the engine has logged that it ignored an action for a tree that is gone.
+static IGNORED_ACTIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct CountIgnoredActions;
+
+impl log::Log for CountIgnoredActions {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record
+            .args()
+            .to_string()
+            .contains("for a tree that is gone")
+        {
+            IGNORED_ACTIONS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[test]
+fn test_accessibility_action_for_a_page_that_was_left_is_ignored() {
+    log::set_logger(&CountIgnoredActions).expect("No other test here sets a logger");
+    log::set_max_level(log::LevelFilter::Warn);
+
+    let servo_test = build_test();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let url_1 = Url::parse(
+        "data:text/html,<!DOCTYPE html><button id=b onclick='window.clicked++'>b</button>\
+         <script>window.clicked = 0;</script>",
+    )
+    .unwrap();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url_1.clone())
+        .build();
+    webview.set_accessibility_active(true);
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
+    let updates = wait_for_min_updates(&servo_test, delegate.clone(), 3);
+    let click = action_request(&updates, "b", Action::Click);
+
+    let url_2 = Url::parse("data:text/html,<!DOCTYPE html> page 2").unwrap();
+    webview.load(url_2.clone());
+    servo_test.spin(|| webview.url() != Some(url_2.clone()));
+    wait_for_min_updates(&servo_test, delegate.clone(), 3);
+
+    servo_test.servo().forward_accessibility_action(click);
+    servo_test.spin(|| IGNORED_ACTIONS.load(Ordering::SeqCst) == 0);
+
+    // The page that was left is still alive, and the click did not wait for its return.
+    webview.go_back(1);
+    servo_test.spin(|| webview.url() != Some(url_1.clone()));
+    wait_for_min_updates(&servo_test, delegate.clone(), 3);
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), "window.clicked"),
+        Ok(servo::JSValue::Number(0.))
+    );
+}
 
 #[test]
 fn test_accessibility_basic_mapping() {
