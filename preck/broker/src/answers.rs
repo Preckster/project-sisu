@@ -175,16 +175,37 @@ impl Drop for Charge {
     }
 }
 
-/// The queue of answers of one process, and the thread that writes them.
+/// The queue of one kind of thing that waits for a content process, and the thread that writes it:
+/// the answers into the senders that the process wrote (one for the process), and the messages
+/// into one of the ports that it reads (one for each port, see [`ProcessSender`]). Each has a
+/// writer of its own, so that what one is stopped by is never in front of what another has to
+/// write: a script port that is full must not hold up the answer that a script waits for.
 struct Outbox {
     counters: Arc<Counters>,
     label: String,
+    /// What the queue holds, for the log and the thread's name.
+    what: &'static str,
     log: bool,
     unsent_bytes_bound: usize,
     /// `None` once the process is gone: nothing more is queued.
     queue: Mutex<Option<Sender<AnswerJob>>>,
     /// The writer's end, until the thread that takes it is started.
     writer: Mutex<Option<Receiver<AnswerJob>>>,
+}
+
+impl Outbox {
+    fn new(label: &str, what: &'static str, log: bool, unsent_bytes_bound: usize) -> Arc<Outbox> {
+        let (queue, writer) = unbounded();
+        Arc::new(Outbox {
+            counters: Arc::new(Counters::default()),
+            label: label.to_owned(),
+            what,
+            log,
+            unsent_bytes_bound,
+            queue: Mutex::new(Some(queue)),
+            writer: Mutex::new(Some(writer)),
+        })
+    }
 }
 
 impl AnswerOutbox for Outbox {
@@ -198,7 +219,7 @@ impl AnswerOutbox for Outbox {
             .take()
         {
             let spawned = thread::Builder::new()
-                .name(format!("Gate:answers:{}", self.label))
+                .name(format!("Gate:{}:{}", self.what, self.label))
                 .spawn(move || {
                     // Ends when the queue has no sender any more: the process is gone and the
                     // first process has dropped every sender that it answers into.
@@ -209,8 +230,8 @@ impl AnswerOutbox for Outbox {
             if let Err(error) = spawned {
                 eprintln!(
                     "preck-broker: content process {}: the first process could not start a thread \
-                     that writes its answers: {error}",
-                    self.label
+                     that writes its {}: {error}",
+                    self.label, self.what
                 );
                 *self.queue.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 return false;
@@ -258,9 +279,9 @@ impl Outbox {
     fn note_dropped(&self) {
         if self.counters.dropped.fetch_add(1, Ordering::Relaxed) == 0 && self.log {
             eprintln!(
-                "preck-broker: content process {}: answers: it has not read the {} bytes of \
-                 answers before the last, and the senders that the answer was for are closed",
-                self.label, self.unsent_bytes_bound
+                "preck-broker: content process {}: it has not read the {} bytes that wait for its \
+                 {}, and what comes after them is dropped",
+                self.label, self.unsent_bytes_bound, self.what
             );
         }
     }
@@ -273,6 +294,8 @@ pub struct Answers {
     counters: Arc<Counters>,
     outbox: Arc<Outbox>,
     bounds: AnswerBounds,
+    label: String,
+    log: bool,
     /// How many senders each gate holds (see [`AnswerBounds::per_channel`]).
     channels: Mutex<HashMap<&'static str, Arc<AtomicUsize>>>,
     /// A thread of the process's own that reads the answers of the first process's threads and
@@ -283,19 +306,13 @@ pub struct Answers {
 
 impl Answers {
     pub(crate) fn new(label: &str, log: bool, bounds: AnswerBounds) -> Answers {
-        let counters = Arc::new(Counters::default());
-        let (queue, writer) = unbounded();
+        let outbox = Outbox::new(label, "answers", log, bounds.unsent_bytes);
         Answers {
-            outbox: Arc::new(Outbox {
-                counters: Arc::clone(&counters),
-                label: label.to_owned(),
-                log,
-                unsent_bytes_bound: bounds.unsent_bytes,
-                queue: Mutex::new(Some(queue)),
-                writer: Mutex::new(Some(writer)),
-            }),
+            counters: Arc::clone(&outbox.counters),
+            outbox,
             bounds,
-            counters,
+            label: label.to_owned(),
+            log,
             channels: Mutex::new(HashMap::new()),
             router: OnceLock::new(),
             closed: AtomicBool::new(false),
@@ -508,5 +525,90 @@ impl AnswerScope for ChannelScope {
             };
             Some(Arc::new(scope) as Arc<dyn AnswerScope>)
         })
+    }
+}
+
+/// A sender of the first process into a channel that a content process reads (its script port, its
+/// hang monitor's control port), whose sends **never wait for the process** (the second review of
+/// #511, item 5). A plain send into such a channel waits once the process's socket is full, and the
+/// thread that sends is the constellation's: a process that stopped reading its script port (taken
+/// over, or a script thread stuck in a loop) would stop it after a few hundred frames of
+/// `TickAllAnimations`, and with it every page.
+///
+/// The message is put into a queue of the port's own, bounded in bytes as the answers' queue is,
+/// and a thread of the first process that serves that port only writes it, in the order in which
+/// it was queued. **The queue and the writer are not the answers'**: a script port that is full
+/// (a page whose script runs for seconds while an animation ticks) stops its own writer, and the
+/// answer that the script is waiting for, written by the answers' writer, still arrives; with one
+/// writer for both, the writer would wait for the script and the script for the answer, for ever.
+/// When the process has not read what waits for it, the message is not sent and **the sender
+/// stops**: this and every later send fails with
+/// [`SendError::Disconnected`](servo_base::generic_channel::SendError::Disconnected), as for a
+/// process that is gone, and a message that was sent after one that was dropped never reaches the
+/// process (a stream with a piece missing is worse than one that ends).
+pub struct ProcessSender<T: serde::Serialize> {
+    outbox: Arc<Outbox>,
+    sender: servo_base::generic_channel::GenericSender<T>,
+    stopped: AtomicBool,
+}
+
+impl<T: serde::Serialize + Send + 'static> ProcessSender<T> {
+    /// A sender into `sender`, a port of the process that `record` stands for, which it reads;
+    /// `port` names the port, for the log and for the thread that writes it.
+    pub fn new(
+        record: &crate::record::ProcessRecord,
+        port: &'static str,
+        sender: servo_base::generic_channel::GenericSender<T>,
+    ) -> ProcessSender<T> {
+        let answers = record.answers();
+        ProcessSender {
+            outbox: Outbox::new(
+                &answers.label,
+                port,
+                answers.log,
+                answers.bounds.unsent_bytes,
+            ),
+            sender,
+            stopped: AtomicBool::new(false),
+        }
+    }
+
+    /// Send `message` without waiting for the process.
+    pub fn send(&self, message: T) -> Result<(), servo_base::generic_channel::SendError> {
+        use servo_base::generic_channel::SendError;
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(SendError::Disconnected);
+        }
+        let bytes = servo_base::generic_channel::answer_size(&message);
+        let sender = self.sender.clone();
+        let queued = self.outbox.submit(
+            Box::new(move || {
+                // A process that is gone, or that closed its port: nobody to read it.
+                let _ = sender.send(message);
+            }),
+            bytes,
+        );
+        if queued {
+            Ok(())
+        } else {
+            self.stopped.store(true, Ordering::Relaxed);
+            Err(SendError::Disconnected)
+        }
+    }
+
+    /// Messages that wait for the process to read the ones before them (and the one that is being
+    /// written).
+    pub fn unsent(&self) -> usize {
+        self.outbox.counters.unsent.load(Ordering::Relaxed)
+    }
+
+    /// Messages that were dropped, because the process had not read the ones before them.
+    pub fn dropped(&self) -> usize {
+        self.outbox.counters.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Messages that the writer has written, or found nobody to read.
+    pub fn written(&self) -> usize {
+        self.outbox.counters.written.load(Ordering::Relaxed)
     }
 }
