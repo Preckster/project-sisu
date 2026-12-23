@@ -7,7 +7,7 @@
 //! Tests of the mode of the Linux lockdown that writes down what an allow list would refuse
 //! (issue #935), with a real child: `preck-process-lockdown-child`, told by its payload to make
 //! calls that are on the list and calls that are not. In a release build the mode is not there,
-//! and the last test says so: `cargo test --release -p preck-process --test lockdown_log`.
+//! and the last test says so: `cargo test -p preck-process --release --test lockdown_log`.
 
 #![cfg(all(
     target_os = "linux",

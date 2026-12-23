@@ -173,7 +173,7 @@ Each call is written **once for each process and each set of those arguments**, 
 - A process can have one listener. Where something around the browser already has one, the child does not start and says why.
 - It is slow with `all`: each system call waits for the first process. Time limits of a test run may need to be longer.
 - It is no boundary. "Continue" must not be used to decide whether a call is allowed: a second thread can change what an argument points to.
-- **A release build does not contain it:** the code is compiled only with debug assertions. `cargo test --release -p preck-process --test lockdown_log`, a check, looks for it in a program that has the whole lockdown. To measure with optimised code, use the profile `checked-release`, which has debug assertions.
+- **A release build does not contain it:** the code is compiled only with debug assertions. `cargo test -p preck-process --release --test lockdown_log`, a check, looks for it in a program that has the whole lockdown. To measure with optimised code, use the profile `checked-release`, which has debug assertions.
 - Only with glibc. Not the media process, which has its allow list and logs its refusals.
 
 ## 3. The crate

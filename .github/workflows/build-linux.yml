@@ -711,15 +711,6 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-media
 
-      # Issue #935: the mode that logs what an allow list would refuse is not in a release build.
-      # Without sccache, so that nothing of a release build goes into the build cache.
-      - name: A release build has no lockdown log (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
-        env:
-          RUSTFLAGS: -D warnings
-          RUSTC_WRAPPER: ""
-        run: cargo test --locked --release -p preck-process --test lockdown_log
-
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       # The runner's AppArmor refuses a user namespace to an ordinary program, so the first run
@@ -735,6 +726,15 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
           PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown --test linux_lockdown
+
+      # Issue #935: the mode that logs what an allow list would refuse is not in a release build.
+      # Without sccache, so that nothing of a release build goes into the build cache.
+      - name: A release build has no lockdown log (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        env:
+          RUSTFLAGS: -D warnings
+          RUSTC_WRAPPER: ""
+        run: cargo test --locked -p preck-process --release --test lockdown_log
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
