@@ -16,6 +16,7 @@
 
 use std::io::Read;
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -188,7 +189,11 @@ fn ask(record: &Arc<ProcessRecord>, message: CoreResourceMsg) {
 fn a_request_body_that_cannot_be_read(source: BodySource) {
     let _ = network();
     let other = OtherRoute::new();
-    let (server, url) = make_server(|_, _| {});
+    let arrived = Arc::new(AtomicBool::new(false));
+    let seen = arrived.clone();
+    let (server, url) = make_server(move |_, _| seen.store(true, Ordering::SeqCst));
+    // A body of a known length is collected before it is sent: not whole, it is not sent.
+    let collected = !matches!(source, BodySource::Null);
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet("body");
     record.hold_url(&own);
@@ -222,6 +227,10 @@ fn a_request_body_that_cannot_be_read(source: BodySource) {
         }
     }
     refused_as_unreadable(&record);
+    assert!(
+        !(collected && arrived.load(Ordering::SeqCst)),
+        "a body that is not whole was sent"
+    );
     let _ = server.close();
 }
 
