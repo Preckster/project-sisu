@@ -4250,7 +4250,12 @@ impl Window {
                 (request.action, target)
             })
             .collect();
+        let document = self.Document();
         for (action, target) in targets {
+            // An earlier action may have removed this target or moved it to another document.
+            if !target.is_connected() || *target.owner_document() != *document {
+                continue;
+            }
             match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));

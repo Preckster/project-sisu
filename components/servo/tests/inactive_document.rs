@@ -5,13 +5,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A document that is not fully active keeps its old layout. Queries must not answer with
-//! the nodes that this layout names.
+//! the nodes that this layout names, and default actions must cope with getting no answer.
 
 mod common;
 
 use std::rc::Rc;
 
-use servo::{JSValue, Preferences, WebViewBuilder};
+use dpi::PhysicalSize;
+use servo::{
+    InputEvent, JSValue, Key, KeyState, KeyboardEvent, NamedKey, Preferences, WebViewBuilder,
+};
 use url::Url;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
@@ -104,4 +107,57 @@ fn offset_parent_in_an_old_document() {
 fn scroll_parent_in_an_old_document() {
     let answer = answer_of_old_document("overflow: auto", false, "child.scrollParent() === null");
     assert_eq!(answer, JSValue::Boolean(true));
+}
+
+/// Press an arrow key in an `<iframe>` whose `keydown` listener runs `handler`.
+fn arrow_key_in_a_frame(handler: &str) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        builder.preferences(preferences)
+    });
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse("data:text/html,<!DOCTYPE html><iframe></iframe>").unwrap())
+        .build();
+    webview.show();
+    webview.resize(PhysicalSize::new(500, 500));
+    servo_test.spin(|| !delegate.new_frame_ready.get());
+    let run =
+        |script: &str| evaluate_javascript(&servo_test, webview.clone(), script).expect(script);
+    let wait = |condition: &str| {
+        while run(condition) != JSValue::Boolean(true) {
+            servo_test.servo().spin_event_loop();
+        }
+    };
+    wait("document.querySelector('iframe').contentDocument.body !== null");
+    run(&format!(
+        "window.pressed = 0; \
+         const frame = document.querySelector('iframe'); \
+         const inner = frame.contentDocument; \
+         inner.body.innerHTML = '<div tabindex=0 id=t>text</div>'; \
+         inner.addEventListener('keydown', () => {{ window.pressed++; {handler} }}); \
+         inner.getElementById('t').offsetParent; \
+         inner.getElementById('t').focus(); \
+         window.drawn = false; \
+         requestAnimationFrame(() => requestAnimationFrame(() => window.drawn = true));"
+    ));
+    wait("window.drawn");
+    webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+        KeyState::Down,
+        Key::Named(NamedKey::ArrowDown),
+    )));
+    wait("window.pressed === 1");
+    assert_eq!(run("1 + 1"), JSValue::Number(2.));
+}
+
+#[test]
+fn arrow_key_whose_handler_keeps_the_frame() {
+    arrow_key_in_a_frame("");
+}
+
+#[test]
+fn arrow_key_whose_handler_removes_the_frame() {
+    arrow_key_in_a_frame("frame.remove();");
 }

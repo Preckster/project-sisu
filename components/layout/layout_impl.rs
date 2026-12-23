@@ -1894,6 +1894,8 @@ impl LayoutThread {
 
         Some(ReflowResult {
             reflow_phases_run: ReflowPhasesRun::BuiltDisplayList,
+            // The display list is empty, so no node has a scroll box now.
+            scroll_box_nodes: Some(Vec::new()),
             ..Default::default()
         })
     }

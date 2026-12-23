@@ -2769,6 +2769,11 @@ impl DocumentEventHandler {
     }
 
     pub(crate) fn do_keyboard_scroll(&self, cx: &mut JSContext, scroll: KeyboardScroll) {
+        // The page's own handler may have removed the frame before the default action runs.
+        if !self.window.Document().is_fully_active() {
+            return;
+        }
+
         let scroll_axis = match scroll {
             KeyboardScroll::Left | KeyboardScroll::Right => ScrollingBoxAxis::X,
             _ => ScrollingBoxAxis::Y,
