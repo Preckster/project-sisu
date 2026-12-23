@@ -453,7 +453,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     assert!(
         rule(
             &other,
-            SystemFontServiceMessage::GetFontKey(painter, reply.clone())
+            SystemFontServiceMessage::GetFontKey(painter, reply)
         )
         .is_some()
     );
