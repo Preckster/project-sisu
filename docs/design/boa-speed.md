@@ -22,7 +22,7 @@
 
 ### What is measured
 
-The scripts of the 200 target sites were recorded once more on 22 December 2026 with `record_sites.py`; 193 sites gave scripts. The recording is 816.7 MB. It stays outside the repository, because the scripts are other people's work; [`frozen.tsv`](../measurements/boa-speed/frozen.tsv) holds the size and the SHA-256 sum of each one, and the benchmark refuses any other text.
+The scripts of the 200 target sites were recorded once more on 22 December 2026 with `record_sites.py`; 193 sites gave scripts. The recording is 816.7 MB. It stays outside the repository, because the scripts are other people's work; [`frozen-20261222.tsv`](../measurements/boa-speed/frozen-20261222.tsv) holds the size and the SHA-256 sum of each one, and the benchmark refuses any other text. This recording is lost; the one of 23 December (section 2) has taken its place.
 
 **The frozen list is the 108 sites that took over a second on Boa when the list was frozen.** That was before the change of the allocator (below). With the browser's allocator seven of them take less in the baseline (positions 57, 77, 78, 82, 106, 110 and 186, the lightest 770 ms); they stay. The 108 have 7,374 steps (scripts, and one step per site for the timers and listeners that the scripts left). 6,555 of them count: those that ran to their end on Boa and on SpiderMonkey with and without its compilers. The others run too, because later scripts can need them, and are not added up.
 
@@ -100,6 +100,24 @@ The hot loops one by one, milliseconds (median of five):
 | `json(2e4 x5)` | 2,118 | 143 | 126 |
 
 Two of the six are 70% of the sum, and neither is slow because of the interpreter: section 5, step 2.
+
+### The second recording, 23 December 2026
+
+The first recording was lost on 23 December, except for three sites (positions 21, 53 and 135), so the sites were recorded again. **That is another benchmark:** `frozen.tsv` and `baseline.tsv` are those of the new recording, and the files of the first day are called `...-20261222`. **No figure of one recording may be held against a figure of the other.** Steps 1 and 2 were measured on the first, step 3 and all that follows on the second.
+
+190 sites gave scripts. By the same rule as before, 99 of them are heavy (6,557 steps, 558.3 MB, 5,778 steps count). 12 sites do not finish on Boa (positions 26, 40, 44, 50, 56, 84, 145, 146, 163, 166, 169 and 177); SpiderMonkey finishes all of them. Of the 108 sites of the first list, 46, 99, 131, 167 and 170 gave no scripts on the second day.
+
+Boa is `a15823b0` again, five runs, milliseconds of processor time:
+
+| Measure | Boa | SpiderMonkey, no compilers | SpiderMonkey | Boa is slower by | **100 times as fast is** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | **306,353** (303,145 to 330,196) | 42,280 (41,931 to 46,918) | 32,226 (31,743 to 34,821) | 7.2 and 9.5 | **3,064** |
+| Later visit | **304,105** (301,206 to 336,023) | 42,465 (41,426 to 45,830) | 32,308 (32,019 to 34,887) | 7.2 and 9.4 | **3,041** |
+| Hot loops | **10,522** (10,290 to 11,069) | 1,291 (1,273 to 1,327) | 197 (193 to 206) | 8.2 and 53 | **105** |
+
+- 55% of Boa's time on a first visit is `Script::parse`, as on the first day (54%). The middle site takes 2.2 s, the heaviest (position 135) 12.8 s.
+- The runs differ by up to 11% from the median.
+- The instructions of all sites were not counted again.
 
 ## 3. Where the time goes
 

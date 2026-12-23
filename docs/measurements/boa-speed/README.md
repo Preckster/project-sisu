@@ -11,8 +11,9 @@ The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561
 | File | What it is |
 | --- | --- |
 | `bench.py` | The benchmark: `freeze`, `run` and `report`. Its first lines say how it works |
-| `frozen.tsv` | The frozen list: every script of the 108 heavy sites with its size, its SHA-256 sum, how it ended on each engine, and whether it counts |
+| `frozen.tsv` | The frozen list: every script of the 99 heavy sites with its size, its SHA-256 sum, how it ended on each engine, and whether it counts |
 | `baseline.tsv` | The baseline, one row for each run, engine, measure and site |
+| `frozen-20261222.tsv`, `baseline-20261222.tsv` | The same two for the first recording, which is lost: 108 heavy sites. Steps 1 and 2 were measured on it |
 | `step1-ten-sites.tsv`, `step1-ten-sites-counted.tsv` | Step 1, topic by topic, on ten sites: the runs in turns, and one run with the instructions counted on three of the ten. `before` is `a15823b0`; `scope`, `copies`, `lexer`, `binary` and `walk` are one topic each, `all` is the five together |
 | `steps-108-sites.tsv` | All 108 sites and the hot loops, in turns: `before`, `four` (step 1 as it was merged) and `next` (steps 1 and 2) |
 | `step2-loops.tsv` | Step 2, topic by topic, on the hot loops (and one site): `four` is step 1, `json`, `regexp` and `index` are `four` with one topic, `next` has all three |
