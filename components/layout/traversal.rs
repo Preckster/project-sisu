@@ -205,6 +205,15 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         return element_damage | damage_from_parent;
     }
 
+    // An inline SVG is drawn from a picture that holds the styles of its subtree, so a change of any
+    // of them may need a new picture. One without a picture asks for it when its box is made.
+    let is_svg_with_picture = node.as_svg().is_some_and(|svg| svg.source.is_some());
+    if is_svg_with_picture && (!element_damage.is_empty() || has_dirty_descendants) {
+        layout_context
+            .image_resolver
+            .queue_svg_element_for_serialization(node);
+    }
+
     let mut damage_set = ElementDamageSet {
         node,
         from_parent: damage_from_parent,
@@ -224,6 +233,10 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         damage_for_children,
         layout_roots,
     );
+    if is_svg_with_picture {
+        // The elements in the picture have no boxes, so nothing outside has to be laid out again.
+        damage_set.from_children = LayoutDamage::empty();
+    }
 
     // Apply the calculated damage to this element (perhaps triggering box tree layout),
     // and propagate resulting damage to ancestors.

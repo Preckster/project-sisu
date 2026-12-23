@@ -672,7 +672,7 @@ async fn obtain_response(
     let forwarding_proxy = context.state.proxy.forwarding_proxy(request.uri());
     let forwarded = forwarding_proxy.is_some();
     if let Some(proxy) = forwarding_proxy {
-        if let Some(authorization) = &proxy.authorization {
+        if let Some(authorization) = proxy.authorization {
             request
                 .headers_mut()
                 .insert(header::PROXY_AUTHORIZATION, authorization.clone());

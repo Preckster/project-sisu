@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The picture of an inline SVG does not show that a link was visited</title>
+<link rel="match" href="page-css-visited-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  a:link { color: #00aa00; }
+  a:link rect { stroke: #00aa00; }
+  a:visited { color: red; }
+  a:visited .fill { fill: red; }
+  a:visited rect { stroke: red; }
+</style>
+<!-- The first link leads to this page, so it has been visited. The second one has not. -->
+<a href=""><svg viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></svg>
+<svg viewBox="0 0 10 10"><rect class="fill" width="10" height="10" fill="#00aa00"/></svg></a>
+<a href="never-visited.html"><svg viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></svg></a>

@@ -71,6 +71,12 @@ impl App {
             notification: self.notifications.shown(),
             downloads: self.downloads_bar(),
             downloads_page: self.downloads_screen(),
+            menu: self.open_menu_data(),
+            menu_dot: self
+                .menu
+                .update
+                .as_ref()
+                .is_some_and(crate::menu::Update::dot),
             page_stops: match (&ours, &report) {
                 (Some(screen), _) => screen.buttons.len(),
                 (None, Some(screen)) => screen.stops.len(),
@@ -111,6 +117,7 @@ impl App {
             self.site_panel().as_ref(),
             self.settings_items.len(),
         );
+        wanted.extend(menu_view::wanted(&self.surveyable_state()));
         wanted.extend(self.sidebar().into_iter().flat_map(|side| {
             side.entries()
                 .into_iter()
@@ -354,6 +361,30 @@ impl App {
             access::history_item_of(request.target_node).is_some()
         {
             return self.history_node_action(&request);
+        }
+        // The menu button keeps a state, as the site button does, and the controls of the menu do
+        // what a press does.
+        if request.target_node == access::MENU_BUTTON &&
+            matches!(
+                request.action,
+                AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+            )
+        {
+            let open = self.menu_is_open();
+            return match request.action {
+                AccessAction::Expand if open => Task::none(),
+                AccessAction::Collapse if !open => Task::none(),
+                _ => {
+                    eprintln!("preck-shell: an assistive tool pressed the menu button");
+                    self.toggle_menu(true)
+                },
+            };
+        }
+        if request.action == AccessAction::Click &&
+            let Some(stop) = access::menu_stop_of(request.target_node)
+        {
+            eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu");
+            return self.menu_press(stop);
         }
         match request.action {
             AccessAction::Click if request.target_node == access::STAR => {
