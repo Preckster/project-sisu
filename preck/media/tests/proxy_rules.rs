@@ -9,15 +9,22 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender, IpcSharedMemory};
+use malloc_size_of_derive::MallocSizeOf;
 use preck_media::{
-    Event, FromMedia, MAX_FRAME_BYTES, MAX_RANGES, MAX_TEXT, MAX_TRACKS, RemoteBackend, ToMedia,
+    Event, FromMedia, MAX_FRAME_BYTES, MAX_PUSH, MAX_PUSHES_IN_FLIGHT, MAX_RANGES, MAX_TEXT,
+    MAX_TRACKS, RemoteBackend, ToMedia,
 };
+use servo_base::generic_channel::GenericCallback;
+use servo_media::Backend;
 use servo_media_player::metadata::Metadata;
-use servo_media_player::{PlayerEvent, StreamType};
+use servo_media_player::video::{VideoFrame, VideoFrameRenderer};
+use servo_media_player::{Player, PlayerEvent, SeekLock, StreamType};
+use servo_media_traits::ClientContextId;
 
 struct Media {
     to_content: IpcSender<FromMedia>,
@@ -281,4 +288,146 @@ fn a_seek_that_is_forgotten_is_answered_no() {
         media.receive(),
         ToMedia::SeekAck { player: of, ok: false } if of == player
     ));
+}
+
+impl Media {
+    /// What the content process sends in the next half second, pings apart.
+    fn sent(&self) -> Vec<ToMedia> {
+        let start = Instant::now();
+        let mut sent = Vec::new();
+        while start.elapsed() < Duration::from_millis(500) {
+            match self
+                .from_content
+                .try_recv_timeout(Duration::from_millis(20))
+            {
+                Ok(ToMedia::Ping) => self.send(FromMedia::Pong),
+                Ok(message) => sent.push(message),
+                Err(_) => {},
+            }
+        }
+        sent
+    }
+
+    /// More bytes than are in flight at once, and the end: two pushes and the end wait.
+    fn push_all_and_end(&self, element: &Element) {
+        let player = element.player.lock().unwrap();
+        for _ in 0..MAX_PUSHES_IN_FLIGHT + 2 {
+            player.push_data(vec![1; MAX_PUSH]).unwrap();
+        }
+        player.end_of_stream().unwrap();
+        drop(player);
+        for _ in 0..MAX_PUSHES_IN_FLIGHT {
+            assert!(matches!(self.receive(), ToMedia::PushData { .. }));
+        }
+    }
+
+    fn seek_data(&self, element: &Element, player: u32) -> SeekLock {
+        self.send(FromMedia::Event {
+            player,
+            event: Event::SeekData(5),
+        });
+        match element
+            .wait_for("the seek", |event| {
+                matches!(event, PlayerEvent::SeekData(..))
+            })
+            .pop()
+        {
+            Some(PlayerEvent::SeekData(_, lock)) => lock,
+            _ => unreachable!(),
+        }
+    }
+
+    fn all_taken(&self, player: u32) {
+        for _ in 0..MAX_PUSHES_IN_FLIGHT {
+            self.send(FromMedia::Taken { player });
+        }
+    }
+}
+
+#[test]
+fn the_end_of_the_old_stream_is_not_sent_after_a_seek() {
+    let media = Media::new();
+    let (element, player) = media.element();
+    media.push_all_and_end(&element);
+    media.seek_data(&element, player).unlock(true);
+    assert!(matches!(media.receive(), ToMedia::SeekAck { ok: true, .. }));
+    media.all_taken(player);
+    let sent = media.sent();
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn the_end_of_the_stream_is_not_sent_after_a_stop() {
+    let media = Media::new();
+    let (element, player) = media.element();
+    media.push_all_and_end(&element);
+    element.player.lock().unwrap().stop().unwrap();
+    assert!(matches!(media.receive(), ToMedia::Stop { .. }));
+    media.all_taken(player);
+    let sent = media.sent();
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn an_end_during_a_seek_is_not_sent() {
+    let media = Media::new();
+    let (element, player) = media.element();
+    let lock = media.seek_data(&element, player);
+    element.player.lock().unwrap().end_of_stream().unwrap();
+    lock.unlock(true);
+    assert!(matches!(media.receive(), ToMedia::SeekAck { ok: true, .. }));
+    let sent = media.sent();
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// Where the test leaves the player for the renderer to take.
+type Held = Arc<Mutex<Option<Arc<Mutex<dyn Player>>>>>;
+
+/// Destroys its player while it draws, as another thread may while the reader draws.
+#[derive(MallocSizeOf)]
+struct DestroysItsPlayer(#[ignore_malloc_size_of = "a test"] Held);
+
+impl VideoFrameRenderer for DestroysItsPlayer {
+    fn render(&mut self, _: VideoFrame) {
+        drop(self.0.lock().unwrap().take());
+    }
+}
+
+#[test]
+fn nothing_is_sent_for_a_player_that_is_destroyed_while_its_frame_is_drawn() {
+    let media = Media::new();
+    let held = Arc::new(Mutex::new(None));
+    let events = GenericCallback::new(|_| {}).unwrap();
+    let player = media.backend.create_player(
+        &ClientContextId::build(1, 1),
+        StreamType::Seekable,
+        events,
+        Some(Arc::new(Mutex::new(DestroysItsPlayer(held.clone())))),
+        None,
+        Box::new(NoGl),
+    );
+    *held.lock().unwrap() = Some(player);
+    let ToMedia::Create { player, .. } = media.receive() else {
+        panic!("not a create");
+    };
+    media.send(frame_of(player, 0, 1, 1, 4));
+    assert!(matches!(media.receive(), ToMedia::Destroy { .. }));
+    let sent = media.sent();
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn a_message_that_cannot_be_read_ends_the_media_process() {
+    let media = Media::new();
+    let (element, _) = media.element();
+    // No message begins like this.
+    media
+        .to_content
+        .clone()
+        .to_opaque()
+        .to::<u32>()
+        .send(u32::MAX)
+        .unwrap();
+    element.wait_for_error();
+    assert_eq!(media.backend.refusals().count(), 1);
 }

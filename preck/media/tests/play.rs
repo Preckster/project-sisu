@@ -387,3 +387,47 @@ fn can_play_type_is_answered_from_the_table() {
     assert_eq!(answer("nonsense"), SupportsMediaType::No);
     assert!(!backend.supports_webrtc());
 }
+
+/// Seeks, and pushes more than is in flight at once, and the end, as soon as `unlock` returns.
+fn push_right_after_a_seek(handle: &Handle, element: &Element) {
+    element.player.lock().unwrap().seek(5.0).unwrap();
+    let lock = match element
+        .wait_for("the seek's data", |event| {
+            matches!(event, PlayerEvent::SeekData(..))
+        })
+        .pop()
+    {
+        Some(PlayerEvent::SeekData(_, lock)) => lock,
+        _ => unreachable!(),
+    };
+    lock.unlock(true);
+    let player = element.player.lock().unwrap();
+    for _ in 0..10 {
+        player.push_data(vec![3; MAX_PUSH]).unwrap();
+    }
+    player.end_of_stream().unwrap();
+    drop(player);
+    until("the end", || handle.ended.load(Ordering::SeqCst));
+    assert_eq!(handle.received.lock().unwrap().len(), 10 * MAX_PUSH);
+}
+
+#[test]
+fn what_is_pushed_after_a_seek_waits_until_the_player_has_finished_it() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    handle.seek_takes.store(50, Ordering::SeqCst);
+    push_right_after_a_seek(&handle, &element);
+    assert!(!handle.early.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_seek_that_the_player_does_not_finish_does_not_hold_the_bytes_for_ever() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    let handle = world.player(0);
+    handle.seek_breaks.store(true, Ordering::SeqCst);
+    push_right_after_a_seek(&handle, &element);
+}

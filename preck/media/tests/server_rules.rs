@@ -11,13 +11,16 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use common::*;
 use ipc_channel::ipc::{IpcReceiver, IpcSender, IpcSharedMemory};
 use preck_media::{
-    Event, FromMedia, MAX_PLAYERS, MAX_PUSH, MAX_PUSHES_IN_FLIGHT, Refusals, ToMedia,
+    Event, FromMedia, MAX_PLAYERS, MAX_PUSH, MAX_PUSHES_IN_FLIGHT, MAX_RANGES, MAX_TEXT,
+    MAX_TRACKS, Refusals, ToMedia,
 };
-use servo_media_player::StreamType;
+use servo_media_player::metadata::Metadata;
+use servo_media_player::{PlayerEvent, StreamType};
 
 struct Content {
     to_media: IpcSender<ToMedia>,
@@ -459,4 +462,107 @@ fn a_new_size_makes_new_blocks() {
     handle.draw(frame(16, 8, 2));
     let (_, width, block) = a_frame(content.receive());
     assert_eq!((width, block.len()), (16, 512));
+}
+
+#[test]
+fn a_stop_drops_the_end_that_waits() {
+    let content = Content::new();
+    content.create(1);
+    content.heard();
+    let handle = content.world.player(0);
+    handle.full.store(true, Ordering::SeqCst);
+    content.accepted(ToMedia::PushData {
+        player: 1,
+        data: bytes(3),
+    });
+    content.accepted(ToMedia::EndOfStream { player: 1 });
+    content.accepted(ToMedia::Stop { player: 1 });
+    handle.full.store(false, Ordering::SeqCst);
+    content.heard();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!handle.ended.load(Ordering::SeqCst));
+    assert!(handle.received.lock().unwrap().is_empty());
+}
+
+#[test]
+fn what_is_too_long_or_not_finite_is_cut_before_it_is_sent() {
+    let content = Content::new();
+    content.create(1);
+    content.heard();
+    let handle = content.world.player(0);
+    // Two bytes a letter, so that the limit falls inside one.
+    let long = || format!("x{}", "\u{e9}".repeat(MAX_TEXT));
+    let short = |text: &str| !text.is_empty() && text.len() <= MAX_TEXT;
+
+    // Told from another thread: a long message is sent only while this one receives it.
+    let tell = |event| {
+        let handle = handle.clone();
+        std::thread::spawn(move || handle.tell(event));
+    };
+
+    tell(PlayerEvent::Error(long()));
+    let FromMedia::Event {
+        event: Event::Error(text),
+        ..
+    } = content.receive()
+    else {
+        panic!("not an error");
+    };
+    assert!(short(&text), "{}", text.len());
+
+    tell(PlayerEvent::MetadataUpdated(Metadata {
+        duration: None,
+        width: 1,
+        height: 1,
+        format: long(),
+        is_seekable: false,
+        video_tracks: vec![long(); MAX_TRACKS + 1],
+        audio_tracks: vec![long(); MAX_TRACKS + 1],
+        is_live: false,
+        title: Some(long()),
+    }));
+    let FromMedia::Event {
+        event: Event::MetadataUpdated(metadata),
+        ..
+    } = content.receive()
+    else {
+        panic!("not metadata");
+    };
+    assert!(short(&metadata.format) && short(metadata.title.as_deref().unwrap()));
+    for tracks in [&metadata.video_tracks, &metadata.audio_tracks] {
+        assert_eq!(tracks.len(), MAX_TRACKS);
+        assert!(tracks.iter().all(|track| short(track)));
+    }
+
+    let mut ranges = vec![f64::NAN..1.0, 0.0..f64::INFINITY];
+    ranges.extend(vec![0.0..1.0; MAX_RANGES + 1]);
+    *handle.ranges.lock().unwrap() = Some(ranges);
+    content.send(ToMedia::PushData {
+        player: 1,
+        data: bytes(1),
+    });
+    loop {
+        if let FromMedia::Buffered {
+            buffered, seekable, ..
+        } = content.receive()
+        {
+            assert_eq!(buffered, vec![(0.0, 1.0); MAX_RANGES]);
+            assert_eq!(seekable, vec![(0.0, 1.0); MAX_RANGES]);
+            break;
+        }
+    }
+    assert_eq!(content.refusals.count(), 0);
+}
+
+#[test]
+fn a_frame_whose_data_is_not_its_size_is_not_sent() {
+    let content = Content::new();
+    content.create(1);
+    content.heard();
+    let handle = content.world.player(0);
+    for length in [15, 17] {
+        handle.draw(frame_of_length(2, 2, length, 1));
+    }
+    let heard = content.heard();
+    assert!(heard.is_empty(), "{heard:?}");
 }

@@ -7,6 +7,7 @@
 //! The media process's end.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -122,6 +123,24 @@ struct Shared {
     pool: Mutex<Pool>,
     /// The lock of the seek that the player waits in.
     seek: Mutex<Option<SeekLock>>,
+    /// The seeks that are being unlocked: the player has not said that it has finished with them.
+    unlocking: AtomicUsize,
+}
+
+/// Marks a seek as being unlocked until it is dropped, which a panic of `unlock` does too.
+struct Unlocking(Arc<Shared>);
+
+impl Unlocking {
+    fn new(shared: Arc<Shared>) -> Self {
+        shared.unlocking.fetch_add(1, Ordering::SeqCst);
+        Unlocking(shared)
+    }
+}
+
+impl Drop for Unlocking {
+    fn drop(&mut self) {
+        self.0.unlocking.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Shared {
@@ -271,6 +290,11 @@ impl Live {
             self.drop_pushes();
             return;
         }
+        // A player drops what it is given before it has finished the seek, and says nothing:
+        // bytes and end wait here.
+        if self.shared.unlocking.load(Ordering::SeqCst) > 0 {
+            return;
+        }
         while let Some(data) = self.pushes.front() {
             let result = self.player.lock().unwrap().push_data(data.clone());
             match result {
@@ -417,7 +441,11 @@ impl Server<'_> {
                 if let Some(lock) = live.shared.seek.lock().unwrap().take() {
                     // `unlock` waits for the player's answer, and panics if the player is gone:
                     // neither is allowed to stop the server.
-                    thread::spawn(move || lock.unlock(ok));
+                    let unlocking = Unlocking::new(live.shared.clone());
+                    thread::spawn(move || {
+                        let _unlocking = unlocking;
+                        lock.unlock(ok);
+                    });
                 }
                 Ok(())
             },
@@ -440,6 +468,7 @@ impl Server<'_> {
             out: self.out.clone(),
             pool: Default::default(),
             seek: Default::default(),
+            unlocking: Default::default(),
         });
         let events = shared.clone();
         let callback = GenericCallback::new(move |event| match event {

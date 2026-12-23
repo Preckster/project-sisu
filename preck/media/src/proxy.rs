@@ -181,13 +181,17 @@ impl Connection {
             Event::SeekDone(position) => PlayerEvent::SeekDone(position),
             Event::StateChanged(state) => PlayerEvent::StateChanged(state),
             Event::SeekData(offset) => {
-                if std::mem::replace(&mut proxy.local().seeking, true) {
+                let mut local = proxy.local();
+                if std::mem::replace(&mut local.seeking, true) {
+                    drop(local);
                     self.refusals.refuse(Some(proxy.number), Reason::NoSuchSeek);
                     self.refused(proxy);
                     return;
                 }
-                // What waits to be sent is from before the seek.
-                proxy.local().backlog.clear();
+                // What waits to be sent is from before the seek, the end of the stream too.
+                local.backlog.clear();
+                local.end = false;
+                drop(local);
                 match self.seek_lock(proxy) {
                     Some(lock) => PlayerEvent::SeekData(offset, lock),
                     None => return,
@@ -403,14 +407,10 @@ impl MallocSizeOf for RemotePlayer {
 
 impl Drop for RemotePlayer {
     fn drop(&mut self) {
-        let was_live = self
-            .connection
-            .players
-            .lock()
-            .unwrap()
-            .live
-            .remove(&self.proxy.number)
-            .is_some();
+        // Held until `Destroy` is queued, so that no `Create` that counts on the free place gets
+        // in front of it.
+        let mut players = self.connection.players.lock().unwrap();
+        let was_live = players.live.remove(&self.proxy.number).is_some();
         let mut local = self.proxy.local();
         local.destroyed = true;
         if was_live {

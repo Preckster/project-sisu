@@ -71,7 +71,11 @@ impl Buffer for Pixels {
 
 /// A frame whose every byte is `value`.
 pub fn frame(width: i32, height: i32, value: u8) -> VideoFrame {
-    let bytes = width as usize * height as usize * 4;
+    frame_of_length(width, height, width as usize * height as usize * 4, value)
+}
+
+/// A frame with `bytes` bytes of data, whatever its dimensions say.
+pub fn frame_of_length(width: i32, height: i32, bytes: usize, value: u8) -> VideoFrame {
     VideoFrame::new(
         width,
         height,
@@ -94,6 +98,16 @@ pub struct Handle {
     pub play_takes: AtomicU64,
     pub ended: AtomicBool,
     pub dropped: AtomicBool,
+    /// Between the order to seek and the player having heard the answer.
+    pub seeking: AtomicBool,
+    /// Bytes or the end came in that time: a real player drops them.
+    pub early: AtomicBool,
+    /// The player takes this many milliseconds to take the answer to a seek.
+    pub seek_takes: AtomicU64,
+    /// The player never says that it has finished with a seek.
+    pub seek_breaks: AtomicBool,
+    /// What it says is buffered and seekable, if not the usual.
+    pub ranges: Mutex<Option<Vec<Range<f64>>>>,
     pub pushes: AtomicUsize,
     pub unlocked: Mutex<Option<bool>>,
 }
@@ -180,10 +194,20 @@ impl Player for PretendPlayer {
         let handle = self.0.clone();
         thread::spawn(move || {
             let (lock_channel, unlocked) = generic_channel::channel::<SeekLockMsg>().unwrap();
+            handle.seeking.store(true, Ordering::SeqCst);
             handle.tell(PlayerEvent::SeekData(1000, SeekLock { lock_channel }));
             let Ok((ok, ack)) = unlocked.recv() else {
                 return;
             };
+            thread::sleep(Duration::from_millis(
+                handle.seek_takes.load(Ordering::SeqCst),
+            ));
+            handle.seeking.store(false, Ordering::SeqCst);
+            if handle.seek_breaks.load(Ordering::SeqCst) {
+                // `unlock` panics.
+                drop(ack);
+                return;
+            }
             *handle.unlocked.lock().unwrap() = Some(ok);
             ack.send(()).unwrap();
             handle.tell(PlayerEvent::SeekDone(time));
@@ -191,7 +215,12 @@ impl Player for PretendPlayer {
         Ok(())
     }
     fn seekable(&self) -> Vec<Range<f64>> {
-        vec![0.0..10.0]
+        self.0
+            .ranges
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| vec![0.0..10.0])
     }
     fn set_mute(&self, muted: bool) -> Result<(), PlayerError> {
         self.0.note(format!("mute {muted}"));
@@ -231,6 +260,9 @@ impl Player for PretendPlayer {
         if handle.full.load(Ordering::SeqCst) {
             return Err(PlayerError::EnoughData);
         }
+        if handle.seeking.load(Ordering::SeqCst) {
+            handle.early.store(true, Ordering::SeqCst);
+        }
         let number = handle.pushes.fetch_add(1, Ordering::SeqCst) + 1;
         handle.received.lock().unwrap().extend_from_slice(&data);
         if number == 1 {
@@ -257,11 +289,17 @@ impl Player for PretendPlayer {
         Ok(())
     }
     fn end_of_stream(&self) -> Result<(), PlayerError> {
+        if self.0.seeking.load(Ordering::SeqCst) {
+            self.0.early.store(true, Ordering::SeqCst);
+        }
         self.0.ended.store(true, Ordering::SeqCst);
         self.0.tell(PlayerEvent::EndOfStream);
         Ok(())
     }
     fn buffered(&self) -> Vec<Range<f64>> {
+        if let Some(ranges) = self.0.ranges.lock().unwrap().clone() {
+            return ranges;
+        }
         let received = self.0.received.lock().unwrap().len();
         vec![0.0..received as f64]
     }
@@ -318,6 +356,11 @@ impl Backend for PretendBackend {
             play_takes: Default::default(),
             ended: Default::default(),
             dropped: Default::default(),
+            seeking: Default::default(),
+            early: Default::default(),
+            seek_takes: Default::default(),
+            seek_breaks: Default::default(),
+            ranges: Default::default(),
             pushes: Default::default(),
             unlocked: Default::default(),
         });
