@@ -215,7 +215,9 @@ list_tile = 32.0
 list_tile_icon = 16.0
 list_button = 30.0
 list_button_icon = 16.0
+list_cross_icon = 15.0
 list_menu_width = 220.0
+list_menu_gap = 10.0
 list_bar_pad = 8.0
 
 # Two colours that say nothing and that no text or line is read against, so nothing measures

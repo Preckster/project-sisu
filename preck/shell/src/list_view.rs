@@ -88,8 +88,19 @@ pub fn icon_button<'a, M: Clone + 'a>(
     keyboard: bool,
     press: M,
 ) -> Element<'a, M> {
-    let picture =
-        container(Picture::new(icon, look::LIST_BUTTON_ICON, scale)).style(paint.quiet(true));
+    icon_button_sized(paint, icon, look::LIST_BUTTON_ICON, scale, keyboard, press)
+}
+
+/// The same with a picture of another size.
+pub fn icon_button_sized<'a, M: Clone + 'a>(
+    paint: Paint,
+    icon: Icon,
+    size: f32,
+    scale: f32,
+    keyboard: bool,
+    press: M,
+) -> Element<'a, M> {
+    let picture = container(Picture::new(icon, size, scale)).style(paint.quiet(true));
     let face = button(center(picture))
         .width(look::LIST_BUTTON)
         .height(look::LIST_BUTTON)
@@ -140,10 +151,10 @@ pub fn menu_entry<'a, M: Clone + 'a>(
     press: M,
 ) -> Element<'a, M> {
     let face = row![
-        Picture::new(icon, look::MENU_ICON, scale),
+        container(Picture::new(icon, look::MENU_ICON, scale)).style(paint.quiet(true)),
         text(words).size(look::TEXT)
     ]
-    .spacing(look::LIST_ROW_GAP)
+    .spacing(look::LIST_MENU_GAP)
     .align_y(iced::Center);
     button(container(face).center_y(Fill))
         .width(Fill)

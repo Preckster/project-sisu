@@ -385,7 +385,7 @@ impl Page {
     }
 
     /// Closes the menu of a row when the keyboard is no longer on the row's dots or in the menu.
-    fn close_menu_if_left(&mut self) {
+    pub(crate) fn close_menu_if_left(&mut self) {
         let Some(url) = &self.menu else {
             return;
         };
@@ -767,7 +767,7 @@ mod tests {
         page.click(Stop::More(A.to_owned()));
         page.click(Stop::Search);
         assert_eq!(page.menu, None);
-        // Typing in the search field, and a press outside the menu.
+        // A press outside the menu.
         page.click(Stop::More(A.to_owned()));
         page.close_menu();
         assert_eq!(

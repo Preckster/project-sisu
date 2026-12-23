@@ -232,6 +232,15 @@ impl App {
         Task::none()
     }
 
+    /// The menu of a row closes when the keyboard leaves the page another way than by the
+    /// page's own keys and presses: to the address field, or to another tab.
+    pub(super) fn leave_history_menu(&mut self) {
+        if self.history.menu.is_some() {
+            self.history.close_menu();
+            self.refresh_history();
+        }
+    }
+
     /// What the page changed: the history is written when it changed, a page that was pressed is
     /// opened, and the list shows the stop that has the keyboard.
     fn history_changed(&mut self) -> Task<Message> {
@@ -293,6 +302,7 @@ impl App {
             _ => {
                 if self.history.stops().contains(&stop) {
                     self.history.focus = stop;
+                    self.history.close_menu_if_left();
                 }
                 let moved = self.set_focus(Focus::Page);
                 Task::batch([moved, self.history_changed()])

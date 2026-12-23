@@ -234,6 +234,8 @@ impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
                     list_view::menu(self.paint, entries),
                     self.around.close.clone(),
                     look::LINE_GAP,
+                    // To the middle of the cross.
+                    look::LIST_BUTTON / 2.0,
                 )
                 .into()
             });
@@ -241,9 +243,10 @@ impl<'a, M: Clone + 'a> Draw<'a, '_, M> {
         if let Some(index) = delete {
             buttons = buttons.push(self.placed(
                 index,
-                list_view::icon_button(
+                list_view::icon_button_sized(
                     self.paint,
                     Icon::CloseTab,
+                    look::LIST_CROSS_ICON,
                     self.around.scale,
                     self.keyboard(index),
                     self.press(index),
