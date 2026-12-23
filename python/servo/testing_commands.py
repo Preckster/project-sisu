@@ -223,6 +223,7 @@ class MachCommands(CommandBase):
             "servo-deny-public-fields",
             "servo-dom-struct",
             "servo-webvtt",
+            "servo-webdriver-server",
             "servo-webgl",
             "vedro-sql",
             "vedro-sqlite",
