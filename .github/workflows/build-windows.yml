@@ -679,6 +679,16 @@ jobs:
                 if ($LASTEXITCODE -ne 0) { $script:codes[$Label] = $LASTEXITCODE }
               }
             } finally {
+              # Issue #701: uia-dump ended with 2 (no window, or it could not be read) and the
+              # program still runs. Its call stacks are kept before it is ended: the watcher above
+              # looks only after 150 s, and uia-dump gives up on a window after 120.
+              if ($script:codes[$Label] -eq 2 -and -not $shell.HasExited) {
+                try {
+                  & "$PWD\etc\ci\hang_stacks.ps1" -ProcessId $shell.Id -Folder "$env:RUNNER_TEMP\hang-stacks"
+                } catch {
+                  "no stacks of process $($shell.Id): $_"
+                }
+              }
               # /T ends the programs that preck-shell started as well.
               & taskkill.exe /PID $shell.Id /T /F 2>&1 | Out-Null
               $global:LASTEXITCODE = 0
@@ -1151,7 +1161,7 @@ jobs:
           if (-not (Test-Path "$folder\watching.log")) { 'The watcher was not started.'; return }
           Get-Content "$folder\watching.log"
           Get-ChildItem $folder -Filter 'stacks-*.txt' | ForEach-Object {
-            "::warning::A preck-shell ran for more than 150 seconds: its call stacks are in $($_.Name), below."
+            "::warning::A preck-shell seemed to hang: its call stacks are in $($_.Name), below."
             "--- $($_.Name)"
             Get-Content $_.FullName
           }

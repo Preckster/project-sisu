@@ -19,7 +19,8 @@ const HANG: &str = "PRECK_SHELL_TEST_HANG";
 
 /// The program itself, run for a picture (issue #701). Without a display no window opens, so
 /// only what comes before the window is looked at. Linux only: elsewhere a window would open.
-#[cfg(target_os = "linux")]
+/// With the window only: without it Cargo builds no program.
+#[cfg(all(target_os = "linux", feature = "window"))]
 #[test]
 fn a_run_for_a_picture_prints_its_steps_from_the_start_on() {
     let output = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
