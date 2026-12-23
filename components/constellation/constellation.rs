@@ -3696,9 +3696,9 @@ where
         } else {
             &self.public_resource_threads
         };
-        if let Err(error) =
-            resource_threads.send(net_traits::CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id))
-        {
+        if let Err(error) = resource_threads.send(
+            net_traits::CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id),
+        ) {
             warn!("Failed to forget the preloads of {pipeline_id}: {error}");
         }
 
