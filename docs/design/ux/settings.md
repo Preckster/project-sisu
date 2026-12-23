@@ -901,7 +901,7 @@ A made-up profile: Privacy first, with deleting at close turned off by hand, ano
 +----------------------------------------------------------------------------+
 | Put all settings back?                                                     |
 | These settings will change:                                                |
-|   Cookies and site data on close: "Kept" becomes         |
+|   Cookies and site data on close: "Kept" becomes                           |
 |   "Deleted, except for sites you choose to keep".                          |
 |       Cookies and site data will again be deleted when you close the       |
 |       browser, and you will be signed out of every site that is not        |

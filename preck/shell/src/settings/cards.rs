@@ -45,13 +45,6 @@ pub fn opens(item: &Item) -> bool {
     item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
 }
 
-/// Whether a press anywhere on the row of an item is a press of its control: the row that opens,
-/// and the row of a switch, whose own drawing is lower than the smallest press area. A button of
-/// the row ("Put back") takes its own press first.
-pub fn pressable(head: &Item) -> bool {
-    opens(head) || matches!(head.kind, Kind::Switch { .. })
-}
-
 /// Whether a row begins with a line of text that names its setting. A line that is a stop of the
 /// keyboard (the version) is said by itself.
 pub fn named_by_text(row: &[Item]) -> bool {
@@ -246,16 +239,6 @@ mod tests {
             blocks(&items),
             [Block::Alone(0), Block::Alone(1), Block::Alone(2)]
         );
-    }
-
-    #[test]
-    fn the_row_of_a_switch_and_the_row_that_opens_are_pressed_as_a_whole() {
-        assert!(pressable(&main(1, Kind::Switch { on: true })));
-        let mut opening = main(1, Kind::Button);
-        opening.stop = Some(Stop::Thing("clear data"));
-        assert!(pressable(&opening));
-        assert!(!pressable(&main(1, Kind::Choice { open: false })));
-        assert!(!pressable(&main(1, Kind::Text)));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::ops::Range;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::LineHeight;
 use iced::widget::{
-    Container, Id, Space, button, checkbox, column, container, mouse_area, radio, row, scrollable,
+    Id, Space, button, checkbox, column, container, mouse_area, radio, row, scrollable, stack,
     text, toggler,
 };
 use iced::{Element, Fill, Padding};
@@ -62,7 +62,14 @@ fn indent(depth: u8) -> f32 {
 
 /// The search field: one line that does not wrap, cut off at the edges of the field, with its
 /// end, where the caret is, in view.
-pub fn search_field<'a, M: 'a>(paint: Paint, words: String, scale: f32) -> Container<'a, M> {
+/// The area that takes the press lies over the field: round it, a finger's press would be taken
+/// by the scrolling line first.
+pub fn search_field<'a, M: Clone + 'a>(
+    paint: Paint,
+    words: String,
+    scale: f32,
+    press: M,
+) -> Element<'a, M> {
     // The line is as high as the field: the software renderer repaints the box of a line of
     // text when it changes, and left marks of the caret above a lower one.
     let words = text(words)
@@ -72,7 +79,7 @@ pub fn search_field<'a, M: 'a>(paint: Paint, words: String, scale: f32) -> Conta
         .direction(Direction::Horizontal(Scrollbar::hidden()))
         .anchor_right()
         .width(Fill);
-    container(
+    let field = container(
         row![Picture::new(Icon::Search, look::ICON_FIELD, scale), line]
             .spacing(look::GAP)
             .align_y(iced::Center),
@@ -81,7 +88,33 @@ pub fn search_field<'a, M: 'a>(paint: Paint, words: String, scale: f32) -> Conta
     .height(look::TARGET)
     .align_y(iced::Center)
     .width(Fill)
-    .style(paint.panel())
+    .style(paint.panel());
+    let area = mouse_area(Space::new().width(Fill).height(Fill)).on_press(press);
+    stack![field, area].into()
+}
+
+/// A switch with its word, "On" or "Off", beside it, so that colour and the knob's place are
+/// not the only sign (rule EE7). The switch is drawn lower than the smallest press area, so the
+/// word, the switch and the room round them take a press; the rest of the row does not, so that
+/// a finger that scrolls the page turns nothing there.
+pub fn switch<'a, M: Clone + 'a>(
+    paint: Paint,
+    on: bool,
+    word: String,
+    keyboard: bool,
+    press: M,
+) -> Element<'a, M> {
+    let drawn = toggler(on)
+        .size(look::SWITCH_HEIGHT)
+        .style(paint.switch())
+        .on_toggle({
+            let press = press.clone();
+            move |_| press.clone()
+        });
+    let both = row![text(word).size(look::TEXT), stop(paint, drawn, keyboard)]
+        .spacing(look::GAP)
+        .align_y(iced::Center);
+    mouse_area(both).on_press(press).into()
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
@@ -135,12 +168,13 @@ fn item<'a, M: Clone + 'a>(
                 item.value.clone()
             };
             let caret = if keyboard { "|" } else { "" };
-            let field = search_field(paint, format!("{shown}{caret}"), around.scale);
-            stop(
+            let field = search_field(
                 paint,
-                mouse_area(field).on_press(press(item.act.clone())),
-                keyboard,
-            )
+                format!("{shown}{caret}"),
+                around.scale,
+                press(item.act.clone()),
+            );
+            stop(paint, field, keyboard)
         },
         Kind::Row => line(&item.name, look::TEXT),
         Kind::Button => {
@@ -190,25 +224,13 @@ fn item<'a, M: Clone + 'a>(
                 keyboard,
             )
         },
-        // The word stands beside the switch, so that colour and the knob's place are not the
-        // only sign (rule EE7). The whole row can be pressed (`cards::pressable`).
-        Kind::Switch { on } => row![
-            text(item.value.clone()).size(look::TEXT),
-            stop(
-                paint,
-                toggler(on)
-                    .size(look::SWITCH_HEIGHT)
-                    .style(paint.switch())
-                    .on_toggle({
-                        let act = item.act.clone();
-                        move |_| press(act.clone())
-                    }),
-                keyboard,
-            )
-        ]
-        .spacing(look::GAP)
-        .align_y(iced::Center)
-        .into(),
+        Kind::Switch { on } => switch(
+            paint,
+            on,
+            item.value.clone(),
+            keyboard,
+            press(item.act.clone()),
+        ),
         Kind::Choice { .. } => stop(
             paint,
             button(
@@ -297,7 +319,7 @@ fn item<'a, M: Clone + 'a>(
 /// The category as the design has it: headings, and cards of rows. A row has the name and what
 /// is said of it at the left and its control at the right; a row that holds a list or a field has
 /// them under one another.
-fn cards_of<'a, M: Clone + 'a>(
+pub fn cards_of<'a, M: Clone + 'a>(
     paint: Paint,
     items: &'a [Item],
     mut widgets: Vec<Option<Element<'a, M>>>,
@@ -336,7 +358,7 @@ fn cards_of<'a, M: Clone + 'a>(
                     let line = container(row_of(paint, items, range, &mut widgets))
                         .padding([look::ROW_PAD, look::ROW_SIDE])
                         .width(Fill);
-                    card = card.push(if cards::pressable(head) {
+                    card = card.push(if cards::opens(head) {
                         Element::from(mouse_area(line).on_press(send(head.act.clone())))
                     } else {
                         line.into()
