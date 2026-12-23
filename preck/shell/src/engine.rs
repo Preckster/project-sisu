@@ -40,6 +40,7 @@ use url::Url;
 
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
+use crate::limit;
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
 use crate::permission::world::named_host;
@@ -867,6 +868,7 @@ impl Engine {
         // here only says that one was installed already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+        limit::step("making the rendering context");
         let context = SoftwareRenderingContext::new(size)
             .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
         let context = Rc::new(context);
@@ -874,6 +876,7 @@ impl Engine {
             EngineError(format!("the rendering context is not usable: {error:?}"))
         })?;
 
+        limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
         let servo = ServoBuilder::default()
             .event_loop_waker(Box::new(Waker(wake.clone())))
@@ -905,6 +908,7 @@ impl Engine {
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
         };
+        limit::step("making the first page");
         let first = engine.make_view(url);
         // The first page is the one that is shown.
         first.webview.show();

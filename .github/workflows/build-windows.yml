@@ -469,6 +469,14 @@ jobs:
           .\mach build --media-stack dummy --locked -p preck-shell
           if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell failed' }
 
+      # Issue #701: the program has now and then hung at its start. Until the job ends, the call
+      # stacks of each preck-shell that runs for more than 150 seconds are kept as text; where the
+      # program has a time limit, it ends itself at 180. See docs/checks.md.
+      - name: Watch for a preck-shell that hangs (etc\ci\hang_stacks.ps1)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        run: |
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\etc\ci\hang_stacks.ps1", '-Watch', '-Folder', "$env:RUNNER_TEMP\hang-stacks"
+
       - name: Self-check of the browser window (preck-shell --check)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         timeout-minutes: 10
@@ -1131,6 +1139,18 @@ jobs:
           path: ${{ runner.temp }}\preck-shell-check-notification.png
           retention-days: 14
           if-no-files-found: warn
+
+      - name: The call stacks of a preck-shell that hung (issue 701)
+        if: ${{ always() && matrix.group == 'window' }}
+        run: |
+          $folder = "$env:RUNNER_TEMP\hang-stacks"
+          if (-not (Test-Path "$folder\watching.log")) { 'The watcher was not started.'; return }
+          Get-Content "$folder\watching.log"
+          Get-ChildItem $folder -Filter 'stacks-*.txt' | ForEach-Object {
+            "::warning::A preck-shell ran for more than 150 seconds: its call stacks are in $($_.Name), below."
+            "--- $($_.Name)"
+            Get-Content $_.FullName
+          }
 
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
