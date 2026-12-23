@@ -54,12 +54,6 @@ pub fn drawn(item: &Item) -> bool {
     )
 }
 
-/// Whether the button of an item is a row of its own: it is drawn as the chevron at the end of
-/// the row, and the whole row can be pressed.
-fn opens(item: &Item) -> bool {
-    item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
-}
-
 fn indent(depth: u8) -> f32 {
     f32::from(depth.saturating_sub(1)) * look::GAP * 3.0
 }
@@ -136,7 +130,7 @@ fn item<'a, M: Clone + 'a>(
         },
         Kind::Row => line(&item.name, look::TEXT),
         Kind::Button => {
-            let face: Element<'a, M> = if opens(item) {
+            let face: Element<'a, M> = if cards::opens(item) {
                 Picture::new(Icon::Opens, look::ICON_FIELD, around.scale).into()
             } else if item.stop == Some(Stop::Filter) {
                 row![
@@ -321,7 +315,7 @@ fn cards_of<'a, M: Clone + 'a>(
                     let line = container(row_of(paint, items, range, &mut widgets))
                         .padding([look::ROW_PAD, look::ROW_SIDE])
                         .width(Fill);
-                    card = card.push(if opens(head) {
+                    card = card.push(if cards::opens(head) {
                         Element::from(mouse_area(line).on_press(send(head.act.clone())))
                     } else {
                         line.into()

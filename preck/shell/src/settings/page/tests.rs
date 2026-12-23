@@ -518,3 +518,20 @@ fn a_build_that_does_not_show_a_thing_has_no_stop_for_it() {
     p.type_search("zoom");
     assert!(p.shown().is_empty());
 }
+
+#[test]
+fn only_privacy_has_a_sentence_under_its_heading() {
+    for (cat, sentences) in [
+        (Cat::General, Vec::new()),
+        (Cat::Privacy, vec![words::PRIVACY_PAGE_SAYS.to_owned()]),
+    ] {
+        let mut p = page(fresh(), OpenAt::Menu);
+        p.show_category(cat);
+        let items = crate::settings::describe::describe(&p);
+        let heading = items
+            .iter()
+            .find(|item| item.kind == crate::settings::describe::Kind::Heading(2))
+            .expect("the heading of the category");
+        assert_eq!(heading.description, sentences);
+    }
+}

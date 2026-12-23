@@ -39,6 +39,12 @@ fn alone(item: &Item) -> bool {
     }
 }
 
+/// Whether the button of an item is a row of its own: it is drawn as the chevron at the end of
+/// the row, and the whole row can be pressed.
+pub fn opens(item: &Item) -> bool {
+    item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
+}
+
 /// Whether what a row holds stands under one another: a list and its entries, or a field.
 pub fn stacked(row: &[Item]) -> bool {
     row.iter()
@@ -212,5 +218,20 @@ mod tests {
             blocks(&items),
             [Block::Alone(0), Block::Alone(1), Block::Alone(2)]
         );
+    }
+
+    #[test]
+    fn only_the_button_of_a_setting_opens_with_its_whole_row() {
+        let button = |depth, stop| {
+            let mut button = main(depth, Kind::Button);
+            button.stop = Some(stop);
+            button
+        };
+        assert!(opens(&button(1, Stop::Thing("clear data"))));
+        assert!(!opens(&button(2, Stop::Thing("clear data"))));
+        assert!(!opens(&button(1, Stop::PutAllBack)));
+        let mut switch = main(1, Kind::Switch { on: true });
+        switch.stop = Some(Stop::Thing("downloads.ask"));
+        assert!(!opens(&switch));
     }
 }
