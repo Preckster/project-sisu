@@ -242,6 +242,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
+- The first part of step 5, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`).
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -306,6 +307,39 @@ One topic of the fork in three pull requests, on top of steps 1 and 2: the check
 - Three sites with the instructions counted (positions 53, 135 and 175): step 3 executes 1.19 times fewer on a first visit, all three steps 2.05 times fewer. The hot loops execute the same number (41,356 and 41,437 million). The three are among the sites where running weighs most, so step 3 gives less there than on the list.
 - The time that a function takes when it is parsed at its call is in the rows of the visits, but not in the row of `Script::parse`.
 - Measured with the fork's commit `fe7332aa`. The check changed once more in the review (`98669406`): it refuses fewer right scripts. Test262, the tests and the random programs ran again on that state, the times did not.
+
+### Step 5, first part: cheaper calls and variables
+
+Four topics of the fork, in review when this was written:
+
+- **`open-environments`:** the variables of a call that an inner function may use stay off the heap until something keeps them. Section 6 has the numbers that led to it: 27% of the calls make such an environment, and nine of ten are not needed once the call is over.
+- **`name-access`:** such a variable is read and written at its place directly, when no `with` and no `eval` can have moved it.
+- **`own-write`:** a write to a property that is there looks its name up once and not three times.
+- **`value-drop`:** a number is dropped without a call.
+
+Instructions in millions, one counted run, first visit, 23 December 2026. Each column has the topics before it as well:
+
+| Position | Before | `open-environments` | and `name-access` | and `own-write`, `value-drop` | Times fewer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 53 | 12,196 | 12,190 | 12,196 | 12,154 | 1.00 |
+| 135 | 40,678 | 34,104 | 32,288 | 32,204 | 1.26 |
+| 175 | 52,491 | 37,684 | 35,419 | 34,746 | 1.51 |
+| All three | 105,365 | 83,978 | 79,904 | 79,104 | **1.33** |
+
+Processor time in milliseconds, five runs in turns, median (smallest to largest), added up over the eight sites of the usual ten that are in the second list:
+
+| | Before | `open-environments` | and `name-access` | All four | Times less |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | 48,341 (42,670 to 52,073) | 40,186 (36,785 to 42,568) | 39,034 (33,310 to 41,424) | 39,382 (32,670 to 41,390) | **1.23** |
+| Later visit | 48,632 (38,861 to 52,023) | 40,515 (34,130 to 42,521) | 39,098 (31,656 to 41,199) | 39,668 (34,729 to 41,227) | **1.23** |
+
+- **`open-environments` is nearly all of it.** `own-write` and `value-drop` save 1% on these sites, although they save up to 38% of a small loop that does nothing else: on pages the inline cache already knows most writes.
+- **Position 53 gains nothing.** It is a site of parsing. On the whole list the gain is therefore smaller than here; it was not measured there.
+- **Measured without step 3**, which is off in all columns. Step 3 takes away parsing only, so with it the same saving is a larger share.
+- **The hot loops say nothing:** 5,737 ms before and 4,526 ms after, but the five runs of the build before lie between 4,021 and 6,602 ms.
+- Test262: no test changes (44,786 pass). 7,787 random programs give the same as before.
+
+The files are `step5-counted.tsv` and `step5-ten-sites.tsv`.
 
 ### The distance to 100 times
 
