@@ -29,37 +29,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Whether the builds are needed: not for a pull request into dev that changes only documents that no
-  # build and no test reads (docs/checks.md, "Documents only"). In every other case they are. When this
-  # job fails or is cancelled, the check that the rulesets require fails.
-  changes:
-    name: Clippy changed files
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      build: ${{ steps.decide.outputs.build }}
-      reason: ${{ steps.decide.outputs.reason }}
-    steps:
-      # The merge commit of a pull request and its first parent, the base branch, are all that the
-      # list of changed files needs.
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-          sparse-checkout: etc/ci
-
-      - name: Are the builds needed? (etc/ci/builds_needed.py)
-        id: decide
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.head_ref }}
-        run: python3 etc/ci/builds_needed.py decide
-
-  run:
-    name: Clippy run
-    needs: [changes]
-    if: ${{ needs.changes.outputs.build != 'false' }}
+  # The check that the rulesets of `dev` and `main` require, in one job, so that a push takes one
+  # runner for it and waits for a runner once. Its second step says whether the lint is needed: not for
+  # a pull request into dev that changes only documents that no build and no test reads
+  # (docs/checks.md, "Documents only"). Then every later step is skipped and the job passes. When that
+  # step fails, the job fails. The job has no `if:`, so it can never be skipped and pass for the check.
+  clippy:
+    name: Clippy
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -74,18 +50,38 @@ jobs:
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
     steps:
+      # The merge commit of a pull request and its first parent, the base branch, are what the list of
+      # changed files needs, hence the depth.
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Are the builds needed? (etc/ci/builds_needed.py)
+        id: decide
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: python3 etc/ci/builds_needed.py decide
+
+      - name: Say that nothing was built
+        if: ${{ steps.decide.outputs.build == 'false' }}
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          echo "::notice title=Nothing was built::$REASON"
+          echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
 
       # Samples the memory in use every 5 seconds (the file cache is not
       # counted), so that the peak can be reported at the end.
       - name: Start measuring memory use
+        if: ${{ steps.decide.outputs.build != 'false' }}
         run: |
           nohup sh -c 'while true; do free -m | awk "/^Mem:/ {print \$3}" >> "$RUNNER_TEMP/memory-used-mib.txt"; sleep 5; done' > /dev/null 2>&1 &
 
       - name: Install uv and cargo-binstall
+        if: ${{ steps.decide.outputs.build != 'false' }}
         run: |
           set -euo pipefail
           bin="$HOME/.local/bin"
@@ -107,6 +103,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Install the system packages and the Rust toolchain (./mach bootstrap)
+        if: ${{ steps.decide.outputs.build != 'false' }}
         run: |
           set -euo pipefail
           # The runner's default package mirror is slow on some runners (it took
@@ -122,11 +119,13 @@ jobs:
           cargo clippy --version
 
       - name: Clippy (./mach clippy)
+        if: ${{ steps.decide.outputs.build != 'false' }}
         run: ./mach clippy --locked -- -- --deny warnings
 
       # `./mach clippy` builds with SpiderMonkey, so the stand-in on Boa (issue #39) is not
       # looked at by it. This is the same lint, for `preck-js` and its test crate on Boa.
       - name: Clippy of the stand-in on Boa (cargo clippy)
+        if: ${{ steps.decide.outputs.build != 'false' }}
         run: >
           cargo clippy --locked --all-targets
           -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial -p preck-js-measure --no-default-features --features boa
@@ -139,6 +138,7 @@ jobs:
       # issue 2 of milestone 4 it has every web feature of a real build, so that the generated code of
       # `SubtleCrypto` (a dictionary with buffer sources) and of `WebXR` (`Finger`'s trace) is compiled too.
       - name: Check of servo-script-bindings on Boa (cargo check)
+        if: ${{ steps.decide.outputs.build != 'false' }}
         run: >
           cargo check --locked -p servo-script-bindings --no-default-features
           --features boa,subtlecrypto,webgpu,webgl,webxr,gamepad,devtools
@@ -155,6 +155,7 @@ jobs:
       # passes; a file that stops building on Boa fails this step. (`./mach build --features boa` itself is a step of
       # build-linux.yml.) The stub count is printed for the log, and its self-test runs.
       - name: Check of servoshell on Boa (cargo check)
+        if: ${{ steps.decide.outputs.build != 'false' }}
         run: |
           set -euo pipefail
           measure=docs/design/boa-swap/measure
@@ -164,35 +165,9 @@ jobs:
             --features boa,default_engine,media-gstreamer
 
       - name: Report disk and memory use
-        if: ${{ always() }}
+        if: ${{ always() && steps.decide.outputs.build != 'false' }}
         continue-on-error: true
         run: |
           df -h / | tail -n 1
           du -sh target || true
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
-
-  # The check that the rulesets of `dev` and `main` require. It passes when Clippy passed, or when the
-  # first job said that the builds are not needed. It runs (and fails) also when a job before it failed
-  # or was cancelled, so that a skipped job can never pass for the check.
-  clippy:
-    name: Clippy
-    needs: [changes, run]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Clippy passed, or was not needed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          BUILD: ${{ needs.changes.outputs.build }}
-          REASON: ${{ needs.changes.outputs.reason }}
-          RUN: ${{ needs.run.result }}
-        run: |
-          echo "The first job: $CHANGES, the builds needed: $BUILD. The result of Clippy: $RUN"
-          test "$CHANGES" = success
-          if [ "$BUILD" = false ] && [ "$RUN" = skipped ]; then
-            echo "::notice title=Nothing was built::$REASON"
-            echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
-          else
-            test "$RUN" = success
-          fi

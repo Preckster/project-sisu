@@ -90,6 +90,16 @@ project-excludes = [
 
 [tool.uv]
 system-certs = true
+# Versions older than these have known faults. Some of the requirement files above pin such a
+# version, and they are Servo's: an override here raises it without changing them. See
+# docs/decisions/0001-servo-fork-layout.md, "Python packages with known faults".
+override-dependencies = [
+    "mako>=1.4.2",
+    "pillow>=13.0.0",
+    "requests>=2.33.0",
+    "setuptools>=84.1.0",
+    "urllib3>=2.8.0",
+]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "python/requirements.txt" },

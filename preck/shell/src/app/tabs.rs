@@ -179,8 +179,7 @@ impl App {
         let mut tab = Tab::default();
         let load = match &web {
             Some(url) => {
-                tab.content = Content::Web;
-                tab.address = url.to_string();
+                tab = web_tab(url);
                 url.clone()
             },
             None => {
@@ -549,9 +548,25 @@ impl App {
     }
 }
 
+/// A tab that is about to load `url`. The field holds the address without a user name and a
+/// password from the start, not only once the engine reports the page (rule D3).
+fn web_tab(url: &Url) -> Tab {
+    Tab {
+        content: Content::Web,
+        address: crate::address::shown_address(url.as_str()),
+        ..Tab::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_tab_never_holds_a_user_name_or_a_password() {
+        let url = Url::parse("https://ana:secret@example.org/a").expect("an address");
+        assert_eq!(web_tab(&url).address, "https://example.org/a");
+    }
 
     #[test]
     fn a_parked_tab_starts_with_nothing_kept() {

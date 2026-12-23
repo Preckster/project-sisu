@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The page's CSS and the use element of an inline SVG</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .green { fill: #00aa00; }
+  .green-text { color: #00aa00; }
+  .red { fill: red; }
+</style>
+<svg class="sprite">
+  <symbol id="open" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol>
+  <symbol id="text-color" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></symbol>
+  <symbol id="own" viewBox="0 0 10 10"><rect class="green" width="10" height="10"/></symbol>
+  <symbol id="nested" viewBox="0 0 10 10"><use href="#own"/></symbol>
+  <symbol id="circle" viewBox="0 0 10 10"><rect class="green" width="10" height="10"/><use href="#circle"/></symbol>
+</svg>
+
+<!-- What the symbol leaves open comes from the <use>, in the same SVG and from another one. -->
+<svg viewBox="0 0 10 10"><symbol id="here" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol><use class="green" href="#here"/></svg>
+<svg viewBox="0 0 10 10"><use class="green" href="#open"/></svg>
+<svg viewBox="0 0 10 10" class="green-text"><use href="#text-color"/></svg>
+<!-- What the page's CSS says about the symbol's content is used, whatever the <use> says. -->
+<svg viewBox="0 0 10 10"><use class="red" href="#own"/></svg>
+<svg viewBox="0 0 10 10"><use href="#nested"/></svg>
+<!-- A symbol that uses itself does not hang the page. -->
+<svg viewBox="0 0 10 10"><rect class="green" width="10" height="10"/><use href="#circle"/></svg>

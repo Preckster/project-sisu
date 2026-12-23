@@ -156,6 +156,9 @@ pub struct ShellOptions {
     /// Variables added to servoshell's environment, after those that this program sets itself.
     /// Empty by default.
     pub environment: Vec<(String, String)>,
+    /// Preferences added to those that this program sets itself, each as `name=value`
+    /// (servoshell's `--pref`). Empty by default.
+    pub preferences: Vec<String>,
 }
 
 impl Default for ShellOptions {
@@ -171,6 +174,7 @@ impl Default for ShellOptions {
             sandbox: false,
             descriptor_limit: None,
             environment: Vec::new(),
+            preferences: Vec::new(),
         }
     }
 }
@@ -238,6 +242,9 @@ impl Shell {
             // Sites do not show dialogues and menus without it (issue #663).
             .arg("--pref")
             .arg("dom_web_animations_enabled");
+        for preference in &options.preferences {
+            command.arg("--pref").arg(preference);
+        }
         if options.profile_dir.is_none() {
             command.arg("--temporary-storage");
         }

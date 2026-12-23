@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Back over a frame</title>
+<!-- The smoke test's check of going back over a frame (issue #740). The frame shows page 1, then
+     pages 2 and 3, then the page goes back two steps. With one step of history kept, page 1 has
+     to be loaded again. `?first=` says whether page 1 is of this origin (`same`) or of another
+     site (`other`, `localhost`), `?mid=` says it for pages 2 and 3. Before, during and after that
+     load, only the frame that is shown may answer through `contentWindow`. The test reads the
+     text. -->
+<pre id="state">back frame: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  const query = new URLSearchParams(location.search);
+  const origin = which =>
+    query.get(which) === "same" ? location.origin : "http://localhost:" + location.port;
+  const frame = document.createElement("iframe");
+  let heard = [];
+  addEventListener("message", event => heard.push(event.data));
+  const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+  async function until(done) {
+    for (let i = 0; i < 80 && !done(); i++) {
+      await sleep(50);
+    }
+  }
+  const loaded = n => until(() => heard.some(said => said.kind === "loaded" && said.n === n));
+
+  // Which pages answer a message to `contentWindow`, and which page `contentDocument` is.
+  async function shown() {
+    heard = heard.filter(said => said.kind !== "answer");
+    const answers = () => heard.filter(said => said.kind === "answer");
+    frame.contentWindow.postMessage("ping", "*");
+    await until(() => answers().length > 0);
+    const from = Array.from(new Set(answers().map(said => said.n))).join() || "none";
+    const inside = frame.contentDocument;
+    const document = inside ? new URL(inside.URL).searchParams.get("n") : "hidden";
+    return "answer " + from + ", document " + document;
+  }
+
+  (async () => {
+    // Page 1 is slow, so that there is a time during which history loads it.
+    frame.src = origin("first") + "/back-frame.html?n=1&delay=1000";
+    document.body.append(frame);
+    await loaded("1");
+    const before = await shown();
+    for (const n of ["2", "3"]) {
+      frame.src = origin("mid") + "/back-frame.html?n=" + n;
+      await loaded(n);
+    }
+    heard = [];
+    history.go(-2);
+    await sleep(200);
+    const during = await shown();
+    await loaded("1");
+    const after = await shown();
+    state.textContent = "back frame: before " + before + "; during " + during + "; after " +
+      after + ".";
+  })();
+</script>

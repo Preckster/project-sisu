@@ -89,6 +89,8 @@ pub fn release_reporter_name(name: &str) {
 /// behind. The names are let go after the profiler was told, so that a registration of the same
 /// name that follows reaches the profiler after the removal. A reporter of a process that is
 /// gone answers nobody, and the profiler keeps its sender (a descriptor) until it is removed.
+/// The record remembers the names, for the process's own `UnregisterReporter` of each, which may
+/// not have been read yet.
 pub fn unregister_reporters(record: &ProcessRecord, profiler: &mem::ProfilerChan) {
     record.close();
     for name in record.take_reporters() {
@@ -168,9 +170,10 @@ fn name_may_be_made_by(record: &ProcessRecord, name: &str) -> Result<(), String>
 }
 
 /// What the rule would do with `message`, with nothing used up: [`memory_rule`] is what passes it
-/// on. A name stays taken after the process that registered it is lost, because its reporter
-/// stays in the profiler, until the constellation takes `system-content-…` out when it collects
-/// the process and lets the name go ([`release_reporter_name`]).
+/// on (or, for the late unregistration of a collected reporter, drops it without a refusal). A
+/// name stays taken after the process that registered it is lost, because its reporter stays in
+/// the profiler, until the constellation takes `system-content-…` out when it collects the
+/// process and lets the name go ([`release_reporter_name`]).
 pub fn check_memory(record: &ProcessRecord, message: &mem::ProfilerMsg) -> Result<(), Refused> {
     match message {
         mem::ProfilerMsg::RegisterReporter(name, _) => {
@@ -185,7 +188,10 @@ pub fn check_memory(record: &ProcessRecord, message: &mem::ProfilerMsg) -> Resul
             Ok(())
         },
         mem::ProfilerMsg::UnregisterReporter(name) => {
-            if record.holds_reporter(name) {
+            // The second is an honest message that comes late: the process ended, and the
+            // constellation collected it before its gate had read what it sent as it ended.
+            // [`memory_rule`] drops it.
+            if record.holds_reporter(name) || record.reporter_was_collected(name) {
                 return Ok(());
             }
             Err(Refused::new(
@@ -222,9 +228,13 @@ pub fn memory_rule(
                 }
             },
             mem::ProfilerMsg::UnregisterReporter(name) => {
-                if record.take_reporter(name) {
-                    reporter_names().remove(name);
+                if !record.take_reporter(name) {
+                    // Collected: the profiler has been told, and the name may be another
+                    // process's by now, so this must neither reach it nor let the name go.
+                    record.forget_collected_reporter(name);
+                    return None;
                 }
+                reporter_names().remove(name);
                 None
             },
             mem::ProfilerMsg::Exit | mem::ProfilerMsg::Report(_) => None,

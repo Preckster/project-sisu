@@ -51,11 +51,18 @@ fn theme(page: &Page) -> String {
     page.value("appearance.theme")
 }
 
+#[test]
+fn about_of_the_menu_opens_the_category_about_with_the_keyboard_on_the_list() {
+    let p = page(fresh(), OpenAt::About);
+    assert_eq!(p.cat, Cat::About);
+    assert_eq!(p.focus, Stop::Categories);
+}
+
 /// The rows of the table of section 10.3, as runs of keys on the page.
 #[test]
 fn row_1_opened_from_the_menu_in_privacy_first() {
     let mut p = page(fresh().in_mode(Mode::PrivacyFirst), OpenAt::Menu);
-    keys(&mut p, &["Tab", "Tab", "Down", "Tab", "Tab"]);
+    keys(&mut p, &["Tab", "Tab", "Down", "Tab"]);
     assert_eq!(p.focus, Stop::Thing("protection.mode"));
     assert_eq!(p.on.as_deref(), Some("privacy-first"));
     assert_eq!(p.cat, Cat::Privacy);
@@ -112,7 +119,6 @@ fn rows_7_and_8_a_setting_is_changed_where_the_search_shows_it() {
             "Tab",
             "Tab",
             "Tab",
-            "Tab",
             "Space",
             "Down",
             "Down",
@@ -125,7 +131,7 @@ fn rows_7_and_8_a_setting_is_changed_where_the_search_shows_it() {
     assert_eq!(p.mode(), Mode::UserFriendly);
     // Escape clears the search, and focus goes to the field (rule EF9).
     let mut p = page(fresh(), OpenAt::Menu);
-    keys(&mut p, &["type:dark", "Tab", "Tab", "Tab", "Tab", "Escape"]);
+    keys(&mut p, &["type:dark", "Tab", "Tab", "Tab", "Escape"]);
     assert_eq!(p.focus, Stop::Search);
     assert_eq!(p.text, "");
     assert_eq!(p.mode(), Mode::UserFriendly);
@@ -228,27 +234,10 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The first General setting that is a switch of this build's tree is the new tab page's:
-    // six stops after "Put all settings back" and "Undo" (default browser and downloads too).
+    // The new tab page's switch is the stop before "Put all settings back", which ends General.
     keys(
         &mut p,
-        &[
-            "Enter",
-            "Tab",
-            "Enter",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Space",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-        ],
+        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
     );
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
@@ -265,12 +254,12 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Search,
             Stop::Filter,
             Stop::Categories,
-            Stop::PutAllBack,
             Stop::Thing("startup.open"),
             Stop::Thing("default browser"),
             Stop::Thing("downloads.folder"),
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
+            Stop::PutAllBack,
         ]
     );
 }
@@ -527,12 +516,88 @@ fn a_build_that_does_not_show_a_thing_has_no_stop_for_it() {
             Stop::Search,
             Stop::Filter,
             Stop::Categories,
-            Stop::PutAllBack,
-            Stop::Thing("startup.open")
+            Stop::Thing("startup.open"),
+            Stop::PutAllBack
         ]
     );
     // And it is not found.
     let mut p = p;
     p.type_search("zoom");
     assert!(p.shown().is_empty());
+}
+
+/// `main-window.md`, section 7, "Words": the closed list is drawn with the design's shorter
+/// words, and the full phrase is what a screen reader is told and what the open list offers.
+#[test]
+fn a_closed_list_is_drawn_shorter_and_told_in_full() {
+    for (mode, name, drawn, told) in [
+        (
+            Mode::PrivacyFirst,
+            "Pages without encryption",
+            "Ask first",
+            "Tried with encryption first; opened without it only after you agree",
+        ),
+        (
+            Mode::UserFriendly,
+            "Cookies of a site shown inside another site",
+            "Kept apart per site",
+            "Kept apart for each site it is shown in",
+        ),
+    ] {
+        let mut p = page(fresh().in_mode(mode), OpenAt::Menu);
+        p.show_category(Cat::Privacy);
+        let items = crate::settings::describe::describe(&p);
+        let list = items.iter().find(|item| item.name == name).unwrap();
+        assert_eq!(list.label, drawn);
+        assert_eq!(list.value, told);
+    }
+}
+
+#[test]
+fn the_filter_button_is_described_by_its_long_sentence() {
+    let p = page(fresh(), OpenAt::Menu);
+    let items = crate::settings::describe::describe(&p);
+    let filter = items
+        .iter()
+        .find(|item| item.stop == Some(Stop::Filter))
+        .unwrap();
+    assert_eq!(filter.name, "Only settings that can send something");
+    assert_eq!(
+        filter.description,
+        ["Show the settings that can send something from this computer"]
+    );
+}
+
+#[test]
+fn only_privacy_has_a_sentence_under_its_heading() {
+    for (cat, sentences) in [
+        (Cat::General, Vec::new()),
+        (Cat::Privacy, vec![words::PRIVACY_PAGE_SAYS.to_owned()]),
+    ] {
+        let mut p = page(fresh(), OpenAt::Menu);
+        p.show_category(cat);
+        let items = crate::settings::describe::describe(&p);
+        let heading = items
+            .iter()
+            .find(|item| item.kind == crate::settings::describe::Kind::Heading(2))
+            .expect("the heading of the category");
+        assert_eq!(heading.description, sentences);
+    }
+}
+
+#[test]
+fn put_all_settings_back_ends_general_and_nothing_else() {
+    let general = || page(fresh(), OpenAt::Menu);
+    assert!(general().stops().contains(&Stop::PutAllBack));
+    assert!(
+        !page(fresh(), OpenAt::ChangeMode)
+            .stops()
+            .contains(&Stop::PutAllBack)
+    );
+    let mut searching = general();
+    searching.text = "zoom".to_owned();
+    assert!(!searching.puts_all_back_here());
+    let mut filtered = general();
+    filtered.leaves = true;
+    assert!(!filtered.puts_all_back_here());
 }

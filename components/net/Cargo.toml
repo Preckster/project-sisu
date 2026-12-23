@@ -119,3 +119,8 @@ workspace = true
 [[test]]
 name = "main"
 path = "tests/main.rs"
+
+# Its own program: it changes the proxy preferences of the whole process again and again.
+[[test]]
+name = "proxy_preferences"
+path = "tests/proxy_preferences.rs"

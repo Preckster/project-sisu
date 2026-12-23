@@ -6,7 +6,7 @@
 
 # Design: proxy settings
 
-- **Status:** a specification. Of section 8, step 2 is built ([#580](https://github.com/Preckster/project-sisu/issues/580)); what section 1 measured is from before it
+- **Status:** a specification. Of section 8, steps 2 to 5 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582)); what section 1 measured is from before them
 - **Date:** 22 December 2026
 - **Issue:** [#539](https://github.com/Preckster/project-sisu/issues/539), part 1
 - **Builds on:** [settings](ux/settings.md) (the group "Network" of General is its half of this design) and [own requests](own-requests.md), rules UR2 and UC7
@@ -161,7 +161,7 @@ A fake proxy only shows what reaches it. A leak is what does **not** reach it, s
 
 **XT6. Unit tests** in `components/net` with in-process fake proxies: what each proxy is asked (XP6), the exceptions (XP7), `.onion` (XP8), the password and `407` (XP9), WebSocket, and the browser's own requests once they exist. These run on Linux and Windows.
 
-**XT7. No second door.** The Style check fails if `components/`, `ports/` or `preck/` gain a `TcpStream::connect`, `HttpConnector` (it looks up names and connects), `connect_async`, `UdpSocket`, `to_socket_addrs` or `lookup_host` outside the door and a written list of exceptions (listening servers, tests). It cannot see inside dependencies; XT1 is for them.
+**XT7. No second door.** The Style check fails if `components/`, `ports/` or `preck/` gain a `TcpStream::connect`, `HttpConnector` (it looks up names and connects), `connect_async`, `TcpSocket`, `UdpSocket`, `to_socket_addrs`, `lookup_host` or `GaiResolver` outside the door and a written list of exceptions (connections to servers on this computer, tests). It is `etc/ci/check_one_door.py`; [the checks](../checks.md#style) say what it counts as each. It cannot see inside dependencies; XT1 is for them.
 
 **Not covered:** XT1 does not run on Windows, which has no `strace`. XP14 to XP16 are tested there by unit tests of which code path is chosen; that Windows itself sends nothing is not observed. A by-hand check with a packet capture on Windows belongs in the release checklist before the Windows window says that it has proxy settings.
 

@@ -30,7 +30,7 @@ pub enum Stop {
     Filter,
     /// The list of categories: one stop (rule EO3).
     Categories,
-    /// "Put all settings back", under the list of categories.
+    /// "Put all settings back", at the end of General.
     PutAllBack,
     /// "Undo", after a putting back (rule ER8).
     Undo,
@@ -75,6 +75,8 @@ pub enum OpenAt {
     /// The place, as the button beside the site button opens it (rule LQ3 of
     /// `docs/design/location.md`): Privacy and protection, with the keyboard on the place.
     Place,
+    /// "About" of the menu: the category About, with the keyboard on the list of categories.
+    About,
 }
 
 /// What a button of a list is (rule EO3).
@@ -238,6 +240,7 @@ impl Page {
             OpenAt::ChangeMode => (Cat::Privacy, Stop::Thing("protection.mode")),
             OpenAt::OpenSettings => (Cat::Privacy, Stop::Thing("blocking.enabled")),
             OpenAt::Place => (Cat::Privacy, Stop::Thing(place::ID)),
+            OpenAt::About => (Cat::About, Stop::Categories),
         };
         let mut page = Page {
             context,
@@ -495,15 +498,7 @@ impl Page {
             stops.push(Stop::Done);
             return stops;
         }
-        stops.extend([
-            Stop::Search,
-            Stop::Filter,
-            Stop::Categories,
-            Stop::PutAllBack,
-        ]);
-        if self.undo.is_some() {
-            stops.push(Stop::Undo);
-        }
+        stops.extend([Stop::Search, Stop::Filter, Stop::Categories]);
         for thing in self.shown() {
             stops.push(Stop::Thing(thing.id));
             if thing.is_setting() && self.is_changed(thing) {
@@ -513,7 +508,19 @@ impl Page {
         if !self.text.trim().is_empty() && self.found().button {
             stops.push(Stop::FoundButton);
         }
+        if self.puts_all_back_here() {
+            stops.push(Stop::PutAllBack);
+        }
+        if self.undo.is_some() {
+            stops.push(Stop::Undo);
+        }
         stops
+    }
+
+    /// Whether "Put all settings back" stands at the end of what is shown: the General category
+    /// (rule ER2).
+    pub fn puts_all_back_here(&self) -> bool {
+        self.cat == Cat::General && self.text.trim().is_empty() && !self.leaves
     }
 
     /// Whether this thing's keyboard stop is a list that opens.
@@ -778,7 +785,11 @@ impl Page {
                 if let Some(before) = self.undo.take() {
                     self.profile = before;
                     self.revision += 1;
-                    self.set_focus(Stop::PutAllBack);
+                    self.set_focus(if self.puts_all_back_here() {
+                        Stop::PutAllBack
+                    } else {
+                        Stop::Search
+                    });
                     self.reset_line = None;
                     self.said = vec![words::RESET_UNDONE.to_owned()];
                 }

@@ -300,9 +300,14 @@ struct WorkerAnimationFrameProvider {
     tick_pending: bool,
 }
 
+/// The origin of a service worker manager, and whether it is that of private pages.
+type ServiceWorkerManagerKey = (ImmutableOrigin, bool);
+
 /// Information about service workers that are pending a state update script task,
 /// on which we have to wait at step 21 of <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
 struct ServiceWorkerPendingUpdate {
+    /// Whether the worker is that of private pages.
+    is_private: bool,
     pipelines: HashMap<PipelineId, usize>,
     origin: ImmutableOrigin,
 }
@@ -381,6 +386,13 @@ pub struct Constellation<STF, SWF> {
     /// which broadcast messages to multiple pipelines.
     sw_manager_sender: GenericSender<ServiceWorkerManagerMsg>,
 
+    /// As `sw_manager_receiver`, for the managers of private pages. The channel that a message
+    /// comes on says which kind of page its manager belongs to.
+    private_sw_manager_receiver: RoutedReceiver<ServiceWorkerManagerMsg>,
+
+    /// As `sw_manager_sender`, for the managers of private pages.
+    private_sw_manager_sender: GenericSender<ServiceWorkerManagerMsg>,
+
     /// Service workers waiting for their state update tasks to complete at step 21 of
     /// <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
     service_workers_pending_update: HashMap<ServiceWorkerId, ServiceWorkerPendingUpdate>,
@@ -450,7 +462,7 @@ pub struct Constellation<STF, SWF> {
     pub(crate) bluetooth_ipc_sender: GenericSender<BluetoothRequest>,
 
     /// A map of origin to sender to a Service worker manager.
-    sw_managers: HashMap<ImmutableOrigin, GenericSender<ServiceWorkerMsg>>,
+    sw_managers: HashMap<ServiceWorkerManagerKey, GenericSender<ServiceWorkerMsg>>,
 
     /// <https://html.spec.whatwg.org/multipage/#shared-worker-manager>
     shared_worker_managers: HashMap<
@@ -700,6 +712,10 @@ where
                 let (sw_manager_sender, sw_manager_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let sw_manager_receiver = sw_manager_ipc_receiver.route_preserving_errors();
+                let (private_sw_manager_sender, private_sw_manager_ipc_receiver) =
+                    generic_channel::channel().expect("ipc channel failure");
+                let private_sw_manager_receiver =
+                    private_sw_manager_ipc_receiver.route_preserving_errors();
                 let (shared_worker_exit_sender, shared_worker_exit_receiver) = unbounded();
 
                 // If we are in multiprocess mode,
@@ -743,6 +759,8 @@ where
                     event_loops: Default::default(),
                     sw_manager_sender,
                     sw_manager_receiver,
+                    private_sw_manager_sender,
+                    private_sw_manager_receiver,
                     shared_worker_managers: Default::default(),
                     shared_worker_manager_hosts: HashMap::new(),
                     #[cfg(feature = "multiprocess")]
@@ -1257,7 +1275,8 @@ where
         #[expect(clippy::large_enum_variant)]
         #[derive(Debug)]
         enum Request {
-            ServiceWorkerManager(ServiceWorkerManagerMsg),
+            /// The flag says whether the manager is that of private pages.
+            ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
@@ -1284,6 +1303,7 @@ where
         sel.recv(&self.background_hang_monitor_receiver);
         sel.recv(&self.embedder_to_constellation_receiver);
         sel.recv(&self.shared_worker_exit_receiver);
+        sel.recv(&self.private_sw_manager_receiver);
 
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
@@ -1299,7 +1319,7 @@ where
                 0 => oper
                     .recv(&self.sw_manager_receiver)
                     .expect("Unexpected service worker manager channel panic in constellation")
-                    .map(Request::ServiceWorkerManager),
+                    .map(|message| Request::ServiceWorkerManager(message, false)),
                 1 => oper
                     .recv(&self.namespace_receiver)
                     .expect("Unexpected script channel panic in constellation")
@@ -1320,9 +1340,13 @@ where
                     oper.recv(&self.shared_worker_exit_receiver)
                         .expect("Unexpected shared worker exit channel disconnect"),
                 )),
+                6 => oper
+                    .recv(&self.private_sw_manager_receiver)
+                    .expect("Unexpected service worker manager channel panic in constellation")
+                    .map(|message| Request::ServiceWorkerManager(message, true)),
                 _ => {
                     // This can only be a error reading on a closed lifeline receiver.
-                    let process_index = index - 6;
+                    let process_index = index - 7;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
                     Ok(Request::RemoveProcess(process_index))
@@ -1354,8 +1378,8 @@ where
                     }
                 }
             },
-            Request::ServiceWorkerManager(message) => {
-                self.handle_request_from_service_worker_manager(message);
+            Request::ServiceWorkerManager(message, is_private) => {
+                self.handle_request_from_service_worker_manager(message, is_private);
             },
             Request::PipelineNamespace(message) => {
                 self.handle_request_for_pipeline_namespace(message)
@@ -1405,7 +1429,11 @@ where
         warn!("Component hang alert: {:?}", message);
     }
 
-    fn handle_request_from_service_worker_manager(&mut self, message: ServiceWorkerManagerMsg) {
+    fn handle_request_from_service_worker_manager(
+        &mut self,
+        message: ServiceWorkerManagerMsg,
+        is_private: bool,
+    ) {
         match message {
             ServiceWorkerManagerMsg::UpdateWorkerState {
                 worker_id,
@@ -1421,12 +1449,16 @@ where
                     .service_workers_pending_update
                     .entry(worker_id)
                     .or_insert_with(|| ServiceWorkerPendingUpdate {
+                        is_private,
                         origin: origin.clone(),
                         pipelines: Default::default(),
                     });
                 self.pipelines
                     .values()
-                    .filter(|pipeline| pipeline.url.origin() == origin)
+                    .filter(|pipeline| {
+                        pipeline.url.origin() == origin &&
+                            pipeline.event_loop.is_private() == is_private
+                    })
                     .for_each(|pipeline| {
                         if pipeline
                             .event_loop
@@ -1447,7 +1479,7 @@ where
                         }
                     });
                 if pending_update.pipelines.is_empty() {
-                    if let Some(manager) = self.sw_managers.get(&origin) {
+                    if let Some(manager) = self.sw_managers.get(&(origin, is_private)) {
                         if manager
                             .send(ServiceWorkerMsg::FinishInstall(worker_id))
                             .is_err()
@@ -1858,28 +1890,36 @@ where
                 channel_name,
                 origin,
             ) => {
-                if self
-                    .check_origin_against_pipeline(&source_pipeline_id, &origin)
-                    .is_err()
-                {
+                let Ok(is_private) =
+                    self.check_origin_against_pipeline(&source_pipeline_id, &origin)
+                else {
                     return warn!("Attempt to add channel name from an unexpected origin.");
-                }
+                };
                 self.broadcast_channels
-                    .new_broadcast_channel_name_in_router(router_id, channel_name, origin);
+                    .new_broadcast_channel_name_in_router(
+                        router_id,
+                        channel_name,
+                        origin,
+                        is_private,
+                    );
             },
             ScriptToConstellationMessage::RemoveBroadcastChannelNameInRouter(
                 router_id,
                 channel_name,
                 origin,
             ) => {
-                if self
-                    .check_origin_against_pipeline(&source_pipeline_id, &origin)
-                    .is_err()
-                {
+                let Ok(is_private) =
+                    self.check_origin_against_pipeline(&source_pipeline_id, &origin)
+                else {
                     return warn!("Attempt to remove channel name from an unexpected origin.");
-                }
+                };
                 self.broadcast_channels
-                    .remove_broadcast_channel_name_in_router(router_id, channel_name, origin);
+                    .remove_broadcast_channel_name_in_router(
+                        router_id,
+                        channel_name,
+                        origin,
+                        is_private,
+                    );
             },
             ScriptToConstellationMessage::NewClientStorageConnection(origin, client) => {
                 self.handle_new_client_storage_connection(source_pipeline_id, origin, client);
@@ -1895,16 +1935,15 @@ where
                     .remove_broadcast_channel_router(router_id);
             },
             ScriptToConstellationMessage::ScheduleBroadcast(router_id, message) => {
-                if self
-                    .check_origin_against_pipeline(&source_pipeline_id, &message.origin)
-                    .is_err()
-                {
+                let Ok(is_private) =
+                    self.check_origin_against_pipeline(&source_pipeline_id, &message.origin)
+                else {
                     return warn!(
                         "Attempt to schedule broadcast from an origin not matching the origin of the msg."
                     );
-                }
+                };
                 self.broadcast_channels
-                    .schedule_broadcast(router_id, message);
+                    .schedule_broadcast(router_id, message, is_private);
             },
             ScriptToConstellationMessage::PipelineExited => {
                 self.handle_pipeline_exited(source_pipeline_id, PipelineExitSource::Constellation);
@@ -2141,7 +2180,11 @@ where
                 self.handle_serviceworker_algorithm(source_pipeline_id, algorithm);
             },
             ScriptToConstellationMessage::ForwardDOMMessage(msg_vec, scope_url) => {
-                if let Some(mgr) = self.sw_managers.get(&scope_url.origin()) {
+                let Some(pipeline) = self.pipelines.get(&source_pipeline_id) else {
+                    return warn!("DOMMessage for a service worker from a closed pipeline.");
+                };
+                let key = (scope_url.origin(), pipeline.event_loop.is_private());
+                if let Some(mgr) = self.sw_managers.get(&key) {
                     let _ = mgr.send(ServiceWorkerMsg::ForwardDOMMessage(msg_vec, scope_url));
                 } else {
                     warn!("Unable to forward DOMMessage for postMessage call");
@@ -2306,20 +2349,24 @@ where
     /// Check the origin of a message against that of the pipeline it came from.
     /// Note: this is still limited as a security check,
     /// see <https://github.com/servo/servo/issues/11722>
+    /// On success, says whether the pipeline is that of a private page.
     fn check_origin_against_pipeline(
         &self,
         pipeline_id: &PipelineId,
         origin: &ImmutableOrigin,
-    ) -> Result<(), ()> {
-        let pipeline_origin = match self.pipelines.get(pipeline_id) {
-            Some(pipeline) => pipeline.load_data.url.origin(),
+    ) -> Result<bool, ()> {
+        let (pipeline_origin, is_private) = match self.pipelines.get(pipeline_id) {
+            Some(pipeline) => (
+                pipeline.load_data.url.origin(),
+                pipeline.event_loop.is_private(),
+            ),
             None => {
                 warn!("Received message from closed or unknown pipeline.");
                 return Err(());
             },
         };
         if &pipeline_origin == origin {
-            return Ok(());
+            return Ok(is_private);
         }
         Err(())
     }
@@ -2608,7 +2655,7 @@ where
     /// in several processes, one of its own that the first process checks, for a record that holds
     /// the site of `origin` and no other (docs/design/process-broker.md, section 5.9).
     fn service_worker_resource_threads(
-        public_resource_threads: &ResourceThreads,
+        resource_threads: &ResourceThreads,
         origin: &ImmutableOrigin,
     ) -> ResourceThreads {
         #[cfg(feature = "multiprocess")]
@@ -2616,13 +2663,13 @@ where
             return preck_broker::admit_worker(
                 format!("ServiceWorkerManager({})", origin.ascii_serialization()),
                 origin,
-                public_resource_threads,
+                resource_threads,
             )
             .resource_threads;
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = origin;
-        public_resource_threads.clone()
+        resource_threads.clone()
     }
 
     fn shared_worker_owner_state(&self) -> SharedWorkerManagerMessage {
@@ -3106,7 +3153,7 @@ where
         worker_id: ServiceWorkerId,
         pipeline_id: PipelineId,
     ) {
-        let (is_empty, origin) = {
+        let (is_empty, key) = {
             let Some(pending) = self.service_workers_pending_update.get_mut(&worker_id) else {
                 return;
             };
@@ -3116,13 +3163,16 @@ where
                     pending.pipelines.remove(&pipeline_id);
                 }
             }
-            (pending.pipelines.is_empty(), pending.origin.clone())
+            (
+                pending.pipelines.is_empty(),
+                (pending.origin.clone(), pending.is_private),
+            )
         };
 
         if is_empty {
             self.service_workers_pending_update.remove(&worker_id);
-            let Some(manager) = self.sw_managers.get(&origin) else {
-                error!("No service worker manager found for origin {:?}", origin);
+            let Some(manager) = self.sw_managers.get(&key) else {
+                error!("No service worker manager found for origin {:?}", key.0);
                 return;
             };
             if manager
@@ -3151,26 +3201,31 @@ where
             },
         };
 
-        if self
-            .check_origin_against_pipeline(&pipeline_id, &origin)
-            .is_err()
-        {
+        let Ok(is_private) = self.check_origin_against_pipeline(&pipeline_id, &origin) else {
             return warn!(
                 "Attempt to schedule a serviceworker job from an origin not matching the origin of the job."
             );
-        }
+        };
 
         // This match is equivalent to Entry.or_insert_with but allows for early return.
-        let sw_manager = match self.sw_managers.entry(origin.clone()) {
+        let sw_manager = match self.sw_managers.entry((origin.clone(), is_private)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let (own_sender, receiver) =
                     generic_channel::channel().expect("Failed to create IPC channel!");
 
                 let sw_senders = SWManagerSenders {
-                    constellation_sender: self.sw_manager_sender.clone(),
+                    constellation_sender: if is_private {
+                        self.private_sw_manager_sender.clone()
+                    } else {
+                        self.sw_manager_sender.clone()
+                    },
                     resource_threads: Self::service_worker_resource_threads(
-                        &self.public_resource_threads,
+                        if is_private {
+                            &self.private_resource_threads
+                        } else {
+                            &self.public_resource_threads
+                        },
                         &origin,
                     ),
                     own_sender: own_sender.clone(),
@@ -3250,6 +3305,12 @@ where
 
         for pipeline in interested {
             if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
+                continue;
+            }
+
+            // Private and ordinary pages have separate storage areas, and the event carries the
+            // key and the values.
+            if pipeline.event_loop.is_private() != source_pipeline.event_loop.is_private() {
                 continue;
             }
 
@@ -3594,7 +3655,8 @@ where
                 pending.pipelines.remove(pipeline_id);
                 if pending.pipelines.is_empty() {
                     // message sw manager
-                    if let Some(manager) = self.sw_managers.get(&pending.origin) {
+                    let key = (pending.origin.clone(), pending.is_private);
+                    if let Some(manager) = self.sw_managers.get(&key) {
                         if manager
                             .send(ServiceWorkerMsg::FinishInstall(*worker_id))
                             .is_err()
@@ -4062,12 +4124,12 @@ where
             webview_id,
             viewport_details,
             user_content_manager_id,
+            is_private,
         }: NewWebViewDetails,
     ) {
         let pipeline_id = PipelineId::new();
         let browsing_context_id = BrowsingContextId::from(webview_id);
         let load_data = LoadData::new_for_new_unrelated_webview(url);
-        let is_private = false;
 
         // Register this new top-level browsing context id as a webview and set
         // its focused browsing context to be itself.
@@ -4229,7 +4291,6 @@ where
             browsing_context_id,
             webview_id,
             new_pipeline_id,
-            is_private,
             mut history_handling,
             target_snapshot_params,
             name,
@@ -4258,7 +4319,8 @@ where
             );
         }
 
-        let is_parent_private = {
+        // A frame has the kind of its parent, whatever the parent's process says.
+        let is_private = {
             let parent_browsing_context_id = match self.pipelines.get(&parent_pipeline_id) {
                 Some(pipeline) => pipeline.browsing_context_id,
                 None => {
@@ -4277,7 +4339,6 @@ where
             };
             ctx.is_private
         };
-        let is_private = is_private || is_parent_private;
 
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return warn!(
@@ -4340,7 +4401,6 @@ where
             new_pipeline_id,
             browsing_context_id,
             webview_id,
-            is_private,
             ..
         } = load_info.info;
 
@@ -4354,7 +4414,7 @@ where
                     );
                 },
             };
-        let (is_parent_private, is_parent_secure, parent_upgrade_insecure_navigations_set) =
+        let (is_private, is_parent_secure, parent_upgrade_insecure_navigations_set) =
             match self.browsing_contexts.get(&parent_browsing_context_id) {
                 Some(ctx) => (
                     ctx.is_private,
@@ -4373,7 +4433,6 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
-        let is_private = is_private || is_parent_private;
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
@@ -4436,6 +4495,8 @@ where
             webview_id: new_webview_id,
             viewport_details,
             user_content_manager_id,
+            // A page that a page opened has its opener's kind, whatever the embedder says.
+            is_private: _,
         } = match webview_id_receiver.recv() {
             Ok(Some(new_webview_details)) => new_webview_details,
             Ok(None) | Err(_) => {
@@ -6547,6 +6608,17 @@ where
 
         let mut dead_pipelines = vec![];
         for evicted_id in pipelines_to_evict {
+            // A traversal that has to load a document again moves the history before that
+            // document is there. Until then the frame goes on showing the page it had, which
+            // counts as a future or past entry already. It is trimmed when the new one activates.
+            let shown = self.pipelines.get(&evicted_id).is_some_and(|pipeline| {
+                self.browsing_contexts
+                    .get(&pipeline.browsing_context_id)
+                    .is_some_and(|context| context.pipeline_id == evicted_id)
+            });
+            if shown {
+                continue;
+            }
             let Some(load_data) = self.refresh_load_data(evicted_id) else {
                 continue;
             };
@@ -6596,12 +6668,18 @@ where
         if let Some(parent_pipeline_id) = parent_pipeline_id &&
             let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id)
         {
+            // A document that history loads again was asked for by no `<iframe>`, so none waits for
+            // it: told as a navigation, the parent would drop it and keep the old document's id.
+            let reason = match change.replace {
+                Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Traversal,
+                _ => UpdatePipelineIdReason::Navigation,
+            };
             let msg = ScriptThreadMessage::UpdatePipelineId(
                 parent_pipeline_id,
                 change.browsing_context_id,
                 webview_id,
                 pipeline_id,
-                UpdatePipelineIdReason::Navigation,
+                reason,
             );
             let _ = parent_pipeline.event_loop.send(msg);
         }

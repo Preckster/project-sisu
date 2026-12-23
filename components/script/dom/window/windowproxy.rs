@@ -1221,25 +1221,23 @@ impl WindowProxy {
     /// <https://html.spec.whatwg.org/multipage/#internal-ancestor-origin-objects-list-creation-steps>
     pub(crate) fn parent_origin_and_internal_ancestor_origin_objects_list(
         &self,
+        window: &Window,
     ) -> Option<(OriginSnapshot, Vec<ImmutableOrigin>)> {
         if let Some(frame_element) = self.frame_element() {
             let parent_document = frame_element.owner_document();
             // Step 4. Assert: parentDoc is fully active.
-            // TODO(47417): Once "creating a new browsing context" properly exists, remove this check
-            if !parent_document.is_fully_active() {
-                return None;
-            }
-            Some((
-                parent_document.origin().snapshot(),
-                parent_document
-                    .internal_ancestor_origin_objects_list()
-                    .clone()
-                    .expect("Must always be fully active"),
-            ))
-        } else if let Some(parent_proxy) = self.parent() {
+            // It need not be here: the parent may have been left while this frame was loading,
+            // and it is still the frame's container document. It has no list only while it is
+            // itself being made.
+            // TODO(47417): "creating a new browsing context" does not properly exist yet
+            let ancestor_origins = parent_document
+                .internal_ancestor_origin_objects_list()
+                .clone()?;
+            Some((parent_document.origin().snapshot(), ancestor_origins))
+        } else if self.parent().is_some() {
             // Step 4. Assert: parentDoc is fully active.
-            assert!(parent_proxy.currently_active().is_some());
-            parent_proxy.document_origin_and_internal_ancestor_origin_objects_list()
+            // It need not be here: the parent may have been left while this frame was loading.
+            window.parent_document_origin_details()
         } else {
             None
         }
