@@ -231,7 +231,10 @@ impl Shell {
                 options.window_size.0, options.window_size.1
             ))
             .arg("--config-dir")
-            .arg(dir_of("config"));
+            .arg(dir_of("config"))
+            // As in the browser window: sites stay empty without it (issue #656).
+            .arg("--pref")
+            .arg("dom_intersection_observer_enabled");
         if options.profile_dir.is_none() {
             command.arg("--temporary-storage");
         }

@@ -887,6 +887,8 @@ impl Engine {
             "dom_geolocation_enabled",
             // A page reads the clipboard only through the window (issue #334): `ClipboardGate`.
             "dom_async_clipboard_enabled",
+            // Sites stay empty without it (issue #656). `preck-headless` switches it on too.
+            "dom_intersection_observer_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
