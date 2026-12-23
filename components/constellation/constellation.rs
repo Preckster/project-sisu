@@ -6558,12 +6558,14 @@ where
                         NeedsToReload::Yes(..) => (None, None),
                     }
                 } else {
+                    let past_entry = change
+                        .entry_behind
+                        .unwrap_or(NeedsToReload::No(old_pipeline_id));
+                    let kept_pipeline_id = past_entry.alive_pipeline_id();
                     let diff = SessionHistoryDiff::BrowsingContext {
                         browsing_context_id: change.browsing_context_id,
                         new_reloader: NeedsToReload::No(change.new_pipeline_id),
-                        old_reloader: change
-                            .entry_behind
-                            .unwrap_or(NeedsToReload::No(old_pipeline_id)),
+                        old_reloader: past_entry,
                     };
 
                     let mut pipelines_to_close = vec![];
@@ -6573,7 +6575,15 @@ where
                     for diff in diffs_to_close {
                         match diff {
                             SessionHistoryDiff::BrowsingContext { new_reloader, .. } => {
-                                if let Some(pipeline_id) = new_reloader.alive_pipeline_id() {
+                                // A traversal that has to load a document again moves the
+                                // history before that document is there. A navigation in that
+                                // time finds the page still shown among the future entries. It
+                                // stays open only if it is the page of the new past entry: an
+                                // address typed during a traversal of the whole tab follows the
+                                // entry that the history is on instead.
+                                if let Some(pipeline_id) = new_reloader.alive_pipeline_id() &&
+                                    Some(pipeline_id) != kept_pipeline_id
+                                {
                                     pipelines_to_close.push(pipeline_id);
                                 }
                             },
