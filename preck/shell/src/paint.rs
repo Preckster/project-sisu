@@ -14,7 +14,7 @@
 //! of plain text) is also one of them.
 
 use iced::theme::Palette;
-use iced::widget::{button, checkbox, container, radio, text_editor, text_input};
+use iced::widget::{button, checkbox, container, radio, text_editor, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
@@ -354,6 +354,40 @@ impl Paint {
         }
     }
 
+    /// The address field: the site button, the text and the star in one box. It is on the
+    /// surface, and on the background while it has the keyboard.
+    pub fn address_box(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(if focused {
+                Role::Background
+            } else {
+                Role::Field
+            }))),
+            border: self.edge(Role::Edge, look::FIELD_RADIUS),
+            ..container::Style::default()
+        }
+    }
+
+    /// The text field inside [`Paint::address_box`], with no face and no line of its own. At
+    /// rest its text is not drawn: `resting_view.rs` draws the address over it.
+    pub fn address_text(
+        self,
+        resting: bool,
+    ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+        let field = self.field();
+        move |theme, status| {
+            let mut style = field(theme, status);
+            style.background = Background::Color(Color::TRANSPARENT);
+            style.border.width = 0.0;
+            if resting {
+                style.value = Color::TRANSPARENT;
+                style.selection = Color::TRANSPARENT;
+            }
+            style
+        }
+    }
+
     /// The line that moves along the lower edge of the toolbar while a page loads (rule NG1): one
     /// colour, of the palette, with no edge.
     pub fn loading(self) -> impl Fn(&Theme) -> container::Style {
@@ -397,6 +431,34 @@ impl Paint {
                 placeholder: self.colour(Role::Placeholder),
                 value: self.colour(Role::Text),
                 selection: self.colour(Role::Selection),
+            }
+        }
+    }
+
+    /// A switch: the knob is at the right when it is on, so that it is not told by a colour
+    /// alone. Off, it has the outline of a check box.
+    pub fn switch(self) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
+        move |_, status| {
+            let on = match status {
+                toggler::Status::Active { is_toggled } |
+                toggler::Status::Hovered { is_toggled } |
+                toggler::Status::Disabled { is_toggled } => is_toggled,
+            };
+            let (track, knob, edge) = if on {
+                (Role::Check, Role::CheckMark, Role::Check)
+            } else {
+                (Role::Field, Role::Outline, Role::Outline)
+            };
+            toggler::Style {
+                background: Background::Color(self.colour(track)),
+                background_border_width: look::EDGE_WIDTH,
+                background_border_color: self.colour(edge),
+                foreground: Background::Color(self.colour(knob)),
+                foreground_border_width: 0.0,
+                foreground_border_color: Color::TRANSPARENT,
+                text_color: Some(self.colour(Role::Text)),
+                border_radius: None,
+                padding_ratio: 0.1,
             }
         }
     }

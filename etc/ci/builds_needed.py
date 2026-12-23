@@ -17,7 +17,8 @@ under `docs/` that no build and no test reads. In every other case, and in every
 stops with an error, the required check fails (the workflows see to that).
 
 `check` reads the code and fails when it names a document that `decide` would skip, so that a test cannot start to
-read a document without that document being added to READ_BY_TESTS.
+read a document without that document being added to READ_BY_TESTS. It also fails for a workflow with a job whose
+condition has `always()`: such a job stays in the queue after a newer push has cancelled its run (issue #592).
 """
 
 import fnmatch
@@ -191,6 +192,19 @@ def code_to_read(files: list[str], read) -> list[str]:
     return outside
 
 
+# A job (not a step) with `always()` in its condition: the `if:` of a job is indented by four spaces.
+JOB_ALWAYS = re.compile(r"^    if:.*\balways\(\)", re.M)
+
+
+def jobs_that_outlive_their_run(files: list[str], read) -> list[str]:
+    """A job with `always()` still waits for a runner when a newer push has cancelled its run."""
+    return [
+        f'{path} has a job with `always()`: use `!cancelled()` (docs/checks.md, "Concurrency")'
+        for path in files
+        if path.startswith(".github/workflows/") and JOB_ALWAYS.search(read(path))
+    ]
+
+
 def check(files: list[str], read) -> list[str]:
     documents = [path for path in files if is_document(path)]
     problems = []
@@ -213,7 +227,8 @@ def run_check() -> int:
             return file.read()
 
     problems = check(files, read)
-    for problem in problems:
+    outliving = jobs_that_outlive_their_run(files, read)
+    for problem in [*problems, *outliving]:
         print(f"error: {problem}")
     if problems:
         print(
@@ -221,6 +236,7 @@ def run_check() -> int:
             "If a build or a test reads the document, add it to READ_BY_TESTS. If the code only names it,\n"
             "add the pair to ONLY_NAMED."
         )
+    if problems or outliving:
         return 1
     print(f"Every document that the code names builds: {len(READ_BY_TESTS)} documents.")
     return 0
@@ -310,6 +326,15 @@ def self_test() -> int:
     )
     expect("a PowerShell comment", named('<#\n  "docs/design/proxy.md"\n#>', "etc/ci/a.ps1"), set())
     expect("check passes", check(tree, lambda _: ""), [])
+
+    def outliving(text: str, path: str = ".github/workflows/a.yml") -> int:
+        return len(jobs_that_outlive_their_run([path], lambda _: text))
+
+    expect("a job with always()", outliving("  a:\n    if: ${{ always() }}\n"), 1)
+    expect("always() beside another test", outliving("    if: ${{ always() && x }}\n"), 1)
+    expect("a job with !cancelled()", outliving("    if: ${{ !cancelled() }}\n"), 0)
+    expect("a step with always()", outliving("        if: ${{ always() }}\n"), 0)
+    expect("not a workflow", outliving("    if: always()\n", "etc/a.py"), 0)
     expect("a listed file that is gone", len(check(["x.rs"], lambda _: "")), len(READ_BY_TESTS))
 
     for failure in failures:
