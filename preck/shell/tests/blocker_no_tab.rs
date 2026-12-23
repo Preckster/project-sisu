@@ -9,9 +9,10 @@
 //! workers, also after their page's tab has been closed. A server of its own on the loopback
 //! address says what reached it.
 //!
-//! The pages are on `127.0.0.1`; `localhost` is the other site, which the one made-up rule
-//! stops. Everything is served with `Referrer-Policy: no-referrer`, so that the only thing that
-//! names the page of a request is what the engine says (`WebResourceRequest::page_url`).
+//! The pages are on `127.0.0.1` and one frame on `127.0.0.2`; `localhost` is the other site,
+//! which the one made-up rule stops. Everything is served with `Referrer-Policy: no-referrer`,
+//! so that the only thing that names the page of a request is what the engine says
+//! (`WebResourceRequest::page_url`), and what the window remembers of a closed tab.
 //!
 //! Each kind of request is made twice: with blocking switched off for the site, when it must
 //! arrive (which shows that the pages make it), and with blocking on, when it must not.
@@ -123,11 +124,23 @@ fn answer(mut stream: TcpStream, port: u16, server: Arc<Server>) {
         "/leave" => {
             kind = "text/html";
             format!(
-                "<!doctype html><title>leave</title><script>\
+                "<!doctype html><title>leave</title>\
+                 <iframe src='http://127.0.0.2:{port}/framed?{run}'></iframe>\
+                 <iframe sandbox='allow-scripts' src='/boxed?{run}'></iframe>\
+                 <script>\
                  navigator.sendBeacon('/held-beacon-{run}', 'x');\
                  const shared = new SharedWorker('/shared.js?{run}', 'kept-{run}');\
                  shared.port.onmessage = () => document.title = 'connected';\
                  </script>"
+            )
+        },
+        // The frames of `/leave`, one of another site and one sandboxed: neither knows the
+        // address of the tab's page, and under `no-referrer` neither names it.
+        "/framed" | "/boxed" => {
+            kind = "text/html";
+            format!(
+                "<!doctype html><script>navigator.sendBeacon('/held-{}-{run}', 'x');</script>",
+                path.trim_start_matches('/')
             )
         },
         // The second tab: it connects to the shared worker of `/leave`, and asks it for a
@@ -214,8 +227,10 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
     }));
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
     let port = listener.local_addr().unwrap().port();
+    // The same port on a second loopback address, which is another site: for a frame.
+    let second = TcpListener::bind(("127.0.0.2", port)).expect("the port on 127.0.0.2");
     let server: Arc<Server> = Arc::default();
-    {
+    for listener in [listener, second] {
         let server = Arc::clone(&server);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -374,12 +389,21 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         let title = |engine: &Engine| engine.page().title.unwrap_or_default();
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) &&
-            !(title(&engine) == "connected" && server.reached(&format!("/held-beacon-{run}")))
+            !(title(&engine) == "connected" &&
+                ["beacon", "framed", "boxed"]
+                    .iter()
+                    .all(|name| server.reached(&format!("/held-{name}-{run}"))))
         {
             pump(&engine, &mut seen);
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(title(&engine), "connected", "the page to leave");
+        for name in ["beacon", "framed", "boxed"] {
+            assert!(
+                server.reached(&format!("/held-{name}-{run}")),
+                "the {name} request to hold back was not made"
+            );
+        }
 
         // The second tab joins the shared worker before the first is closed.
         engine.select_tab(stay);
@@ -401,11 +425,12 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         assert!(engine.close_tab(leave), "the tab is closed");
         work(&engine, &mut seen, Duration::from_secs(1), || false);
         seen.clear();
+        switch_asked.lock().unwrap().clear();
         server.released.store(true, Ordering::SeqCst);
 
         // No `fetch` with `keepalive` here: the engine does not yet hand that flag on from
         // `fetch()`, so such a request is ended with its tab and there is nothing to ask about.
-        let late = ["after-beacon", "shared-after"];
+        let late = ["after-beacon", "after-framed", "after-boxed", "shared-after"];
         if switched_off {
             work(&engine, &mut seen, Duration::from_secs(60), || {
                 late.iter()
@@ -430,11 +455,23 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
             });
             work(&engine, &mut seen, Duration::from_secs(3), || false);
             let left = address(&format!("/leave?{run}")).to_string();
+            let arrived: Vec<_> = late
+                .iter()
+                .filter(|name| server.reached(&format!("/{name}-{run}")))
+                .collect();
+            assert!(
+                arrived.is_empty(),
+                "these reached the server after their tab was closed: {arrived:?}"
+            );
+            // The switch is asked about the page of a tab: the closed one, or the one that stays.
+            let stays = address(&format!("/stay?{run}")).to_string();
+            let switched = switch_asked.lock().unwrap().clone();
+            assert!(
+                switched.iter().all(|page| *page == left || *page == stays),
+                "{switched:?}"
+            );
+            assert!(switched.contains(&left), "{switched:?}");
             for name in late {
-                assert!(
-                    !server.reached(&format!("/{name}-{run}")),
-                    "{name} reached the server after its tab was closed"
-                );
                 let entries = asked_about(name);
                 assert!(!entries.is_empty(), "{name} was not asked about");
                 for entry in entries {

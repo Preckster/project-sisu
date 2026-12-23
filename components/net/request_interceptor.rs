@@ -32,6 +32,7 @@ impl RequestInterceptor {
         let is_for_main_frame = matches!(request.destination, Destination::Document);
         let is_redirect = request.redirect_count > 0;
         let web_resource_request = WebResourceRequest {
+            webview_id: request.target_webview_id,
             method: request.method.clone(),
             url: request.url(),
             headers: request.headers.clone(),
