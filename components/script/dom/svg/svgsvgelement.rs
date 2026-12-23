@@ -13,11 +13,10 @@ use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use script_bindings::cell::DomRefCell;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
-use style::dom::OpaqueNode;
 use style::parser::ParserContext;
 use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
@@ -42,6 +41,7 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
+use crate::dom::svg::inline_svg_pictures::{UsedElement, UsedId, UsedIds, svgs_around};
 use crate::dom::svg::picture_style::{PictureRoot, PictureStyle};
 use crate::dom::svg::svg_file::FileDefinitions;
 use crate::dom::svg::svgdefselement::SVGDefsElement;
@@ -84,74 +84,10 @@ struct PictureContent {
     files: Vec<(ServoUrl, bool)>,
 }
 
-/// An element at one point in time. The node is only compared and never followed.
-#[derive(MallocSizeOf, PartialEq)]
-struct UsedElement {
-    node: OpaqueNode,
-    version: u64,
-}
-
-impl UsedElement {
-    fn new(element: &Element) -> Self {
-        let node = element.upcast::<Node>();
-        Self {
-            node: node.to_opaque(),
-            version: node.inclusive_descendants_version(),
-        }
+impl PictureContent {
+    fn used_ids(&self) -> impl Iterator<Item = &Atom> {
+        self.used.iter().map(|(id, _)| id)
     }
-}
-
-/// What the ids that pictures refer to stand for at the moment. Many icons share a few symbols, so
-/// each id is looked up once for all of them. This is only right as long as the page stays as it is.
-pub(crate) struct UsedElementsNow<'a> {
-    document: &'a Document,
-    /// The inline SVGs that the last reflow has styled anew.
-    restyled: &'a FxHashSet<OpaqueNode>,
-    elements: FxHashMap<Atom, Option<UsedElementNow>>,
-}
-
-struct UsedElementNow {
-    element: UsedElement,
-    /// The `<svg>` elements that it is in.
-    svgs: Vec<OpaqueNode>,
-    is_restyled: bool,
-}
-
-impl<'a> UsedElementsNow<'a> {
-    pub(crate) fn new(document: &'a Document, restyled: &'a FxHashSet<OpaqueNode>) -> Self {
-        Self {
-            document,
-            restyled,
-            elements: Default::default(),
-        }
-    }
-
-    /// The element with this id, if it is in an `<svg>`.
-    fn get(&mut self, no_gc: &NoGC, id: &Atom) -> Option<&UsedElementNow> {
-        if !self.elements.contains_key(id) {
-            let element = self.document.get_element_by_id(no_gc, id);
-            let element = element.and_then(|element| {
-                let svgs = svgs_around(no_gc, &element);
-                (!svgs.is_empty()).then(|| UsedElementNow {
-                    element: UsedElement::new(&element),
-                    is_restyled: svgs.iter().any(|svg| self.restyled.contains(svg)),
-                    svgs,
-                })
-            });
-            self.elements.insert(id.clone(), element);
-        }
-        self.elements.get(id)?.as_ref()
-    }
-}
-
-/// The `<svg>` elements that this element is in, itself included.
-fn svgs_around(no_gc: &NoGC, element: &Element) -> Vec<OpaqueNode> {
-    element
-        .upcast::<Node>()
-        .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
-        .filter(|ancestor| ancestor.is::<SVGSVGElement>())
-        .map(|ancestor| ancestor.to_opaque())
-        .collect()
 }
 
 /// Give each `<use>` in the copy of a tree the id that what it refers to has in the picture. Returns
@@ -270,9 +206,12 @@ impl SVGSVGElement {
             *self.serialized_styles.borrow() == styles;
         if !is_same {
             let source = self.serialize_subtree(cx, &used_elements, &styles);
+            self.unregister_picture();
             *self.serialized_content.borrow_mut() = content;
             *self.serialized_styles.borrow_mut() = styles;
-            self.owner_document().register_inline_svg_picture(self);
+            self.owner_document()
+                .inline_svg_pictures()
+                .register(self, self.serialized_content.borrow().used_ids());
 
             // Not every change shows in the source.
             if self.cached_serialized_data_url.borrow().as_ref() != Some(&source) {
@@ -295,6 +234,12 @@ impl SVGSVGElement {
         false
     }
 
+    fn unregister_picture(&self) {
+        self.owner_document()
+            .inline_svg_pictures()
+            .unregister(self, self.serialized_content.borrow().used_ids());
+    }
+
     /// Whether the current picture was made while it needed this other file.
     pub(crate) fn has_picture_with_file(&self, url: &ServoUrl) -> bool {
         self.serialized_content
@@ -306,13 +251,8 @@ impl SVGSVGElement {
 
     /// Whether the page has changed something that the current picture was made from. Of the styles
     /// only those of used elements in an inline SVG that the last reflow has styled anew are taken
-    /// into account. This is called for each picture of the page after many reflows, so it has to
-    /// be quick.
-    pub(crate) fn has_outdated_picture(
-        &self,
-        no_gc: &NoGC,
-        used_elements: &mut UsedElementsNow,
-    ) -> bool {
+    /// into account.
+    pub(crate) fn has_outdated_picture(&self, no_gc: &NoGC, used_ids: &UsedIds) -> bool {
         if self.cached_serialized_data_url.borrow().is_none() {
             return false;
         }
@@ -322,11 +262,9 @@ impl SVGSVGElement {
         }
         let this_svg = self.upcast::<Node>().to_opaque();
         content.used.iter().any(|(id, used)| {
-            // The same elements as in `element_from_elsewhere`.
-            let now = used_elements
-                .get(no_gc, id)
-                .filter(|now| !now.svgs.contains(&this_svg));
-            used.as_ref() != now.map(|now| &now.element) || now.is_some_and(|now| now.is_restyled)
+            let used_id = used_ids.get(id);
+            let now = used_id.and_then(|used_id| used_id.element_outside_of(this_svg));
+            used.as_ref() != now || (now.is_some() && used_id.is_some_and(UsedId::is_restyled))
         })
     }
 
@@ -635,7 +573,7 @@ impl VirtualMethods for SVGSVGElement {
             s.unbind_from_tree(cx, context);
         }
 
-        self.owner_document().unregister_inline_svg_picture(self);
+        self.unregister_picture();
         self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
     }
 }
