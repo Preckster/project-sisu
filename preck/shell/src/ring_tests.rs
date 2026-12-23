@@ -32,9 +32,8 @@ fn looks() -> Vec<Paint> {
     [Scheme::Fjord, Scheme::Birch, Scheme::Aurora, Scheme::Kaamos]
         .into_iter()
         .flat_map(|scheme| {
-            Variant::ALL.map(|variant| {
-                Paint::new(Colours::new(scheme, variant, &System::default()))
-            })
+            Variant::ALL
+                .map(|variant| Paint::new(Colours::new(scheme, variant, &System::default())))
         })
         .collect()
 }
@@ -204,17 +203,17 @@ fn every_stop_of_what_opens_on_settings_draws_one_ring() {
     assert!(p.undo.is_some());
     round(&mut p, &mut seen);
     // "Put back" beside a changed setting, and the view of the two new switches.
-    let mut p = Page::open_two_new_settings(
-        Context::model(),
-        Keymap::model(),
-        empty(),
-        Facts::default(),
-    );
+    let mut p =
+        Page::open_two_new_settings(Context::model(), Keymap::model(), empty(), Facts::default());
     round(&mut p, &mut seen);
     for stop in [Stop::Cancel, Stop::Yes, Stop::Undo, Stop::Done] {
         assert!(seen.contains(&stop), "{stop:?} was not reached");
     }
-    assert!(tree::CHECKS.iter().all(|id| seen.contains(&Stop::Thing(id))));
+    assert!(
+        tree::CHECKS
+            .iter()
+            .all(|id| seen.contains(&Stop::Thing(id)))
+    );
 }
 
 #[test]
@@ -260,14 +259,7 @@ fn every_stop_of_history_draws_one_ring() {
             let items = crate::history::describe::describe(&page);
             for paint in looks() {
                 let count = lit(|| {
-                    drop(history_view::page(
-                        paint,
-                        &page,
-                        &items,
-                        |_| (),
-                        true,
-                        None,
-                    ));
+                    drop(history_view::page(paint, &page, &items, |_| (), true, None));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);
             }
