@@ -30,9 +30,6 @@ pub const MAIN_ID: &str = "bookmarks-main";
 pub const STAR_ID: &str = "star";
 pub const SUGGESTIONS_ID: &str = "suggestions";
 
-/// The room the address field leaves at its right end for the star.
-pub const STAR_ROOM: f32 = look::STAR_ROOM;
-
 /// The id of the widget of an item, so that the window can ask where it is
 /// (`Part::Bookmarks`).
 pub fn item_id(index: usize) -> Id {
@@ -62,9 +59,9 @@ pub fn wanted(state: &State, items: usize) -> Vec<(Id, Part)> {
     parts
 }
 
-/// The star, laid over the right end of the address field: an outline, or filled when the page
-/// is kept (the words are never left to the picture: the button's name changes too, rule BK1).
-/// A page that cannot be kept has a star that does nothing.
+/// The star, at the right end of the address field: an outline, or filled when the page is kept
+/// (the words are never left to the picture: the button's name changes too, rule BK1). A page
+/// that cannot be kept has a star that does nothing.
 pub fn star<'a, M: Clone + 'a>(
     paint: Paint,
     kept: bool,
@@ -74,26 +71,18 @@ pub fn star<'a, M: Clone + 'a>(
     press: M,
 ) -> Element<'a, M> {
     let picture = Picture::new(Icon::Bookmark, look::ICON_STAR, scale).filled(kept);
-    // As large as the button that closes a tab: the least that WCAG 2.2 asks (criterion 2.5.8).
     let face = button(center(picture))
-        .width(look::SMALL_TARGET)
-        .height(look::SMALL_TARGET)
+        .width(look::FIELD_BUTTON)
+        .height(look::FIELD_BUTTON)
         .padding(0)
-        .style(paint.small_button())
+        .style(paint.tool_button(look::SMALL_RADIUS))
         .on_press_maybe(available.then_some(press));
     container(
-        container(
-            container(face)
-                .padding(look::RING_WIDTH + look::RING_GAP)
-                .style(paint.ring(focused)),
-        )
-        .id(Id::new(STAR_ID)),
+        container(face)
+            .padding(look::RING_WIDTH + look::RING_GAP)
+            .style(paint.ring(focused)),
     )
-    .width(Fill)
-    .height(Fill)
-    .align_right(Fill)
-    .center_y(Fill)
-    .padding(look::GAP / 2.0)
+    .id(Id::new(STAR_ID))
     .into()
 }
 

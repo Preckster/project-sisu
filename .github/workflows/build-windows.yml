@@ -1166,14 +1166,29 @@ jobs:
             Get-Content $_.FullName
           }
 
+      # Rule XP14 of docs/design/proxy.md (issue #585): a root that a workplace installed must
+      # still be trusted while a proxy is set. This root was made for the test and its key does
+      # not exist; it is in the runner's store for the unit tests only, and the step below takes
+      # it out again. Takes about a second.
+      - name: Install the test root (XP14)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: |
+          $added = Import-Certificate -FilePath components\net\tests\certificates\root.crt -CertStoreLocation Cert:\LocalMachine\Root
+          "PRECK_TEST_ROOT_THUMBPRINT=$($added.Thumbprint)" >> $env:GITHUB_ENV
+
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 3
+          PRECK_TEST_ROOT_INSTALLED: 1
         run: |
           .\mach test-unit --nextest-profile ci
           if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+
+      - name: Remove the test root (XP14)
+        if: ${{ always() && env.PRECK_TEST_ROOT_THUMBPRINT != '' }}
+        run: Remove-Item "Cert:\LocalMachine\Root\$env:PRECK_TEST_ROOT_THUMBPRINT"
 
       # The Boa build on Windows (issue #633, issue 12 of milestone 5 of the Boa plan,
       # docs/design/boa-swap/milestone-5.md, decision D9), so that what Boa breaks on Windows is
@@ -1508,7 +1523,10 @@ jobs:
   windows:
     name: Windows build and test
     needs: [changes, parts]
-    if: ${{ always() }}
+    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
+    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
+    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:

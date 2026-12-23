@@ -193,7 +193,7 @@ mod tests {
 
     const COLOURS: &str = "Colours: \"Dark\" becomes \"The same as the system\".";
     const SEARCH: &str = "Search engine: \"Example Search\" becomes \"Qwant\".";
-    const CLOSE: &str = "Cookies and site data when you close the browser: \"Kept\" becomes \"Deleted, except for sites you choose to keep\".";
+    const CLOSE: &str = "Cookies and site data on close: \"Kept\" becomes \"Deleted, except for sites you choose to keep\".";
 
     fn check(number: usize, context: &Context, profile: &Profile, ticked: bool, row: Row<'_>) {
         let todo = plan(context, profile, ticked);

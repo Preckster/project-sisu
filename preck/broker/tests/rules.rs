@@ -25,8 +25,8 @@ use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    BodySource, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer,
-    RequestBody, RequestBuilder, RequestClient, RequestMode,
+    BodySource, InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources,
+    RedirectMode, Referrer, RequestBody, RequestBuilder, RequestClient, RequestMode,
 };
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg,
@@ -1782,6 +1782,187 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
         .send(FetchResponseMsg::ProcessResponseChunk(id, body.into()))
         .expect("the body");
     assert_eq!(received.try_iter().count(), 2);
+}
+
+/// Check 12, whichever mode the request names, and whether or not its client names an answer that
+/// was kept: `watch` in `src/resource.rs`. The network answers a request whose client names a kept
+/// answer (a preload) with that answer, opaque if the request that it was kept for was `no-cors`,
+/// and does not compare the modes; a service worker could answer opaquely as well.
+#[test]
+fn check_12_an_opaque_answer_is_filtered_for_a_request_of_any_mode() {
+    let record = holding_one_site();
+    let id = net_traits::request::RequestId::default();
+    let kept_at = "https://shop.other.example/account.json";
+    let body: &'static [u8] = b"{\"name\":\"Ada\",\"balance\":100}";
+    let asked = |mode: RequestMode, names_a_kept_answer: bool| {
+        let (message, received) = watched_fetch(kept_at, mode);
+        let CoreResourceMsg::Fetch(builder, channels) = message else {
+            unreachable!("a fetch")
+        };
+        let mut client = client_of(Origin::Origin(origin(&own())));
+        if names_a_kept_answer {
+            let kept = PreloadId::default();
+            record.keep_answer(&kept);
+            client
+                .preloaded_resources
+                .insert(PreloadKey::new(&builder), kept);
+        }
+        let message = CoreResourceMsg::Fetch(builder.client(client), channels);
+        let network = network_side(resource::rule(&record, message).expect("passed on"));
+        (network, received)
+    };
+    let answer = |network: &GenericCallback<FetchResponseMsg>, metadata: FetchMetadata| {
+        for message in [
+            FetchResponseMsg::ProcessResponse(id, Ok(metadata)),
+            FetchResponseMsg::ProcessResponseChunk(id, body.into()),
+            FetchResponseMsg::ProcessResponseEOF(
+                id,
+                Ok(()),
+                net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+            ),
+        ] {
+            network.send(message).expect("the answer");
+        }
+    };
+    let json = || {
+        let mut metadata = Metadata::default(url(kept_at));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        metadata.headers = Some(Serde(headers));
+        metadata
+    };
+    for (mode, names_one) in [
+        (RequestMode::SameOrigin, true),
+        (RequestMode::CorsMode, true),
+        (RequestMode::NoCors, true),
+        (RequestMode::SameOrigin, false),
+        (RequestMode::CorsMode, false),
+        (RequestMode::NoCors, false),
+    ] {
+        // Another site's opaque answer: nothing of it goes on.
+        let (network, received) = asked(mode.clone(), names_one);
+        answer(
+            &network,
+            FetchMetadata::Filtered {
+                filtered: FilteredMetadata::Opaque,
+                unsafe_: json(),
+            },
+        );
+        let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+        assert!(
+            matches!(
+                all[..],
+                [
+                    FetchResponseMsg::ProcessResponse(_, Err(_)),
+                    FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)
+                ]
+            ),
+            "{mode:?}, {names_one}: {all:?}"
+        );
+        // An answer of the page's own site or allowed by CORS, an ordinary preload among them, is
+        // the page's to read, and goes on whole.
+        let exposed = || net_traits::ExposedMetadata::from(json());
+        for readable in [
+            FetchMetadata::Unfiltered(json()),
+            FetchMetadata::Filtered {
+                filtered: FilteredMetadata::Basic(exposed()),
+                unsafe_: json(),
+            },
+            FetchMetadata::Filtered {
+                filtered: FilteredMetadata::Cors(exposed()),
+                unsafe_: json(),
+            },
+        ] {
+            let said = format!("{readable:?}");
+            let (network, received) = asked(mode.clone(), names_one);
+            answer(&network, readable);
+            let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+            let [
+                FetchResponseMsg::ProcessResponse(_, Ok(metadata)),
+                FetchResponseMsg::ProcessResponseChunk(_, chunk),
+                FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _),
+            ] = &all[..]
+            else {
+                panic!("{mode:?}: {all:?}")
+            };
+            assert_eq!(format!("{metadata:?}"), said, "{mode:?}");
+            assert_eq!(chunk[..], *body, "{mode:?}");
+        }
+    }
+}
+
+/// Check 12, the ways to send a request whose answer is not filtered: a navigation, and the
+/// redirect of one, name no kept answer (`a_navigation_names_no_kept_answer` in
+/// `src/resource.rs`).
+#[test]
+fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
+    let next = url("http://www.own.example/next.html");
+    let navigation = || {
+        watched_navigation(
+            own().as_str(),
+            RequestMode::Navigate,
+            PAGE,
+            RedirectMode::Manual,
+        )
+    };
+    let redirect = || {
+        redirect_to(
+            own().as_str(),
+            Some(Ok(next.clone())),
+            RequestMode::Navigate,
+        )
+    };
+    let with_client = |message: CoreResourceMsg, names_one: bool| {
+        let client = |builder: &RequestBuilder| {
+            let mut client = client_of(Origin::Origin(origin(&own())));
+            if names_one {
+                client
+                    .preloaded_resources
+                    .insert(PreloadKey::new(builder), PreloadId::default());
+            }
+            client
+        };
+        match message {
+            CoreResourceMsg::Fetch(builder, channels) => {
+                let client = client(&builder);
+                CoreResourceMsg::Fetch(builder.client(client), channels)
+            },
+            CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
+                let client = client(&builder);
+                CoreResourceMsg::FetchRedirect(builder.client(client), answer, callback)
+            },
+            other => panic!("not a request: {other:?}"),
+        }
+    };
+    for (name, (message, received), (honest, _honest_received)) in [
+        ("Fetch", navigation(), navigation()),
+        ("FetchRedirect", redirect(), redirect()),
+    ] {
+        let record = holding_one_site();
+        record.name_page(PAGE, &own());
+        record.hold_answer(PAGE, &own(), Some(&next));
+        assert!(
+            resource::rule(&record, with_client(message, true)).is_none(),
+            "{name}"
+        );
+        assert!(answered_with_an_error(&received), "{name}");
+        let refusals = record.refusals();
+        assert!(
+            refusals
+                .last()
+                .is_some_and(|refusal| refusal.reason.contains("named an answer that the network")),
+            "{name}: {refusals:?}"
+        );
+        // The refusal used nothing up, and the same navigation that names none is passed on.
+        assert!(
+            resource::rule(&record, with_client(honest, false)).is_some(),
+            "{name}: {:?}",
+            record.refusals()
+        );
+    }
 }
 
 /// Check 12, the step that needs a JavaScript parser: `orb::judge` (`Verdict::Empty`) and
