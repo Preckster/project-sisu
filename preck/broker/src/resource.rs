@@ -1359,7 +1359,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
         // The requests of a process whose record is closed have been cancelled, and no later
         // one would be: it is not passed on. (One with a sender is turned away already; a
         // prefetch has none.) Nothing is counted: the last messages of an honest process arrive
-        // here too.
+        // here too. Its number is noted, so that a `Cancel` that follows is not counted either.
         Ok(())
             if record.is_closed() &&
                 matches!(
@@ -1367,6 +1367,11 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
                     CoreResourceMsg::Fetch(..) | CoreResourceMsg::FetchRedirect(..)
                 ) =>
         {
+            if let CoreResourceMsg::Fetch(builder, _) |
+            CoreResourceMsg::FetchRedirect(builder, ..) = &message
+            {
+                record.note_request(builder.id);
+            }
             None
         },
         Ok(()) => {
