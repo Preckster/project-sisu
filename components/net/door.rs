@@ -15,6 +15,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io::IoSlice;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,8 +27,10 @@ use futures::task::{Context, Poll};
 use futures::{Future, TryFutureExt};
 use http::HeaderValue;
 use http::uri::{Authority, Uri as Destination};
+use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::HttpConnector as HyperHttpConnector;
 use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::rt::TokioIo;
 use ipnet::IpNet;
 use log::warn;
@@ -88,7 +91,8 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// A proxy that speaks HTTP. Every connection through it is a `CONNECT` tunnel.
+/// A proxy that speaks HTTP. It is asked to forward `http:` requests, and to open a `CONNECT`
+/// tunnel for everything else.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProxyAddress {
     /// The proxy's own address: the scheme `http`, a host and a port.
@@ -316,6 +320,18 @@ impl ProxyConfig {
             route => route,
         }
     }
+
+    /// The proxy that is asked to fetch `url` itself: an `http:` request is sent to it in absolute
+    /// form, and not through a tunnel (XP6). `ws:` is tunnelled and does not ask this.
+    pub(crate) fn forwarding_proxy(&self, url: &Destination) -> Option<&ProxyAddress> {
+        if url.scheme_str() != Some("http") {
+            return None;
+        }
+        match self.route(false, url.host()?) {
+            Route::Proxy(proxy) => Some(proxy),
+            _ => None,
+        }
+    }
 }
 
 fn has_password(value: &str) -> bool {
@@ -351,12 +367,12 @@ impl DirectConnector {
     }
 }
 
-type Connecting = Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
+type Connecting<T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send>>;
 
 impl Service<Destination> for DirectConnector {
     type Response = TokioIo<TcpStream>;
     type Error = ConnectionError;
-    type Future = Connecting;
+    type Future = Connecting<TokioIo<TcpStream>>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
         // Perform host replacement when making the actual TCP connection.
@@ -393,6 +409,66 @@ impl Service<Destination> for DirectConnector {
     }
 }
 
+/// A connection that the door opened for the HTTP connector.
+pub struct DoorStream {
+    stream: TokioIo<TcpStream>,
+    /// Whether the other end is a proxy that requests are sent to, rather than the destination or
+    /// a tunnel to it. hyper then writes the whole address in the request line.
+    to_forwarding_proxy: bool,
+}
+
+impl Connection for DoorStream {
+    fn connected(&self) -> Connected {
+        self.stream.connected().proxy(self.to_forwarding_proxy)
+    }
+}
+
+impl Read for DoorStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: ReadBufCursor<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl Write for DoorStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, std::io::Error>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<Result<usize, std::io::Error>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
+}
+
 /// The door: connects to a destination directly, through the proxy, or not at all.
 #[derive(Clone)]
 pub struct Door {
@@ -407,22 +483,14 @@ impl Door {
             config,
         }
     }
-}
 
-impl Service<Destination> for Door {
-    type Response = TokioIo<TcpStream>;
-    type Error = ConnectionError;
-    type Future = Connecting;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.direct.poll_ready(cx)
-    }
-
-    /// `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as well.
-    fn call(&mut self, dest: Destination) -> Self::Future {
+    /// A connection that carries bytes to the destination and back: direct, or a `CONNECT`
+    /// tunnel. `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as well,
+    /// and writes out its port unless it is 443.
+    pub(crate) fn tunnel(&mut self, dest: Destination) -> Connecting<TokioIo<TcpStream>> {
         let secure = dest.scheme_str() == Some("https");
         match self.config.route(secure, dest.host().unwrap_or_default()) {
-            Route::Direct => Box::pin(self.direct.call(dest)),
+            Route::Direct => self.direct.call(dest),
             Route::Proxy(proxy) => {
                 // The proxy is given the name and looks it up (XP5).
                 let mut tunnel = Tunnel::new(proxy.uri.clone(), self.direct.clone());
@@ -439,5 +507,33 @@ impl Service<Destination> for Door {
                 ConnectionError::ProxyError(Box::new(*reason)),
             ))),
         }
+    }
+}
+
+/// For the HTTP connector, which asks a proxy to forward `http:` requests.
+impl Service<Destination> for Door {
+    type Response = DoorStream;
+    type Error = ConnectionError;
+    type Future = Connecting<DoorStream>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.direct.poll_ready(cx)
+    }
+
+    fn call(&mut self, dest: Destination) -> Self::Future {
+        let (connecting, to_forwarding_proxy) = match self.config.forwarding_proxy(&dest) {
+            Some(proxy) => {
+                let connecting = self
+                    .direct
+                    .call(proxy.uri.clone())
+                    .map_err(|error| ConnectionError::ProxyError(Box::new(error)));
+                (Box::pin(connecting) as Connecting<_>, true)
+            },
+            None => (self.tunnel(dest), false),
+        };
+        Box::pin(connecting.map_ok(move |stream| DoorStream {
+            stream,
+            to_forwarding_proxy,
+        }))
     }
 }

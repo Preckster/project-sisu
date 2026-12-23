@@ -666,6 +666,20 @@ async fn obtain_response(
     };
     *request.headers_mut() = headers.clone();
 
+    // A proxy that forwards the request reads its own credentials from it (XP9). They are added
+    // here only: the fetch, the cache and the developer tools do not see them.
+    let forwarding_proxy = context.state.proxy.forwarding_proxy(request.uri());
+    let forwarded = forwarding_proxy.is_some();
+    if let Some(proxy) = forwarding_proxy {
+        if let Some(authorization) = &proxy.authorization {
+            request
+                .headers_mut()
+                .insert(header::PROXY_AUTHORIZATION, authorization.clone());
+        }
+        // The request line holds the whole address, and no user name or password belongs in it.
+        without_credentials(request.uri_mut());
+    }
+
     let connect_end = CrossProcessInstant::now();
     fetch_params
         .timing_info
@@ -771,14 +785,36 @@ async fn obtain_response(
         });
 
     #[cfg(feature = "tracing")]
-    {
-        client_future.instrument(trace_span!("HyperRequest")).await
-    }
+    let client_future = client_future.instrument(trace_span!("HyperRequest"));
+    let result = client_future.await;
 
-    #[cfg(not(feature = "tracing"))]
+    // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
+    // is not built, and the one for a site must not take it: what is typed there goes to the site.
+    if forwarded &&
+        matches!(&result, Ok((response, _)) if response.status() ==
+            StatusCode::PROXY_AUTHENTICATION_REQUIRED)
     {
-        client_future.await
+        return Err(NetworkError::HttpError(
+            "The proxy asks for a user name and password, or did not accept them, so the page \
+             was not loaded."
+                .into(),
+        ));
     }
+    result
+}
+
+/// Remove `user:password@` from the address of a request.
+fn without_credentials(uri: &mut http::Uri) {
+    let Some(host_and_port) = uri
+        .authority()
+        .and_then(|authority| authority.as_str().rsplit_once('@'))
+        .and_then(|(_, host_and_port)| host_and_port.parse().ok())
+    else {
+        return;
+    };
+    let mut parts = std::mem::take(uri).into_parts();
+    parts.authority = Some(host_and_port);
+    *uri = http::Uri::from_parts(parts).expect("a part of a valid address is valid");
 }
 
 /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
