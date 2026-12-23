@@ -12,7 +12,7 @@
 # address field holds the page's address, `about:blank`; issue #118). Where the caret and the
 # selection of the field are is not in this file, because it depends on where the keyboard has
 # been: the step checks that with `expect-caret` and `expect-selection`.
-# The window draws its own title bar and describes it: `TitleBar`, the system menu and the
+# The window draws its own title bar and describes it: a `Pane`, the system menu and the
 # three buttons (issue #546). What Windows adds to a window itself is not listed: the check
 # leaves out elements that name no UI framework.
 #

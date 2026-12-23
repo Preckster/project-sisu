@@ -60,6 +60,7 @@ impl App {
                     close: Message::CloseTab,
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),
+                    context: Message::Chrome(ChromeMessage::RightPressOnControl),
                 },
             ),
             outside.clone(),
@@ -504,6 +505,8 @@ impl App {
                     },
                     |button| Message::Chrome(ChromeMessage::Press(button)),
                 );
+                let buttons = mouse_area(buttons)
+                    .on_right_press(Message::Chrome(ChromeMessage::RightPressOnControl));
                 Element::from(
                     row![
                         tab_row,
@@ -554,14 +557,14 @@ impl App {
             .width(Fill)
             .height(Fill);
         let window: Element<'_, Message> = column![strip, below].into();
-        // A contrast theme draws no border round a window with no title bar, so the window draws
-        // its own (title-bar.md, section 3.3).
-        let window = match self.chrome {
-            Some(chrome) if !chrome.maximised && paint.has_window_edge() => container(window)
-                .padding(look::EDGE_WIDTH)
+        let edge = self.window_edge();
+        let window = if edge > 0.0 {
+            container(window)
+                .padding(edge)
                 .style(paint.window_edge())
-                .into(),
-            _ => window,
+                .into()
+        } else {
+            window
         };
         self.with_edges(window)
     }

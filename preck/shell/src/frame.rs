@@ -63,7 +63,7 @@ mod platform {
         HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed,
         PostMessageW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
         SetForegroundWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
-        TrackPopupMenu, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+        TrackPopupMenu, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
         WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONUP,
         WM_SYSCOMMAND,
     };
@@ -267,24 +267,35 @@ mod platform {
                     let _ = unsafe { TrackMouseEvent(&mut track) };
                 }
             },
-            WM_NCMOUSELEAVE | WM_MOUSEMOVE => hover(0),
+            WM_MOUSEMOVE => hover(0),
+            // A press that was begun on a button ends when the pointer leaves the buttons or
+            // the left button is let go elsewhere: a later release on that button, pressed
+            // somewhere else, must do nothing.
+            WM_NCMOUSELEAVE => {
+                PRESSED.store(0, Ordering::Relaxed);
+                hover(0);
+            },
+            WM_LBUTTONUP => PRESSED.store(0, Ordering::Relaxed),
             // The press is kept from Windows, which would draw a button of its own, and the
             // release on the same button does what the button says.
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if button_of(code).is_some() => {
                 PRESSED.store(code, Ordering::Relaxed);
                 return LRESULT(0);
             },
-            WM_NCLBUTTONUP if button_of(code).is_some() => {
-                if PRESSED.swap(0, Ordering::Relaxed) == code {
-                    let command = match button_of(code) {
-                        Some(WindowButton::Minimise) => SC_MINIMIZE,
-                        Some(WindowButton::Maximise) if zoomed(hwnd) => SC_RESTORE,
-                        Some(WindowButton::Maximise) => SC_MAXIMIZE,
-                        _ => SC_CLOSE,
-                    };
-                    post(hwnd, command, 0);
+            WM_NCLBUTTONUP => {
+                let pressed = PRESSED.swap(0, Ordering::Relaxed);
+                if let Some(button) = button_of(code) {
+                    if pressed == code {
+                        let command = match button {
+                            WindowButton::Minimise => SC_MINIMIZE,
+                            WindowButton::Maximise if zoomed(hwnd) => SC_RESTORE,
+                            WindowButton::Maximise => SC_MAXIMIZE,
+                            WindowButton::Close => SC_CLOSE,
+                        };
+                        post(hwnd, command, 0);
+                    }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
             },
             // A right click on the empty part of the row: the system menu, shown from here.
             WM_NCRBUTTONUP if code == HTCAPTION => {
@@ -303,6 +314,8 @@ mod platform {
                 return LRESULT(0);
             },
             WM_NCDESTROY => {
+                // Windows may give the handle to another window: nothing is posted to it now.
+                WINDOW.store(0, Ordering::Relaxed);
                 // SAFETY: takes off what `install` put on, from the window's own thread.
                 let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
             },

@@ -40,27 +40,37 @@ pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
     }
 }
 
+/// The row of `count` tabs in a window of this width, inside a border of `edge` on each side.
+fn row_of(count: usize, window_width: f32, own_buttons: bool, edge: f32) -> TabRow {
+    let width = window_width - 2.0 * (look::GAP + edge);
+    // The window's own buttons take their room at the right of the row.
+    let taken = if own_buttons {
+        title_bar::BUTTONS_ROOM
+    } else {
+        0.0
+    };
+    // The ring of a tab is drawn in the space round it, which is the space between two tabs.
+    let pad = look::RING_WIDTH;
+    // The button that opens a tab, with its own room for the ring.
+    let button = look::NEW_TAB_TARGET + 2.0 * pad;
+    TabRow {
+        count,
+        room: (width - button - taken).max(0.0),
+        pad,
+        least: look::TAB_MIN_WIDTH,
+        most: look::TAB_MAX_WIDTH,
+    }
+}
+
 impl App {
     /// Where the tabs of the row are (`tab_row.rs`).
     pub(super) fn tab_geometry(&self) -> TabRow {
-        let width = self.window_width - 2.0 * look::GAP;
-        // The window's own buttons take their room at the right of the row.
-        let taken = if self.chrome.is_some() {
-            title_bar::BUTTONS_ROOM
-        } else {
-            0.0
-        };
-        // The ring of a tab is drawn in the space round it, which is the space between two tabs.
-        let pad = look::RING_WIDTH;
-        // The button that opens a tab, with its own room for the ring.
-        let button = look::NEW_TAB_TARGET + 2.0 * pad;
-        TabRow {
-            count: self.tabs.len(),
-            room: (width - button - taken).max(0.0),
-            pad,
-            least: look::TAB_MIN_WIDTH,
-            most: look::TAB_MAX_WIDTH,
-        }
+        row_of(
+            self.tabs.len(),
+            self.window_width,
+            self.chrome.is_some(),
+            self.window_edge(),
+        )
     }
 
     /// What stands on each tab beside its words.
@@ -577,6 +587,17 @@ mod tests {
         assert_eq!(parked.load, Load::Idle);
         assert!(parked.held.is_empty());
         assert!(!parked.new_document);
+    }
+
+    #[test]
+    fn a_full_row_leaves_room_for_the_windows_border() {
+        let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
+        for edge in [0.0, look::EDGE_WIDTH] {
+            let row = row_of(40, 600.0, true, edge);
+            let used =
+                2.0 * (look::GAP + edge) + row.seen_width() + button + title_bar::BUTTONS_ROOM;
+            assert_eq!(used, 600.0, "{edge}");
+        }
     }
 
     #[test]

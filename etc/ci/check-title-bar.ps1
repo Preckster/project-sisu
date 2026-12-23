@@ -38,6 +38,21 @@ public static class Title
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int height, bool repaint);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint f, UIntPtr e);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+
+    // Whether a menu is open: a window of the class of menus is shown.
+    public static bool MenuOpen()
+    {
+        IntPtr menu = IntPtr.Zero;
+        while ((menu = FindWindowEx(IntPtr.Zero, menu, "#32768", null)) != IntPtr.Zero)
+        {
+            if (IsWindowVisible(menu)) { return true; }
+        }
+        return false;
+    }
 }
 '@
 [void][Title]::SetProcessDPIAware()
@@ -108,6 +123,18 @@ function DoubleClick([int]$x, [int]$y) {
     Button 0x2; Start-Sleep -Milliseconds 30; Button 0x4; Start-Sleep -Milliseconds 60
     Button 0x2; Start-Sleep -Milliseconds 30; Button 0x4; Start-Sleep -Milliseconds 800
 }
+function RightClick([int]$x, [int]$y) {
+    MoveMouse $x $y
+    Button 0x8; Start-Sleep -Milliseconds 60; Button 0x10; Start-Sleep -Milliseconds 800
+}
+# Escape, until no menu is open.
+function CloseMenu {
+    for ($i = 0; $i -lt 3 -and [Title]::MenuOpen(); $i++) {
+        [Title]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero)
+        [Title]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 500
+    }
+}
 function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
     MoveMouse $x $y
     Button 0x2
@@ -164,6 +191,22 @@ try {
         $code = Hit $case.X $case.Y
         Check ($code -eq $case.Code) "$($case.What) (at $($case.X),$($case.Y): $code)"
     }
+
+    # The system menu is for the empty part only. The first step also shows that an open menu is
+    # seen, without which the next two would prove nothing.
+    RightClick $empty.X $empty.Y
+    Check (Until { [Title]::MenuOpen() }) 'a right click on the empty part opens the system menu'
+    CloseMenu
+    foreach ($case in @(
+            @{ What = 'a right click on a tab opens no menu'; Place = $tab },
+            @{ What = 'a right click on the button that opens a tab opens no menu'; Place = $new }
+        )) {
+        RightClick $case.Place.X $case.Place.Y
+        Check (-not [Title]::MenuOpen()) $case.What
+        CloseMenu
+    }
+    DoubleClick $tab.X $tab.Y
+    Check (-not [Title]::IsZoomed($script:hwnd)) 'a double click on a tab does not maximise'
 
     $before = Rect
     Drag $empty.X $empty.Y 60 40

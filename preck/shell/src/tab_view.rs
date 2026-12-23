@@ -69,6 +69,10 @@ pub struct Handlers<M> {
     pub open: M,
     /// The pointer left the tabs.
     pub left: M,
+    /// The right button was pressed on a tab or on the button that opens one. It must be taken
+    /// here: the row behind would take it for a press on the title bar. A menu of a tab can be
+    /// opened from this.
+    pub context: M,
 }
 
 /// What stands on a tab beside its words.
@@ -290,7 +294,8 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .on_exit(handlers.left.clone())
         .on_press(handlers.pressed.clone())
         .on_release(handlers.released.clone())
-        .on_middle_release(handlers.middle.clone());
+        .on_middle_release(handlers.middle.clone())
+        .on_right_press(handlers.context.clone());
     let open = ring(
         paint,
         container(tooltip(
@@ -314,6 +319,7 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .id(new_tab_id()),
         tabs.button_keyboard,
     );
+    let open = mouse_area(open).on_right_press(handlers.context.clone());
     // The button follows the last tab until the tabs fill the row (rule TB1).
     row![container(strip).width(geometry.seen_width()), open]
         .width(Length::Fill)
