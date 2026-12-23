@@ -134,6 +134,10 @@ pub mod weakref;
 #[cfg(not(feature = "spidermonkey"))]
 #[path = "boa/weakref.rs"]
 pub mod weakref;
+// Whether a `Window` of another realm may be reached: the host's half of the window proxy's check (milestone 5).
+#[cfg(not(feature = "spidermonkey"))]
+#[path = "boa/window_access.rs"]
+pub mod window_access;
 pub mod wrap;
 
 #[allow(non_snake_case, unsafe_op_in_unsafe_fn)]

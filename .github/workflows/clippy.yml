@@ -122,6 +122,20 @@ jobs:
         if: ${{ steps.decide.outputs.build != 'false' }}
         run: ./mach clippy --locked -- -- --deny warnings
 
+      # The step above lints what servoshell is built of: no test, and none of the crates under `preck/` that
+      # servoshell does not use. This is the same lint for every target (tests included) of every crate under
+      # `preck/` (issue #841). The names come from Cargo, so that a new crate is linted without a change here.
+      # Servo's crates are left out (docs/checks.md, "Clippy").
+      - name: Clippy of our crates and their tests (./mach clippy --all-targets)
+        if: ${{ steps.decide.outputs.build != 'false' }}
+        run: |
+          set -euo pipefail
+          packages="$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r --arg preck "$PWD/preck/" '.packages[] | select(.manifest_path | startswith($preck)) | "-p " + .name')"
+          test -n "$packages"
+          # Unquoted: one `-p` and one name for each crate.
+          ./mach clippy --locked --all-targets --keep-going $packages -- -- --deny warnings
+
       # `./mach clippy` builds with SpiderMonkey, so the stand-in on Boa (issue #39) is not
       # looked at by it. This is the same lint, for `preck-js` and its test crate on Boa.
       - name: Clippy of the stand-in on Boa (cargo clippy)
