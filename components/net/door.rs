@@ -499,7 +499,10 @@ struct GateState {
 
 impl Gate {
     /// Shut down every connection, and give up every attempt to open one. When this returns,
-    /// nothing more is sent on any of them, whenever their tasks are next run.
+    /// nothing more can be written to any of them, whenever their tasks are next run. What was
+    /// written before and is still waiting in the system is thrown away when the connection's
+    /// [`Guarded`] is dropped, which closing the gate wakes its task to do. Until then the
+    /// system may go on sending it.
     pub(crate) fn close(&self) {
         let mut sockets = self.0.sockets.lock();
         // Before the sockets, so that the end of a stream is never taken for the end of an answer.
@@ -569,6 +572,12 @@ pub struct Guarded {
 impl Drop for Guarded {
     fn drop(&mut self) {
         self.gate.0.sockets.lock().remove(&self.id);
+        // A shutdown leaves what was already written to be sent. With no time to linger, closing
+        // the socket throws it away and resets the connection (XP10).
+        if self.gate.is_closed() {
+            // It fails on a connection that is gone, which has nothing left to send.
+            let _ = self.stream.set_zero_linger();
+        }
     }
 }
 
@@ -934,6 +943,7 @@ impl Service<Destination> for Door {
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
+    use std::io::Read as _;
     use std::net::TcpListener;
 
     use super::*;
@@ -986,6 +996,42 @@ mod tests {
             result.unwrap_err().kind(),
             std::io::ErrorKind::ConnectionAborted
         );
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_throws_away_what_was_not_sent() {
+        let gate = Gate::default();
+        let (stream, mut server) = connection().await;
+        let mut guarded = gate.guard(stream).unwrap();
+        // Fill the connection, to a server that does not read, until it takes no more.
+        let bytes = [0; 64 * 1024];
+        let mut written = 0;
+        while let Ok(result) = tokio::time::timeout(
+            Duration::from_millis(500),
+            poll_fn(|cx| Pin::new(&mut guarded).poll_write(cx, &bytes)),
+        )
+        .await
+        {
+            written += result.unwrap();
+        }
+        gate.close();
+        drop(guarded);
+
+        server.set_read_timeout(Some(WAIT)).unwrap();
+        let mut buffer = [0; 64 * 1024];
+        let mut received = 0;
+        // The end is a reset, or the end of the stream when everything was sent after all.
+        loop {
+            match server.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(length) => received += length,
+                Err(error) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+                    break;
+                },
+            }
+        }
+        assert!(received < written, "{received} of {written} bytes arrived");
     }
 
     #[tokio::test]

@@ -344,7 +344,12 @@ impl GeoclueTaskState {
         else {
             return;
         };
-        match read_position(&connection, args.current().clone()).await {
+        let position = read_position(&connection, args.current().clone()).await;
+        // The proxy may have been set while D-Bus answered (XP15).
+        if self.end_if_proxied().await {
+            return;
+        }
+        match position {
             Ok(position) => self.report(Ok(position)).await,
             Err(error) => self.handle_failure(error),
         }
@@ -370,7 +375,12 @@ impl GeoclueTaskState {
             Ok(_) => return,
             Err(error) => return self.handle_failure(error),
         };
-        match read_position(&connection, path).await {
+        let position = read_position(&connection, path).await;
+        // And while D-Bus answered.
+        if self.end_if_proxied().await {
+            return;
+        }
+        match position {
             Ok(position) => self.report(Ok(position)).await,
             Err(error) => self.handle_failure(error),
         }
