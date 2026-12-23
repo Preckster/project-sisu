@@ -254,6 +254,14 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         ("shared", RequestKind::Background),
     ];
 
+    // The first page is waited for: a load that is asked for before it has loaded can be lost.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) && !engine.page().loaded {
+        pump(&engine, &mut seen);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(engine.page().loaded, "the first page did not load");
+
     // Part 1, blocking off for the site: every one of them arrives.
     engine.load(address("/all?off"));
     work(&engine, &mut seen, Duration::from_secs(90), || {
