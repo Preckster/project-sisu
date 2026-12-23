@@ -1729,9 +1729,7 @@ impl ProcessRecord {
         match std::mem::take(&mut self.held().media) {
             Media::Running(number) => Ok(Some(number)),
             Media::Ended => Ok(None),
-            Media::None => {
-                Err("it reported a media process as lost, and it has none".to_owned())
-            },
+            Media::None => Err("it reported a media process as lost, and it has none".to_owned()),
         }
     }
 

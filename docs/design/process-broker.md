@@ -1385,7 +1385,7 @@ The first process already knows which processes exist and what each holds (the r
 
 | Rule | |
 | --- | --- |
-| A content process may ask for **one** media process, for itself. | A second request is refused and answered with an error (the element then gets its prompt error). The record holds the media process that was started for it. |
+| A content process may ask for **one** media process at a time, for itself, on a channel of its own (`MediaProcessRequest`, not `ScriptToConstellationMessage`: the request belongs to the process and not to one page). It is given another only after the last has ended, and at most 6 in a minute. A report that its media process is lost counts only if it has one. | A request that is not allowed is refused and answered with no channel (the element then gets its prompt error). The record holds the number of the media process that was started for it. The rule is in `preck/broker/src/media.rs`; the constellation does not use it yet. |
 | The channel that the content process gets is the one end of a pair that the first process made for it and for **its** media process. | The content process cannot name another process's media process. |
 | A media process has **no gate**: it is given no channel to the network, storage, the constellation, painting or the embedder. | That nothing is there to check is the point. A test starts a media-kind child and shows that it cannot be given one: `ChildKind::Media` is not admitted by `admit_script_to_constellation` or `admit_worker`. |
 | The first process ends the media process with its content process, and kills it when that process reports that it does not answer a ping. | Both are the first process's, as for workers (section 5.9). |

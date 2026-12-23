@@ -76,7 +76,10 @@ fn a_process_is_started_at_the_first_player_and_again_after_it_is_lost() {
     let (channels, from_content, to_content) = silent();
     hand.send(Some(channels)).unwrap();
     assert!(is_create(from_content.try_recv_timeout(PATIENCE).unwrap()));
-    assert!(matches!(from_content.try_recv_timeout(PATIENCE), Ok(ToMedia::Play { .. })));
+    assert!(matches!(
+        from_content.try_recv_timeout(PATIENCE),
+        Ok(ToMedia::Play { .. })
+    ));
     let second = Element::new(&backend, 1, StreamType::Seekable);
     assert_eq!(starter.starts.load(Ordering::SeqCst), 1);
 
