@@ -246,6 +246,7 @@ rustls = { version = "0.23", default-features = false, features = ["logging", "s
 rustls-native-certs = "0.8"
 rustls-pki-types = "1.14"
 rustls-platform-verifier = "0.7.0"
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 sea-query-rusqlite = "0.8.0"

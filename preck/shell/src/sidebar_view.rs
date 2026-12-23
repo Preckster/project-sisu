@@ -14,7 +14,7 @@ use crate::icons::Picture;
 use crate::paint::Paint;
 use crate::sidebar::{Entry, LIBRARY, Sidebar};
 use crate::strings::sidebar as words;
-use crate::{fonts, look};
+use crate::{fonts, look, tap};
 
 /// The id of the scrolling column of the wide sidebar, so that the window can bring the row with
 /// the keyboard into view in a low window.
@@ -28,7 +28,7 @@ pub fn entry_id(entry: Entry) -> Id {
 /// A row of the sidebar, without its ring: the icon, the words and, in a wide window, the count
 /// at the end. The row of the page that is shown has the face of the band and bold words.
 #[allow(clippy::too_many_arguments)]
-pub fn face<'a, M: Clone + 'a>(
+pub fn face<'a, M: Clone + 'static>(
     paint: Paint,
     entry: Entry,
     name: String,
@@ -98,7 +98,7 @@ pub fn ringed<'a, M: 'a>(
 }
 
 /// One row of the sidebar as a widget.
-pub fn entry<'a, M: Clone + 'a>(
+pub fn entry<'a, M: Clone + 'static>(
     paint: Paint,
     sidebar: &Sidebar,
     entry: Entry,
@@ -144,7 +144,7 @@ pub fn heading<'a, M: 'a>(paint: Paint, words: &'static str, first: bool) -> Ele
 
 /// The rows of the Library, under their heading in a wide window, and in one row that wraps in
 /// a narrow one.
-pub fn library<'a, M: Clone + 'a>(
+pub fn library<'a, M: Clone + 'static>(
     paint: Paint,
     sidebar: &Sidebar,
     focused: Option<Entry>,
@@ -163,10 +163,14 @@ pub fn library<'a, M: Clone + 'a>(
 }
 
 /// The wide column that stands at the left of the page, with the line at its right.
-pub fn column_of<'a, M: 'a>(paint: Paint, rows: Vec<Element<'a, M>>) -> Element<'a, M> {
+pub fn column_of<'a, M: Clone + 'static>(
+    paint: Paint,
+    rows: Vec<Element<'a, M>>,
+) -> Element<'a, M> {
     // The bar of the column stands in the room at its right, and so covers no row.
     let edge = look::SIDE_EDGE - look::RING_WIDTH;
-    let body = container(column(rows).width(Fill)).padding(Padding {
+    let rows = tap::area(column(rows).width(Fill), None);
+    let body = container(rows).padding(Padding {
         right: edge,
         ..Padding::ZERO
     });
@@ -209,7 +213,7 @@ pub fn divider<'a, M: 'a>(paint: Paint) -> Element<'a, M> {
 
 /// The sidebar of Bookmarks, History and Downloads as a column beside the page, in a wide
 /// window. On Settings the page draws it itself, with its categories.
-pub fn beside<'a, M: Clone + 'a>(
+pub fn beside<'a, M: Clone + 'static>(
     paint: Paint,
     sidebar: &Sidebar,
     focused: Option<Entry>,
@@ -226,7 +230,7 @@ pub fn beside<'a, M: Clone + 'a>(
         .into()
 }
 
-fn categories<'a, M: Clone + 'a>(
+fn categories<'a, M: Clone + 'static>(
     paint: Paint,
     sidebar: &Sidebar,
     focused: Option<Entry>,
@@ -243,7 +247,7 @@ fn categories<'a, M: Clone + 'a>(
 
 /// The same sidebar as rows over the page, in a narrow window, with the line under them. The
 /// page puts them into its part that scrolls (`narrow_page`).
-pub fn above<'a, M: Clone + 'a>(
+pub fn above<'a, M: Clone + 'static>(
     paint: Paint,
     sidebar: &Sidebar,
     focused: Option<Entry>,
@@ -270,12 +274,12 @@ pub fn above<'a, M: Clone + 'a>(
 
 /// A page of a narrow window: the rows of the sidebar and the page under them, which scroll as
 /// one, so that a low window can still reach all of the page.
-pub fn narrow_page<'a, M: 'a>(
+pub fn narrow_page<'a, M: Clone + 'static>(
     id: &'static str,
     rows: Element<'a, M>,
     page: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    scrollable(column![rows, page.into()].width(Fill))
+    scrollable(tap::area(column![rows, page.into()].width(Fill), None))
         .id(id)
         .width(Fill)
         .height(Fill)

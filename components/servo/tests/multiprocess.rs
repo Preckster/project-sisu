@@ -22,6 +22,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+use http::header::{CONTENT_TYPE, HeaderValue};
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+use http_body_util::combinators::BoxBody;
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+use hyper::body::{Bytes, Incoming};
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+use hyper::{Request as HyperRequest, Response as HyperResponse};
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+use net::test_util::{make_body, make_server};
 use servo::{
     ContentProcessParameters, JSValue, LoadStatus, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate, run_content_process,
@@ -256,15 +266,9 @@ fn test_media_process() {
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
             .expect("The test program should have been started with a list of content processes"),
     );
-    let folder = tempfile::tempdir().expect("A directory for the page");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/movie_5.webm"),
-        folder.path().join("clip.webm"),
-    )
-    .expect("The clip should be copied");
-    std::fs::write(
-        folder.path().join("page.html"),
-        r#"<!doctype html><title>media</title><body><script>
+    // Over HTTP: the picture of a clip from a `file:` URL taints the canvas, which then cannot
+    // be read.
+    static PAGE: &str = r#"<!doctype html><title>media</title><body><script>
         function play() {
             window.video = document.body.appendChild(document.createElement("video"));
             window.started = performance.now();
@@ -281,9 +285,24 @@ fn test_media_process() {
             const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
             return data.some((value, i) => i % 4 != 3 && value > 32);
         }
-        </script>"#,
+        </script>"#;
+    let clip = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/movie_5.webm"),
     )
-    .expect("The page should be written");
+    .expect("The clip should be read");
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let (kind, body) = match request.uri().path() {
+                "/clip.webm" => ("video/webm", clip.clone()),
+                _ => ("text/html", PAGE.as_bytes().to_vec()),
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+            *response.body_mut() = make_body(body);
+        },
+    );
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
@@ -296,7 +315,7 @@ fn test_media_process() {
     });
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(Url::from_file_path(folder.path().join("page.html")).expect("A file URL"))
+        .url(url.url().into_url())
         .delegate(delegate.clone())
         .build();
     assert!(wait_for_title(&servo_test, &webview, "media"));
@@ -333,7 +352,13 @@ fn test_media_process() {
     );
     assert!(
         comes_true(&servo_test, &webview, "drawn()"),
-        "The picture should be in the page"
+        "The picture should be in the page: {:?}",
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "`${video.videoWidth}x${video.videoHeight}, readyState ${video.readyState}, drawn ${\
+             (() => { try { return drawn(); } catch (error) { return error; } })()}`"
+        )
     );
 
     let started: Vec<u32> = content_processes(&list)
@@ -366,6 +391,7 @@ fn test_media_process() {
         "The next element should play in a new media process"
     );
     assert_eq!(delegate.crashes.get(), 0);
+    server.close();
 }
 
 /// The host whose loads [`CancellingDelegate`] cancels. It does not exist.
