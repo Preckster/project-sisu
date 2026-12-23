@@ -403,13 +403,17 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
         PixelFormat::BGRA8 => {
             let mut pixels = image.unmultiply_data();
             pixels
-                .chunks_exact_mut(4)
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
                 .for_each(|pixel| pixel.swap(0, 2));
             pixels
         },
         PixelFormat::RGB8 => image
             .data()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
         PixelFormat::K8 => image
@@ -419,7 +423,9 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
             .collect(),
         PixelFormat::KA8 => image
             .data()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
             .collect(),
     };

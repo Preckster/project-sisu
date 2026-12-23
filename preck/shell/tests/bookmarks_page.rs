@@ -172,7 +172,7 @@ fn the_star_of_a_kept_page_opens_the_page_with_that_bookmark_to_edit() {
     assert_eq!(page.bookmarks.count(), 1);
     // A page with no title is named by its address.
     assert_eq!(page.bookmarks.get(&path).map(Kept::name), Some(GUIDE));
-    page.open(OpenAt::Edit(path.clone()));
+    page.open(OpenAt::Edit(path));
     assert_eq!(page.focus, Stop::Name);
     let items = describe(&page);
     assert!(

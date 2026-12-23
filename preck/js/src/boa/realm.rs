@@ -19,7 +19,7 @@ use boa_engine::realm::Realm;
 use super::context::JSContext;
 use super::gc::{Handle, Rooted};
 use super::jsapi::JSObject;
-use super::object::{object_from_raw, object_to_raw, realm_of};
+use super::object::{object_from_raw, object_to_raw, realm_to_enter};
 
 /// The global object of the current realm, in a slot that the realm guard owns.
 struct GlobalSlot {
@@ -58,7 +58,7 @@ impl<'cx> AutoRealm<'cx> {
     pub fn new(cx: &'cx mut JSContext, target: NonNull<JSObject>) -> AutoRealm<'cx> {
         // SAFETY: `target` is alive, as the caller of a SpiderMonkey API promises.
         let object = unsafe { object_from_raw(target) };
-        let realm = realm_of(&mut cx.state().ctx, &object);
+        let realm = realm_to_enter(&mut cx.state().ctx, &object);
         // SAFETY: the new `JSContext` shares the pointer of the borrowed one, which stays
         // borrowed, and unused, for `'cx`.
         let mut inner = unsafe { cx.reborrow() };
