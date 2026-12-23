@@ -1300,7 +1300,7 @@ mod tests {
             Focus::Page,
             Focus::Button(Command::Reload),
             Focus::Tab(0),
-            // A row of a list: the suggestions aside, a list of the window is stops of a page.
+            // A row of a list on one of the window's own pages.
             Focus::Stop(2),
             Focus::Address,
         ];
