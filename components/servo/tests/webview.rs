@@ -7,8 +7,11 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::Read;
+use std::net::TcpListener;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1574,4 +1577,41 @@ fn test_the_preloads_of_a_page_that_goes_are_forgotten() {
     }
 
     let _ = server.close();
+}
+
+/// A frame that still waits for its server has no document. Closing its tab ends the wait, and
+/// with it the connection that it holds (#743).
+#[test]
+fn test_closing_a_webview_ends_the_load_of_a_silent_frame() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        // Read the request and never answer; then wait for the browser to close.
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {
+            let _ = asked.send(());
+        }
+        let _ = ended.send(());
+    });
+
+    let servo_test = ServoTest::new();
+    let page = format!("data:text/html,<iframe src='{url}'></iframe>");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    servo_test.spin(|| was_asked.try_recv().is_err() && Instant::now() < deadline);
+    assert!(Instant::now() < deadline, "the frame was not asked for");
+
+    drop(webview);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    servo_test.spin(|| has_ended.try_recv().is_err() && Instant::now() < deadline);
+    assert!(
+        Instant::now() < deadline,
+        "the connection of the frame was kept"
+    );
 }

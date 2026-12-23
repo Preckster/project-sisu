@@ -3411,6 +3411,17 @@ impl ScriptThread {
     ) {
         debug!("{pipeline_id}: Starting pipeline exit.");
 
+        // A load that has no document yet may wait for its server for good. End its fetch, or it
+        // keeps a connection, or its place in the queue for one, after the tab is closed.
+        if let Some(load) = self
+            .incomplete_loads
+            .borrow_mut()
+            .iter_mut()
+            .find(|load| load.pipeline_id == pipeline_id)
+        {
+            load.controller.abort();
+        }
+
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
         let document = self.documents.borrow_mut().remove(pipeline_id);
