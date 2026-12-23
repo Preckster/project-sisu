@@ -180,6 +180,7 @@ fn a_switch_is_pressed_round_its_drawing_and_not_on_the_rest_of_its_row() {
         place: None,
         changed: false,
         fixed: false,
+        disabled: false,
     }];
     let control = switch(paint(), true, "On".to_owned(), false, Act::None);
     let rows = cards_of(paint(), &items, vec![Some(control)], |act| act);

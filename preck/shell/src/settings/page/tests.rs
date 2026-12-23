@@ -341,13 +341,13 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
 }
 
 #[test]
-fn the_button_that_shows_what_can_send_something_shows_nineteen() {
+fn the_button_that_shows_what_can_send_something_shows_eighteen() {
     let mut p = page(fresh(), OpenAt::Menu);
     p.set_focus(Stop::Filter);
     keys(&mut p, &["Enter"]);
-    assert_eq!(p.shown().len(), 19);
+    assert_eq!(p.shown().len(), 18);
     keys(&mut p, &["Enter"]);
-    assert_ne!(p.shown().len(), 19);
+    assert_ne!(p.shown().len(), 18);
 }
 
 #[test]

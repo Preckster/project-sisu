@@ -29,6 +29,7 @@ use js::realm::CurrentRealm;
 use js::rust::microtasks;
 
 use crate::boa::promise::notify_rejection_tracker;
+use crate::boa::runtime::finalization_registry::queue_registry_cleanups;
 use crate::dom::bindings::error::report_pending_exception;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::globalscope::GlobalScope;
@@ -102,6 +103,10 @@ pub(crate) fn job_queue_microtask_checkpoint(
 
     // Step 6. Perform ClearKeptObjects().
     microtasks::clear_kept_objects(cx);
+
+    // Not a step of the algorithm: the `FinalizationRegistry`s that a collection left something to clean up get
+    // their tasks.
+    queue_registry_cleanups(cx);
 
     // Step 7. Set the event loop's performing a microtask checkpoint to false.
     // (When `_performing` is dropped, at the end of this function.)

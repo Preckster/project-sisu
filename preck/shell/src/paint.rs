@@ -82,6 +82,44 @@ impl Paint {
         }
     }
 
+    /// Whether a window with no title bar draws a border of its own: only in high contrast,
+    /// where nothing else marks its edge.
+    pub fn has_window_edge(self) -> bool {
+        self.colours.high_contrast()
+    }
+
+    /// That border.
+    pub fn window_edge(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            border: self.edge(Role::Edge, 0.0),
+            ..container::Style::default()
+        }
+    }
+
+    /// One of the three buttons of the window. It has no room round it, so the ring of the
+    /// keyboard is its own edge.
+    pub fn window_button(
+        self,
+        hovered: bool,
+        keyboard: bool,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let band = self.band_button(Role::ButtonPressed);
+        move |theme, status| {
+            // Windows says where the pointer is; Iced never sees it there.
+            let status = if hovered {
+                button::Status::Hovered
+            } else {
+                status
+            };
+            let mut style = band(theme, status);
+            if keyboard {
+                style.border.color = self.colour(Role::Ring);
+                style.border.width = look::RING_WIDTH;
+            }
+            style
+        }
+    }
+
     /// The band that the row of tabs stands in.
     pub fn strip(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
@@ -639,6 +677,40 @@ mod tests {
                 button::Status::Hovered,
             ));
             assert_ne!(on_shown, shown, "{scheme:?} {variant:?}");
+        }
+    }
+
+    #[test]
+    fn the_line_between_tabs_is_drawn_except_in_high_contrast() {
+        let light = paint(Variant::Light);
+        assert!(light.tab_line()(&light.theme()).background.is_some());
+        assert!(!light.has_window_edge());
+        let high = paint(Variant::HighContrast);
+        assert!(high.tab_line()(&high.theme()).background.is_none());
+        assert!(high.has_window_edge());
+        assert_eq!(
+            high.window_edge()(&high.theme()).border.width,
+            look::EDGE_WIDTH
+        );
+    }
+
+    #[test]
+    fn a_window_button_shows_the_pointer_and_the_keyboard() {
+        for variant in Variant::ALL {
+            let paint = paint(variant);
+            let theme = paint.theme();
+            let face = |hovered, keyboard| {
+                paint.window_button(hovered, keyboard)(&theme, button::Status::Active)
+            };
+            let resting = face(false, false);
+            let pointed = face(true, false);
+            assert!(
+                pointed.background != resting.background || pointed.border != resting.border,
+                "{variant:?}"
+            );
+            let ringed = face(false, true);
+            assert_eq!(ringed.border.width, look::RING_WIDTH, "{variant:?}");
+            assert_eq!(ringed.border.color, paint.colour(Role::Ring), "{variant:?}");
         }
     }
 

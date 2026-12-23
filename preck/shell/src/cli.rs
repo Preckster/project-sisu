@@ -87,6 +87,8 @@ Options:
                        in it). Without it they are forgotten when the window closes.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
+  --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
+                       the tabs are in the title bar, on Windows and Linux.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
   --licences           Open the window on the page of third-party licences: the licences of the
                        packages this program is built from, with the tag or commit that its source
@@ -141,6 +143,8 @@ pub struct Options {
     pub profile: Option<PathBuf>,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
+    /// Keep the system's title bar (`--system-title-bar`), and do not draw one.
+    pub system_title_bar: bool,
     /// Which colours to draw the window in: the system's choice, or one of the three variants.
     pub colours: Choice,
     /// Which of the four palettes (`--palette`).
@@ -177,6 +181,7 @@ impl Default for Options {
             lists: None,
             profile: None,
             size: (1100, 800),
+            system_title_bar: false,
             colours: Choice::System,
             palette: None,
             licences: false,
@@ -234,6 +239,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .ok_or("--downloads-folder needs the path of a folder")?;
                 options.downloads_folder = Some(PathBuf::from(path));
             },
+            "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
             "--lists" => {
@@ -449,6 +455,16 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_title_bar_is_kept_only_when_it_is_asked_for() {
+        let kept = |args: &[&str]| match parse(args.iter().map(|arg| arg.to_string())) {
+            Ok(Command::Run(options)) => options.system_title_bar,
+            other => panic!("{other:?}"),
+        };
+        assert!(!kept(&[]));
+        assert!(kept(&["--system-title-bar"]));
+    }
 
     fn parse_all(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(|arg| arg.to_string()))

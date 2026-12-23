@@ -541,16 +541,13 @@ where
     /// one message at a time and waits when the queue is full, so what has not been taken yet is
     /// bytes in the kernel's buffer of the channel and costs the reading process nothing.
     ///
-    /// For a `Crossbeam` receiver this is a no-op (nothing crosses a process boundary). **Not on
-    /// Windows**: there this is `route_preserving_errors` (see `process-broker.md`, F32, for the
-    /// direct read that failed there).
+    /// For a `Crossbeam` receiver this is a no-op (nothing crosses a process boundary). On Windows
+    /// the handles of a message that has not been taken are in the first process already, and
+    /// their number is bounded by the `ipc-channel` fork (`MOST_IN_TRANSIT_FOR_A_CHILD`).
     pub fn route_bounded(self, bound: usize) -> RoutedReceiver<T>
     where
         T: Send + 'static,
     {
-        if cfg!(windows) {
-            return self.route_preserving_errors();
-        }
         match self.0 {
             GenericReceiverVariants::Ipc(ipc_receiver) => {
                 let (crossbeam_sender, crossbeam_receiver) =
