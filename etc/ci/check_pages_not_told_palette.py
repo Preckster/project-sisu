@@ -73,7 +73,7 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.send_response(204)
         self.end_headers()
 
-    def log_message(self, *arguments: object) -> None:
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
 
@@ -157,7 +157,9 @@ def main() -> int:
     first_run, first = next(iter(answers.items()))
     for run, told in answers.items():
         if told != first:
-            differs = {name: (first.get(name), told.get(name)) for name in first | told if first.get(name) != told.get(name)}
+            differs = {
+                name: (first.get(name), told.get(name)) for name in first | told if first.get(name) != told.get(name)
+            }
             print(f"a page can tell {run} from {first_run}: {differs}")
             return 1
     print(f"A page was told the same in all {len(answers)} windows.")
