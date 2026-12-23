@@ -11,8 +11,7 @@
 //! until someone has said which of the three it is. The table of
 //! `docs/design/process-broker.md` is this match.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
@@ -1311,8 +1310,8 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
 /// away, in front of `target`.
 ///
 /// The record can be closed between `rule` and the send, and the `Cancel` of the close then
-/// arrives before the request that it names. The first message that is passed on after the close
-/// was seen is that one, if any is, so the requests are cancelled once more behind it.
+/// arrives before the request that it names. So a request that has been sent on is cancelled
+/// once more if the record is closed by then (not a `keepalive` one, which has its moment).
 pub fn gate<R>(
     record: &Arc<ProcessRecord>,
     target: GenericSender<CoreResourceMsg>,
@@ -1322,17 +1321,33 @@ where
     R: Fn(&Arc<ProcessRecord>, CoreResourceMsg) -> Option<CoreResourceMsg> + Send + 'static,
 {
     let (record_after, network) = (Arc::clone(record), target.clone());
-    let cancelled_again = AtomicBool::new(false);
+    // The request that the gate's thread is sending on.
+    let sending = Arc::new(Mutex::new(None));
+    let sent = Arc::clone(&sending);
     gate_answering_notify(
         record,
         CHANNEL,
         target,
-        rule,
+        move |record: &Arc<ProcessRecord>, message| {
+            let message = rule(record, message);
+            *sending.lock().unwrap_or_else(PoisonError::into_inner) = match &message {
+                Some(
+                    CoreResourceMsg::Fetch(builder, _) |
+                    CoreResourceMsg::FetchRedirect(builder, ..),
+                ) if !builder.keep_alive => Some(builder.id),
+                _ => None,
+            };
+            message
+        },
         turned_away,
         late,
         move || {
-            if record_after.is_closed() && !cancelled_again.swap(true, Ordering::Relaxed) {
-                record_after.cancel_late_requests(&network);
+            let id = sent.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(id) = id &&
+                record_after.is_closed()
+            {
+                // A network that is gone has no request left.
+                let _ = network.send(CoreResourceMsg::Cancel(vec![id]));
             }
         },
     )

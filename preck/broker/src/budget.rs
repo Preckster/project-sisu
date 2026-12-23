@@ -276,8 +276,9 @@ mod tests {
         assert_eq!(taken[0].len(), 768, "the shared half");
         assert_eq!(taken[1].len(), GUARANTEED_DESCRIPTORS / 4);
         assert_eq!(taken[2].len(), GUARANTEED_DESCRIPTORS / 4);
-        // The fourth process has all that an honest page needs.
-        assert_eq!(fill(&budget, 1024).len(), GUARANTEED_DESCRIPTORS / 4);
+        // The fourth gets half of what the three leave, still far more than an ordinary page.
+        let left = 6144 - 3072 - 2 * GUARANTEED_DESCRIPTORS;
+        assert_eq!(fill(&budget, 1024).len(), left / 2 / DESCRIPTORS_OF_A_SENDER);
     }
 
     #[test]

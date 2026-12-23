@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{EmbedderMsg, EventLoopWaker};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
 use net_traits::{
     CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads, WebSocketDomAction,
     WebSocketNetworkEvent,
@@ -761,6 +761,7 @@ fn check_532_a_navigation_that_cannot_be_watched_is_refused() {
         GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
     let builder = request()
         .mode(RequestMode::Navigate)
+        .redirect_mode(RedirectMode::Manual)
         .pipeline_id(Some(pipeline));
     gate.send(CoreResourceMsg::Fetch(
         builder,

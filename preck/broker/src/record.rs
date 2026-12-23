@@ -1908,22 +1908,6 @@ impl ProcessRecord {
         }
     }
 
-    /// Cancel at `network` the requests but the `keepalive` ones (which have their moment), for
-    /// one that was passed on while the record was being closed (`resource::gate`).
-    pub(crate) fn cancel_late_requests(&self, network: &GenericSender<CoreResourceMsg>) {
-        let now: Vec<RequestId> = {
-            let held = self.held();
-            held.requests
-                .iter()
-                .filter(|id| !held.keepalive_requests.contains(id))
-                .copied()
-                .collect()
-        };
-        if !now.is_empty() {
-            let _ = network.send(CoreResourceMsg::Cancel(now));
-        }
-    }
-
     /// Whether the process made the request `id` (and it is not forgotten yet).
     pub fn made_request(&self, id: &RequestId) -> bool {
         self.held().request_set.contains(id)
