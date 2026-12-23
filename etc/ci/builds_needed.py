@@ -42,6 +42,8 @@ READ_BY_TESTS = (
     "docs/design/ux/broken-site.md",
     # preck/shell/src/commands.rs
     "docs/design/ux/commands.md",
+    # preck/shell/src/menu/tests.rs
+    "docs/design/ux/menu.md",
 )
 
 # The licence texts go into the Windows download.

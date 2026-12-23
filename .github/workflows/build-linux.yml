@@ -676,8 +676,9 @@ jobs:
       # The crate through which every child process is started (issue #90,
       # docs/design/process-launch.md). Its tests start a real child.
       # The runner's AppArmor refuses a user namespace to an ordinary program, so the first run
-      # tests the media process's lockdown (issue #460) as on such a system, under Landlock. The
-      # second lifts that restriction for its own length and requires the mount namespace too.
+      # tests the lockdowns of the media process (issue #460) and of a content process (issue
+      # #621) as on such a system, under Landlock. The second lifts that restriction for its own
+      # length and requires the mount namespace too.
       - name: Unit tests of preck-process (cargo test)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
@@ -686,7 +687,7 @@ jobs:
           cargo test --locked -p preck-process
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
-          PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown
+          PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown --test linux_lockdown
 
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
@@ -714,6 +715,16 @@ jobs:
         # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
         timeout-minutes: 60
         run: cargo test --locked -p preck-shell --test blocker_page
+
+      # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
+      # run for a picture prints its steps from the start on. It needs no display, and the
+      # program is built by the step that built the window above.
+      - name: The time limit of a run for a picture (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test check_limit
 
       # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
       # site that set a cookie and kept a value in `localStorage` and `sessionStorage` sees none

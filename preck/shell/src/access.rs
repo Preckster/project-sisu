@@ -71,6 +71,7 @@ use crate::zoom::Indicator as ZoomIndicator;
 
 mod downloads;
 mod find;
+mod menu;
 mod notice;
 mod pages;
 mod panel;
@@ -83,6 +84,8 @@ mod suggestions;
 use self::downloads::downloads_nodes;
 pub use self::downloads::{download_panel_stop_node, download_panel_stop_of};
 use self::find::find_nodes;
+use self::menu::{menu_button_node, menu_nodes};
+pub use self::menu::{menu_stop_node, menu_stop_of};
 use self::notice::notice_nodes;
 pub use self::notice::{line_button_node, line_button_of, ours_button_node, ours_button_of};
 pub use self::pages::{
@@ -215,12 +218,14 @@ pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
 /// number of the stop`; the buttons of the page are the nodes of [`ours_button_node`], since the
 /// keyboard goes through the stops of a page of the window's own in the same way (`Focus::Stop`).
 pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
-/// The three buttons at the right end of the toolbar that lead to the window's own pages
-/// ([`PAGE_BUTTONS`], issue #472, W1 of the research plan): the nodes of the bookmarks, the
-/// history and the settings.
-pub const BOOKMARKS_BUTTON: NodeId = NodeId(19);
-pub const HISTORY_BUTTON: NodeId = NodeId(28);
-pub const SETTINGS_BUTTON: NodeId = NodeId(29);
+/// The menu button, the last of the toolbar (rule MN1 of `docs/design/ux/menu.md`); the open
+/// menu, its line about an update and its zoom row. Its controls are `MENU_STOP + a number of
+/// their own` ([`menu_stop_node`]).
+pub const MENU_BUTTON: NodeId = NodeId(33);
+pub const MENU: NodeId = NodeId(34);
+pub const MENU_LINE: NodeId = NodeId(35);
+pub const MENU_ZOOM: NodeId = NodeId(36);
+const MENU_STOP: u64 = 850_000;
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
@@ -285,6 +290,9 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Blocked => BLOCKED,
         Focus::Notification => NOTIFICATION_CLOSE,
         Focus::Downloads => DOWNLOADS_BUTTON,
+        Focus::MenuButton => MENU_BUTTON,
+        Focus::Menu(None) => MENU,
+        Focus::Menu(Some(stop)) => menu_stop_node(stop),
         Focus::Side(entry) => side_node(entry),
         Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
@@ -322,6 +330,15 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if node == DOWNLOADS_BUTTON {
         return Some(Focus::Downloads);
+    }
+    if node == MENU_BUTTON {
+        return Some(Focus::MenuButton);
+    }
+    if node == MENU {
+        return Some(Focus::Menu(None));
+    }
+    if let Some(stop) = menu_stop_of(node) {
+        return Some(Focus::Menu(Some(stop)));
     }
     if let Some(index) = download_panel_stop_of(node) {
         return Some(Focus::Download(index));
@@ -361,17 +378,6 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
 /// The buttons of the toolbar, in the order they are drawn. Each is sent by one [`Command`].
 pub const BUTTONS: [Command; 3] = [Command::Back, Command::Forward, Command::Reload];
 
-/// The buttons at the right end of the toolbar, after the downloads button, that open the
-/// window's own pages: the bookmarks, the history and the settings (issue #472, W1 of the
-/// research plan, `docs/design/research-plan.md`, section 7.4). Each is the button of a command
-/// that also has a key, so a person with a pointer and a person with the keys reach the same
-/// page. They are there on every page, the pages themselves included.
-pub const PAGE_BUTTONS: [Command; 3] = [
-    Command::ShowBookmarks,
-    Command::ShowHistory,
-    Command::OpenSettings,
-];
-
 /// The node of the button that sends a command. A command with no button of its own (it is a
 /// key, or the address field's, or the site button's, which has a node of its own) has none. The
 /// match is complete on purpose: a command that is added must be given a place here, or the
@@ -386,9 +392,9 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::FindNext => Some(FIND_NEXT),
         Command::FindClose => Some(FIND_CLOSE),
         Command::ZoomReset => Some(ZOOM),
-        Command::ShowBookmarks => Some(BOOKMARKS_BUTTON),
-        Command::ShowHistory => Some(HISTORY_BUTTON),
-        Command::OpenSettings => Some(SETTINGS_BUTTON),
+        Command::ShowBookmarks |
+        Command::ShowHistory |
+        Command::OpenSettings |
         Command::GoToAddress |
         Command::FocusAddress |
         Command::Cancel |
@@ -419,7 +425,6 @@ pub fn button_node(command: Command) -> Option<NodeId> {
 pub fn command_of(node: NodeId) -> Option<Command> {
     BUTTONS
         .into_iter()
-        .chain(PAGE_BUTTONS)
         .chain([
             Command::NewTab,
             Command::FindPrevious,
@@ -479,6 +484,11 @@ pub enum Part {
     /// The card that shows a notification, and its button that closes it.
     Notification,
     NotificationClose,
+    /// The menu button, the open menu, its line about an update and a control of it.
+    MenuButton,
+    Menu,
+    MenuLine,
+    MenuStop(crate::menu::Stop),
     /// The downloads button, and its panel with one of its buttons by its number among the
     /// panel's stops; the page of downloads with one of its buttons by its number among the
     /// page's stops.
@@ -596,6 +606,9 @@ pub struct State {
     pub downloads: Option<DownloadBar>,
     /// The page of downloads, while the tab shows it. Its stops are the stops of the page.
     pub downloads_page: Option<DownloadScreen>,
+    /// The menu, while it is open, and whether its button carries the dot.
+    pub menu: Option<crate::menu::Menu>,
+    pub menu_dot: bool,
 }
 
 impl State {
@@ -709,6 +722,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     {
         window_children.push(DOWNLOADS_PANEL);
     }
+    if state.menu.is_some() {
+        window_children.push(MENU);
+    }
     if state.question.is_some() {
         window_children.push(QUESTION);
     }
@@ -778,7 +794,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .chain(state.zoom.map(|_| ZOOM))
         .chain([STAR])
         .chain(state.downloads.is_some().then_some(DOWNLOADS_BUTTON))
-        .chain(PAGE_BUTTONS.into_iter().filter_map(button_node))
+        .chain([MENU_BUTTON])
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
@@ -809,7 +825,8 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     nodes.push((STAR, star));
 
-    for command in BUTTONS.into_iter().chain(PAGE_BUTTONS) {
+    menu_button_node(state, layout, &mut nodes);
+    for command in BUTTONS {
         let Some(id) = button_node(command) else {
             continue;
         };
@@ -964,6 +981,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     question_nodes(state, layout, &mut nodes);
     notification_nodes(state, layout, &mut nodes);
     downloads_nodes(state, layout, &mut nodes);
+    if let Some(menu) = &state.menu {
+        menu_nodes(menu, layout, &mut nodes);
+    }
     notice_nodes(state, layout, &mut nodes);
     find_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);

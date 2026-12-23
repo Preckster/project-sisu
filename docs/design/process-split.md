@@ -334,7 +334,7 @@ This section is of the code since issue #570, not of the commit that the rest of
 
 What is in a process's environment is in its memory: whoever can read that memory can read it, and no lockdown can hide it. A proxy address can hold a password; other variables hold the user's name, the home directory or a token that some program put there. So `preck-process` gives a child **the variables on a written list and no others**, with and without `--sandbox`. A variable that is not on the list is dropped. The list is in [`preck/process/src/environment.rs`](../../preck/process/src/environment.rs), and `Launcher::spawn` applies it to every kind of child, so a new kind (the media process, #460) has it without doing anything.
 
-**What the list protects against, and what not.** It keeps the variables out of the child's *own* memory: a fault that lets a page read that memory, or a dump of the child, does not show them. It does **not** protect against code that runs in the child. On Linux the child runs as the same user as the first process, so that code can read the first process's environment, proxy password included, from `/proc/<first process>/environ`, with and without `--sandbox`. A lockdown that is to be a boundary must refuse this file (issue #621).
+**What the list protects against, and what not.** It keeps the variables out of the child's *own* memory: a fault that lets a page read that memory, or a dump of the child, does not show them. It does **not** protect against code that runs in the child. On Linux the child runs as the same user as the first process, so without `--sandbox` that code can read the first process's environment, proxy password included, from `/proc/<first process>/environ`. With `--sandbox` a kernel rule over paths takes the file away (issue #621, below); the lockdown is still a test tool and not a boundary.
 
 | Variables | System | Why a child needs them |
 | --- | --- | --- |
@@ -375,6 +375,16 @@ One Windows lockdown adds a variable there too. In an AppContainer that has a pr
 The price is the portals. The file dialogues of servoshell and of the window ask the portal first (the crate `rfd`). When the portal refuses, `rfd` runs the program `zenity` instead, so on a system without `zenity` there is no file dialogue, and elsewhere it is not the desktop's own. That was read in `rfd` 0.18.0; no dialogue was opened here. Anything else that the first process will ask a portal for is refused in the same way.
 
 And without a lockdown it would protect little. A content process that has been taken over then opens any file that the user can, the profile among them, and reads `environ` of the user's other processes, where the same proxy variables usually are, because the whole session has them. So the protection is the lockdown's work: a lockdown that is to be a boundary refuses `/proc` of every other process. Ask again if the first process no longer talks to a portal itself.
+
+**The lockdown refuses `/proc` of other processes (issue #621).** A content or worker process under `--sandbox` on Linux takes over the media process's rule over paths ([process-broker.md, 8.3](process-broker.md#83-what-the-media-process-may-open-and-call), `preck/process/src/media_lockdown.rs`), with a list of its own:
+
+| Taken over from the media process's lockdown | Its own, or not taken |
+| --- | --- |
+| A new user, mount and network namespace with an empty root that holds the listed paths, read-only; Landlock where the system refuses that; no start where neither works | The list: the files that the lockdown already opens for a child ([process-lockdown-linux.md, 2.6](process-lockdown-linux.md#26-the-files-that-describe-the-machine)), `/proc/self/task` (its own threads), and, one file each, the capacity of every core and the processor limit of its control groups. No plug-ins and no registry |
+| No new privileges; no descriptor from before but the two outputs and the channels to the launcher; no capability left in the namespace | The system call filter stays the refusal list of the test lockdown, to which the calls that change a file's mode, owner, size, times or attributes are added; the media process's allow list is not taken, so `kill` to every process of the user, a further user namespace, the two outputs and, under Landlock, `stat` of any path stay open ([process-lockdown-linux.md, 2.5](process-lockdown-linux.md#25-the-rule-over-paths)) |
+| One thread when it starts | No limit on the address space or the number of threads |
+
+So the first process's `environ`, `maps`, `cmdline`, `fd` and `cwd` do not exist for a locked-down content process (mount namespace) or are refused (Landlock), and the same holds for every other process's. **What this does not change:** without `--sandbox` they can all be read. The test is `a_content_process_cannot_read_the_first_process_through_proc` in `preck/process/tests/linux_lockdown.rs`.
 
 ## 4. What the sandbox design needs that is missing
 
