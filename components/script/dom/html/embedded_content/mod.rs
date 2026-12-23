@@ -19,3 +19,4 @@ pub(crate) mod htmlsourceelement;
 pub(crate) mod htmltrackelement;
 pub(crate) mod htmlvideoelement;
 mod media_elements;
+pub(crate) mod media_player_slot;

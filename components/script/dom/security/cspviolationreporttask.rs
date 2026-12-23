@@ -112,7 +112,7 @@ impl CSPViolationReportTask {
             let request_body = self.serialize_violation();
             let url = ensure_blob_referenced_by_url_is_kept_alive(&global, endpoint.clone());
             let request = create_a_potential_cors_request_with_claim(
-                None,
+                global.webview_id(),
                 url,
                 Destination::Report,
                 None,

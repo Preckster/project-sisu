@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use content_security_policy as csp;
 use net_traits::ResourceFetchTimingContainer;
 use net_traits::fetch::fetch_controller::{FetchController, FetchControllerState};
-use net_traits::request::{PreloadEntry, PreloadId, PreloadKey, Request, RequestClient};
+use net_traits::request::{PreloadId, PreloadKey, Request, RequestClient};
 use net_traits::response::Response;
-use rustc_hash::FxHashMap;
 use tokio::sync::oneshot::Receiver as TokioReceiver;
+
+use crate::fetch::preload_store::PreloadStore;
 
 /// <https://fetch.spec.whatwg.org/#fetch-params-preloaded-response-candidate>
 pub enum PreloadResponseCandidate {
@@ -78,7 +79,7 @@ impl FetchParams {
     }
 }
 
-pub type SharedPreloadedResources = Arc<Mutex<FxHashMap<PreloadId, PreloadEntry>>>;
+pub type SharedPreloadedResources = Arc<Mutex<PreloadStore>>;
 
 pub trait ConsumePreloadedResources {
     fn consume_preloaded_resource(
