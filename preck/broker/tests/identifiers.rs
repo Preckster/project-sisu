@@ -161,8 +161,9 @@ fn check_19_a_request_that_the_process_did_not_make_is_not_its_to_cancel() {
     let never = RequestId::default();
 
     type Arm = (&'static str, fn(Vec<RequestId>) -> CoreResourceMsg);
-    let arms: [Arm; 2] = [
+    let arms: [Arm; 3] = [
         ("Cancel", CoreResourceMsg::Cancel),
+        ("PageGone", CoreResourceMsg::PageGone),
         ("SetResponseBackpressure", |ids| {
             CoreResourceMsg::SetResponseBackpressure(ids[0], 4096)
         }),
@@ -177,8 +178,8 @@ fn check_19_a_request_that_the_process_did_not_make_is_not_its_to_cancel() {
         }
         // One foreign request among its own is refused as a whole (`Cancel` takes a list).
         refused_as(resource::check(&mine, &message(vec![theirs, made])), name);
-        // And so is a list whose first request is its own (`Cancel` names all of them).
-        if name == "Cancel" {
+        // And so is a list whose first request is its own (these two name all of them).
+        if name != "SetResponseBackpressure" {
             refused_as(resource::check(&mine, &message(vec![made, theirs])), name);
         }
         // And the other process, which made the other request, may not name this one.
