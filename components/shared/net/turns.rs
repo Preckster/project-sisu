@@ -17,6 +17,7 @@
 //! and a lost request must not hold its turn for as long as the process lives.
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -40,6 +41,22 @@ pub fn goes_ahead(request: &RequestBuilder) -> bool {
 
 /// How long a request that has had no answer counts as under way.
 pub const MOST_WAIT_FOR_AN_ANSWER: Duration = Duration::from_secs(30);
+
+static WAIT_OF_A_TEST: OnceLock<Duration> = OnceLock::new();
+
+/// For a test of the fetch thread (`tests/fetch_thread_accepted.rs`), which would otherwise take
+/// as long as [`MOST_WAIT_FOR_AN_ANSWER`]: in this process, a request without any answer counts
+/// for `wait` only.
+pub fn shorten_the_wait_for_a_test(wait: Duration) {
+    let _ = WAIT_OF_A_TEST.set(wait);
+}
+
+fn wait_for_an_answer() -> Duration {
+    WAIT_OF_A_TEST
+        .get()
+        .copied()
+        .unwrap_or(MOST_WAIT_FOR_AN_ANSWER)
+}
 
 /// Public for its test (`tests/turns.rs`) only.
 pub struct Turns<T> {
@@ -99,7 +116,7 @@ impl<T> Turns<T> {
     /// The requests that have had no answer for too long no longer count: those that start now.
     pub fn expire(&mut self, now: Instant) -> Vec<T> {
         self.under_way.retain(|_, since| {
-            since.is_none_or(|since| now.saturating_duration_since(since) < MOST_WAIT_FOR_AN_ANSWER)
+            since.is_none_or(|since| now.saturating_duration_since(since) < wait_for_an_answer())
         });
         self.start_waiting(now)
     }
@@ -110,7 +127,7 @@ impl<T> Turns<T> {
             return None;
         }
         let oldest = self.under_way.values().flatten().min()?;
-        Some(*oldest + MOST_WAIT_FOR_AN_ANSWER)
+        Some(*oldest + wait_for_an_answer())
     }
 
     fn start_waiting(&mut self, now: Instant) -> Vec<T> {
