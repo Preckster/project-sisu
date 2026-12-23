@@ -43,7 +43,7 @@ use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
 use crate::notification::Incoming;
-use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_icon::SiteIcon;
@@ -597,6 +597,11 @@ const ERROR_TITLE: &str = "Error loading page";
 /// The title of the engine's page for a certificate that was not accepted (`badcert.html`).
 const CERTIFICATE_TITLE: &str = "Certificate error";
 
+/// Set in the environment, the window says on standard error why a page could not be loaded. It
+/// is for the checks of the window (docs/checks.md, issue #833) and is off otherwise, because the
+/// engine's reason may name what the person tried to open.
+const PRINT_LOAD_ERRORS: &str = "PRECK_PRINT_LOAD_ERRORS";
+
 /// Reads the engine's own page for a load that failed, as `preck-headless` does
 /// (`LOAD_ERROR_SCRIPT`), because the engine does not say that a load failed: it shows a page and
 /// reports that the load completed. Nothing is run unless the load is complete and the title is
@@ -633,6 +638,10 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         if let Ok(JSValue::String(text)) = result &&
             let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
         {
+            let wanted = std::env::var_os(PRINT_LOAD_ERRORS).is_some();
+            if let Some(line) = load_error_line(&failure, wanted) {
+                eprintln!("{line}");
+            }
             *shared.failure.borrow_mut() = Some(failure);
         }
         // The reading is closed, whatever it found: a page with the engine's title that is not

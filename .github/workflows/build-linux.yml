@@ -487,16 +487,19 @@ jobs:
       - name: No network call but the page's own while a notification is shown (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         timeout-minutes: 10
+        env:
+          # preck-shell says on standard error why a page could not be loaded (issue #833).
+          PRECK_PRINT_LOAD_ERRORS: '1'
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
           profile="$RUNNER_TEMP/preck-notification-profile"
           mkdir -p "$profile"
           printf '{"form":1,"mode":"user-friendly","lists":{"the answers":[{"host":"127.0.0.1:8731","what":"Show notifications","state":"always allowed","last_use":"%s"}]}}' "$(date +%F)" > "$profile/settings.json"
-          python3 -m http.server 8731 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/notification-server.log" 2>&1 &
+          python3 -u -m http.server 8731 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/notification-server.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          sleep 2
+          trap 'kill "$server" 2>/dev/null || true; echo "--- what the server on port 8731 wrote"; cat "$RUNNER_TEMP/notification-server.log"' EXIT
+          python3 etc/ci/wait_for_server.py http://127.0.0.1:8731/notification.html
           trace="$RUNNER_TEMP/preck-shell-notification.strace"
           xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --profile "$profile" http://127.0.0.1:8731/notification.html --after-notification --screenshot "$RUNNER_TEMP/preck-shell-notification.png"
           test -s "$RUNNER_TEMP/preck-shell-notification.png"
