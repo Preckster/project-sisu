@@ -341,6 +341,38 @@ Processor time in milliseconds, five runs in turns, median (smallest to largest)
 
 The files are `step5-counted.tsv` and `step5-ten-sites.tsv`.
 
+### Step 5 together with step 3
+
+Step 3 is in the fork but switched off, until a script that nests very deep throws an error there and does not end the process. This is what the switch brings on the eight sites above, all of them heavy (processor time in milliseconds, five runs in turns, first visit, 23 December 2026):
+
+| | Median (smallest to largest) | Times less |
+| --- | ---: | ---: |
+| Before step 5 | 51,780 (44,860 to 53,635) | 1.00 |
+| The four topics, step 3 off | 40,940 (37,855 to 42,398) | 1.26 |
+| The four topics, step 3 on | 21,085 (18,691 to 21,940) | **2.46** |
+
+**A fault that this profile showed:** a function that waits was not parsed, but its text was still read character by character, once for each function around it. On position 53 the lexer took 20.7 million steps for 0.9 million tokens. The topic `text-copies` copies and counts such a text in blocks. Instructions in millions, one counted run, first visit, step 3 on:
+
+| Position | Before | `text-copies` | |
+| --- | ---: | ---: | ---: |
+| 53 | 4,429 | 2,700 | -39% |
+| 119 | 5,899 | 4,367 | -26% |
+| 129 | 6,312 | 4,186 | -34% |
+| 135 | 28,336 | 27,494 | -3% |
+| 171 | 11,116 | 9,540 | -14% |
+| 173 | 5,100 | 4,924 | -3% |
+| 175 | 27,679 | 26,414 | -5% |
+| 184 | 13,009 | 11,157 | -14% |
+| All eight | 101,879 | 90,781 | **-11%** |
+
+In processor time the difference is within the spread of the runs (14,667 ms before, 13,738 ms after). A second change, `check-names`, lets the check read a name eight bytes at a time; its first version gave another 0.8%.
+
+**What is left on the two sites that run most** (positions 135 and 175, with all of the above): 53,713 million instructions for 262 million opcodes, so about 205 for each. 28% of them are in the handlers of the opcodes themselves and 6% in the loop around them. A call costs roughly 700, and about 500 more where it has an environment for its variables, as two calls of three have there; both are sums over the functions that every call goes through. These are the next places to look at.
+
+Two more topics, cheaper frames of calls and cheaper copies of values, gave 1.6% together on three sites and are not handed in alone.
+
+The files are `step5-late-counted.tsv`, `step5-late-ten-sites.tsv`, `step5-text-counted.tsv` and `step5-text-ten-sites.tsv`.
+
 ### The distance to 100 times
 
 | Measure | Now, against the baseline | Still missing |
