@@ -11,6 +11,9 @@
 //! The list is a signed certificate trust list (CTL, PKCS #7). It names each certificate by the
 //! MD5 hash of its public key: the content of `subjectPublicKey`.
 
+// The registry and the trust list are read through the system's own functions.
+#![expect(unsafe_code)]
+
 use std::collections::HashSet;
 use std::ffi::{CStr, c_void};
 use std::{io, ptr, slice};
