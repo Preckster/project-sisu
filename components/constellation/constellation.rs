@@ -4412,15 +4412,11 @@ where
             name,
         );
 
-        let Some(webview) = self.webviews.get_mut(&webview_id) else {
-            warn!("Could not find WebView for script-loaded iframe: ({webview_id:?})");
-            return;
-        };
-
         // A new address for a frame that history is loading again ends the whole traversal: the
         // new page follows the ones that are shown.
         let ended_pipelines = self.end_replaced_traversal(webview_id, browsing_context_id);
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            warn!("Could not find WebView for script-loaded iframe: ({webview_id:?})");
             return;
         };
 
