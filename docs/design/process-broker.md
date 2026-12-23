@@ -1193,7 +1193,7 @@ A content process's channel to the constellation is a gate of its own since #396
 | `SetFinalUrl` | the final address of the page | 16 |
 | `GetBrowsingContextInfo`, `GetDocumentOrigin`, `GetDocumentOriginDetails`, `IsCurrentlyFullyActive`, `ForwardKeyboardScroll` | a page | 17 |
 | `GetTopForBrowsingContext`, `GetChildBrowsingContextCount`, `GetChildBrowsingContextId`, `FocusRemoteBrowsingContext`, `FocusAncestorBrowsingContextsForFocusingSteps` | a browsing context | 17 |
-| `RemoveIFrame`, `IFrameSizes` | an iframe, embedded by a page of the sender's process | 17 |
+| `RemoveIFrame`, `IFrameSizes`, `SetFrameTargetSnapshotParams` | an iframe, embedded by a page of the sender's process | 17 |
 | `DiscardTopLevelBrowsingContext` | the web view, which only its top-level page closes | 17 |
 | `ActivateDocument`, `DiscardDocument`, `PipelineExited`, `LoadFinished`, `AbortLoadUrl`, `JointSessionHistoryLength`, `RegisterInterest`, `UnregisterInterest`, `ChangeRunningAnimationsState`, `AddTupleToUpgradeInsecureNavigationsSet`, `RespondToScreenshotReadinessRequest`, `TriggerGarbageCollection`, `AcquireWakeLock`, `ReleaseWakeLock`, `ReportMemory`, `CreateCanvasPaintThread`, `RequestAdapter`, `GetWebGPUChan` | only the page that it is sent for | 13 |
 | `LogEntry` | nothing (sent for placeholders by the logger) | none |

@@ -848,6 +848,9 @@ pub enum ScriptToConstellationMessage {
     RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
     /// A load has been requested in an IFrame.
     ScriptLoadedURLInIFrame(IFrameLoadInfoWithData),
+    /// The `sandbox` or `referrerpolicy` attribute of an iframe changed. The constellation keeps
+    /// what the frame has now for the loads that it starts itself, from the session history.
+    SetFrameTargetSnapshotParams(BrowsingContextId, TargetSnapshotParams),
     /// A load of the initial `about:blank` has been completed in an IFrame.
     ScriptNewIFrame(IFrameLoadInfoWithData),
     /// Script has opened a new auxiliary browsing context.

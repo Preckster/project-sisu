@@ -472,6 +472,75 @@ fn test_cursor_vertical_writing_modes() {
     assert_eq!(webview.cursor(), Cursor::Named(NamedCursor::VerticalText));
 }
 
+/// A window that a sandboxed frame opened stays sandboxed also when the embedder asks for the
+/// load, so that its page takes no part in it (issue #925).
+#[test]
+fn test_sandboxed_popup_stays_sandboxed_on_load_by_embedder() {
+    let servo_test = ServoTest::new();
+    let (server, url) = make_server(
+        |request: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = match request.uri().path() {
+                "/top" => "<iframe sandbox='allow-scripts allow-popups' src='/frame'></iframe>",
+                "/frame" => "<script>window.open('/popup')</script>",
+                _ => "<!DOCTYPE html>",
+            };
+            response
+                .headers_mut()
+                .insert("content-type", HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.as_bytes().to_vec());
+        },
+    );
+
+    struct PopupDelegate {
+        rendering_context: Rc<dyn RenderingContext>,
+        popup: RefCell<Option<WebView>>,
+    }
+
+    impl WebViewDelegate for PopupDelegate {
+        fn request_create_new(&self, parent_webview: WebView, request: CreateNewWebViewRequest) {
+            let webview = request
+                .builder(self.rendering_context.clone())
+                .delegate(parent_webview.delegate())
+                .build();
+            self.popup.borrow_mut().replace(webview);
+        }
+    }
+
+    let delegate = Rc::new(PopupDelegate {
+        rendering_context: servo_test.rendering_context.clone(),
+        popup: None.into(),
+    });
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.as_url().join("/top").unwrap())
+        .build();
+
+    let waiting = delegate.clone();
+    servo_test.spin(move || waiting.popup.borrow().is_none());
+    let popup = delegate.popup.borrow().clone().unwrap();
+
+    for path in ["/popup", "/other"] {
+        let address = url.as_url().join(path).unwrap();
+        if path == "/other" {
+            popup.load(address.clone());
+        }
+        let waiting = popup.clone();
+        servo_test.spin(move || {
+            waiting.url() != Some(address.clone()) || waiting.load_status() != LoadStatus::Complete
+        });
+        assert_eq!(
+            evaluate_javascript(&servo_test, popup.clone(), "self.origin"),
+            Ok(JSValue::String("null".into())),
+            "{path}"
+        );
+    }
+
+    // Ensure that the popup WebView is released before the end of the test.
+    *delegate.popup.borrow_mut() = None;
+    let _ = server.close();
+}
+
 /// A test that ensure that negative resize requests do not get passed to the embedder.
 #[test]
 fn test_negative_resize_to_request() {
