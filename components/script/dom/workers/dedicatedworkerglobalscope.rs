@@ -1183,7 +1183,7 @@ impl DedicatedWorkerGlobalScopeMethods<crate::DomTypeHolder> for DedicatedWorker
     /// <https://html.spec.whatwg.org/multipage/#dom-dedicatedworkerglobalscope-close>
     fn Close(&self) {
         // Step 2
-        self.upcast::<WorkerGlobalScope>().close();
+        self.upcast::<WorkerGlobalScope>().close_by_script();
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-animationframeprovider-requestanimationframe>

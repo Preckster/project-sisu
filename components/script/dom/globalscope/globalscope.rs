@@ -2957,6 +2957,14 @@ impl GlobalScope {
         true
     }
 
+    /// Whether a load that this global waits for synchronously has to be given up.
+    pub(crate) fn must_stop_loading(&self) -> bool {
+        match self.downcast::<WorkerGlobalScope>() {
+            Some(worker) => worker.is_told_to_end(),
+            None => !self.can_continue_running(),
+        }
+    }
+
     /// Potentially instantiate and return this [`GlobalScope`]'s [`IDBFactory`].
     pub(crate) fn ensure_indexeddb_factory(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
         self.indexeddb.or_init(|| IDBFactory::new(cx, self))

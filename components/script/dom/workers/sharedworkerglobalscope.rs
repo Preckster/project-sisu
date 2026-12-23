@@ -631,7 +631,7 @@ impl SharedWorkerGlobalScopeMethods<crate::DomTypeHolder> for SharedWorkerGlobal
     /// <https://html.spec.whatwg.org/multipage/#dom-sharedworkerglobalscope-close>
     fn Close(&self) {
         // The close() method steps are to close a worker given this.
-        self.workerglobalscope.close();
+        self.workerglobalscope.close_by_script();
     }
 
     // <https://html.spec.whatwg.org/multipage/#handler-sharedworkerglobalscope-onconnect>

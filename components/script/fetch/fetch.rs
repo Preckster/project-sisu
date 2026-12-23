@@ -891,7 +891,7 @@ pub(crate) fn load_whole_resource(
     let mut metadata = None;
     let mut muted_errors = false;
     loop {
-        if !global.can_continue_running() {
+        if global.must_stop_loading() {
             // Not through `cancel_async_fetch`: the fetch thread may never have started.
             let _ = core_resource_thread.send(CoreResourceMsg::Cancel(vec![request_id]));
             return Err(NetworkError::LoadCancelled);

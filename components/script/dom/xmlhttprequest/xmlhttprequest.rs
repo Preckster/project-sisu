@@ -1687,8 +1687,8 @@ impl XMLHttpRequest {
             let worker = global.downcast::<WorkerGlobalScope>();
             loop {
                 // Whoever ends a worker joins its thread, so the wait must not depend on the server.
-                if worker.is_some_and(WorkerGlobalScope::is_closing) {
-                    self.controller.safe_borrow_mut(cx.no_gc()).terminate();
+                // The request is cancelled when the worker's global is torn down.
+                if worker.is_some_and(WorkerGlobalScope::is_told_to_end) {
                     return Err(Error::Abort(Some("The worker is closing".into())));
                 }
                 // A worker wakes now and then to look whether it is closing.

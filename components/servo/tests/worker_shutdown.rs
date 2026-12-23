@@ -407,6 +407,48 @@ fn test_go_back_from_a_page_while_its_worker_loads() {
     browser.shut_down();
 }
 
+/// `close()` called by the worker itself lets its task run on, and what it loads still arrives.
+fn load_after_close(start: &str) {
+    const FILES: Files = &[
+        (
+            "/closes.js",
+            "close(); importScripts('/imported.js');\
+             const request = new XMLHttpRequest();\
+             request.open('GET', '/imported.js', false); request.send();\
+             postMessage(imported + ' ' + request.status)",
+        ),
+        (
+            "/shared-closes.js",
+            "onconnect = event => { close(); importScripts('/imported.js');\
+             const request = new XMLHttpRequest();\
+             request.open('GET', '/imported.js', false); request.send();\
+             event.ports[0].postMessage(imported + ' ' + request.status) }",
+        ),
+        ("/imported.js", "var imported = 'imported'"),
+    ];
+    let browser = Browser::new(FILES, 20);
+    browser.run(&browser.webview, start);
+    browser.spin_until("the closed worker loaded nothing", || {
+        browser.run(&browser.webview, "document.title") == JSValue::String("imported 200".into())
+    });
+    browser.shut_down();
+}
+
+#[test]
+fn test_a_worker_still_loads_after_it_has_closed_itself() {
+    load_after_close(
+        "new Worker('/closes.js').onmessage = event => document.title = event.data; 'started'",
+    );
+}
+
+#[test]
+fn test_a_shared_worker_still_loads_after_it_has_closed_itself() {
+    load_after_close(
+        "new SharedWorker('/shared-closes.js').port.onmessage = \
+         event => document.title = event.data; 'started'",
+    );
+}
+
 /// The wait for a worker's synchronous request still ends at its timeout.
 #[test]
 fn test_timeout_of_a_synchronous_request_in_a_worker() {
