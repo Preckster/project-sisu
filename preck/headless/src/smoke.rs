@@ -92,6 +92,8 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
+    report(check_page_left_while_frames_load(&server, &options.load));
+    report(check_frame_below_a_sandboxed_frame(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
@@ -981,6 +983,89 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
                 }
             }
         },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A page that is left while its frames load does not crash, and the frames that arrive then are
+/// still frames of that page (issue #659): after Back, a frame of the page's origin and one of
+/// another site see the page as their parent, and `frame-ancestors 'none'` still refuses a frame.
+fn check_page_left_while_frames_load(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a page that is left while its frames load does not crash".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/left-frames.html");
+    let origin = server.url("");
+    let wanted = format!("left page: cross sees {origin}; same sees {origin}.");
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(options)?;
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            // The session goes to another page and back by itself. A reading can fail while it
+            // does, so only the time ends the wait.
+            let deadline = Instant::now() + PAGE_PATIENCE;
+            loop {
+                let text = run.client.page_text();
+                if text.as_ref().is_ok_and(|text| text.contains(&wanted)) ||
+                    Instant::now() >= deadline
+                {
+                    break (text, run.log_tail());
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok((Ok(text), _)) if text.contains(&wanted) => {},
+        Ok((text, log)) => result.problems.push(format!(
+            "expected {wanted:?}, got {:?}; the log ends:\n{log}",
+            text.map(|text| text.trim().to_owned())
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// The origin of a sandboxed frame is opaque. A frame below it that says `frame-ancestors 'self'`
+/// is refused, and asking does not crash the engine (issue #659).
+fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: frame-ancestors refuses a frame below a sandboxed frame".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/opaque-top.html");
+    let wanted = "opaque ancestor: the frame was refused.";
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains(wanted) => {},
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),

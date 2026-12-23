@@ -248,7 +248,7 @@ What each process runs, as its threads show (the kernel cuts a thread's name at 
 | The first process | `servoshell` | The embedder: the event loop, the window, here also the WebDriver server (`WebDriverHttpSe`, `webdriver dispa`, `webdriver serve`) |
 | | `Constellation` | The constellation: it owns the tabs, frames and navigation and starts everything else |
 | | `ResourceManager`, `tokio-runtime-N` | The network: HTTP, cookies, the cache, `file:` addresses |
-| | `WebStorageManag`, `IndexedDBManage`, `ClientStorageTh`, `CacheStorageThr` | Storage, on disk. Two of each: one for ordinary and one for private browsing |
+| | `WebStorageManag`, `IndexedDBManage`, `ClientStorageTh`, `CacheStorageThr` | Storage. Two of each: one for ordinary browsing and one for private browsing, which is held in memory |
 | | `SystemFontServi` | The list of the system's fonts |
 | | `WRRenderBackend`, `WRSceneBuilder#`, `WRWorker#N`, `PaintTimerThrea`, `llvmpipe-N` | Painting with WebRender; `llvmpipe` is the software renderer of this machine |
 | | `WebGL`, `Canvas` | WebGL and the 2D canvas of every page |

@@ -2457,7 +2457,7 @@ impl Document {
         // Step 5. Let ancestorOrigins be parentDoc's internal ancestor origin objects list.
         let window_proxy = self.window().window_proxy();
         let Some((parent_origin, ancestor_origins)) =
-            window_proxy.parent_origin_and_internal_ancestor_origin_objects_list()
+            window_proxy.parent_origin_and_internal_ancestor_origin_objects_list(self.window())
         else {
             // Step 3. If parentDoc is null, then return output.
             return output;
