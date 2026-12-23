@@ -636,12 +636,146 @@ fn test_natural_size_of_compressed_svg() {
         .write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 20"></svg>"#)
         .unwrap();
     let (_, image) = load_svg_image(encoder.finish().unwrap());
-    // Only the size that `usvg` uses is known here.
     let size = image.natural_size;
     assert_eq!(
         (size.width, size.height, size.ratio),
-        (Some(10.), Some(20.), Some(0.5))
+        (None, None, Some(0.5))
     );
+}
+
+fn gzip(source: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(source).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// Whether the SVG is shown. If not, it is broken like a picture that cannot be read.
+fn is_svg_shown(source: &[u8]) -> bool {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let origin = mock_origin();
+    let ImageCacheResult::ReadyForRequest(id) =
+        cache.get_cached_image_status(url.clone(), &origin, None)
+    else {
+        panic!("Expected ReadyForRequest");
+    };
+    for message in [
+        FetchResponseMsg::ProcessResponse(
+            create_request_id(),
+            Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+        ),
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), source.to_vec().into()),
+        FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+    ] {
+        cache.notify_pending_response(id, message);
+    }
+    loop {
+        handle_pending_key_requests(&cache, &key_receiver);
+        match cache.get_cached_image_status(url.clone(), &origin, None) {
+            ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable { .. }) => {
+                return true;
+            },
+            ImageCacheResult::FailedToLoadOrDecode => return false,
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// An SVG with an entity of `length` bytes that is used `uses` times.
+fn svg_with_entity(length: usize, uses: usize) -> Vec<u8> {
+    let entity = "x".repeat(length);
+    let content = r#"<g class="&a;"/>"#.repeat(uses);
+    format!(
+        r#"<!DOCTYPE svg [<!ENTITY a "{entity}">]>
+        <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{content}</svg>"#
+    )
+    .into_bytes()
+}
+
+/// An SVG that shows a picture in a `data:` address `uses` times.
+fn svg_with_picture(mime: &str, picture: &[u8], uses: usize) -> Vec<u8> {
+    let picture: String = picture.iter().map(|byte| format!("%{byte:02x}")).collect();
+    let content = r##"<use xlink:href="#a"/>"##.repeat(uses);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+        width="10" height="10">
+        <defs><image id="a" xlink:href="data:{mime},{picture}"/></defs>{content}</svg>"#
+    )
+    .into_bytes()
+}
+
+#[test]
+fn test_svg_with_too_large_entities_is_broken() {
+    assert!(is_svg_shown(&svg_with_entity(80, 50)));
+    // 60 kB that become 30 MB: more than entities may add, and less than a picture may have.
+    assert!(!is_svg_shown(&svg_with_entity(10_000, 3_000)));
+}
+
+#[test]
+fn test_compressed_svg_with_too_large_entities_is_broken() {
+    assert!(is_svg_shown(&gzip(&svg_with_entity(80, 50))));
+    assert!(!is_svg_shown(&gzip(&svg_with_entity(10_000, 3_000))));
+}
+
+#[test]
+fn test_svg_that_is_compressed_twice_is_broken() {
+    let picture = gzip(&gzip(&svg_with_entity(80, 50)));
+    assert!(!is_svg_shown(&picture));
+    let svg = svg_with_picture("image/svg+xml", &picture, 1);
+    assert!(!is_svg_shown(&svg));
+}
+
+#[test]
+fn test_svg_that_is_too_large_when_unpacked_is_broken() {
+    let svg = |spaces: usize| {
+        let content = " ".repeat(spaces);
+        gzip(
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{content}</svg>"#
+            )
+            .as_bytes(),
+        )
+    };
+    assert!(is_svg_shown(&svg(1024 * 1024)));
+    assert!(!is_svg_shown(&svg(64 * 1024 * 1024)));
+}
+
+#[test]
+fn test_svg_inside_of_svg_has_the_same_limits() {
+    let small = svg_with_entity(80, 50);
+    let large = svg_with_entity(10_000, 3_000);
+    for mime in ["image/svg+xml", "text/plain"] {
+        for (small, large) in [(small.clone(), large.clone()), (gzip(&small), gzip(&large))] {
+            assert!(is_svg_shown(&svg_with_picture(mime, &small, 1)));
+            assert!(!is_svg_shown(&svg_with_picture(mime, &large, 1)));
+        }
+    }
+}
+
+#[test]
+fn test_svgs_inside_of_svg_have_one_limit_together() {
+    // The entities add 10 MB, which is allowed for each.
+    let picture = svg_with_entity(10_000, 1_000);
+    let svg = |uses| svg_with_picture("image/svg+xml", &picture, uses);
+    assert!(is_svg_shown(&svg(2)));
+    assert!(!is_svg_shown(&svg(10)));
+}
+
+#[test]
+fn test_svg_of_drawing_programs_is_shown() {
+    // Adobe Illustrator 16, with a document type and eight entities.
+    let illustrator =
+        include_bytes!("../../../tests/wpt/tests/css/css-images/support/1x1-green.svg");
+    assert!(illustrator.windows(8).any(|bytes| bytes == b"<!ENTITY"));
+    assert!(is_svg_shown(illustrator));
+    // Inkscape 0.43.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/Samurai.svg"
+    )));
+    // CorelDRAW, with a document type.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/HarveyRayner.svg"
+    )));
 }
 
 #[test]

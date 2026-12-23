@@ -35,6 +35,7 @@ crossbeam-channel = { workspace = true }
 data-url = { workspace = true }
 devtools_traits = { workspace = true, optional = true }
 embedder_traits = { workspace = true }
+flate2 = { workspace = true }
 fst = { workspace = true }
 fonts = { workspace = true }
 futures = { workspace = true }
@@ -109,7 +110,6 @@ schannel = { workspace = true }
 rustls-native-certs = { workspace = true }
 
 [dev-dependencies]
-flate2 = { workspace = true }
 fst = { workspace = true }
 hyper = { workspace = true, features = ["full"] }
 hyper-util = { workspace = true, features = ["server-graceful"] }
