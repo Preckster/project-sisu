@@ -632,7 +632,7 @@ pub fn reuse_window_proxy(cx: &mut impl ContextAccess, proxy: HandleObject<'_>) 
     };
     // SAFETY: the handle holds a live object.
     let proxy = unsafe { object_from_raw(pointer) };
-    let hooks = crate::boa::jobs::host_hooks(cx.boa_context())
+    let hooks = crate::boa::jobs::hooks_of(cx.boa_context())
         .expect("the context is a runtime's, whose host hooks make a window's `this`");
     *hooks.reused_window_this.borrow_mut() = Some(proxy);
 }
