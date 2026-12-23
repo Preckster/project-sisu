@@ -47,8 +47,6 @@ pub mod storage;
 pub mod webgl;
 pub mod webxr;
 
-pub use crate::lifeline::{CHANNEL as LIFELINE_CHANNEL, LifelineTimes, watch as watch_lifeline};
-
 /// What a record holds image keys of.
 pub use webrender_api::ImageKey;
 
@@ -70,6 +68,7 @@ pub use crate::gpu::{
     MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_PLAYERS, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
     MOST_WEBGL_PIXELS,
 };
+pub use crate::lifeline::{CHANNEL as LIFELINE_CHANNEL, LifelineTimes, watch as watch_lifeline};
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
     MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_KEPT_ANSWERS,

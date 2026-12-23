@@ -63,23 +63,24 @@ enum Read {
 /// The child is ended if it sends anything into its lifeline (a refusal, kept in `record`), if it
 /// is still running [`grace`](LifelineTimes::grace) after its lifeline closed, or if it cannot be
 /// watched.
-pub fn watch<T>(
+pub fn watch<T, F>(
     process: ChildProcess,
     lifeline: GenericReceiver<T>,
     record: Option<Arc<ProcessRecord>>,
     times: LifelineTimes,
-    ended: impl FnOnce() + Send + 'static,
+    ended: F,
 ) where
     T: Serialize + for<'de> Deserialize<'de> + Send + 'static,
+    F: FnOnce() + Send + 'static,
 {
     let pid = process.pid();
     // The process is handed over only once the thread is there, so that it is still here to be
     // ended if there is none.
-    let (hand_over, handed_over) = mpsc::channel();
+    let (hand_over, handed_over) = mpsc::channel::<(ChildProcess, F)>();
     let spawned = thread::Builder::new()
         .name(format!("Lifeline:{pid}"))
         .spawn(move || {
-            let Ok((process, ended)): Result<(ChildProcess, _), _> = handed_over.recv() else {
+            let Ok((process, ended)) = handed_over.recv() else {
                 return;
             };
             end_with_lifeline(process, lifeline, record.as_deref(), times);

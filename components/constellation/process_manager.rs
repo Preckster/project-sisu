@@ -25,7 +25,12 @@ pub(crate) enum ProcessOwner {
 }
 
 pub(crate) struct ProcessManager {
-    processes: Vec<(u32, ProcessReceiver, ProcessOwner, Option<Arc<ProcessRecord>>)>,
+    processes: Vec<(
+        u32,
+        ProcessReceiver,
+        ProcessOwner,
+        Option<Arc<ProcessRecord>>,
+    )>,
     mem_profiler_chan: ProfilerChan,
 }
 

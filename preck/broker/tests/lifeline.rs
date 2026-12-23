@@ -196,15 +196,9 @@ fn watched(how: How) -> Watched {
     let record = ProcessRecord::quiet("a test content process");
     let (ended_sender, ended) = unbounded();
     let since = Instant::now();
-    watch_lifeline(
-        process,
-        receiver,
-        Some(record.clone()),
-        TIMES,
-        move || {
-            let _ = ended_sender.send(());
-        },
-    );
+    watch_lifeline(process, receiver, Some(record.clone()), TIMES, move || {
+        let _ = ended_sender.send(());
+    });
     Watched {
         record,
         ended,
