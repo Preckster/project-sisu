@@ -700,6 +700,17 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shaping-check
 
+      # The unit tests of the window itself (issue #815, docs/checks.md): those that the default
+      # features add to the ones of the step below. They run in the part of the page tests, which
+      # builds the window and the engine as a test anyway. It needs no display. It is the first
+      # step of that part to compile the tests, so it has a long time limit.
+      - name: Unit tests of preck-shell with the window (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 60
+        run: cargo test --locked -p preck-shell --lib
+
       - name: Unit tests of preck-shell (cargo test)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
@@ -715,7 +726,8 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         # A step of a page test has a limit of its own, so that a page that hangs does not hold the
-        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
+        # runner for the job's whole limit. This first one also compiles what the page tests use,
+        # so it has longer.
         timeout-minutes: 60
         run: cargo test --locked -p preck-shell --test blocker_page
 
