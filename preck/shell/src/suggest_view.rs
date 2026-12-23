@@ -177,8 +177,10 @@ pub fn panel<'a, M: Clone + 'a>(
             ),
         };
         // The design gives the title a column of its own; a narrow window shares what is there.
-        let (title_width, address_width) = if narrow {
-            (Length::FillPortion(2), Length::FillPortion(3))
+        // The kind is inside the second share, so that its words, which differ in length, do
+        // not move where the address begins.
+        let (title_width, rest_width) = if narrow {
+            (Length::FillPortion(1), Length::FillPortion(2))
         } else {
             (Length::Fixed(look::SUGGESTION_TITLE), Fill)
         };
@@ -200,8 +202,10 @@ pub fn panel<'a, M: Clone + 'a>(
         let content = row![
             shape,
             container(plain(paint, &entry.title)).width(title_width),
-            container(address).width(address_width),
-            kind,
+            row![container(address).width(Fill), kind]
+                .spacing(look::MENU_ROW_GAP)
+                .align_y(iced::Center)
+                .width(rest_width),
         ]
         .spacing(look::MENU_ROW_GAP)
         .align_y(iced::Center);
@@ -218,7 +222,8 @@ pub fn panel<'a, M: Clone + 'a>(
     let card = container(lines)
         .width(Fill)
         .padding(look::MENU_PADDING)
-        .style(paint.panel())
+        // The face of the menu: the one face for what floats above the page.
+        .style(paint.menu())
         .id(Id::new(SUGGESTIONS_ID));
     // Under the field; where the window is too narrow for that, across all of it.
     let (left, right) = if place.window_width < look::SUGGESTIONS_NARROWEST {
