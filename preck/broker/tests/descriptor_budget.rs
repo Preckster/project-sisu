@@ -32,7 +32,8 @@ use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, channel, lazy_callback, use_ipc,
 };
 use servo_base::id::{
-    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId,
+    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_WEBVIEW_ID,
+    WebViewId,
 };
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
