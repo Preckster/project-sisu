@@ -376,10 +376,21 @@ impl ResourceChannelManager {
         public_http_state: &Arc<HttpState>,
         private_http_state: &Arc<HttpState>,
     ) {
+        let (_, preload_bytes) = self
+            .resource_manager
+            .preloaded_resources
+            .lock()
+            .unwrap()
+            .total();
         perform_memory_report(|ops| {
             let mut reports = public_http_state.memory_reports("public", ops);
             reports.extend(private_http_state.memory_reports("private", ops));
             reports.extend(vec![
+                Report {
+                    path: path!["preloaded-resources"],
+                    kind: ReportKind::ExplicitJemallocHeapSize,
+                    size: preload_bytes,
+                },
                 Report {
                     path: path!["hsts-preload-list"],
                     kind: ReportKind::ExplicitJemallocHeapSize,
@@ -516,6 +527,13 @@ impl ResourceChannelManager {
                 if let Some(sender) = self.backpressure_sender(request_id) {
                     let _ = sender.send(num_bytes);
                 }
+            },
+            CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id) => {
+                self.resource_manager
+                    .preloaded_resources
+                    .lock()
+                    .unwrap()
+                    .forget_page(pipeline_id);
             },
             CoreResourceMsg::DeleteCookiesForSites(sites, sender) => {
                 http_state
@@ -860,9 +878,7 @@ impl CoreResourceManager {
         let mut preloaded_resources = preloaded_resources.lock().unwrap();
         // Step 11.5. If entry's on response available is null, then set entry's response to response;
         // otherwise call entry's on response available given response.
-        if let Some(entry) = preloaded_resources.get_mut(&preload_id) {
-            entry.with_response(response);
-        }
+        preloaded_resources.receive(&preload_id, response);
     }
 
     fn filemanager(&self, is_private: bool) -> &FileManager {
@@ -953,7 +969,7 @@ impl CoreResourceManager {
         if let Some(ref preload_id) = request.preload_id {
             let mut preloaded_resources = self.preloaded_resources.lock().unwrap();
             let entry = PreloadEntry::new(request.integrity_metadata.clone());
-            preloaded_resources.insert(preload_id.clone(), entry);
+            preloaded_resources.insert(request.pipeline_id, preload_id.clone(), entry);
         }
 
         spawn_task(async move {

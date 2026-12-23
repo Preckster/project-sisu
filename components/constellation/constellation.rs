@@ -3689,6 +3689,19 @@ where
 
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
+        // The network keeps the answers of the page's preloads; no request will use them now.
+        // Every way a page goes ends here, the loss of its process too.
+        let resource_threads = if pipeline.event_loop.is_private() {
+            &self.private_resource_threads
+        } else {
+            &self.public_resource_threads
+        };
+        if let Err(error) =
+            resource_threads.send(net_traits::CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id))
+        {
+            warn!("Failed to forget the preloads of {pipeline_id}: {error}");
+        }
+
         // Let the embedding layer release resources it is holding on this pipeline's behalf.
         self.constellation_to_embedder_proxy
             .send(ConstellationToEmbedderMsg::PipelineExited(pipeline_id));

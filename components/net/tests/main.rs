@@ -21,6 +21,7 @@ mod hsts;
 mod http_cache;
 mod http_loader;
 mod image_cache;
+mod preload;
 mod proxy;
 mod request_details;
 mod resource_thread;

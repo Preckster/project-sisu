@@ -307,7 +307,10 @@ impl LinkProcessingOptions {
             return;
         };
         let preload_id = PreloadId::default();
-        let request = request.preload_id(preload_id.clone());
+        // The network forgets the answer when this page goes.
+        let request = request
+            .preload_id(preload_id.clone())
+            .pipeline_id(Some(document.window().pipeline_id()));
         // Step 5. Let unsafeEndTime be 0.
         // TODO
         // Step 6. Let entry be a new preload entry whose integrity metadata is options's integrity.

@@ -822,7 +822,7 @@ Each rule that the merge added was taken out alone and the tests of its crate ru
 
 **Whose answer it is.** The network has one store of kept answers for all processes and does not ask who made a number. Only its 122 random bits kept a process from naming another's, which gives it an answer that is not opaque whole, or from using it again, which puts the new answer in the place of the old one. Now **no number that a process chose reaches that store** (`resource::number_kept_answers`): the first process makes a new one for each request whose answer is to be kept, and the record of the process notes which of the process's numbers it stands for (`ProcessRecord::keep_answer`). The names in a request are translated through that note. So a process that names or uses another's number, or even the network's own, reaches nothing but its own answers. A name that is not in the note is taken out and the request goes on, so the network fetches the address as if there were no preload. It is not refused, because honest pages send such names: `Window::request_client` puts the document's whole map of preloads into every request, and a preload that a rule refused is in the map as well (`<link rel=preload href="file:...">`). Each of the page's later requests would be refused for it.
 
-The note is the record's own, holds 1,024 answers (`MOST_KEPT_ANSWERS`, the oldest forgotten first; a page that still names a forgotten one has the address fetched again), and goes with the process (`close`). A request that a rule refused is not noted. The network lets go of a kept answer when a request uses it; the note does not hear of that, and the name then finds nothing. **What this does not do:** the network keeps an answer that no request uses until the browser ends, also after the process is gone, and nothing bounds how many. That is the network's store and not the gate's.
+The note is the record's own, holds 1,024 answers (`MOST_KEPT_ANSWERS`, the oldest forgotten first; a page that still names a forgotten one has the address fetched again), and goes with the process (`close`). A request that a rule refused is not noted. The network lets go of a kept answer when a request uses it; the note does not hear of that, and the name then finds nothing. **The network's store (#752).** An answer that no request uses goes when its page goes (the constellation tells the network, `ForgetPreloadsOfPage`, which only the first process sends; the pages of a process that ends go the same way), and the store is bounded for each page and for all pages, the oldest going first (`components/net/fetch/preload_store.rs`). The page of a preload is what the process says, so it is the bounds for all pages that hold against a process that was taken over.
 
 **The other ways to send a request (#716).** The answers to `FetchRedirect` and to a `Fetch` in mode `navigate` are not filtered, and their addresses are believed (check 8). The network looks for a kept answer for neither, but the gate does not rely on that: a navigation whose client names one is refused (`resource::a_navigation_names_no_kept_answer`). Servo's own navigations name none. On the channels `WebSocket` and `Prefetch` the network sends the process no body.
 
@@ -849,7 +849,7 @@ The note is the record's own, holds 1,024 answers (`MOST_KEPT_ANSWERS`, the olde
 
 ### 4.2 One arm at a time
 
-A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 14 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:
+A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 15 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:
 
 | Arm made `Ok(())` | The test that fails |
 | --- | --- |
@@ -901,7 +901,7 @@ With nothing removed: default 15 passed, `--single-process` 7 passed, `--sandbox
 
 What a content process can send to the first process is what it holds the sending ends of (`InitialScriptState` in `components/shared/script/lib.rs`). **Checked** means that a rule above looks at the message and refuses it in some case; **by address** or **by origin** says what it looks at. **No** means that the message is passed on as it was before, which is the gap that is left.
 
-### 5.1 The network: `CoreResourceMsg` (35 messages), through the gate of `resource`
+### 5.1 The network: `CoreResourceMsg` (36 messages), through the gate of `resource`
 
 | Message | Checked | By |
 | --- | --- | --- |
@@ -909,7 +909,7 @@ What a content process can send to the first process is what it holds the sendin
 | `SetCookieForUrl`, `SetCookiesForUrl`, `GetCookieStringForUrl`, `GetCookiesForUrl` | **Yes** | the site of the address (1) |
 | `SetCookieForUrlAsync`, `GetCookieDataForUrlAsync`, `GetAllCookieDataForUrlAsync` | **Yes** | the site of the address (1), and a cookie listener that the process registered (20) |
 | `NewCookieListener` | **Yes** | the site of the address (1), and a number that no other process registered, in the process's own namespace (20) |
-| `DeleteCookie`, `EmbedderGetCookiesForUrl`, `EmbedderSetCookieForUrl`, `EmbedderClearCookies`, `EmbedderClearSessionCookies`, `DeleteCookiesForSites`, `DeleteCookies`, `DeleteSessionCookies`, `ListCookies`, `GetCacheEntries`, `ClearCache`, `StoreCacheToDisk`, `CollectMemoryReport`, `Exit` | **Yes** | refused from a content process (6) |
+| `ForgetPreloadsOfPage`, `DeleteCookie`, `EmbedderGetCookiesForUrl`, `EmbedderSetCookieForUrl`, `EmbedderClearCookies`, `EmbedderClearSessionCookies`, `DeleteCookiesForSites`, `DeleteCookies`, `DeleteSessionCookies`, `ListCookies`, `GetCacheEntries`, `ClearCache`, `StoreCacheToDisk`, `CollectMemoryReport`, `Exit` | **Yes** | refused from a content process (6) |
 | `NetworkMediator` | **Yes** | the origin that it names (9) |
 | `Cancel`, `SetResponseBackpressure` | **Yes** | a request that the process made (19) |
 | `RemoveCookieListener` | **Yes** | a cookie listener that the process registered (20) |
