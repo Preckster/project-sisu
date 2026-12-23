@@ -43,9 +43,7 @@ mod descriptor_limit;
 /// would pass the limit, and one of them counts them.
 fn many_descriptors() -> MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Longer than the first process waits for a display list's data, and some room.
