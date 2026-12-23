@@ -50,7 +50,9 @@
       videos[i].pause();
     }
     await sleep(100);
-    expect("ended stays", ended.ended, true);
+    expect("ended stays (position, duration, readyState, paused, error)",
+      ended.ended || [ended.currentTime, ended.duration, ended.readyState, ended.paused,
+        ended.error && ended.error.code].join(" "), true);
     expect("its position", ended.currentTime, ended.duration);
     expect("its picture", picture(ended), "red");
     clear();

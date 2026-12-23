@@ -42,7 +42,7 @@ use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it.
-const PAGE_PATIENCE: Duration = Duration::from_secs(30);
+const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]

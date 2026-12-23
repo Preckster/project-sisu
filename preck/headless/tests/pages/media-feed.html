@@ -70,5 +70,6 @@
     clear();
   }
 
-  run("media feed", [feed]);
+  // Sixty times a video starts, which takes longer than the other pages.
+  run("media feed", [feed], 60000);
 </script>

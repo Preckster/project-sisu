@@ -104,7 +104,7 @@ function clear() {
 }
 
 // Runs the parts of a page one after another and writes what happened.
-function run(name, parts) {
+function run(name, parts, limit) {
   if (document.createElement("audio").canPlayType("audio/wav") === "") {
     // With `--sandbox` a content process decodes nothing (see media.html).
     out.textContent = name + ": all right, nothing is decoded here";
@@ -121,5 +121,5 @@ function run(name, parts) {
   // A page that is still not done says where it is instead of only running out of time.
   setTimeout(function () {
     if (out.textContent == "waiting") out.textContent = name + ": FAIL timed out at " + step;
-  }, 25000);
+  }, limit || 25000);
 }
