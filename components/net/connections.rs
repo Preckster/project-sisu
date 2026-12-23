@@ -411,10 +411,10 @@ pub(crate) async fn track<E>(
         if let Some(connected) = captured.connection_metadata().as_ref() {
             connected.get_extras(&mut extras);
         }
-        if let Some(handle) = extras.get::<ConnectionHandle>() {
-            if on.as_ref().is_none_or(|(id, _)| *id != handle.id) {
-                on = Some((handle.id, handle.begin_request()));
-            }
+        if let Some(handle) = extras.get::<ConnectionHandle>() &&
+            on.as_ref().is_none_or(|(id, _)| *id != handle.id)
+        {
+            on = Some((handle.id, handle.begin_request()));
         }
         polled
     })
