@@ -24,6 +24,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::download::{Action, State};
 use preck_shell::download_manager::Manager;
@@ -263,6 +266,7 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     let address = |name: &str| Url::parse(&format!("http://127.0.0.1:{port}/{name}")).unwrap();
 
     let folder = tempfile::tempdir().expect("a folder for the files");
+    processes::as_asked();
     let engine = Engine::new(|| {}, PhysicalSize::new(800, 600), 1.0, address("page"))
         .expect("the engine starts");
     let mut manager = Manager::new(

@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_blocker::hook::Hook;
 use preck_blocker::{Answer, Blocker, RequestKind};
@@ -237,6 +240,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
             off.load(Ordering::SeqCst)
         })
     });
+    processes::as_asked();
     let mut engine = Engine::with_blocker(
         || {},
         PhysicalSize::new(800, 600),

@@ -32,6 +32,9 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use iced::keyboard::{self, key};
 use preck_shell::engine::{Engine, Held, PageButton};
@@ -461,6 +464,7 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     let click = format!("http://127.0.0.1:{port}/click");
 
     let profile = tempfile::tempdir().expect("a folder for the profile");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),
