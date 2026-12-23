@@ -265,6 +265,11 @@ mod tests {
         preferences.network_proxy_mode = "manual".into();
         preferences.network_proxy_url = "http://proxy.invalid:3128".into();
         prefs::set(preferences.clone());
+        // Without a runtime there is no GeoClue backend at all, and the check below would say
+        // nothing.
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        let _runtime = (!net::async_runtime::async_runtime_initialized())
+            .then(net::async_runtime::init_async_runtime);
 
         assert_eq!(
             unless_proxied(|| panic!("the system was asked")),
@@ -276,6 +281,8 @@ mod tests {
         preferences.network_proxy_mode = "none".into();
         prefs::set(preferences);
         assert_eq!(unless_proxied(|| 1), Some(1));
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        assert!(DefaultGeolocationDelegate::default().backend().is_some());
         prefs::set(before);
     }
 }
