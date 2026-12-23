@@ -5,22 +5,22 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! How a WebSocket of a content process ends (issue #532): at a `Cancel`, before and after the
-//! server has answered, and at an action that cannot be read. Its own program: the tests run in
-//! multiprocess mode, which is a setting of the whole process.
+//! server has answered, and at an action that cannot be read.
 
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::{Sender, unbounded};
-use embedder_traits::{EventLoopWaker, GenericEmbedderProxy, WebResourceResponseMsg};
+use embedder_traits::WebResourceResponseMsg;
 use ipc_channel::ipc;
 use ipc_channel::router::ROUTER;
 use net::connector::CACertificates;
 use net::embedder::NetToEmbedderMsg;
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_core_resource_thread;
+use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestId, RequestMode};
 use net_traits::{CoreResourceMsg, FetchChannels, WebSocketDomAction, WebSocketNetworkEvent};
 use profile_traits::generic_callback::GenericCallback;
@@ -28,35 +28,16 @@ use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{self, CallbackSetter, GenericSender, lazy_callback};
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
-use servo_config::opts::{Opts, initialize_options};
 use servo_url::ServoUrl;
 use tempfile::TempDir;
 
+use crate::create_generic_embedder_proxy_and_receiver;
+
 const WAIT: Duration = Duration::from_secs(10);
-
-struct NoWaker;
-
-impl EventLoopWaker for NoWaker {
-    fn wake(&self) {}
-
-    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
-        Box::new(NoWaker)
-    }
-}
-
-fn multiprocess() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        initialize_options(Opts {
-            multiprocess: true,
-            ..Default::default()
-        })
-    });
-}
 
 /// A network thread with an embedder that lets every request go.
 fn network(directory: &TempDir) -> GenericSender<CoreResourceMsg> {
-    let (sender, embedder) = unbounded();
+    let (proxy, embedder) = create_generic_embedder_proxy_and_receiver();
     std::thread::spawn(move || {
         while let Ok(message) = embedder.recv() {
             if let NetToEmbedderMsg::WebResourceRequested(_, _, response) = message {
@@ -64,10 +45,6 @@ fn network(directory: &TempDir) -> GenericSender<CoreResourceMsg> {
             }
         }
     });
-    let proxy = GenericEmbedderProxy {
-        sender,
-        event_loop_waker: Box::new(NoWaker),
-    };
     let (profiler, _) = generic_channel::channel().unwrap();
     let (memory, _) = generic_channel::channel().unwrap();
     new_core_resource_thread(
@@ -96,7 +73,11 @@ fn connect(
         let _ = events.send(event.unwrap());
     })
     .unwrap();
-    let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+    let request = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(url.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
         .origin(url.origin())
         .pipeline_id(Some(TEST_PIPELINE_ID))
         .policy_container(Default::default())
@@ -134,7 +115,6 @@ fn wait_for_the_close(connection: &mut TcpStream) {
 
 #[test]
 fn test_cancel_closes_a_websocket_that_the_server_has_not_answered() {
-    multiprocess();
     let directory = TempDir::new().unwrap();
     let network = network(&directory);
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -148,7 +128,6 @@ fn test_cancel_closes_a_websocket_that_the_server_has_not_answered() {
 
 #[test]
 fn test_cancel_closes_an_open_websocket() {
-    multiprocess();
     let directory = TempDir::new().unwrap();
     let network = network(&directory);
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -173,7 +152,6 @@ fn test_an_unreadable_websocket_action_ends_the_websocket_and_not_the_router() {
     enum Raw {
         Ipc(ipc::IpcReceiver<u32>),
     }
-    multiprocess();
     let directory = TempDir::new().unwrap();
     let network = network(&directory);
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
