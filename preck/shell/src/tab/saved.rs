@@ -162,11 +162,13 @@ impl SavedTabs {
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('#') {
-                // The name may be empty, so the line's last tab character is not trimmed away.
-                within = None;
-                opened = group_of(line);
-                if opened.is_none() && trimmed != END {
-                    continue;
+                // Only the two lines of a group end one, a broken `#group` line too: any other
+                // line is passed over.
+                if trimmed == END || trimmed.split_whitespace().next() == Some(GROUP) {
+                    within = None;
+                    // The name may be empty, so the line's last tab character is not trimmed
+                    // away.
+                    opened = group_of(line);
                 }
             } else if !trimmed.is_empty() {
                 if let Some(group) = opened.take() {
@@ -277,6 +279,33 @@ mod tests {
                 tab("https://a.example/", Some(0)),
                 tab("https://b.example/", Some(1)),
                 tab("https://c.example/", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_understood_does_not_end_the_group_it_stands_in() {
+        // Before the first tab of the group, and between two of its tabs.
+        let saved = SavedTabs::read(
+            "#group\tblue\topen\tA\n#else\nhttps://a.example/\n#groups\nhttps://b.example/\n#end\n",
+        );
+        assert_eq!(saved.groups, [("A".to_owned(), Colour::Blue, false)]);
+        assert_eq!(
+            saved.tabs,
+            [
+                tab("https://a.example/", Some(0)),
+                tab("https://b.example/", Some(0))
+            ]
+        );
+        // A broken line of a group does end the one before it.
+        let saved = SavedTabs::read(
+            "#group\tblue\topen\tA\nhttps://a.example/\n#group\tred\topen\tB\nhttps://b.example/\n",
+        );
+        assert_eq!(
+            saved.tabs,
+            [
+                tab("https://a.example/", Some(0)),
+                tab("https://b.example/", None)
             ]
         );
     }
