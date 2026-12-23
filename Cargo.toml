@@ -462,11 +462,20 @@ opt-level = 3
 [profile.dev.package.tikv-jemalloc-sys]
 opt-level = 1
 
+# The build that people get: the whole program is optimised as one (issue #751;
+# docs/design/boa-speed.md, "Step 4"). It takes longer to build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # An optimized build for CI, to improve test runtime, but with debug assertions turned on.
+# It keeps Cargo's own two settings for a release build, so that it builds as fast as before.
 [profile.checked-release]
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
+lto = false
+codegen-units = 16
 
 # Disk-space is limited in CI, so we disabled features that are not needed for code coverage.
 # Locally using the default `dev` profile is perfectly fine.
