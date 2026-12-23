@@ -59,8 +59,8 @@ use crate::dom::rtcsessiondescription::RTCSessionDescription;
 use crate::dom::rtctrackevent::RTCTrackEvent;
 use crate::dom::window::Window;
 use crate::dom::{Promise, RootedPromise, TracedPromise};
+use crate::event_loop::script_thread::ScriptThread;
 use crate::realms::enter_auto_realm;
-use crate::script_thread::ScriptThread;
 use crate::tasks::task_source::SendableTaskSource;
 
 #[dom_struct]
