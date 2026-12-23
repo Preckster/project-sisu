@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! preck-js-measure [--no-jit] [--abort-ms N] [--loop-limit N] [--recursion-limit N] [--stack-limit N]
-//!                  [--error-chars N] [--prelude FILE]... [--after EXPR] FILE...
+//!                  [--error-chars N] [--prelude FILE]... [--after EXPR] [--count NAME]... FILE...
 //! ```
 //!
 //! - `--prelude FILE`: run before the timed files, not timed (the stand-in for the page).
@@ -29,12 +29,15 @@
 //! - `--short NAME` (repeatable) and `--short-divisor N` (default 20): the file called NAME gets
 //!   both limits divided by N. For repeating a measurement, so that a file that an earlier pass
 //!   stopped on every engine is stopped again without waiting as long.
+//! - `--count NAME` (repeatable): the step called NAME is run through the function `counted_step`, so that
+//!   `valgrind --tool=callgrind --toggle-collect='*counted_step*'` counts the instructions of these steps and
+//!   of nothing else (`docs/measurements/boa-speed/bench.py`). Without Valgrind it changes nothing.
 //!
 //! Output, one tab-separated line each:
 //!
 //! ```text
 //! ENGINE  <engine>  <jit|nojit|nojit-flag-ignored>
-//! RESULT  <file>  <ok|threw|aborted>  <milliseconds>  <parse milliseconds or ->  <error, 100 characters>
+//! RESULT  <file>  <ok|threw|aborted>  <milliseconds>  <parse milliseconds or ->  <error, 100 characters>  <processor milliseconds or ->
 //! PRINT   <line>
 //! ```
 //!
@@ -43,6 +46,9 @@
 
 use std::io::Write as _;
 use std::time::Duration;
+
+// Linked for the global allocator that it sets, the browser's own.
+use servo_allocator as _;
 
 #[cfg(all(feature = "boa", feature = "spidermonkey"))]
 compile_error!(
@@ -110,6 +116,26 @@ pub struct Config {
     pub short_divisor: u64,
 }
 
+/// Runs `step`. A function of its own, never inlined, because Callgrind finds it by its name (`--count`).
+#[inline(never)]
+fn counted_step(step: impl FnOnce() -> Outcome) -> Outcome {
+    step()
+}
+
+/// The processor time that all threads of this process have used so far. Unlike the clock, it does not
+/// run on while another program has the processor.
+#[cfg(unix)]
+fn processor_time() -> Option<Duration> {
+    nix::time::clock_gettime(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
+        .ok()
+        .map(Duration::from)
+}
+
+#[cfg(not(unix))]
+fn processor_time() -> Option<Duration> {
+    None
+}
+
 fn read_text(path: &str) -> String {
     match std::fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -141,6 +167,7 @@ fn main() {
     let mut preludes = Vec::new();
     let mut after = None;
     let mut files = Vec::new();
+    let mut counted = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         let mut value = |name: &str| {
@@ -166,6 +193,7 @@ fn main() {
             "--short-divisor" => {
                 config.short_divisor = value("--short-divisor").parse().expect("a number")
             },
+            "--count" => counted.push(value("--count")),
             "--prelude" => preludes.push(value("--prelude")),
             "--after" => after = Some(value("--after")),
             flag if flag.starts_with("--") => {
@@ -219,11 +247,24 @@ fn main() {
                 1
             };
             engine.set_limit_divisor(divisor);
-            let outcome = engine.eval(name, text, want_value);
-            let parse = outcome.parse.map_or_else(
-                || "-".to_owned(),
-                |d| format!("{:.3}", d.as_secs_f64() * 1000.0),
+            let cpu_before = processor_time();
+            let outcome = if counted.iter().any(|count| count == name) {
+                counted_step(|| engine.eval(name, text, want_value))
+            } else {
+                engine.eval(name, text, want_value)
+            };
+            let milliseconds = |time: Option<Duration>| {
+                time.map_or_else(
+                    || "-".to_owned(),
+                    |d| format!("{:.3}", d.as_secs_f64() * 1000.0),
+                )
+            };
+            let cpu = milliseconds(
+                processor_time()
+                    .zip(cpu_before)
+                    .map(|(after, before)| after.saturating_sub(before)),
             );
+            let parse = milliseconds(outcome.parse);
             let error = if want_value || outcome.kind == Kind::Ok {
                 String::new()
             } else {
@@ -231,7 +272,7 @@ fn main() {
             };
             let _ = writeln!(
                 out,
-                "RESULT\t{name}\t{}\t{:.3}\t{parse}\t{error}",
+                "RESULT\t{name}\t{}\t{:.3}\t{parse}\t{error}\t{cpu}",
                 outcome.kind.name(),
                 outcome.total.as_secs_f64() * 1000.0
             );

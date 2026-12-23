@@ -230,7 +230,7 @@ if want("env-http-only"):
 if want("noport"):
     run("noport", BOTH, "http://page.invalid/page", seconds=12)
 if want("pref"):
-    run("pref", {}, PAGE, prefs=(f"network_http_proxy_uri=http://{P}", f"network_https_proxy_uri=http://{P}"))
+    run("pref", {}, PAGE, prefs=("network_proxy_mode=manual", f"network_proxy_url=http://{P}"))
 if want("socks"):
     run("socks", {"http_proxy": f"socks5://{P}", "https_proxy": f"socks5h://{P}"}, PAGE, seconds=12)
 if want("bad-scheme"):

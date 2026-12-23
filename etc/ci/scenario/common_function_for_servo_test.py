@@ -317,8 +317,8 @@ def start_servo(
         )
         if options.use_mitmproxy.should_servo_proxy():
             cmd_str += (
-                f" --psn=--pref=network_https_proxy_uri=http://127.0.0.1:{MITMPROXY_PORT}"
-                f" --psn=--pref=network_http_proxy_uri=http://127.0.0.1:{MITMPROXY_PORT}"
+                " --psn=--pref=network_proxy_mode=manual"
+                f" --psn=--pref=network_proxy_url=http://127.0.0.1:{MITMPROXY_PORT}"
                 " --psn=--ignore-certificate-errors"
             )
         if options.session_history_max_length is not None:
@@ -330,8 +330,8 @@ def start_servo(
     if options.use_mitmproxy.should_servo_proxy():
         command.extend(
             [
-                f"--pref=network_https_proxy_uri=http://127.0.0.1:{MITMPROXY_PORT}",
-                f"--pref=network_http_proxy_uri=http://127.0.0.1:{MITMPROXY_PORT}",
+                "--pref=network_proxy_mode=manual",
+                f"--pref=network_proxy_url=http://127.0.0.1:{MITMPROXY_PORT}",
                 "--ignore-certificate-errors",
             ]
         )
