@@ -27,10 +27,15 @@ use crate::protocol::{Event, FromMedia, TimeRanges, ToMedia};
 use crate::rules::{self, Held, Reason, Refusals};
 use crate::{FRAMES_IN_FLIGHT, MAX_RANGES, MAX_TEXT, MAX_TRACKS, POOL_BLOCKS};
 
-/// How long the server waits for a message before it looks after its players again.
+/// How soon the server looks again after a player that has not taken all that waits for it.
 const TICK: Duration = Duration::from_millis(20);
+/// The longest wait before a player that is not playing is offered its bytes again.
+const SLOWEST_TICK: Duration = Duration::from_secs(1);
 /// How often the buffered and seekable ranges are asked for.
 const RANGES_EVERY: Duration = Duration::from_millis(250);
+/// How many times in a row the ranges of a player that is not playing are the same before
+/// nobody asks again, until the next message about it.
+const QUIET_ROUNDS: u8 = 4;
 
 /// Where the server and the threads of its players write.
 struct Out(Mutex<IpcSender<FromMedia>>);
@@ -262,6 +267,9 @@ struct Live {
     /// Whether bytes have come, so that there is something to ask the ranges of.
     fed: bool,
     ranges: (TimeRanges, TimeRanges),
+    playing: bool,
+    /// How often the ranges were the same since the last message about this player.
+    quiet: u8,
 }
 
 impl Live {
@@ -304,19 +312,32 @@ impl Live {
                 Ok(()) => {},
             }
             self.pushes.pop_front();
+            // What it took may change the ranges, however late it takes it.
+            self.quiet = 0;
             self.shared.out.send(FromMedia::Taken {
                 player: self.shared.number,
             });
         }
-        if std::mem::take(&mut self.end) &&
-            let Err(error) = self.player.lock().unwrap().end_of_stream()
-        {
-            log::warn!("preck-media: could not end the stream: {error:?}");
+        if std::mem::take(&mut self.end) {
+            self.quiet = 0;
+            if let Err(error) = self.player.lock().unwrap().end_of_stream() {
+                log::warn!("preck-media: could not end the stream: {error:?}");
+            }
         }
     }
 
+    /// Whether bytes or the end wait to be given to the player.
+    fn waits(&self) -> bool {
+        !self.pushes.is_empty() || self.end
+    }
+
+    /// Whether the ranges may still change without a message that says so.
+    fn watches_ranges(&self) -> bool {
+        self.fed && (self.playing || self.quiet < QUIET_ROUNDS)
+    }
+
     fn report_ranges(&mut self) {
-        if !self.fed {
+        if !self.watches_ranges() {
             return;
         }
         let ranges = {
@@ -331,7 +352,10 @@ impl Live {
             };
             (pairs(player.buffered()), pairs(player.seekable()))
         };
-        if ranges != self.ranges {
+        if ranges == self.ranges {
+            self.quiet = self.quiet.saturating_add(1);
+        } else {
+            self.quiet = 0;
             self.ranges = ranges;
             self.shared.out.send(FromMedia::Buffered {
                 player: self.shared.number,
@@ -374,6 +398,21 @@ fn number_of(message: &ToMedia) -> Option<u32> {
 }
 
 impl Server<'_> {
+    /// How long there is nothing to do if no message comes; `None` is until one does. Frames and
+    /// events are sent by the players' own threads and need no turn of this one.
+    fn wait(&self, retry: Duration) -> Option<Duration> {
+        self.players
+            .values()
+            .filter_map(|live| {
+                let feed = live
+                    .waits()
+                    .then_some(if live.playing { TICK } else { retry });
+                let ranges = live.watches_ranges().then_some(RANGES_EVERY);
+                feed.into_iter().chain(ranges).min()
+            })
+            .min()
+    }
+
     fn handle(&mut self, message: ToMedia) {
         let number = number_of(&message);
         let held = number.and_then(|number| self.players.get(&number).map(Live::held));
@@ -399,10 +438,18 @@ impl Server<'_> {
         let Some(live) = self.players.get_mut(&number) else {
             return;
         };
+        live.quiet = 0;
         let result = match message {
-            ToMedia::Play { .. } => live.player.lock().unwrap().play(),
-            ToMedia::Pause { .. } => live.player.lock().unwrap().pause(),
+            ToMedia::Play { .. } => {
+                live.playing = true;
+                live.player.lock().unwrap().play()
+            },
+            ToMedia::Pause { .. } => {
+                live.playing = false;
+                live.player.lock().unwrap().pause()
+            },
             ToMedia::Stop { .. } => {
+                live.playing = false;
                 live.drop_pushes();
                 live.player.lock().unwrap().stop()
             },
@@ -507,6 +554,8 @@ impl Server<'_> {
                 end: false,
                 fed: false,
                 ranges: Default::default(),
+                playing: false,
+                quiet: 0,
             },
         );
     }
@@ -535,10 +584,20 @@ pub fn serve(
         refusals,
     };
     let mut ranges_asked = Instant::now();
+    // How long a player that is not playing is left alone before it is offered its bytes again.
+    let mut retry = TICK;
     loop {
-        match from_content.try_recv_timeout(TICK) {
-            Ok(message) => server.handle(message),
-            Err(TryRecvError::Empty) => {},
+        let message = match server.wait(retry) {
+            Some(wait) => from_content.try_recv_timeout(wait),
+            // Nothing to do until the content process says something.
+            None => from_content.recv().map_err(TryRecvError::IpcError),
+        };
+        match message {
+            Ok(message) => {
+                retry = TICK;
+                server.handle(message);
+            },
+            Err(TryRecvError::Empty) => retry = (retry * 2).min(SLOWEST_TICK),
             Err(TryRecvError::IpcError(IpcError::SerializationError(error))) => {
                 server.refusals.refuse(None, error);
             },

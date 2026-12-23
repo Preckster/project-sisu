@@ -9,12 +9,18 @@
 mod common;
 
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use common::*;
 use ipc_channel::ipc;
-use preck_media::{FromMedia, MAX_PLAYERS, MAX_PUSH, Timeouts, ToMedia};
+use malloc_size_of_derive::MallocSizeOf;
+use preck_media::{
+    FromMedia, MAX_BACKLOG, MAX_PLAYERS, MAX_PUSH, MAX_PUSHES_IN_FLIGHT, Timeouts, ToMedia,
+};
+use servo_base::generic_channel::GenericCallback;
 use servo_media::{Backend, SupportsMediaType};
+use servo_media_player::video::{VideoFrame, VideoFrameRenderer};
 use servo_media_player::{PlaybackState, PlayerError, PlayerEvent, StreamType};
 use servo_media_traits::ClientContextId;
 
@@ -114,7 +120,8 @@ fn bytes_arrive_whole_and_in_order_while_the_player_is_full() {
     handle.full.store(true, Ordering::SeqCst);
     let mut sent = Vec::new();
     let sizes = [3, MAX_PUSH * 2 + 5, 1, 1, MAX_PUSH - 1, 7].into_iter();
-    for (number, size) in sizes.cycle().take(40).enumerate() {
+    // 15 MiB, less than `MAX_BACKLOG`: more than may be in flight, and none of it refused.
+    for (number, size) in sizes.cycle().take(30).enumerate() {
         let piece: Vec<u8> = (0..size).map(|at| (at + number) as u8).collect();
         sent.extend_from_slice(&piece);
         let player = element.player.lock().unwrap();
@@ -261,6 +268,92 @@ fn a_server_that_ends_gives_every_player_an_error_at_once() {
     assert!(matches!(late.events.try_recv(), Ok(PlayerEvent::Error(_))));
     // And each only once.
     assert!(elements[0].events.try_recv().is_err());
+}
+
+/// A renderer that panics at its first frame.
+#[derive(MallocSizeOf)]
+struct PanicScreen;
+
+impl VideoFrameRenderer for PanicScreen {
+    fn render(&mut self, _: VideoFrame) {
+        panic!("a renderer that panics");
+    }
+}
+
+#[test]
+fn a_reader_that_panics_gives_every_player_an_error() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let (sender, events) = mpsc::channel();
+    let callback = GenericCallback::new(move |event| {
+        let _ = sender.send(event.unwrap());
+    })
+    .unwrap();
+    let _broken = backend.create_player(
+        &ClientContextId::build(1, 1),
+        StreamType::Seekable,
+        callback,
+        Some(Arc::new(Mutex::new(PanicScreen))),
+        None,
+        Box::new(NoGl),
+    );
+    let other = Element::new(&backend, 2, StreamType::Seekable);
+    world.player(1);
+    world.player(0).draw(frame(2, 2, 1));
+
+    assert!(matches!(
+        events.recv_timeout(PATIENCE),
+        Ok(PlayerEvent::Error(_))
+    ));
+    other.wait_for_error();
+    // A player made afterwards is told at once.
+    let late = Element::new(&backend, 1, StreamType::Seekable);
+    assert!(matches!(late.events.try_recv(), Ok(PlayerEvent::Error(_))));
+}
+
+/// Pushes pieces of 1 MiB and returns how many were taken. Every other one is refused because
+/// enough waits.
+fn push_pieces(element: &Element, pieces: usize) -> usize {
+    let mut taken = 0;
+    for _ in 0..pieces {
+        match element.player.lock().unwrap().push_data(vec![7; MAX_PUSH]) {
+            Ok(()) => taken += 1,
+            Err(error) => assert_eq!(error, PlayerError::EnoughData),
+        }
+    }
+    taken
+}
+
+#[test]
+fn what_waits_for_a_player_that_takes_nothing_is_bounded() {
+    let (to_media, from_media, world, refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let element = Element::new(&backend, 1, StreamType::Stream);
+    let handle = world.player(0);
+    handle.full.store(true, Ordering::SeqCst);
+
+    // 100 MiB of a live stream that is paused: what is sent and not answered, and what waits.
+    let taken = push_pieces(&element, 100);
+    assert_eq!(taken, MAX_PUSHES_IN_FLIGHT + MAX_BACKLOG / MAX_PUSH);
+    // No error, of either end.
+    assert!(element.events.try_recv().is_err());
+    assert_eq!(refusals.count() + backend.refusals().count(), 0);
+
+    // What was taken arrives, and then there is room again.
+    handle.full.store(false, Ordering::SeqCst);
+    until("the bytes", || {
+        handle.received.lock().unwrap().len() == taken * MAX_PUSH
+    });
+    until("room", || push_pieces(&element, 1) == 1);
+
+    // One piece that is larger than the bound is taken when nothing waits.
+    let second = Element::new(&backend, 1, StreamType::Stream);
+    let whole = vec![3; MAX_BACKLOG + MAX_PUSH];
+    second.player.lock().unwrap().push_data(whole).unwrap();
+    let handle = world.player(1);
+    until("the large piece", || {
+        handle.received.lock().unwrap().len() == MAX_BACKLOG + MAX_PUSH
+    });
 }
 
 #[test]

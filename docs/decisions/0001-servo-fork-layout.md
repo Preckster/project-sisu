@@ -633,7 +633,7 @@ cargo metadata --locked --format-version 1 > /dev/null  # the lock file still fi
 
 | Fork, and what `dev` pins | When a merge of Servo has to move it | How |
 | --- | --- | --- |
-| `Preckster/stylo`, branch `preck-main` (new, for [#664](https://github.com/preck-dev/project-sisu/issues/664); `dev` pins Servo's Stylo until that lands) | **Each time that Servo changes the `rev` of Stylo**, which it did seven times between 9 and 18 December | See below |
+| `Preckster/stylo`, branch `preck-main` (for [#664](https://github.com/preck-dev/project-sisu/issues/664): `-webkit-line-clamp`, which Stylo has for Gecko only) | **Each time that Servo changes the `rev` of Stylo**, which it did seven times between 9 and 18 December | See below |
 | `Preckster/webrender`, branch `preck-0.70` ([`fonts-skrifa.md`](../design/fonts-skrifa.md)) | When Servo asks for another version of WebRender. A `[patch]` for a version that nobody asks for is ignored with only a warning, and FreeType would be back | A new branch from that release, each topic that is still needed applied again |
 | `Preckster/ipc-channel`, branch `preck-0.23.1` ([0004](0004-windows-transport.md)) | When Servo asks for another version of `ipc-channel` | The same |
 | `Preckster/boa`, branch `preck-0.22` ([0003](0003-boa-and-wasmtime.md)) | Not by Servo's version of anything, but its ICU4X range has to hold what SpiderMonkey asks for (0003, section 1) | A topic in the fork, then the pin |

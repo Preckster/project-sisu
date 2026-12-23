@@ -23,6 +23,7 @@
 *.gitignore | `.gitignore` files cannot hold the header
 *.json | JSON data
 *.csv | CSV data
+tests/wpt/mozilla/tests/*.headers | the HTTP headers that the test server sends with the file beside it, one per line; it has no comments, so a header would be sent too
 docs/design/*/results/* | result files: what a measurement or a test run printed, kept beside the document that reports it
 docs/measurements/*/results/* | result files: what a measurement printed, kept beside the report; figures.py reads them, so they carry no header
 docs/design/*/model/expected.txt | expected output that a model's own run is compared with

@@ -649,6 +649,13 @@ fn about_a_page_of_another_process(record: &ProcessRecord, message: &mut Message
     }
 }
 
+/// Whether the process had the right to send `message`, which was read after its record was
+/// closed ([`crate::gate::Late`]): [`check`], of the message as [`rule`] would look at it.
+pub(crate) fn late(record: &ProcessRecord, message: &mut Message) -> bool {
+    about_a_page_of_another_process(record, message);
+    check(record, message).is_ok()
+}
+
 /// Whether a worker's manager process may send `message` to the constellation (check 37, F11 (b)
 /// and F21). A manager runs the script of workers, which is as much of a page's as the web
 /// platform gives it: message ports, broadcast channels, the animation frames of a dedicated

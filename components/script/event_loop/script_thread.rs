@@ -447,6 +447,9 @@ pub struct ScriptThread {
     #[no_trace]
     privileged_urls: Vec<ServoUrl>,
 
+    /// Whether no proxy is set (XP12).
+    connection_is_direct: bool,
+
     #[cfg(feature = "devtools")]
     devtools_state: DevtoolsState,
 
@@ -1088,6 +1091,7 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
+                    connection_is_direct: state.connection_is_direct,
                     this: weak_script_thread.clone(),
                     #[cfg(feature = "devtools")]
                     devtools_state: Default::default(),
@@ -3417,6 +3421,37 @@ impl ScriptThread {
         metadata.map(|meta| self.load(cx, meta, load, origin, inherited_cookie_url))
     }
 
+    /// The load of `pipeline_id` was cancelled before any answer came, by the embedder (a content
+    /// blocker, for example), so it never gets a [`Document`]. If it was to be shown in a frame,
+    /// the frame keeps the document it has, and the page around it must not wait for the load any
+    /// longer: tell the constellation, as `Window::stop_loading` does, and give the load up.
+    pub(crate) fn handle_page_load_cancelled(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        parent_pipeline_id: Option<PipelineId>,
+    ) {
+        // A load is also cancelled when its pipeline is closed. Then nothing waits for it.
+        if parent_pipeline_id.is_none() || self.task_queue.is_pipeline_closed(&pipeline_id) {
+            return;
+        }
+        // The order matters: `AbortLoadUrl` closes the pipeline, and the constellation finds the
+        // frame that `LoadFinished` is about by the pipeline.
+        for message in [
+            ScriptToConstellationMessage::LoadFinished {
+                aborted: true,
+                initial_about_blank: false,
+            },
+            ScriptToConstellationMessage::AbortLoadUrl,
+        ] {
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                message,
+            ));
+        }
+    }
+
     /// Handles a request for the window title.
     fn handle_get_title_msg(&self, pipeline_id: PipelineId) {
         let Some(document) = self.documents.borrow().find_document(pipeline_id) else {
@@ -4808,6 +4843,11 @@ impl ScriptThread {
             return;
         };
         document.event_handler().handle_refresh_cursor(cx);
+    }
+
+    /// Whether no proxy is set (XP12). Without a script thread to ask, the answer is no.
+    pub(crate) fn connection_is_direct() -> bool {
+        with_script_thread(|script_thread| script_thread.connection_is_direct)
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {
