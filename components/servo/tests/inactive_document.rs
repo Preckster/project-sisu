@@ -56,11 +56,14 @@ fn answer_of_old_document(parent_style: &str, collect_parent: bool, query: &str)
     ));
     wait("window.loaded");
     if collect_parent {
+        // The parent is removed before the child leaves it. A change to a parent that is still
+        // in the document marks it for restyling, and a document that is no longer restyled
+        // may then keep it.
         run("(() => { \
                const parent = old.body.firstChild; \
                window.ref = new WeakRef(parent); \
-               old.body.append(child); \
                parent.remove(); \
+               old.body.append(child); \
              })()");
         wait("TestUtils.gc(), window.ref.deref() === undefined");
     }
