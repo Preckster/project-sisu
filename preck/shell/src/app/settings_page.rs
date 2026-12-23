@@ -75,7 +75,11 @@ impl App {
                 self.scroll_settings_to_keyboard(),
             ]);
         }
-        if self.tabs.active().content != Content::Settings || self.settings.is_none() {
+        // "About" names a category, so it is opened there also in a tab that shows the page.
+        if self.tabs.active().content != Content::Settings ||
+            self.settings.is_none() ||
+            at == OpenAt::About
+        {
             self.show_settings(at);
         }
         Task::batch([

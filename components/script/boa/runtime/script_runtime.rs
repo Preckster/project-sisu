@@ -27,7 +27,7 @@
 //! | `InitConsumeStreamCallback(consume_stream, report_stream_error)` | **None**: `WebAssembly.compileStreaming` is milestone 8's. [`StreamConsumer`] is here because `trace.rs` names the type. |
 //! | `JobQueue::new()`, `set_on_context`, `SetPromiseRejectionTrackerCallback(promise_rejection_tracker)` | The executor and the rejection hook that the context was made with (`js::jobs`): a job queue that [`job_queue`](super::job_queue) runs at a microtask checkpoint, and a hook that writes down what the engine tells the host about rejected promises. The promises it is told about are read into the global's state at each checkpoint (`start_rejection_tracker`, `notify_rejection_tracker`: issue 8, `boa/promise`). |
 //! | `RegisterScriptEnvironmentPreparer(invoke_script_environment_preparer)` (the engine runs a Rust closure in a script's settings) | **None**: Boa calls into Rust only from native functions, which are given the context and whose caller entered the settings (`run_a_script`). |
-//! | `EnsureModuleHooksInitialized` | **None** here: modules are milestone 6c's (`ModuleLoader` of the context). |
+//! | `EnsureModuleHooksInitialized` | `js::jobs::refuse_modules_with`: every `import()` rejects. Modules are milestone 6c's (`ModuleLoader` of the context). |
 //! | `set_gc_zeal_options` (`debugmozjs`) | `js_mem_gc_zeal_level` above 0 in a debug build: the collector collects at every allocation (`js::dom::collect_at_every_allocation`, milestone 2). SpiderMonkey's frequency has no counterpart: it is every allocation or none. |
 //! | `ContextOptionsRef`: asm.js, WebAssembly, `asyncStackCaptureDebuggeeOnly` | **None**: Boa has no asm.js; WebAssembly is Wasmtime's (milestone 8); async stacks are for the debugger, which is not built on Boa (D7). |
 //! | `JS_SetGlobalJitCompilerOption`, `JS_SetOffthreadIonCompilationEnabled`, `SetProcessBuildIdOp`, `DisableJitBackend` | **None**: Boa has no JIT and no machine code. |
@@ -54,6 +54,7 @@ use servo_config::pref;
 
 use crate::ScriptThread;
 use crate::boa::promise::start_rejection_tracker;
+use crate::boa::scripting::refuse_import;
 use crate::dom::bindings::refcounted::LivePromiseReferences;
 use crate::dom::globalscope::GlobalScope;
 use crate::engine::handle::current_js_engine_handle;
@@ -114,6 +115,8 @@ impl Runtime {
         // `SetPromiseRejectionTrackerCallback`: the hook keeps the promises it is told about, and the checkpoint
         // reads them (issue 8, `boa/promise`).
         start_rejection_tracker(cx);
+        // Modules are milestone 6c's: `import()` rejects.
+        js::jobs::refuse_modules_with(cx, refuse_import);
         limits::apply(cx);
         // SpiderMonkey's `set_gc_zeal_options`, with `debugmozjs`.
         if cfg!(debug_assertions) && pref!(js_mem_gc_zeal_level) > 0 {

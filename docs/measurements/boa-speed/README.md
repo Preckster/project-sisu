@@ -11,11 +11,13 @@ The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561
 | File | What it is |
 | --- | --- |
 | `bench.py` | The benchmark: `freeze`, `run` and `report`. Its first lines say how it works |
-| `frozen.tsv` | The frozen list: every script of the 108 heavy sites with its size, its SHA-256 sum, how it ended on each engine, and whether it counts |
+| `frozen.tsv` | The frozen list: every script of the 99 heavy sites with its size, its SHA-256 sum, how it ended on each engine, and whether it counts |
 | `baseline.tsv` | The baseline, one row for each run, engine, measure and site |
+| `frozen-20261222.tsv`, `baseline-20261222.tsv` | The same two for the first recording, which is lost: 108 heavy sites. Steps 1 and 2 were measured on it |
 | `step1-ten-sites.tsv`, `step1-ten-sites-counted.tsv` | Step 1, topic by topic, on ten sites: the runs in turns, and one run with the instructions counted on three of the ten. `before` is `a15823b0`; `scope`, `copies`, `lexer`, `binary` and `walk` are one topic each, `all` is the five together |
 | `steps-108-sites.tsv` | All 108 sites and the hot loops, in turns: `before`, `four` (step 1 as it was merged) and `next` (steps 1 and 2) |
 | `step2-loops.tsv` | Step 2, topic by topic, on the hot loops (and one site): `four` is step 1, `json`, `regexp` and `index` are `four` with one topic, `next` has all three |
+| `step3-all-sites.tsv`, `step3-counted.tsv` | Step 3 on the second recording, in turns: all 99 sites and the hot loops, and one run with the instructions counted on three sites. `before` is `a15823b0`, `off` has steps 1 and 2, `late` has step 3 as well |
 | `profile.py` | Adds up Callgrind's files: by phase, by kind of work, by function |
 | `overlap.py` | How much script is the same file on several sites, on another day, or in a public package |
 | `function-overlap/` | The same for single functions, with and without the names a minifier chose. `--library` takes the functions that every second site shares and looks for them on the other heavy sites. `--skim` holds a search for the ends of functions without a grammar (`skim.rs`) against the parser. `--check` does it with a check of the whole syntax that makes no tree (`check.rs`), on the scripts as they are and with one token changed, and `--test262` runs that check on Test262. It has a workspace of its own, so the browser's build does not see it |
@@ -28,7 +30,9 @@ A site is named by its position in [`compatibility-target-sites.csv`](../compati
 
 The scripts belong to the sites. They are kept outside the repository and never committed; `frozen.tsv` holds only sizes and sums.
 
-`../boa-vs-spidermonkey/record_sites.py` makes a recording. Sites change every day, so **a new recording is another benchmark**: `bench.py run` refuses scripts that are not those of `frozen.tsv`. If the recording of 22 December 2026 is lost, record again, run `bench.py freeze`, and measure the baseline again with the Boa of the baseline (the fork's commit `a15823b0`) before anything is compared.
+`../boa-vs-spidermonkey/record_sites.py` makes a recording. Sites change every day, so **a new recording is another benchmark**: `bench.py run` refuses scripts that are not those of `frozen.tsv`. If the recording is lost, record again, run `bench.py freeze`, and measure the baseline again with the Boa of the baseline (the fork's commit `a15823b0`) before anything is compared.
+
+That has happened once: the recording of 22 December 2026 is lost, except for positions 21, 53 and 135.
 
 ## Run it
 

@@ -115,7 +115,7 @@ This is the description of issue #117 ([`shell.md`](../../shell.md#keyboard-focu
 5. the zoom button inside the field, only while the page's zoom is not the default ([rule PZ5 of find and zoom](find-and-zoom.md));
 6. the star inside the field, but not a greyed one, as with any button that cannot be pressed ([rule BK1 of the bookmarks](bookmarks.md); the star is drawn in every state, BK4);
 7. the downloads button, from the first download of the window ([rule DL5](downloads.md));
-8. the menu button, which ends the toolbar ([rule MN1 of the menu](menu.md)); the window has none until the menu is built;
+8. the menu button, which ends the toolbar ([rule MN1 of the menu](menu.md)); while the menu is open, Tab goes round its controls only (rule MN11);
 9. the buttons of the line under the toolbar, while one is shown ([rule NK6 of the pages for a broken site](broken-site.md));
 10. the find bar, while it is open: its field, then "Previous match", "Next match" and "Close find bar", those of them that can be pressed ([rule FP3 of find and zoom](find-and-zoom.md));
 11. the button that closes the card of a notification, while one is shown;

@@ -195,6 +195,9 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
     )
     .expect("the engine starts");
     load(&engine);
+    // The window's engine tells pages what is on the screen (issue #656): a preference that
+    // `Engine::new` switches on, checked here because the engine starts once in a process.
+    assert_eq!(read(&engine, "typeof IntersectionObserver"), "function");
 
     // 1. Ctrl+F: the bar opens. Typing finds the first of three matches, and it is selected.
     let mut bar = Bar::default();

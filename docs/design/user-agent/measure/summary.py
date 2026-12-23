@@ -8,7 +8,10 @@
 
 """Sums up the runs of curl_sites.py and run_sites.py.
 
-Usage: summary.py OUT_DIR [--also OUT_DIR2] [--markdown] [--positions]
+Usage: summary.py OUT_DIR [--also OUT_DIR2] [--reference MODE] [--markdown] [--positions]
+
+--reference names the mode that the others are compared with (without it, `firefox`);
+its second load is the mode with a `2` behind the name.
 
 Reads OUT_DIR/curl.jsonl and OUT_DIR/results-*.jsonl. With --also, a finding counts
 only if a second, separate run shows a finding of the same kind for the same site and
@@ -35,6 +38,8 @@ and is not counted against any candidate. For each other mode, per site, it find
   engine (what the scripts do, in preck-headless)
     lost      the page loaded under the reference and did not under the mode (a
               failure that `firefox2` shows too is the machine's, and is not counted)
+    gained    the page did not load under either load of the reference and did
+              under the mode
     address   it ended on another host or path than the reference
     title     the title is not the reference's, and the reference's two loads agree
     shrunk    the text is under half the reference's, with the reference's two loads
@@ -117,6 +122,8 @@ def engine_findings(rows: dict[str, dict[str, dict]], modes: list[str]) -> dict[
                 continue
             if ref["exit"] == 0 and again["exit"] == 0 and row["exit"] != 0:
                 found[position][mode].append(f"lost: {row['error'][:80]}")
+            if ref["exit"] != 0 and again["exit"] != 0 and row["exit"] == 0:
+                found[position][mode].append(f"gained: {ref['error'][:80]}")
             if ref["exit"] == 0 and again["exit"] == 0 and row["exit"] == 0:
                 if where(row["final_url"]) != where(ref["final_url"]) and where(ref["final_url"]) == where(
                     again["final_url"]
@@ -169,6 +176,11 @@ def main() -> None:
     if "--also" in sys.argv:
         also = sys.argv[sys.argv.index("--also") + 1]
         args = [a for a in args if a != also]
+    if "--reference" in sys.argv:
+        global REFERENCE, REPEAT
+        reference = sys.argv[sys.argv.index("--reference") + 1]
+        args = [a for a in args if a != reference]
+        REFERENCE, REPEAT = reference, f"{reference}2"
     if len(args) != 1:
         sys.exit(__doc__)
     out = args[0]

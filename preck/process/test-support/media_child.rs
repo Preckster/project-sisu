@@ -29,7 +29,7 @@ mod linux {
     };
     use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
 
-    use crate::media_probe::{BEFORE_VARIABLE, Tries};
+    use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, Tries};
 
     /// The lockdown with something done before it, as the test asks.
     struct Hook {
@@ -280,6 +280,20 @@ mod linux {
         // SAFETY: `socket` takes only numbers.
         let made = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
         report.add("socket AF_INET stream", descriptor(made));
+        // The x32 interface (bit 30 of the number) reaches no socket either.
+        #[cfg(target_arch = "x86_64")]
+        {
+            // SAFETY: `socket` takes only numbers.
+            let made = unsafe {
+                libc::syscall(
+                    0x4000_0000 | libc::SYS_socket,
+                    libc::AF_INET,
+                    libc::SOCK_STREAM,
+                    0,
+                )
+            };
+            report.add("socket x32", call(made));
+        }
         for (name, kind) in [
             ("stream", libc::SOCK_STREAM),
             ("datagram", libc::SOCK_DGRAM),
@@ -629,12 +643,39 @@ mod linux {
     }
 
     /// Ask for more than the limits give.
-    fn time_and_size(report: &mut Report) {
+    fn time_and_size(report: &mut Report, tries: &Tries) {
         report.add("map 256 MiB", map(256 << 20, libc::PROT_READ).map(|_| ()));
         report.add("map 64 GiB", map(64 << 30, libc::PROT_READ).map(|_| ()));
+        // Only where the test asks: these threads count against every other process of the user
+        // that runs without a user namespace.
+        let Some(when) = &tries.threads_when else {
+            return;
+        };
+        when.recv().expect("the test says when");
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a valid place for the answer.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut limit) },
+            0
+        );
+        report.0.push(format!("thread limit: {}", limit.rlim_cur));
+        report
+            .0
+            .push(format!("hard thread limit: {}", limit.rlim_max));
+        // One thread more than the limit: with its own alone the process is then over it, however
+        // many threads other programs end meanwhile. The cap is for a limit that was not set.
+        // SAFETY: `getuid` takes no arguments.
+        let most = if unsafe { libc::getuid() } == 0 {
+            0
+        } else {
+            limit.rlim_cur.saturating_add(1).min(20_000) as usize
+        };
         let mut threads = Vec::new();
         let mut failure = Ok(());
-        while threads.len() < 200 {
+        while threads.len() < most {
             match std::thread::Builder::new()
                 .stack_size(64 * 1024)
                 .spawn(std::thread::park)
@@ -687,12 +728,33 @@ mod linux {
         }
     }
 
+    /// Be another program of the user's with many threads: start them, say so, and keep them
+    /// until the test ends this process or closes its input.
+    fn hold_threads(count: usize) {
+        for _ in 0..count {
+            std::thread::Builder::new()
+                .stack_size(64 * 1024)
+                .spawn(|| {
+                    loop {
+                        std::thread::park();
+                    }
+                })
+                .expect("a thread");
+        }
+        println!("ready");
+        let _ = io::stdin().read_to_end(&mut Vec::new());
+    }
+
     pub fn main() {
         let mut arguments = std::env::args().skip(1);
         let (Some(flag), Some(token)) = (arguments.next(), arguments.next()) else {
             eprintln!("usage: preck-process-media-child {CONTENT_PROCESS_ARGUMENT} <token>");
             exit(2);
         };
+        if flag == HOLD_THREADS_ARGUMENT {
+            hold_threads(token.parse().expect("a number of threads"));
+            return;
+        }
         if flag != CONTENT_PROCESS_ARGUMENT {
             eprintln!("not a child: {flag}");
             exit(2);
@@ -763,7 +825,7 @@ mod linux {
         sockets(report, tries);
         memory(report);
         other_calls(report, tries.test_process);
-        time_and_size(report);
+        time_and_size(report, tries);
     }
 }
 

@@ -28,13 +28,17 @@ use embedder_traits::JavaScriptEvaluationError;
 use embedder_traits::resources::ResourceBytes;
 use layout::LayoutFactoryImpl;
 use net::image_cache::ImageCacheFactoryImpl;
+use pixels::DefaultImageCodec;
 use script::test::real_window::{RealWindow, Target, with_a_script_thread, with_a_window};
 
 /// Runs `test` in a real `Window` for `about:blank` (see the module's documentation).
 fn in_a_window(test: impl FnOnce(&mut RealWindow) + Send + 'static) {
     with_a_window(
         Arc::new(LayoutFactoryImpl()),
-        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        )),
         test,
     );
 }
@@ -639,7 +643,10 @@ fn elements_that_share_an_id_are_found_in_tree_order() {
 fn two_pages_in_one_thread_end_with_no_live_object() {
     with_a_script_thread(
         Arc::new(LayoutFactoryImpl()),
-        Arc::new(ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]))),
+        Arc::new(ImageCacheFactoryImpl::new(
+            Arc::new(DefaultImageCodec),
+            ResourceBytes::from_vec(vec![]),
+        )),
         |thread| {
             let first = thread.load_about_blank();
             let second = thread.load_about_blank();
@@ -740,5 +747,90 @@ fn script_is_evaluated_on_the_global() {
             },
             other => panic!("{other:?}"),
         }
+    });
+}
+
+/// A stub that script can reach throws a `NotSupportedError` that names the milestone, and the page goes on (issue
+/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): structured clones and the start of a worker.
+#[test]
+fn a_stub_that_script_can_reach_throws() {
+    in_a_window(|page| {
+        page.check(
+            "
+            globalThis.isStub = (error, milestone) =>
+                error instanceof DOMException && error.name === 'NotSupportedError' &&
+                error.message.endsWith(`is not written for Boa yet (milestone ${milestone})`);
+            globalThis.stops = (milestone, run) => {
+                try { run(); } catch (error) { return isStub(error, milestone); }
+                return false;
+            };
+            return true;
+            ",
+        );
+        for code in [
+            "structuredClone({ a: 1 })",
+            "new MessageChannel().port1.postMessage('a')",
+            "new BroadcastChannel('a').postMessage('a')",
+            "history.pushState({ a: 1 }, '')",
+            "history.replaceState(null, '')",
+            "performance.mark('a', { detail: { a: 1 } })",
+        ] {
+            assert!(
+                page.eval_bool(&format!("stops('6d', () => {code})")),
+                "{code}"
+            );
+        }
+        for code in [
+            "new Worker('https://example.org/worker.js')",
+            "new SharedWorker('https://example.org/worker.js')",
+        ] {
+            assert!(
+                page.eval_bool(&format!("stops('7', () => {code})")),
+                "{code}"
+            );
+        }
+        // What is checked before the worker would start is still checked.
+        page.check(
+            "try { new Worker('https://:0:0/'); } catch (error) { return error.name === 'SyntaxError'; }",
+        );
+        page.check("return document.body.localName === 'body';");
+    });
+}
+
+/// `import()` rejects with the same error, in the realm of the page (issue #631).
+#[test]
+fn an_import_of_a_page_rejects() {
+    in_a_window(|page| {
+        page.evaluate_on_global(
+            "import('./a.js').then(() => { globalThis.refused = 'loaded'; }, error => { globalThis.refused = error; });",
+        )
+        .expect("the script runs");
+        page.check(
+            "
+            return refused instanceof DOMException && refused.name === 'NotSupportedError' &&
+                refused.message === 'importing a module is not written for Boa yet (milestone 6c)';
+            ",
+        );
+    });
+}
+
+/// A module script does not run, and its error is reported to the window (issue #631).
+#[test]
+fn a_module_script_is_reported() {
+    in_a_window(|page| {
+        page.check(
+            "
+            globalThis.seen = [];
+            addEventListener('error', event => seen.push(event.error));
+            return true;
+            ",
+        );
+        page.run_module_script("globalThis.ran = true;");
+        page.check(
+            "
+            return seen.length === 1 && seen[0] instanceof DOMException && seen[0].name === 'NotSupportedError' &&
+                seen[0].message.endsWith('(milestone 6c)') && !('ran' in globalThis);
+            ",
+        );
     });
 }

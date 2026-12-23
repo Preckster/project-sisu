@@ -51,6 +51,13 @@ fn theme(page: &Page) -> String {
     page.value("appearance.theme")
 }
 
+#[test]
+fn about_of_the_menu_opens_the_category_about_with_the_keyboard_on_the_list() {
+    let p = page(fresh(), OpenAt::About);
+    assert_eq!(p.cat, Cat::About);
+    assert_eq!(p.focus, Stop::Categories);
+}
+
 /// The rows of the table of section 10.3, as runs of keys on the page.
 #[test]
 fn row_1_opened_from_the_menu_in_privacy_first() {

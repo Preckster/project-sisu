@@ -34,6 +34,7 @@ use net_traits::request::{
     CredentialsMode, Destination, InsecureRequestsPolicy, ParserMetadata, RequestBuilder, RequestId,
 };
 use net_traits::{FetchMetadata, Metadata, NetworkError, ReferrerPolicy, ResourceFetchTiming};
+use pixels::ImageCodec;
 use profile_traits::mem::{ProcessReports, perform_memory_report};
 use script_bindings::callback::RootedCallback;
 use script_bindings::cell::{DomRefCell, Ref};
@@ -421,6 +422,10 @@ pub(crate) struct WorkerGlobalScope {
 
     /// Whether the network is considered to be online as reported by the embedder.
     online: Cell<bool>,
+
+    #[ignore_malloc_size_of = "Image Cache does not support mallocsizeof"]
+    #[no_trace]
+    image_codec: Arc<dyn ImageCodec>,
 }
 
 impl WorkerGlobalScope {
@@ -437,6 +442,7 @@ impl WorkerGlobalScope {
         insecure_requests_policy: InsecureRequestsPolicy,
         font_context: Arc<FontContext>,
         event_loop_sender: Option<ScriptEventLoopSender>,
+        image_codec: Arc<dyn ImageCodec>,
     ) -> Self {
         // Install a pipeline-namespace in the current thread.
         PipelineNamespace::auto_install();
@@ -502,6 +508,7 @@ impl WorkerGlobalScope {
             font_context,
             module_map: Default::default(),
             online: init.online.into(),
+            image_codec,
         }
     }
 
@@ -1140,7 +1147,17 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
         image: ImageBitmapSource,
         options: &ImageBitmapOptions,
     ) -> RootedPromise {
-        ImageBitmap::create_image_bitmap(self.upcast(), image, 0, 0, None, None, options, realm)
+        ImageBitmap::create_image_bitmap(
+            self.upcast(),
+            image,
+            0,
+            0,
+            None,
+            None,
+            options,
+            realm,
+            |buffer| self.image_codec.decode_image(buffer),
+        )
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-createimagebitmap>
@@ -1163,6 +1180,7 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
             Some(sh),
             options,
             realm,
+            |buffer| self.image_codec.decode_image(buffer),
         )
     }
 
@@ -1356,10 +1374,21 @@ fn add_interrupt_callback(cx: &mut JSContext) {
 /// Boa's counterpart (`interrupt`, a change to Boa that is not made before milestone 7, section 5 of
 /// `docs/design/boa-swap/milestone-4.md`).
 ///
-/// **A stub marked `7`.** No script runs in a worker on Boa before then.
+/// **A stub marked `7`,** for service workers too. No script reaches it, because no worker starts on Boa before then
+/// ([`check_that_workers_start`]).
 #[cfg(not(feature = "spidermonkey"))]
-fn add_interrupt_callback(_cx: &mut JSContext) {
+pub(crate) fn add_interrupt_callback(_cx: &mut JSContext) {
     js::boa_stub!("interrupting the script of a worker", "7")
+}
+
+/// What `new Worker()`, `new SharedWorker()` and `ServiceWorkerContainer.register()` ask on Boa before they make a
+/// thread: **a stub marked `7`,** which is always an error (decisions D6 and D8 of
+/// `docs/design/boa-swap/milestone-5.md`). So nothing that only a worker has, `importScripts()` for one, is reached.
+#[cfg(not(feature = "spidermonkey"))]
+pub(crate) fn check_that_workers_start() -> ErrorResult {
+    Err(Error::NotSupported(Some(
+        js::boa_stub_message!("starting a worker", "7").to_owned(),
+    )))
 }
 
 #[cfg(feature = "spidermonkey")]

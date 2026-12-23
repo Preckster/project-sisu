@@ -152,6 +152,27 @@ check_radius = 4.0
 # The soft shadow under the tab that is shown: how far down and how blurred.
 shadow_offset = 1.0
 shadow_blur = 3.0
+# The menu: its width and the space inside it; the height of a row, the space at its sides and
+# between the icon, the words and the key; the side of an icon; the height of the zoom row, the
+# side of its two buttons and the space beside its number; the button of the line about an
+# update and the space above and below that line; the dot on the menu button, the line round it
+# and how far it is from the button's corner.
+menu_width = 330.0
+menu_padding = 6.0
+menu_row = 34.0
+menu_row_side = 10.0
+menu_row_gap = 12.0
+menu_icon = 16.0
+menu_button_icon = 18.0
+menu_zoom_icon = 14.0
+menu_zoom_row = 38.0
+menu_zoom_target = 28.0
+menu_zoom_side = 9.0
+menu_line_button = 30.0
+menu_line_padding = 10.0
+menu_dot = 7.0
+menu_dot_ring = 2.0
+menu_dot_inset = 3.0
 
 # Two colours that say nothing and that no text or line is read against, so nothing measures
 # them: the white that a page is shown on until it has painted, and the shadow under the tab that

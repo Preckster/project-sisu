@@ -57,6 +57,31 @@ macro_rules! boa_stub {
     };
 }
 
+/// The message of a stub that script can reach, which throws a `NotSupportedError` with it and does not panic
+/// (decision D6 of `docs/design/boa-swap/milestone-5.md`).
+///
+/// `js::boa_stub_message!("what", "6d")` is a `&'static str` that says what is missing and names the milestone of the
+/// plan that ports it. The caller makes the exception, because `NotSupportedError` is a `DOMException`, which this
+/// crate has none of. `stub_count.py --scripting` counts it as it counts [`boa_stub!`].
+///
+/// ```
+/// assert_eq!(
+///     js::boa_stub_message!("the answer", "6d"),
+///     "the answer is not written for Boa yet (milestone 6d)"
+/// );
+/// ```
+#[macro_export]
+macro_rules! boa_stub_message {
+    ($what:literal, $milestone:literal) => {
+        concat!(
+            $what,
+            " is not written for Boa yet (milestone ",
+            $milestone,
+            ")"
+        )
+    };
+}
+
 /// Writes the methods of the engine's trace trait for a type that is traced by hand, in the
 /// shape of Boa's `custom_trace!` (`core/gc/src/trace.rs`), so that one text compiles against
 /// either engine's trait (decision D2 of `docs/design/boa-swap/milestone-2.md`).

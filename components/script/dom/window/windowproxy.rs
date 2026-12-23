@@ -768,7 +768,17 @@ impl WindowProxy {
 
         // Step 13. Let targetNavigable and windowType be the result of applying the rules for
         // choosing a navigable given target, sourceDocument's node navigable, and noopener.
-        let (chosen, window_type) = match self.choose_a_navigable(cx, &non_empty_target, noopener) {
+
+        let Some(source_browsing_context) = source_document.browsing_context() else {
+            return Ok(None);
+        };
+
+        let (chosen, window_type) = match self.choose_a_navigable(
+            cx,
+            &source_browsing_context,
+            &non_empty_target,
+            noopener,
+        ) {
             (Some(chosen), window_type) => (chosen, window_type),
             // Step 14. If targetNavigable is null, then return null.
             (None, _) => return Ok(None),
@@ -870,12 +880,13 @@ impl WindowProxy {
     pub(crate) fn choose_a_navigable(
         &self,
         cx: &mut JSContext,
+        current_navigable: &WindowProxy,
         name: &DOMString,
         noopener: bool,
     ) -> (Option<DomRoot<WindowProxy>>, WindowOpenType) {
         // Step 3. Let sandboxingFlagSet be currentNavigable's active document's active
         // sandboxing flag set.
-        let sandboxing_flag_set = self
+        let sandboxing_flag_set = current_navigable
             .document()
             .map(|document| document.active_sandboxing_flag_set())
             .unwrap_or_default();
@@ -883,6 +894,7 @@ impl WindowProxy {
         let chosen = if name.is_empty() || name.eq_ignore_ascii_case("_self") {
             // Step 4. If name is the empty string or an ASCII case-insensitive match for
             // "_self", then set chosen to currentNavigable.
+            // <https://github.com/whatwg/html/issues/13484> for why we use `self`.
             Some(DomRoot::from_ref(self))
         } else if name.eq_ignore_ascii_case("_parent") {
             // Step 5. Otherwise, if name is an ASCII case-insensitive match for
@@ -943,11 +955,7 @@ impl WindowProxy {
         let mut window_type = WindowOpenType::NewAndUnrestricted;
 
         // Substep 3. Let currentDocument be currentNavigable's active document.
-        let current_document = self
-            .currently_active
-            .get()
-            .and_then(ScriptThread::find_document)
-            .unwrap();
+        let current_document = current_navigable.document().unwrap();
 
         // Substep 1. Consume user activation of currentNavigable's active window.
         current_document.window().consume_user_activation();
@@ -987,7 +995,7 @@ impl WindowProxy {
             // Substep 7.2. Set chosen to the result of creating a new top-level traversable
             // given null, targetName, and currentNavigable.
             // TODO: pass `null` here instead
-            self.creating_a_new_top_level_traversable(
+            current_navigable.creating_a_new_top_level_traversable(
                 cx,
                 true,
                 target_name,
@@ -999,7 +1007,7 @@ impl WindowProxy {
             // Substep 8.1. Set chosen to the result of creating a new top-level traversable given
             // currentNavigable's active browsing context, targetName, and currentNavigable.
             // TODO: instead of the boolean, pass the browsing context here
-            self.creating_a_new_top_level_traversable(
+            current_navigable.creating_a_new_top_level_traversable(
                 cx,
                 false,
                 target_name,
@@ -1213,25 +1221,23 @@ impl WindowProxy {
     /// <https://html.spec.whatwg.org/multipage/#internal-ancestor-origin-objects-list-creation-steps>
     pub(crate) fn parent_origin_and_internal_ancestor_origin_objects_list(
         &self,
+        window: &Window,
     ) -> Option<(OriginSnapshot, Vec<ImmutableOrigin>)> {
         if let Some(frame_element) = self.frame_element() {
             let parent_document = frame_element.owner_document();
             // Step 4. Assert: parentDoc is fully active.
-            // TODO(47417): Once "creating a new browsing context" properly exists, remove this check
-            if !parent_document.is_fully_active() {
-                return None;
-            }
-            Some((
-                parent_document.origin().snapshot(),
-                parent_document
-                    .internal_ancestor_origin_objects_list()
-                    .clone()
-                    .expect("Must always be fully active"),
-            ))
-        } else if let Some(parent_proxy) = self.parent() {
+            // It need not be here: the parent may have been left while this frame was loading,
+            // and it is still the frame's container document. It has no list only while it is
+            // itself being made.
+            // TODO(47417): "creating a new browsing context" does not properly exist yet
+            let ancestor_origins = parent_document
+                .internal_ancestor_origin_objects_list()
+                .clone()?;
+            Some((parent_document.origin().snapshot(), ancestor_origins))
+        } else if self.parent().is_some() {
             // Step 4. Assert: parentDoc is fully active.
-            assert!(parent_proxy.currently_active().is_some());
-            parent_proxy.document_origin_and_internal_ancestor_origin_objects_list()
+            // It need not be here: the parent may have been left while this frame was loading.
+            window.parent_document_origin_details()
         } else {
             None
         }

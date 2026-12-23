@@ -44,6 +44,8 @@ docs/design/process-split/wpt-multiprocess/suite-sandbox/*.tsv | results of #357
 docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that Cargo writes
 
 # Files from other projects, which keep the licence they came with (docs/licences.md).
+tests/wpt/meta/webrtc/RTCConfiguration-iceServers.html.ini | Servo's expectations, which Servo has deleted since; kept because our GStreamer builds refuse WebRTC (issue #569)
+tests/wpt/meta/webrtc/RTCConfiguration-validation.html.ini | Servo's expectations, which Servo has deleted since; kept because our GStreamer builds refuse WebRTC (issue #569)
 components/fonts/tests/support/*/OFL.txt | licence text of the font project, unchanged
 preck/headless/tests/pages/variable-font-OFL.txt | licence text of the font project, unchanged
 docs/third-party-licences/windows-build/*-* | licence texts of the libraries that travel with the Windows download, taken from those projects; only index.txt is ours and has the header

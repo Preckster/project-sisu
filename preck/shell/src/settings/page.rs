@@ -75,6 +75,8 @@ pub enum OpenAt {
     /// The place, as the button beside the site button opens it (rule LQ3 of
     /// `docs/design/location.md`): Privacy and protection, with the keyboard on the place.
     Place,
+    /// "About" of the menu: the category About, with the keyboard on the list of categories.
+    About,
 }
 
 /// What a button of a list is (rule EO3).
@@ -238,6 +240,7 @@ impl Page {
             OpenAt::ChangeMode => (Cat::Privacy, Stop::Thing("protection.mode")),
             OpenAt::OpenSettings => (Cat::Privacy, Stop::Thing("blocking.enabled")),
             OpenAt::Place => (Cat::Privacy, Stop::Thing(place::ID)),
+            OpenAt::About => (Cat::About, Stop::Categories),
         };
         let mut page = Page {
             context,

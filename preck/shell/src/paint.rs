@@ -219,8 +219,8 @@ impl Paint {
     }
 
     /// The words and icons that are quieter than the text: the headings, counts and icons of the
-    /// sidebar. `muted` is false for what is chosen, which is in the colour of the text. In high
-    /// contrast nothing is quieter.
+    /// sidebar, and the icons of the menu's entries. `muted` is false for what is chosen or
+    /// greyed, which keeps the colour its words have. In high contrast nothing is quieter.
     pub fn quiet(self, muted: bool) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             text_color: (muted && !self.colours.high_contrast())
@@ -229,7 +229,16 @@ impl Paint {
         }
     }
 
-    /// A dividing line.
+    /// The zoom row of the menu, which is no button: its word and icon are greyed as those of
+    /// a greyed entry are, where the page cannot be zoomed (MN5).
+    pub fn zoom_row(self, zoomable: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: (!zoomable).then(|| self.colour(Role::DisabledText)),
+            ..container::Style::default()
+        }
+    }
+
+    /// A dividing line, of the sidebar or between two groups of the menu.
     pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             background: Some(Background::Color(self.colour(Role::Edge))),
@@ -247,6 +256,76 @@ impl Paint {
             }
             style
         }
+    }
+
+    /// The menu: a card on the window's colour. The design gives it a wide soft shadow, which is
+    /// left out: the software renderer (`iced_tiny_skia` 0.14.1) draws a shadow without the clip
+    /// of the part it draws again, so that each redraw of a part laid the shadow over the whole
+    /// menu once more.
+    pub fn menu(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            border: self.edge(Role::Edge, look::CARD_RADIUS),
+            ..container::Style::default()
+        }
+    }
+
+    /// A row of the menu: flat until the pointer is on it. The ring is its own line, so that the
+    /// rows stand as close as the design draws them; in high contrast too it has no other line,
+    /// which the ring could be taken for.
+    pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let tool = self.tool_button(look::BUTTON_RADIUS);
+        move |theme, status| {
+            // The key beside the words is in the quieter colour, which a pressed face is too
+            // dark for (4.4 to 1 in Fjord light): a pressed row keeps the face of the pointer.
+            let status = match status {
+                button::Status::Pressed if self.muted().is_some() => button::Status::Hovered,
+                status => status,
+            };
+            let mut style = tool(theme, status);
+            style.border = Border {
+                color: self.colour(Role::Ring),
+                width: if focused { look::RING_WIDTH } else { 0.0 },
+                radius: look::BUTTON_RADIUS.into(),
+            };
+            style
+        }
+    }
+
+    /// The box inside the menu that holds the line about an update.
+    pub fn inset(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Panel))),
+            border: if self.colours.high_contrast() {
+                self.edge(Role::Edge, look::BUTTON_RADIUS)
+            } else {
+                Border {
+                    radius: look::BUTTON_RADIUS.into(),
+                    ..Border::default()
+                }
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// The dot on the menu button: a shape, with a line of the window's colour round it.
+    pub fn dot(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Background::Color(self.colour(Role::Text))),
+            border: Border {
+                color: self.colour(Role::Background),
+                width: look::MENU_DOT_RING,
+                radius: (look::MENU_DOT / 2.0 + look::MENU_DOT_RING).into(),
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// The colour of the quieter words beside an entry, its key. In high contrast there is
+    /// none: they are drawn as the entry's words are, also while the pointer is on the row.
+    pub fn muted(self) -> Option<Color> {
+        (!self.colours.high_contrast()).then(|| self.colour(Role::Placeholder))
     }
 
     pub fn field(self) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
@@ -407,6 +486,80 @@ mod tests {
         let hovered =
             light.tool_button(look::BUTTON_RADIUS)(&light.theme(), button::Status::Hovered);
         assert!(hovered.background.is_some());
+    }
+
+    #[test]
+    fn the_open_category_of_settings_has_the_face_of_the_band() {
+        let light = paint(Variant::Light);
+        let theme = light.theme();
+        let at_rest = button::Status::Active;
+        assert_eq!(
+            light.category(true)(&theme, at_rest).background,
+            Some(Background::Color(light.colour(Role::Strip)))
+        );
+        assert_eq!(light.category(false)(&theme, at_rest).background, None);
+        // In high contrast every button keeps its own face and line.
+        let high = paint(Variant::HighContrast);
+        assert_eq!(
+            high.category(true)(&theme, at_rest).background,
+            Some(Background::Color(high.colour(Role::Button)))
+        );
+    }
+
+    #[test]
+    fn the_key_of_a_menu_row_can_be_read_on_every_face_of_the_row() {
+        // Not a pair of palette.toml: in high contrast the key has no colour of its own.
+        for scheme in Scheme::ALL {
+            for variant in Variant::ALL {
+                let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+                let Some(key) = paint.muted() else {
+                    continue;
+                };
+                let theme = paint.theme();
+                for status in [button::Status::Hovered, button::Status::Pressed] {
+                    let style = paint.menu_row(false)(&theme, status);
+                    let Some(Background::Color(face)) = style.background else {
+                        panic!("a row under the pointer has a face");
+                    };
+                    let found = key.relative_contrast(face);
+                    assert!(found >= 4.5, "{scheme:?} {variant:?} {status:?}: {found}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_of_the_menu_has_a_line_only_when_it_has_the_keyboard() {
+        for variant in Variant::ALL {
+            let paint = paint(variant);
+            let theme = paint.theme();
+            let at_rest = button::Status::Active;
+            assert_eq!(paint.menu_row(false)(&theme, at_rest).border.width, 0.0);
+            let ringed = paint.menu_row(true)(&theme, at_rest).border;
+            assert_eq!(ringed.width, look::RING_WIDTH);
+            assert_eq!(ringed.color, paint.colour(Role::Ring));
+        }
+        let high = paint(Variant::HighContrast);
+        assert_eq!(high.muted(), None);
+        let light = paint(Variant::Light);
+        assert_eq!(light.muted(), Some(light.colour(Role::Placeholder)));
+        // An entry's icon is as quiet as its key, and a greyed one is as grey as the words.
+        let quiet = |paint: Paint, enabled| paint.quiet(enabled)(&paint.theme()).text_color;
+        assert_eq!(quiet(light, true), light.muted());
+        assert_eq!(quiet(light, false), None);
+        assert_eq!(quiet(high, true), None);
+        // The software renderer smears a shadow over the menu (see `Paint::menu`).
+        assert_eq!(light.menu()(&light.theme()).shadow, Shadow::default());
+    }
+
+    #[test]
+    fn the_zoom_row_is_greyed_where_the_page_cannot_be_zoomed() {
+        for variant in [Variant::Light, Variant::HighContrast] {
+            let paint = paint(variant);
+            let colour = |zoomable| paint.zoom_row(zoomable)(&paint.theme()).text_color;
+            assert_eq!(colour(false), Some(paint.colour(Role::DisabledText)));
+            assert_eq!(colour(true), None);
+        }
     }
 
     #[test]
