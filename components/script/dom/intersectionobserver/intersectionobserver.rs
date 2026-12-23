@@ -377,7 +377,7 @@ impl IntersectionObserver {
         cx: &mut JSContext,
         document: &Document,
         time: CrossProcessInstant,
-        root_bounds: Rect<Au, CSSPixel>,
+        root_bounds: Option<Rect<Au, CSSPixel>>,
         bounding_client_rect: Rect<Au, CSSPixel>,
         intersection_rect: Rect<Au, CSSPixel>,
         is_intersecting: bool,
@@ -397,7 +397,7 @@ impl IntersectionObserver {
             )
         };
 
-        let root_bounds = rect_to_domrectreadonly(root_bounds);
+        let root_bounds = root_bounds.map(&mut rect_to_domrectreadonly);
         let bounding_client_rect = rect_to_domrectreadonly(bounding_client_rect);
         let intersection_rect = rect_to_domrectreadonly(intersection_rect);
 
@@ -412,7 +412,7 @@ impl IntersectionObserver {
             self.owner_doc.window(),
             None,
             time,
-            Some(&root_bounds),
+            root_bounds.as_deref(),
             &bounding_client_rect,
             &intersection_rect,
             is_intersecting,
@@ -513,8 +513,11 @@ impl IntersectionObserver {
     /// > the rectangle we’ll use to check against the targets.
     ///
     /// <https://w3c.github.io/IntersectionObserver/#intersectionobserver-root-intersection-rectangle>
+    ///
+    /// The rectangle is returned without the `rootMargin`, which counts only for some
+    /// targets: see [`IntersectionObserver::is_same_origin_domain_target`].
     pub(crate) fn root_intersection_rectangle(&self) -> Option<Rect<Au, CSSPixel>> {
-        let intersection_rectangle = match self.concrete_root() {
+        match self.concrete_root() {
             // Handle if root is an element.
             Some(ElementOrDocument::Element(element)) => {
                 // TODO: recheck scrollbar approach and clip-path clipping from Chromium implementation.
@@ -538,22 +541,43 @@ impl IntersectionObserver {
                 )))
             },
             None => None,
-        };
+        }
+    }
 
-        // > When calculating the root intersection rectangle for a same-origin-domain target,
-        // > the rectangle is then expanded according to the offsets in the IntersectionObserver’s
-        // > [[rootMargin]] slot in a manner similar to CSS’s margin property, with the four values
-        // > indicating the amount the top, right, bottom, and left edges, respectively, are offset by,
-        // > with positive lengths indicating an outward offset. Percentages are resolved relative to
-        // > the width of the undilated rectangle.
-        // TODO(stevennovaryo): add check for same-origin-domain
-        intersection_rectangle.map(|intersection_rectangle| {
-            let margin = Self::resolve_percentages_with_basis(
-                &self.root_margin.borrow(),
-                intersection_rectangle,
-            );
-            intersection_rectangle.outer_rect(margin)
-        })
+    /// > When calculating the root intersection rectangle for a same-origin-domain target,
+    /// > the rectangle is then expanded according to the offsets in the IntersectionObserver’s
+    /// > [[rootMargin]] slot in a manner similar to CSS’s margin property, with the four values
+    /// > indicating the amount the top, right, bottom, and left edges, respectively, are offset by,
+    /// > with positive lengths indicating an outward offset. Percentages are resolved relative to
+    /// > the width of the undilated rectangle.
+    fn expand_by_root_margin(&self, rectangle: Rect<Au, CSSPixel>) -> Rect<Au, CSSPixel> {
+        rectangle.outer_rect(Self::resolve_percentages_with_basis(
+            &self.root_margin.borrow(),
+            rectangle,
+        ))
+    }
+
+    /// Whether `target` is "a target whose relevant settings object’s origin is same
+    /// origin-domain with the top-level origin". Any target of an explicit root is one, since
+    /// it has to be in the root's document. Only such a target has `rootBounds` in its
+    /// entries, and only for it do `rootMargin` and `scrollMargin` count: with them a frame
+    /// of another origin could find out the size of the window and where it is in the page.
+    ///
+    /// <https://w3c.github.io/IntersectionObserver/#intersectionobserver-same-origin-domain-target>
+    fn is_same_origin_domain_target(&self, target: &Element) -> bool {
+        if self.root.is_some() {
+            return true;
+        }
+        // A top-level document that is in another script thread is of another origin.
+        self.owner_doc
+            .window()
+            .top_level_document_if_local()
+            .is_some_and(|top_level| {
+                target
+                    .owner_document()
+                    .origin()
+                    .same_origin_domain(&top_level.origin())
+            })
     }
 
     /// Return root or try to get the top-level browsing context document in case if this is a implicit root.
@@ -583,7 +607,20 @@ impl IntersectionObserver {
         cx: &mut JSContext,
         target: &Element,
         maybe_root_bounds: Option<Rect<Au, CSSPixel>>,
+        same_origin_domain: bool,
     ) -> IntersectionObservationOutput {
+        // The lazy-load observer hands nothing to the page, so it keeps its margin in
+        // frames of other origins too.
+        let apply_margins = same_origin_domain ||
+            matches!(self.callback, IntersectionObserverCallbackKind::LazyLoad);
+        let maybe_root_bounds = maybe_root_bounds.map(|bounds| {
+            if apply_margins {
+                self.expand_by_root_margin(bounds)
+            } else {
+                bounds
+            }
+        });
+
         // Step 5
         // > If the intersection root is not the implicit root, and target is not in
         // > the same document as the intersection root, skip to step 11.
@@ -633,13 +670,16 @@ impl IntersectionObserver {
         // Step 8
         // > Let intersectionRect be the result of running the compute the intersection algorithm on
         // > target and observer’s intersection root.
+        let scroll_margin = self.scroll_margin.borrow();
+        let no_margin =
+            (!apply_margins).then(|| parse_a_margin(None).expect("The default margin parses"));
         let maybe_intersection_rect = compute_the_intersection(
             cx,
             target,
             &root_intersection,
             root_bounds,
             target_rect,
-            &self.scroll_margin.borrow(),
+            no_margin.as_ref().unwrap_or(&scroll_margin),
         );
         let intersection_rect = maybe_intersection_rect.unwrap_or_default();
 
@@ -737,8 +777,9 @@ impl IntersectionObserver {
             registration.last_update_time.set(time);
 
             // step 4-14
+            let same_origin_domain = self.is_same_origin_domain_target(target);
             let intersection_output =
-                self.maybe_compute_intersection_output(cx, target, root_bounds);
+                self.maybe_compute_intersection_output(cx, target, root_bounds, same_origin_domain);
 
             // Step 15-17
             // > 15. Let previousThresholdIndex be the registration’s previousThresholdIndex property.
@@ -758,13 +799,13 @@ impl IntersectionObserver {
                 intersection_output.is_intersecting != previous_is_intersecting ||
                 intersection_output.is_visible != previous_is_visible
             {
-                // TODO(stevennovaryo): Per IntersectionObserverEntry interface, the rootBounds
-                //                      should be null for cross-origin-domain target.
+                // > For a same-origin-domain target, this will be the root intersection
+                // > rectangle. Otherwise, this will be null.
                 self.queue_an_intersectionobserverentry(
                     cx,
                     document,
                     time,
-                    intersection_output.root_bounds,
+                    same_origin_domain.then_some(intersection_output.root_bounds),
                     intersection_output.target_rect,
                     intersection_output.intersection_rect,
                     intersection_output.is_intersecting,

@@ -1,0 +1,13 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+contains: below root margin: intersecting false, rootBounds null
+contains: frame own: intersecting true, rootBounds given
+contains: page: intersecting true, rootBounds given
+contains: screen lazy image: loaded
+contains: screen own root: intersecting true, rootBounds given
+contains: screen scroll margin: intersecting false, rootBounds null
+contains: screen text: intersecting true, rootBounds null

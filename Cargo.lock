@@ -8205,6 +8205,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "preck-media"
+version = "0.1.0"
+dependencies = [
+ "data-url",
+ "ipc-channel",
+ "log",
+ "malloc_size_of_derive",
+ "serde",
+ "servo-base",
+ "servo-malloc-size-of",
+ "servo-media",
+ "servo-media-dummy",
+ "servo-media-player",
+ "servo-media-streams",
+ "servo-media-traits",
+]
+
+[[package]]
 name = "preck-process"
 version = "0.1.0"
 dependencies = [
