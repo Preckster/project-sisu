@@ -380,37 +380,41 @@ One topic of the fork, `gc-growth` (issue #750). The other parts of step 5 are n
 
 **The rule.** The first limit is 16 MiB (before: 1 MiB). After every collection that the allocator starts, the limit becomes three times what is alive, at least 16 MiB and at most 64 MiB above what is alive. It can come down again; before, it only rose.
 
-**Memory outside the heap.** Much memory belongs to a value but lies outside its own allocation. It is reported where it is allocated and added to the count for the decision to collect, until the next collection: the data of array buffers (shared ones too), the text of strings of 256 bytes or more, the element vectors of objects and arrays, and the entries of maps and sets.
+**Memory outside the heap.** Much memory belongs to a value but lies outside its own allocation. It is reported where it is allocated and added to the count for the decision to collect, until the next collection: the data of array buffers (shared ones too), the text of strings of every length, the element vectors and sparse elements of objects and arrays, their named properties (the values and the property tables), private elements, the bindings of function and block environments, the entries of maps and sets, and big integers.
 
-**The bound on garbage.** The count of one page's heap, with what was reported, stays below the larger of 16 MiB and 64 MiB above what the last such collection left alive, plus what is allocated between two allocations of the heap. Not reported, and so outside this bound: the storage of named properties, shorter strings, big integers and compiled regular expressions. Garbage made of them is collected when the small boxes that own it reach the limit, which is later than with the 1 MiB of before.
+**The bound on garbage.** The count of one page's heap, with what was reported, stays below the larger of 16 MiB and 64 MiB above what the last such collection left alive, plus what is allocated between two allocations of the heap. Not reported, and so outside this bound, among others: compiled regular expressions, what a suspended generator or async function has saved, and lists inside built-in objects such as promises. Garbage made of these is collected when the small boxes that own it reach the limit, which is later than with the 1 MiB of before.
 
-All 99 heavy sites of the second recording, three runs in turns, 23 December 2026, step 3 switched on in both. Before is `preck-0.22` at `6bf314d1`. Processor time in milliseconds, median (smallest to largest); the hot loops are seven runs one at a time.
+All 99 heavy sites of the second recording, three runs in turns, 23 December 2026, step 3 switched on in both. Before is `preck-0.22` at `6108cca8`. Processor time in milliseconds, median (smallest to largest).
 
 | Measure | Before | With the rule | Times less |
 | --- | ---: | ---: | ---: |
-| First visit | 120,165 (119,839 to 124,253) | **114,097** (112,931 to 118,167) | **1.05** |
-| Later visit | 120,828 (120,600 to 122,811) | **113,540** (113,379 to 117,256) | **1.06** |
-| Hot loops | 3,801 (3,683 to 4,244) | 3,959 (3,815 to 4,459) | 0.96 |
+| First visit | 116,771 (108,132 to 119,409) | **111,806** (104,734 to 112,656) | **1.04** |
+| Later visit | 116,685 (111,649 to 117,702) | **110,659** (107,728 to 112,149) | **1.05** |
 
-The hot loops execute 1.3% more instructions (40,609 to 41,150 million).
+The hot loops, seven runs one at a time, took 4% longer (3,801 to 3,959 ms) and executed 1.3% more instructions; they were measured before named properties, environments and short strings were reported. In the three runs of the final build above, which shared the machine with other jobs and differ by half between runs, no difference shows.
 
-The sum of the sites' peaks of memory goes from 9,966 to 10,767 MiB (8% more), the median site from 89 to 93 MiB, the largest from 247 to 249 MiB, and the largest increase is 44 MiB. The long page of the next table peaks at 860 MiB instead of 1,425 and ends at 98 MiB instead of 969. Its twenty pages take 3,517 MiB instead of 2,999 (17% more). The long page and the twenty pages were measured before maps and sets were reported.
+The sum of the sites' peaks of memory goes from 10,082 to 10,694 MiB (6% more), the median site from 93 to 95 MiB, the largest from 235 to 239 MiB, and the largest increase is 46 MiB. The long page of the next table peaks at 687 MiB instead of 1,085 and ends at 81 MiB instead of 739. Its twenty pages take 3,419 MiB instead of 3,263 (5% more).
 
-Peak memory in MiB of loops that drop what they make, each stopped after 45 to 90 seconds, so the figures are what was reached by then:
+Peak memory in MiB of loops that drop what they make, each stopped after 90 or 150 seconds, on a GitHub runner:
 
 | A loop that drops | Before | With the rule |
 | --- | ---: | ---: |
-| strings of 100,000 characters | 941 | 30 |
-| maps of 1,000 entries | 499 | 32 |
-| sets of 1,000 entries | 548 | 46 |
-| typed arrays of 1 MiB | 946 | 39 |
-| typed arrays of 64 KiB | 219 | 37 |
-| typed arrays of 4 KiB | 40 | 44 |
-| arrays of 1,000 numbers | 137 | 38 |
-| small objects with a small array | 19 | 61 |
-| strings of 300 characters | 23 | 52 |
-| strings of 200 characters (not reported) | 24 | 253 |
-| objects with 100 named properties (not reported) | 35 | 200 |
+| objects with 10,000 named properties | 3,852 | 30 |
+| typed arrays of 1 MiB | 2,031 | 35 |
+| strings of 100,000 characters | 1,019 | 29 |
+| big integers of 100 KB | 989 | 34 |
+| objects with 100 properties, each a string of 190 characters | 464 | 60 |
+| regular expressions of 2,200 characters (not reported) | 433 | 240 |
+| sparse arrays of 1,000 elements | 420 | 71 |
+| typed arrays of 64 KiB | 260 | 34 |
+| arrays of 1,000 numbers | 148 | 67 |
+| objects with 1,000 named properties | 119 | 39 |
+| strings of 200 characters | 87 | 204 |
+| typed arrays of 4 KiB | 68 | 73 |
+| objects with 100 named properties | 46 | 45 |
+| small objects with a small array | 18 | 163 |
+
+The last row and the strings of 200 characters are the price of the later start: their garbage now grows towards the bound before it is collected, and stays there.
 
 **How the rule was chosen.** Seven rules, three runs in turns, first visit, step 3 on (`preck-0.22` at `07f08235`), before memory outside the heap was reported; the figures of this table are those of the rules without it. "Without parse" is the time on the clock less `Script::parse`. The memory of a site is the largest resident size of its process (median of the runs). The long page makes garbage for ten minutes; it holds 2 million objects at the start and drops all but 100,000 of them after one minute. The twenty pages are twenty heavy sites whose processes are kept alive at once.
 
@@ -425,7 +429,7 @@ Peak memory in MiB of loops that drop what they make, each stopped after 45 to 9
 | 32 MiB, 3 times, 128 MiB | 112,503 | 92,195 | 11,556 | 259 | 1,116 / 99 | 3,597 |
 
 - **The six new rules are close in time** (1.07 to 1.11 times less than before), so memory decides. A bound on the garbage keeps the long page small while it holds much; a rule that can come down keeps it small afterwards. Without the second, the page ends at 1,002 MiB.
-- **Less than the plan's numbers promised.** Section 6 measured 0.72 to 0.84 of the running time before step 3. Here the time without parse went to 0.88 before memory outside the heap was reported. With the reports the gain in processor time is smaller: 1.05 times, against 1.09 measured without them (another revision of `preck-0.22`, so the two are not in turns).
+- **Less than the plan's numbers promised.** Section 6 measured 0.72 to 0.84 of the running time before step 3. Here the time without parse went to 0.88 without the reports, and reporting memory outside the heap takes part of that gain again: more collections find what was dropped.
 
 **What one collection costs**, profiled once on the site at position 175 (step 3 off): about 35% of its instructions trace the live values, 23% are jemalloc freeing the garbage, and 14.5% are in `mark_heap`. A collection that finds garbage marks the heap a second time after the finalizers, because a finalizer may bring a value back to life. Skipping that safely is not a small change, and it is not made here.
 
