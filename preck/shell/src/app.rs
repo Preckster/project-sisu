@@ -1102,6 +1102,7 @@ impl App {
             },
             Message::Opened(id) => {
                 self.access.window = Some(id);
+                limit::step("attaching the accessibility adapter");
                 window::run(id, |window| bridge::install(window)).map(Message::AccessAttached)
             },
             Message::FileChosen(place) => self.file_chosen(place),
@@ -1118,6 +1119,7 @@ impl App {
                     eprintln!("preck-shell: AccessKit's adapter is attached to the window");
                 }
                 // The window was opened hidden for the adapter's sake. Show it now.
+                limit::step("showing the window");
                 let show = match self.access.window {
                     Some(id) if bridge::HIDE_UNTIL_INSTALLED => {
                         window::set_mode(id, window::Mode::Windowed)

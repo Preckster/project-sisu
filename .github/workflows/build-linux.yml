@@ -716,6 +716,16 @@ jobs:
         timeout-minutes: 60
         run: cargo test --locked -p preck-shell --test blocker_page
 
+      # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
+      # run for a picture prints its steps from the start on. It needs no display, and the
+      # program is built by the step that built the window above.
+      - name: The time limit of a run for a picture (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test check_limit
+
       # The page test of clearing browsing data on the engine (issue #358, docs/checks.md): a
       # site that set a cookie and kept a value in `localStorage` and `sessionStorage` sees none
       # of them after they are cleared, and a cached resource is asked for again after the cache
