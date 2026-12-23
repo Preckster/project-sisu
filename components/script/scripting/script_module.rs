@@ -1147,7 +1147,7 @@ fn fetch_the_descendants_and_link_module_script(
 
     // Step 3. Let state be Record
     // { [[ErrorToRethrow]]: null, [[Destination]]: destination, [[PerformFetch]]: null, [[FetchClient]]: fetchClient }.
-    let state = Box::new(LoadState {
+    let state = Rc::new(LoadState {
         destination,
         fetch_client,
         module_script: DomRefCell::new(Some(module_script)),
@@ -1158,6 +1158,8 @@ fn fetch_the_descendants_and_link_module_script(
 
     let mut realm = enter_auto_realm(cx, global);
     let cx = &mut realm.current_realm();
+
+    global.add_pending_module_load(&state);
 
     // Step 5. Let loadingPromise be record.LoadRequestedModules(state).
     load_requested_modules(cx, record.handle(), state);
