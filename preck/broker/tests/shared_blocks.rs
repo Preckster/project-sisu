@@ -18,7 +18,6 @@
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use embedder_traits::EventLoopWaker;
