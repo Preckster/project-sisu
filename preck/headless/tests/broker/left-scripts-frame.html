@@ -24,6 +24,7 @@
     parent.postMessage({
       who: new URLSearchParams(location.search).get('who'),
       ran: window.ran || [],
+      request: window.request,
     }, '*');
   }, 50);
 "></body>

@@ -9,10 +9,14 @@
 <meta charset="utf-8">
 <title>A page that is left while the scripts of its frames are on their way</title>
 <!-- The smoke test's check of the scripts of frames that arrive while their page is away (issue
-     #736). One frame is of this origin and two are of another site (`localhost`). The answers of two
-     are held back until the page has been left. The third gets the first script of its page
-     at once, and the rest once the page has been left. Then the next page goes back. Each frame
-     says which of its scripts ran and when, and this page shows that. The test reads the text.
+     #736). Two frames that run scripts are of this origin and three are of another site
+     (`localhost`). The answers are held back until the page has been left, except that of
+     `split-cross`, which gets the first script of its page at once and the rest later.
+     `split-held-same` gets the first part while the page is away and the rest while the next page
+     is busy going back. `big-cross` is larger than what is kept for a document, so it is asked for
+     again. `left-refused.html` may not be shown in a frame, so nothing of it is kept, and it is
+     asked for once. Then the next page goes back. Each frame says which of its scripts ran and
+     when, and this page shows that. The test reads the text.
      No frame of this origin is still being parsed when the page is left: navigating away aborts
      such a parser, and the page is then loaded again instead of kept. -->
 <pre id="state">left page: waiting</pre>
@@ -21,7 +25,7 @@
   const said = new Map();
   let done = false;
   window.addEventListener("message", function (event) {
-    said.set(event.data.who, event.data.ran);
+    said.set(event.data.who, event.data);
     // Which frames have spoken so far, for the log of a run that fails.
     if (!done) {
       state.textContent = "left page: waiting, heard " + Array.from(said.keys()).sort().join(" ");
@@ -35,35 +39,44 @@
     }
     sessionStorage.setItem("left", "yes");
     const other = "http://localhost:" + location.port;
-    for (const [who, origin, page] of [
-      ["held-same", location.origin, "left-scripts-frame.html?delay=1000&"],
-      ["held-cross", other, "left-scripts-frame.html?delay=1000&"],
-      ["split-cross", other, "left-scripts-split.html?"],
-    ]) {
+    const frames = [
+      [location.origin, "left-scripts-frame.html?delay=1000&who=held-same"],
+      [other, "left-scripts-frame.html?delay=1000&who=held-cross"],
+      [other, "left-scripts-split.html?who=split-cross"],
+      [location.origin, "left-scripts-split.html?delay=1500&who=split-held-same"],
+      [other, "left-scripts-big.html?delay=1000&who=big-cross"],
+      [location.origin, "left-refused.html?delay=1000"],
+    ];
+    for (const [origin, page] of frames) {
       const frame = document.createElement("iframe");
-      frame.src = origin + "/" + page + "who=" + who;
+      frame.src = origin + "/" + page;
       document.body.appendChild(frame);
     }
-    setTimeout(() => location.assign("/left-away.html"), 500);
+    setTimeout(() => location.assign("/left-away.html?busy"), 500);
     // The timers of a page that was left stand still until it is shown again.
     let ticks = 0;
     const timer = setInterval(function () {
-      // Half a second more, in which a script that runs a second time would show itself.
-      if (said.size === 3 && ++ticks === 10) {
+      // Half a second more, in which a script that runs a second time would show itself. The
+      // refused frame says nothing.
+      if (said.size === frames.length - 1 && ++ticks === 10) {
         clearInterval(timer);
         done = true;
         const away = Number(sessionStorage.getItem("away"));
         const back = Number(sessionStorage.getItem("back"));
-        const lines = Array.from(said, ([who, ran]) => {
+        const lines = Array.from(said, ([who, { ran, request }]) => {
           // An `async` script has no fixed place among the others.
           const names = ran.map(([name]) => name);
           const ordered = names.filter((name) => name !== "async");
           const whileAway = ran.filter(([, time]) => time > away && time < back);
           return who + " ran " + ordered.join(" ") +
             ", async " + (names.length - ordered.length) +
-            ", while away " + whileAway.length;
+            ", while away " + whileAway.length +
+            (request ? ", request " + request : "");
         });
-        state.textContent = "left page: " + lines.sort().join("; ") + ".";
+        fetch("/left-refused-count").then((response) => response.text()).then((count) => {
+          state.textContent =
+            "left page: " + lines.sort().join("; ") + "; refused asked " + count + ".";
+        });
       }
     }, 50);
   });

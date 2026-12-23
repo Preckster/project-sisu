@@ -452,6 +452,45 @@ fn handle(
             LEFT_SCRIPTS_FRAME.as_bytes(),
         ),
         "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
+        "/left-scripts-big.html" => {
+            // The frame's page, made larger than what is kept of a response for a document, with
+            // the count of the requests for it.
+            static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+            let request = REQUESTS.fetch_add(1, Ordering::SeqCst) + 1;
+            let filler = format!(
+                "<script>window.request = {request};</script><!--{}-->",
+                "x".repeat(LARGER_THAN_KEPT)
+            );
+            respond(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-store")],
+                LEFT_SCRIPTS_FRAME
+                    .replacen("<!-- cut -->", &filler, 1)
+                    .as_bytes(),
+            )
+        },
+        "/left-refused.html" => {
+            REFUSED_REQUESTS.fetch_add(1, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-store"), ("X-Frame-Options", "DENY")],
+                " ".repeat(LARGER_THAN_KEPT).as_bytes(),
+            )
+        },
+        "/left-refused-count" => respond(
+            &mut stream,
+            200,
+            "text/plain",
+            &[("Cache-Control", "no-store")],
+            REFUSED_REQUESTS
+                .load(Ordering::SeqCst)
+                .to_string()
+                .as_bytes(),
+        ),
         "/left-scripts.js" => {
             // A script of that frame: it says its name, which the address gives, and the time.
             let name = target.split_once("name=").map_or("", |(_, name)| name);
@@ -605,6 +644,12 @@ fn handle(
         },
     }
 }
+
+/// More bytes than the engine keeps of a response for a document that is not fully active (4 MB).
+const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
+
+/// The requests for `/left-refused.html`.
+static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
 /// second and a half.

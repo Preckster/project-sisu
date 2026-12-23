@@ -75,7 +75,7 @@ use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
-    ResourceTimingType,
+    ResourceTimingType, cancel_async_fetch,
 };
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource};
 use percent_encoding::percent_decode;
@@ -162,6 +162,7 @@ use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 use crate::event_loop::devtools::{self, DevtoolsState};
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::document_loader::DocumentLoader;
+use crate::event_loop::held_responses::HeldResponses;
 use crate::event_loop::script_mutation_observers::ScriptMutationObservers;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::event_loop::svg_font::SvgFontResolver;
@@ -180,6 +181,7 @@ use crate::runtime::script_runtime::{
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
+use crate::tasks::task::TaskBox;
 use crate::tasks::task_queue::TaskQueue;
 use crate::tasks::task_source::TaskSourceName;
 
@@ -201,6 +203,14 @@ fn with_optional_script_thread<R>(f: impl FnOnce(Option<&ScriptThread>) -> R) ->
 
 pub(crate) fn with_script_thread<R: Default>(f: impl FnOnce(&ScriptThread) -> R) -> R {
     with_optional_script_thread(|script_thread| script_thread.map(f).unwrap_or_default())
+}
+
+/// The count of bytes of a response that a message carries.
+fn response_bytes(message: &FetchResponseMsg) -> usize {
+    match message {
+        FetchResponseMsg::ProcessResponseChunk(_, chunk) => chunk.len(),
+        _ => 0,
+    }
 }
 
 // We borrow the incomplete parser contexts mutably during parsing,
@@ -315,6 +325,10 @@ pub struct ScriptThread {
 
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
+
+    /// The parts of navigation responses that wait for their document to be fully active.
+    #[no_trace]
+    held_responses: RefCell<HeldResponses<PipelineId, FetchResponseMsg>>,
 
     /// An [`ImageCacheFactory`] to use for creating [`ImageCache`]s for all of the
     /// child `Pipeline`s.
@@ -1022,6 +1036,7 @@ impl ScriptThread {
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
+                    held_responses: Default::default(),
                     senders,
                     receivers,
                     image_cache_factory,
@@ -1598,32 +1613,90 @@ impl ScriptThread {
             return Some(message);
         }
         match message {
-            // Made into a networking task of the document, which the queue can hold.
             MixedMessage::FromScript(MainThreadScriptMsg::NavigationResponse {
                 message, ..
             }) => {
-                let task = task!(feed_parser: move |cx| {
-                    with_script_thread(|script_thread| {
-                        script_thread.handle_navigation_response(cx, pipeline_id, *message)
-                    })
-                });
-                self.task_queue.hold(
-                    MainThreadScriptMsg::Common(CommonScriptMsg::Task(
-                        ScriptThreadEventCategory::NetworkEvent,
-                        Box::new(task),
-                        Some(pipeline_id),
-                        TaskSourceName::Networking,
-                    )),
-                    &pipeline_id,
-                );
+                // The rest of a response that the parser throws away is not kept.
+                if matches!(
+                    *message,
+                    FetchResponseMsg::ProcessResponseChunk(..) |
+                        FetchResponseMsg::ProcessResponseEOF(..)
+                ) && self.response_is_discarded(pipeline_id)
+                {
+                    return Some(MixedMessage::FromScript(
+                        MainThreadScriptMsg::NavigationResponse {
+                            pipeline_id,
+                            message,
+                        },
+                    ));
+                }
+                self.hold_navigation_response(pipeline_id, *message);
             },
             MixedMessage::FromScript(task) => self.task_queue.hold(task, &pipeline_id),
             _ => unreachable!("Only messages from script have a pipeline above."),
         }
-        // The document can be fully active again already, with its message about that handled
-        // before this one: wake the loop, so that what was just held does not stay.
-        let _ = self.senders.self_sender.send(MainThreadScriptMsg::Inactive);
         None
+    }
+
+    /// Whether the parser of a navigation throws away what is still to come of its response: the
+    /// document is one that we made up (media, unknown type, error or refusal), the parser was
+    /// aborted, or the response was given up.
+    fn response_is_discarded(&self, pipeline_id: PipelineId) -> bool {
+        !self
+            .incomplete_parser_contexts
+            .0
+            .borrow()
+            .iter()
+            .any(|(id, context)| *id == pipeline_id && !context.discards_body())
+    }
+
+    /// Keeps a part of a navigation response as a networking task of its document. Past
+    /// [`HELD_RESPONSE_LIMIT`](crate::event_loop::held_responses::HELD_RESPONSE_LIMIT) the fetch
+    /// is cancelled instead, and the document is loaded again once it is fully active.
+    fn hold_navigation_response(&self, pipeline_id: PipelineId, message: FetchResponseMsg) {
+        // Only a chunk carries bytes, so only a chunk can be one too many.
+        let chunk_of = match &message {
+            FetchResponseMsg::ProcessResponseChunk(request_id, _) => Some(*request_id),
+            _ => None,
+        };
+        let bytes = response_bytes(&message);
+        let kept = self
+            .held_responses
+            .borrow_mut()
+            .push(pipeline_id, message, bytes);
+        let task: Box<dyn TaskBox> = if kept {
+            Box::new(task!(feed_parser: move |cx| {
+                with_script_thread(|script_thread| {
+                    let message = script_thread
+                        .held_responses
+                        .borrow_mut()
+                        .pop(&pipeline_id, response_bytes);
+                    if let Some(message) = message {
+                        script_thread.handle_navigation_response(cx, pipeline_id, message);
+                    }
+                })
+            }))
+        } else {
+            if let Some(request_id) = chunk_of {
+                cancel_async_fetch(vec![request_id], &self.resource_threads.core_thread);
+            }
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|&(id, _)| id != pipeline_id);
+            Box::new(task!(load_again: move |cx| {
+                with_script_thread(|script_thread| script_thread.handle_reload(cx, pipeline_id))
+            }))
+        };
+        self.task_queue.hold(
+            MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                ScriptThreadEventCategory::NetworkEvent,
+                task,
+                Some(pipeline_id),
+                TaskSourceName::Networking,
+            )),
+            &pipeline_id,
+        );
     }
 
     fn handle_message(&self, cx: &mut JSContext, message: MixedMessage) -> ControlFlow<()> {
@@ -3473,7 +3546,8 @@ impl ScriptThread {
             if let Some(parser) = document.get_current_parser() {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
-            // The end of the response may be held back, and is then dropped below.
+            // The end of the response may be held back, and is then dropped.
+            self.held_responses.borrow_mut().remove(&pipeline_id);
             self.incomplete_parser_contexts
                 .0
                 .borrow_mut()

@@ -1035,6 +1035,8 @@ fn check_page_left_while_frames_load(server: &Server, options: &LoadOptions) -> 
 
 /// A frame whose response arrives while its page is away runs its scripts once the page is shown
 /// again, each once, those of its parser in order, and none while the page is away (issue #736).
+/// A response that is larger than what is kept is asked for again, and nothing is kept of one
+/// that the frame may not show.
 fn check_scripts_of_frames_left_while_loading(
     server: &Server,
     options: &LoadOptions,
@@ -1046,12 +1048,16 @@ fn check_scripts_of_frames_left_while_loading(
     };
     let url = server.url("/left-scripts.html");
     let ran = "ran inline1 blocking inline2 defer module module-src, async 1, while away 0";
-    let wanted = format!("left page: held-cross {ran}; held-same {ran}; split-cross {ran}.");
+    let wanted = format!(
+        "left page: big-cross {ran}, request 2; held-cross {ran}; held-same {ran}; \
+         split-cross {ran}; split-held-same {ran}; refused asked 1."
+    );
     let outcome = Run::start(options).and_then(|mut run| {
         let outcome = open_page(&mut run.client, &url).map(|()| {
             // The session goes to another page and back by itself. A reading can fail while it
-            // does, so only the time ends the wait.
-            let deadline = Instant::now() + PAGE_PATIENCE;
+            // does, so only the time ends the wait. Twice the usual time: the page takes some
+            // seconds by itself, and one frame's response is large.
+            let deadline = Instant::now() + 2 * PAGE_PATIENCE;
             loop {
                 let text = run.client.page_text();
                 if text.as_ref().is_ok_and(|text| text.contains(&wanted)) ||
