@@ -106,13 +106,14 @@ jobs:
 
       # Reads the workflows as text: every action pinned to a full commit, the build cache saved
       # only by a push to dev, none in the release build, no secret, `actions: write` only for the
-      # jobs that delete older caches. The first command breaks the
-      # workflows in memory in twenty ways and checks that the second would fail each time.
+      # jobs that delete older caches, and a part's store only from a push to dev. The first command
+      # breaks the workflows in memory and checks that the second would fail each time.
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
           python3 etc/ci/prune_build_caches.py --self-test
+          python3 etc/ci/build_store.py --self-test
 
       # The program that runs the script of a job started by hand (job.yml, issue #758): what it refuses,
       # the exit code, the time limit and the processes left behind. It needs the runner's Python only.
@@ -133,6 +134,13 @@ jobs:
         run: |
           python3 etc/ci/check_one_door.py --self-test
           python3 etc/ci/check_one_door.py
+
+      # Reads Cargo.toml files and source files only: a `#[test]` in a target that says
+      # `test = false` is never compiled. The first command tries the check on made-up crates.
+      - name: No test that never runs (etc/ci/check_unit_tests_run.py)
+        run: |
+          python3 etc/ci/check_unit_tests_run.py --self-test
+          python3 etc/ci/check_unit_tests_run.py
 
       - name: Install uv, taplo and cargo-deny
         run: |

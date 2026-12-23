@@ -22,6 +22,7 @@ The files that this project wrote are under the [Mozilla Public License 2.0](../
 - expected-output files, which a test compares its own output with;
 - `.gitignore` files;
 - JSON and CSV data;
+- the `.headers` files of web platform tests, which hold the HTTP headers that the test server sends;
 - golden files;
 - pictures;
 - the two test fonts that this project made itself, `preck-bitmap-cbdt.ttf` and `preck-bitmap-sbix.ttf` in `components/fonts/tests/support/bitmap-strikes`;
