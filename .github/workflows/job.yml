@@ -86,8 +86,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    # At most ten of these jobs at once, over all runs, so that the checks of pull requests keep their
-    # places: ten groups, one running job in each, and the others wait in the group.
+    # At most 16 of these jobs at once, over all runs, so that the checks of pull requests keep their
+    # places: 16 groups, one running job in each, and the others wait in the group.
     concurrency:
       group: job-slot-${{ matrix.slot }}
       cancel-in-progress: false
