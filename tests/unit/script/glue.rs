@@ -945,6 +945,47 @@ fn a_finalization_registry_does_not_call_back_after_its_page() {
     }
 }
 
+/// A page that stays has a registry whose callback is a function of another page. The task is the first page's, so it
+/// runs; the callback is called only while the other page is there.
+#[test]
+fn a_finalization_registry_does_not_call_a_function_of_a_page_that_is_gone() {
+    for gone in [false, true] {
+        in_a_thread(move |thread| {
+            let page = thread.load_about_blank();
+            let other = thread.load_about_blank();
+            thread.with_window(other, |window| {
+                window.check(
+                    "
+                    globalThis.log = [];
+                    globalThis.callback = held => log.push(held);
+                    return true;
+                    ",
+                );
+            });
+            thread.share("log", other, page);
+            thread.share("callback", other, page);
+            thread.with_window(page, |window| {
+                window.check(
+                    "
+                    globalThis.registry = new FinalizationRegistry(callback);
+                    registry.register({}, 'object');
+                    return true;
+                    ",
+                );
+            });
+            if gone {
+                thread.exit(other);
+            }
+            thread.with_window(page, |window| window.collect());
+            thread.run_tasks();
+            let expected = if gone { "" } else { "object" };
+            thread.with_window(page, |window| {
+                window.check(&format!("return log.join() === '{expected}';"));
+            });
+        });
+    }
+}
+
 /// A page has no shared memory, as on SpiderMonkey, and so no `Atomics.waitAsync` (issue #705).
 #[test]
 fn a_window_has_no_shared_memory() {
