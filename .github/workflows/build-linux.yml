@@ -703,6 +703,18 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
 
+      # The page test of the requests that are easy to miss (issue #787, docs/checks.md): beacons,
+      # reports, notification pictures, `keepalive` requests and requests of workers, some after
+      # their tab has been closed.
+      - name: Content blocker on beacons, reports, notification pictures and workers (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
+        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
+        timeout-minutes: 60
+        run: cargo test --locked -p preck-shell --test blocker_no_tab
+
       # The page test of the content blocker (issue #248, docs/checks.md): a page with a
       # tracker, an icon and a redirect is loaded in the engine, from a server of its own on the
       # loopback address, and the server says what reached it. It needs no display: the engine
@@ -711,9 +723,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
-        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
-        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
-        timeout-minutes: 60
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_page
 
       # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a

@@ -33,7 +33,7 @@ use servo::{
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
     NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, SoftwareRenderingContext, StringRequest, TraversalId,
     WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
@@ -363,6 +363,19 @@ impl Shared {
 /// The engine's delegate: what it learns goes to `Shared`, and every request that a page causes
 /// goes to the blocker, if there is one (issue #248, BQ1).
 struct Delegate(Rc<Shared>, Option<Hook>);
+
+/// The requests that no open tab is there for: a page whose tab has been closed can still have a
+/// beacon, a report or a request of a shared worker on the way. The blocker is asked about them
+/// too (issue #787). There is no page on screen for which a stop would be counted.
+struct NoTab(Option<Hook>);
+
+impl ServoDelegate for NoTab {
+    fn load_web_resource(&self, load: WebResourceLoad) {
+        if let Some(hook) = &self.0 {
+            hook.intercept(load, None);
+        }
+    }
+}
 
 /// What says which site an address is of, for its icon: the scheme, the host and the port.
 type Site = (String, Option<String>, Option<u16>);
@@ -882,6 +895,7 @@ impl Engine {
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
+        servo.set_delegate(Rc::new(NoTab(blocker.clone())));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [

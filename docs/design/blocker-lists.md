@@ -727,6 +727,22 @@ Not new rules: each is settled by the document named, and stands here so that th
 
 *Since issue #249 the window is handed the address that a redirect points to (`redirect_url`) and is told that a request opens a connection kept open (`keeps_connection_open`). The two rows that say otherwise stand as the engine was read before that change ([follow-up 3](#14-proposed-follow-ups)).*
 
+#### Requests that name no tab, and tabs that have been closed
+
+Added with issue #787. Beacons, policy reports and the pictures of notifications named no tab, and the window asked the blocker only about requests of a tab, so they went out unasked. They name their page's tab now, and are asked about and counted like any other request. A request whose tab has been closed (a beacon, a `keepalive` request or a request of a shared worker that is still on the way) reaches the window through `ServoDelegate::load_web_resource`, and is asked about there, with the same switch for the site; no page is open for which a stop would be counted. A dedicated or shared worker names the page that it was started for (`page_url`); a shared worker that several tabs use goes on naming the first one's.
+
+These stay outside the blocker, and these only:
+
+| Request | Why |
+| --- | --- |
+| The tab's own document | BQ5 |
+| A request that the engine has already refused | BQ12: nothing is sent |
+| A preflight | BQ4: it goes by the answer to its request |
+| The window's own download, and going on with one (`NetworkManager::fetch_download`, marked `is_own_download`) | The person asked for the file, no page causes the request, and the first request for it was the tab's own document (BQ5) |
+| The browser's own requests, such as the update of the lists | [Own requests, rule UR2](own-requests.md#4-the-rules-about-the-list): they do not use the engine's loading of pages |
+| The lookup of a host's name, and the system's checking of a certificate | Own requests, section 3.6; neither is made for a stopped request (BQ8) |
+| A call's server | BQ9: the feature is off, and its connection does not pass `main_fetch`; to be built with calls |
+
 ### 9.4 Worked
 
 | # | What happens | Times the blocker is asked | Requests that go out | Blocked on this page | Added to the total of all tabs |
