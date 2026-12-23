@@ -260,7 +260,7 @@ fn every_stop_of_history_draws_one_ring() {
             let items = crate::history::describe::describe(&page);
             for paint in looks() {
                 let count = lit(|| {
-                    drop(history_view::page(paint, &page, &items, |_| (), true, None));
+                    drop(history_view::page(paint, &page, &items, |_| (), true, None, 1.0));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);
             }
@@ -309,6 +309,7 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
         |_| (),
         true,
         None,
+        1.0,
     ));
     assert_eq!(lines, [look::TARGET], "history");
 
