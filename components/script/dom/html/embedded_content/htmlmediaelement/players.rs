@@ -301,7 +301,8 @@ impl HTMLMediaElement {
         let Some(url) = self.fetched_url() else {
             return false;
         };
-        if url.scheme() != "blob" || self.blob_claim(&url).is_some() {
+        let held = matches!(*self.player_use.blob.borrow(), Some((ref held, _)) if *held == url);
+        if url.scheme() != "blob" || held {
             return true;
         }
         let claim = ensure_blob_referenced_by_url_is_kept_alive(&self.global(), url.clone());
@@ -312,13 +313,15 @@ impl HTMLMediaElement {
         true
     }
 
+    /// A claim for one fetch of a held blob. Each has a token of its own, because the token of a
+    /// fetch is used up with it: the held one must stay good for the next.
     pub(super) fn blob_claim(&self, url: &ServoUrl) -> Option<UrlWithBlobClaim> {
         self.player_use
             .blob
             .borrow()
             .as_ref()
             .filter(|(held, _)| held == url)
-            .map(|(_, claim)| claim.clone())
+            .map(|(_, claim)| claim.clone().into_transfer().into_url())
     }
 
     fn give_the_place_back(&self) {

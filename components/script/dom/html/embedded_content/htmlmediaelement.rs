@@ -223,7 +223,7 @@ pub(crate) struct HTMLMediaElement {
     /// The last load got no player because too many were held (issue #661). The element asks
     /// again when it is told to play.
     refused_a_player: Cell<bool>,
-    player_use: PlayerUse,
+    player_use: Box<PlayerUse>,
     #[conditional_malloc_size_of]
     #[no_trace]
     video_renderer: Arc<Mutex<MediaFrameRenderer>>,

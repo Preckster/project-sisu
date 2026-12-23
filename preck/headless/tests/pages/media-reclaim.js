@@ -63,7 +63,7 @@ function picture(element) {
 }
 
 var EVENTS = ["abort", "canplay", "canplaythrough", "durationchange", "emptied", "ended", "error",
-  "loadeddata", "loadedmetadata", "loadstart", "pause", "play", "progress", "ratechange",
+  "loadeddata", "loadedmetadata", "loadstart", "pause", "play", "playing", "progress", "ratechange",
   "resize", "seeked", "seeking", "stalled", "suspend", "volumechange", "waiting"];
 
 function record(element) {

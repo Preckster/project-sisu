@@ -437,7 +437,7 @@ fn click_on_a_video(client: &mut Client, server: &Server) -> Result<String> {
     client.navigate(&server.url("/media-click.html"))?;
     let out = client.find_element("#out")?;
     let button = client.find_element("#play")?;
-    let mut wait_while = |client: &mut Client, waiting: &str| -> Result<String> {
+    let wait_while = |client: &mut Client, waiting: &str| -> Result<String> {
         let mut said = client.element_text(&out)?;
         for _ in 0..300 {
             if said != waiting {

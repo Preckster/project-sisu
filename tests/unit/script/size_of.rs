@@ -52,9 +52,9 @@ sizeof_checker!(size_span, HTMLSpanElement, 304, 368);
 sizeof_checker!(size_htmlscript, HTMLScriptElement, 456, 520);
 sizeof_checker!(size_htmlimage, HTMLImageElement, 552, 616);
 // HTMLVideoElement has a 16-byte `planar_texture` under the `webgpu` feature. `./mach test-unit` builds with
-// it (1176 on SpiderMonkey); the Boa figure was measured with `--no-default-features --features boa`, without it
-// (with `webgpu` on Boa it would be 1240).
-sizeof_checker!(size_htmlvideo, HTMLVideoElement, 1176, 1224);
+// it (1184 on SpiderMonkey); the Boa figure was measured with `--no-default-features --features boa`, without it
+// (with `webgpu` on Boa it would be 1248).
+sizeof_checker!(size_htmlvideo, HTMLVideoElement, 1184, 1232);
 sizeof_checker!(size_text, Text, 168, 232);
 sizeof_checker!(size_characterdata, CharacterData, 168, 232);
 sizeof_checker!(size_contentattributedata, ContentAttributeData, 72, 72);
