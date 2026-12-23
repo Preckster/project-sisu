@@ -119,10 +119,10 @@ pub const SITE_BUTTON: NodeId = NodeId(14);
 pub const NEW_TAB: NodeId = NodeId(15);
 /// The title bar that the window draws itself, described as Windows describes its own: the
 /// system menu in a menu bar, and the three buttons.
-pub const TITLE_BAR: NodeId = NodeId(40);
-pub const SYSTEM_MENU_BAR: NodeId = NodeId(41);
-pub const SYSTEM_MENU: NodeId = NodeId(42);
-const WINDOW_BUTTONS: [NodeId; 3] = [NodeId(43), NodeId(44), NodeId(45)];
+pub const TITLE_BAR: NodeId = NodeId(52);
+pub const SYSTEM_MENU_BAR: NodeId = NodeId(53);
+pub const SYSTEM_MENU: NodeId = NodeId(54);
+const WINDOW_BUTTONS: [NodeId; 3] = [NodeId(55), NodeId(56), NodeId(57)];
 
 /// The node of one of the window's three buttons.
 pub fn window_button_node(button: WindowButton) -> NodeId {
