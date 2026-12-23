@@ -144,10 +144,7 @@ fn every_way(change: Change) -> Vec<(&'static str, CoreResourceMsg)> {
 }
 
 /// The request as it goes on to the network, or why it is refused.
-fn passed(
-    record: &Arc<ProcessRecord>,
-    message: CoreResourceMsg,
-) -> Result<RequestBuilder, String> {
+fn passed(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Result<RequestBuilder, String> {
     match resource::rule(record, message) {
         Some(CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) => {
             Ok(builder)
