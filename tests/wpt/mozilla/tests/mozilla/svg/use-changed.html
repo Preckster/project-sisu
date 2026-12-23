@@ -13,7 +13,6 @@
   svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
   .sprite { position: absolute; width: 0; height: 0; margin: 0; }
   .themed { fill: red; }
-  .dark .themed { fill: #00aa00; }
 </style>
 <svg class="sprite">
   <symbol id="triangle" viewBox="0 0 10 10"><polygon fill="#00aa00" points="0,0 1,0 1,1"/></symbol>
@@ -52,7 +51,10 @@
     await drawn();
     replaceSprite("#00aa00");
     await drawn();
-    document.documentElement.classList.add("dark");
+    // No selector with an ancestor of the symbol: such a rule should not reach what a use element shows.
+    const style = document.createElement("style");
+    style.textContent = ".themed { fill: #00aa00; }";
+    document.head.append(style);
     await drawn();
     document.documentElement.classList.remove("reftest-wait");
   };
