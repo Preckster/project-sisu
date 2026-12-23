@@ -679,6 +679,8 @@ fn test_cookies_cached_files_and_local_storage() {
         assert_eq!(requests(&seen, "/file"), 1, "private: {from}");
         assert_eq!(other_kind.await_string(fetch), "fetched");
         assert_eq!(requests(&seen, "/file"), 2, "private: {from}");
+        // Cookies do not heed the port, so the next round's server would be sent this one.
+        writer.run("document.cookie = 'secret=1; max-age=0'");
     }
 }
 
@@ -710,7 +712,7 @@ impl WebViewDelegate for OpenerDelegate {
     }
 }
 
-/// A page that a page opened has its opener's kind.
+/// A page that a page opened has its opener's kind, also once it has left the opener's process.
 #[test]
 fn test_opened_pages() {
     let servo_test = servo_test();
@@ -740,12 +742,29 @@ fn test_opened_pages() {
         });
         let read = "String(localStorage.getItem('k'))";
         assert_eq!(
-            evaluate_javascript(&servo_test, opened, read),
+            evaluate_javascript(&servo_test, opened.clone(), read),
             Ok(JSValue::String("secret".into())),
             "private: {from}"
         );
         let other_kind = Page::open(&servo_test, &url, to);
         assert_eq!(other_kind.string(read), "null", "private: {from}");
+
+        // Until here it ran beside its opener. A page of another host gets an event loop of
+        // its own, whose kind is the one that was noted for the opened page.
+        let mut elsewhere = url.clone();
+        elsewhere.set_host(Some("127.0.0.1")).unwrap();
+        let same_kind = Page::open(&servo_test, &elsewhere, from);
+        same_kind.run("localStorage.setItem('k', 'there')");
+        opened_delegate.load_status_changed.set(false);
+        opened.load(elsewhere.clone());
+        spin(&servo_test, "the opened page on another host", || {
+            opened_delegate.load_status_changed.get()
+        });
+        assert_eq!(
+            evaluate_javascript(&servo_test, opened, read),
+            Ok(JSValue::String("there".into())),
+            "private: {from}"
+        );
     }
 }
 
