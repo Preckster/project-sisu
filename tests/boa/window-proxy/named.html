@@ -1,0 +1,151 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     Named access on window and on the document on Boa (issue #632). run.py serves this folder on two origins and
+     loads this page with the address of the second one as its query. Every line "W632 ..." that the page logs must
+     say PASS, and the last one DONE. -->
+<meta charset="utf-8">
+<title>named</title>
+<body>
+<div id="log">log</div>
+<form name="aForm"></form>
+<img name="aPicture">
+<embed name="anEmbed">
+<object name="anObject"></object>
+<div name="divByName"></div>
+<svg id="aDrawing"></svg>
+<div id="twice"></div><form name="twice"></form>
+<div id="document"></div><div id="addEventListener"></div><div id="toString"></div>
+<div id="declared"></div><div id="aFunction"></div><div id="over"></div><div id="kid2"></div>
+<iframe id="frameById" src="child.html?byId"></iframe>
+<iframe name="kid" src="child.html?kid"></iframe>
+<iframe name="kid2" src="child.html?kid2"></iframe>
+<script>
+function say(name, ok) { console.log("W632 " + (ok ? "PASS " : "FAIL ") + name); }
+function tried(name, f) {
+  try { say(name, f() === true); } catch (e) { say(name + " threw " + e, false); }
+}
+function byId(id) { return document.getElementById(id); }
+function byName(name) { return document.getElementsByName(name)[0]; }
+var declared = "a var";
+function aFunction() {}
+var otherOrigin = document.URL.slice(document.URL.indexOf("?") + 1);
+
+tried("an id, by a name alone, on window and on globalThis", () =>
+  log === byId("log") && window.log === log && globalThis.log === log && "log" in window);
+tried("it is no own property of window", () =>
+  !window.hasOwnProperty("log") && Object.getOwnPropertyDescriptor(window, "log") === undefined);
+tried("form, img, embed and object by name", () =>
+  aForm === byName("aForm") && aPicture === byName("aPicture") &&
+  anEmbed === byName("anEmbed") && anObject === byName("anObject"));
+tried("another element is not named by its name", () => typeof divByName === "undefined");
+tried("an SVG element by id", () => aDrawing === byId("aDrawing"));
+tried("two of a name are a collection in tree order", () =>
+  twice instanceof HTMLCollection && twice.length === 2 && twice[0] === byId("twice") && twice[1] === byName("twice"));
+tried("window's and its prototypes' own names win", () =>
+  window.document === document && typeof addEventListener === "function" && typeof toString === "function");
+tried("a var and a function win", () => declared === "a var" && typeof aFunction === "function");
+tried("an assignment wins until it is deleted", () => {
+  const element = byId("over");
+  if (over !== element) return false;
+  over = 5;
+  const set = over === 5;
+  delete window.over;
+  return set && over === element;
+});
+tried("a name that comes, moves and goes", () => {
+  // Read more than once by the same code: nothing of an earlier answer may be kept.
+  const read = () => { try { return late; } catch (e) { return e.name; } };
+  const before = [read(), read()];
+  const element = document.createElement("div");
+  element.id = "late";
+  document.body.appendChild(element);
+  const there = [read(), read()];
+  element.id = "later";
+  const renamed = [read(), later === element];
+  element.remove();
+  return before.every(v => v === "ReferenceError") && there.every(v => v === element) &&
+    renamed[0] === "ReferenceError" && renamed[1] && typeof later === "undefined";
+});
+tried("a name that nothing has", () => typeof nothingHasThis === "undefined" && !("nothingHasThis" in window));
+tried("an index is a name too when no frame is under it", () => {
+  const element = document.createElement("div");
+  element.id = "99";
+  document.body.appendChild(element);
+  const ok = window[99] === element;
+  element.remove();
+  return ok;
+});
+const properties = Object.getPrototypeOf(Window.prototype);
+tried("the named properties object is under Window.prototype", () =>
+  String(properties) === "[object WindowProperties]" &&
+  Object.getPrototypeOf(properties) === EventTarget.prototype && window instanceof EventTarget);
+tried("its names are not its own keys", () =>
+  Reflect.ownKeys(properties).length === 1 && Object.getOwnPropertyDescriptor(properties, "log").value === log &&
+  Object.getOwnPropertyDescriptor(properties, "log").enumerable === false);
+tried("nothing is defined or deleted on it", () =>
+  !Reflect.defineProperty(properties, "x", { value: 1 }) && !Reflect.deleteProperty(properties, "log") &&
+  !Reflect.preventExtensions(properties) && !Reflect.setPrototypeOf(properties, {}));
+tried("an event listener of window is still found", () => {
+  let heard = false;
+  window.addEventListener("probe", () => { heard = true; });
+  dispatchEvent(new Event("probe"));
+  return heard;
+});
+tried("the document's names", () =>
+  document.aForm === byName("aForm") && document.aPicture === byName("aPicture") &&
+  "aForm" in document && document.log === undefined);
+tried("the document's names hide its members", () => {
+  const form = document.createElement("form");
+  form.name = "getElementById";
+  document.body.appendChild(form);
+  const ok = document.getElementById === form;
+  form.remove();
+  return ok && typeof document.getElementById === "function";
+});
+tried("two of a name on the document", () => {
+  const forms = [document.createElement("form"), document.createElement("form")];
+  forms.forEach(form => { form.name = "pair"; document.body.appendChild(form); });
+  const ok = document.pair.length === 2 && document.pair[0] === forms[0] && window.pair.length === 2;
+  forms.forEach(form => form.remove());
+  return ok;
+});
+
+addEventListener("load", () => {
+  const frames_ = document.getElementsByTagName("iframe");
+  const [first, kidFrame, kid2Frame] = frames_;
+  tried("a frame by its name", () => kid === kidFrame.contentWindow && window.kid === kid && kid.childName === "?kid");
+  tried("a frame wins over an element", () => kid2 === kid2Frame.contentWindow && kid2 !== byId("kid2"));
+  tried("a frame element by its id", () => frameById === first && window.frameById === first);
+  tried("a frame on the document by its name", () => document.kid === kidFrame.contentWindow);
+  tried("a frame has names of its own", () => {
+    const w = kid;
+    const element = w.document.createElement("div");
+    element.id = "onlyInKid";
+    w.document.body.appendChild(element);
+    return w.onlyInKid === element && typeof onlyInKid === "undefined" && w.log === undefined &&
+      Object.getPrototypeOf(w.Window.prototype) !== properties;
+  });
+  tried("a frame that renames itself", () => {
+    const w = kidFrame.contentWindow;
+    w.name = "renamed";
+    return renamed === w && typeof kid === "undefined";
+  });
+  const foreign = document.createElement("iframe");
+  foreign.name = "foreign";
+  foreign.src = otherOrigin + "other.html?again";
+  foreign.addEventListener("load", () => {
+    tried("a frame of another origin by its name is still closed", () => {
+      const w = window.foreign;
+      try { w.document; return false; } catch (e) { return w === foreign.contentWindow && e.name === "SecurityError"; }
+    });
+    console.log("W632 DONE");
+  });
+  document.body.appendChild(foreign);
+});
+</script>
+</body>
