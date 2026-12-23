@@ -41,7 +41,7 @@ use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
-use crate::dom::eventtarget::{EventListeners, EventTarget, ListenerPhase};
+use crate::dom::eventtarget::{EventListenerEntry, EventListeners, EventTarget, ListenerPhase};
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::form_controls::htmlinputelement::InputActivationState;
 use crate::dom::html::htmlslotelement::HTMLSlotElement;
@@ -1430,10 +1430,12 @@ fn inner_invoke(
             event_target.remove_listener(&event.type_(), listener);
         }
 
-        rooted!(&in(cx) let compiled_listener = listener
-            .borrow()
-            .get_compiled_listener(cx, &event_target, &event.type_())
-        );
+        rooted!(&in(cx) let compiled_listener = EventListenerEntry::get_compiled_listener(
+            cx,
+            listener,
+            &event_target,
+            &event.type_(),
+        ));
         let Some(compiled_listener) = &*compiled_listener else {
             continue;
         };
