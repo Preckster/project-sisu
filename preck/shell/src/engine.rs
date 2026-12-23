@@ -583,6 +583,21 @@ const ERROR_TITLE: &str = "Error loading page";
 /// The title of the engine's page for a certificate that was not accepted (`badcert.html`).
 const CERTIFICATE_TITLE: &str = "Certificate error";
 
+/// Set in the environment, the window says on standard error why a page could not be loaded. It
+/// is for the checks of the window (docs/checks.md, issue #833) and is off otherwise, because the
+/// engine's reason may name what the person tried to open.
+const PRINT_LOAD_ERRORS: &str = "PRECK_PRINT_LOAD_ERRORS";
+
+/// The line that says why a page could not be loaded, if it is wanted.
+fn load_error_line(failure: &LoadFailure, wanted: bool) -> Option<String> {
+    wanted.then(|| {
+        format!(
+            "preck-shell: a page could not be loaded: {}",
+            failure.reason
+        )
+    })
+}
+
 /// Reads the engine's own page for a load that failed, as `preck-headless` does
 /// (`LOAD_ERROR_SCRIPT`), because the engine does not say that a load failed: it shows a page and
 /// reports that the load completed. Nothing is run unless the load is complete and the title is
@@ -619,6 +634,10 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         if let Ok(JSValue::String(text)) = result &&
             let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
         {
+            let wanted = std::env::var_os(PRINT_LOAD_ERRORS).is_some();
+            if let Some(line) = load_error_line(&failure, wanted) {
+                eprintln!("{line}");
+            }
             *shared.failure.borrow_mut() = Some(failure);
         }
         // The reading is closed, whatever it found: a page with the engine's title that is not
@@ -1541,6 +1560,16 @@ pub struct Step {
 #[cfg(test)]
 mod icon_tests {
     use super::*;
+
+    #[test]
+    fn why_a_page_could_not_be_loaded_is_said_only_when_wanted() {
+        let failure = interpret_failure("error\nConnection refused", None).expect("a failure");
+        assert_eq!(load_error_line(&failure, false), None);
+        assert_eq!(
+            load_error_line(&failure, true).as_deref(),
+            Some("preck-shell: a page could not be loaded: Connection refused")
+        );
+    }
 
     #[test]
     fn an_icon_stands_only_on_the_site_that_it_was_given_for() {

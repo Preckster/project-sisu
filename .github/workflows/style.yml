@@ -108,6 +108,11 @@ jobs:
       # only by a push to dev, none in the release build, no secret, `actions: write` only for the
       # jobs that delete older caches. The first command breaks the
       # workflows in memory in eighteen ways and checks that the second would fail each time.
+      # The wait of the checks for their own small servers (issue #833): a server that starts late
+      # is waited for, and none is an error. A few seconds.
+      - name: Wait for a server of a check (etc/ci/wait_for_server.py)
+        run: python3 etc/ci/wait_for_server.py --self-test
+
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test
