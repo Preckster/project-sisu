@@ -200,6 +200,7 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
+use crate::left_page::left_page_to_discard;
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
@@ -6997,32 +6998,27 @@ where
     }
 
     /// Discards the top-level page above the frame `pipeline_id`, as `handle_discard_document`
-    /// does, if that page is not the one that is shown (nor about to be). A frame can therefore
-    /// not reload the page that a person is looking at.
+    /// does, if `left_page_to_discard` allows it.
     #[servo_tracing::instrument(skip_all)]
     fn handle_discard_left_page(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
-        let mut top = pipeline_id;
-        while let Some(parent) = self
-            .pipelines
-            .get(&top)
-            .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
-            .and_then(|context| context.parent_pipeline_id)
-        {
-            top = parent;
-        }
         let Some(webview) = self.webviews.get(&webview_id) else {
             return warn!("{pipeline_id}: Discarding after closure of {webview_id}");
         };
-        let is_shown = self.pipelines.get(&top).is_none_or(|pipeline| {
-            self.browsing_contexts
-                .get(&pipeline.browsing_context_id)
-                .is_none_or(|context| context.pipeline_id == top)
-        });
-        let is_coming = webview
-            .pending_changes
-            .iter()
-            .any(|change| change.new_pipeline_id == top);
-        if top != pipeline_id && !is_shown && !is_coming {
+        let context_of = |id: PipelineId| {
+            self.pipelines
+                .get(&id)
+                .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
+        };
+        let top = left_page_to_discard(
+            pipeline_id,
+            |id| context_of(id)?.parent_pipeline_id,
+            |id| context_of(id).map(|context| context.pipeline_id),
+            webview
+                .pending_changes
+                .iter()
+                .map(|change| change.new_pipeline_id),
+        );
+        if let Some(top) = top {
             self.handle_discard_document(webview_id, top);
         }
     }
