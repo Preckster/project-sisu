@@ -87,11 +87,31 @@ def end_tree(process: subprocess.Popen) -> None:
         if process.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False)
     else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        end_session(process.pid)
     process.wait()
+
+
+def end_session(session: int) -> None:
+    """Kills every process of a session. A program may give its children process groups of their own
+    (cargo-mutants does), which a signal to the script's group does not reach; they stay in its session."""
+    # Again until none is found: a process may start another one while the list is read.
+    for _ in range(100):
+        found = False
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/stat", "rb") as file:
+                    # After the name in brackets: state, parent, process group, session.
+                    fields = file.read().rsplit(b")", 1)[1].split()
+                if fields[0] != b"Z" and int(fields[3]) == session:
+                    os.kill(int(name), signal.SIGKILL)
+                    found = True
+            except OSError:
+                pass  # It has ended, or it is another user's.
+        if not found:
+            return
+        time.sleep(0.05)
 
 
 def run_script(script: str, seconds: float, log_path: str, environment: dict[str, str], output) -> int:
@@ -299,6 +319,20 @@ def self_test() -> int:
                     state = "gone"
                 expect("a process left behind is ended", state in ("gone", "Z"), True)
             if os.name != "nt":
+                # The same with a process group of its own, as cargo-mutants gives its `cargo`.
+                code, log, page = tried(
+                    "f.py",
+                    "import subprocess, sys\n"
+                    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], process_group=0)\n"
+                    "print(child.pid)\n",
+                )
+                time.sleep(1)
+                try:
+                    with open(f"/proc/{int(log)}/stat", encoding="utf-8") as file:
+                        state = file.read().rsplit(")", 1)[1].split()[0]
+                except FileNotFoundError:
+                    state = "gone"
+                expect("a process left behind in its own group is ended", state in ("gone", "Z"), True)
                 code, log, page = tried("e.py", "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n")
                 expect("ended by a signal", code, 128 + signal.SIGTERM)
         finally:
