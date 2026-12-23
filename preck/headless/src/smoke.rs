@@ -1054,8 +1054,9 @@ fn check_scripts_of_frames_left_while_loading(
     )
 }
 
-/// A frame that receives more than is kept of a response while its page is away: the whole page is
-/// loaded again after Back, and the frame is asked for a second time (issue #736).
+/// A frame that receives more than is kept of a response while its page is away: its fetch is
+/// cancelled, the whole page is loaded again after Back, and the frame is asked for a second time
+/// (issue #736).
 fn check_frame_larger_than_kept(server: &Server, options: &LoadOptions) -> CheckResult {
     check_left_page(
         server,
@@ -1063,7 +1064,7 @@ fn check_frame_larger_than_kept(server: &Server, options: &LoadOptions) -> Check
         "frames: a page is loaded again when a frame got more than is kept while it was away",
         "/left-big.html",
         "left big page: loaded again; big-cross ran inline1 blocking inline2 defer module \
-         module-src, async 1, request 2.",
+         module-src, async 1, request 2, cut off true.",
     )
 }
 

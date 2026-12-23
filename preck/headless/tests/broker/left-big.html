@@ -10,8 +10,9 @@
 <title>A page that is left while a frame receives more than is kept</title>
 <!-- The smoke test's check of the limit on what is kept of a response for a page that was left
      (issue #736). A frame of another site (`localhost`) receives a response larger than the limit
-     while the page is away. The engine then loads the whole page again after Back, and the page
-     makes the frame anew. The frame says which of its scripts ran, and which request it got. -->
+     while the page is away. The engine then cancels its fetch and loads the whole page again after
+     Back, and the page makes the frame anew. The frame says which of its scripts ran, and which
+     request it got; the page says whether the first response was cut off. -->
 <pre id="state">left big page: waiting</pre>
 <script>
   const state = document.getElementById("state");
@@ -25,14 +26,13 @@
       state.textContent =
         "left big page: " + (again ? "loaded again" : "kept") + "; " + who + " ran " +
         ordered.join(" ") + ", async " + (names.length - ordered.length) +
-        ", request " + request + ".";
+        ", request " + request + ", cut off " + sessionStorage.getItem("dropped") + ".";
     });
     const frame = document.createElement("iframe");
-    frame.src = "http://localhost:" + location.port +
-      "/left-scripts-big.html?who=big-cross" + (again ? "" : "&delay=1000");
+    frame.src = "http://localhost:" + location.port + "/left-scripts-big.html?who=big-cross";
     document.body.appendChild(frame);
     if (!again) {
-      setTimeout(() => location.assign("/left-away.html"), 500);
+      setTimeout(() => location.assign("/left-away.html?big"), 500);
     }
   });
 </script>

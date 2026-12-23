@@ -13,7 +13,7 @@
   // Back after the frames' answers, which the server holds back for up to a second and a half.
   // The times are for the check of the scripts of frames (issue #736).
   sessionStorage.setItem("away", Date.now());
-  setTimeout(() => {
+  const back = () => {
     sessionStorage.setItem("back", Date.now());
     history.back();
     // With `?busy`, the thread is busy while the traversal is applied, so that the next part of a
@@ -22,5 +22,17 @@
       const end = Date.now() + 1500;
       while (Date.now() < end) {}
     }
-  }, 2000);
+  };
+  // With `?big`, Back when the server says that the engine has given up the large response, however
+  // long that takes.
+  if (location.search === "?big") {
+    fetch("/left-big-dropped")
+      .then((answer) => answer.text())
+      .then((dropped) => {
+        sessionStorage.setItem("dropped", dropped);
+        back();
+      });
+  } else {
+    setTimeout(back, 2000);
+  }
 </script>

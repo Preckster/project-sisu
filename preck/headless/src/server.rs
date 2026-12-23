@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::{Result, ResultExt};
 
@@ -460,23 +460,19 @@ fn handle(
             LEFT_SCRIPTS_FRAME.as_bytes(),
         ),
         "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
-        "/left-scripts-big.html" => {
-            // The frame's page, made larger than what is kept of a response for a document, with
-            // the count of the requests for it.
-            static REQUESTS: AtomicUsize = AtomicUsize::new(0);
-            let request = REQUESTS.fetch_add(1, Ordering::SeqCst) + 1;
-            let filler = format!(
-                "<script>window.request = {request};</script><!--{}-->",
-                "x".repeat(LARGER_THAN_KEPT)
-            );
+        "/left-scripts-big.html" => respond_left_big(&mut stream),
+        "/left-big-dropped" => {
+            // The page that the left page went to asks for this. It says that the left page is
+            // away now, and is answered when the engine has closed the connection of the frame's
+            // response (issue #736).
+            LEFT_BIG_AWAY.store(true, Ordering::SeqCst);
+            let dropped = wait_for(&LEFT_BIG_DROPPED);
             respond(
                 &mut stream,
                 200,
-                "text/html; charset=utf-8",
+                "text/plain",
                 &[("Cache-Control", "no-store")],
-                LEFT_SCRIPTS_FRAME
-                    .replacen("<!-- cut -->", &filler, 1)
-                    .as_bytes(),
+                dropped.to_string().as_bytes(),
             )
         },
         "/left-refused.html" => {
@@ -658,6 +654,69 @@ const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
 
 /// The requests for `/left-refused.html`.
 static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the page of the check of a large frame has been left, and whether the engine has closed
+/// the connection of the frame's response.
+static LEFT_BIG_AWAY: AtomicBool = AtomicBool::new(false);
+static LEFT_BIG_DROPPED: AtomicBool = AtomicBool::new(false);
+
+/// The longest the check of a large frame waits for either of the two.
+const LEFT_BIG_PATIENCE: Duration = Duration::from_secs(8);
+
+/// Waits until `flag` is set, and says whether it was set in time.
+fn wait_for(flag: &AtomicBool) -> bool {
+    let deadline = Instant::now() + LEFT_BIG_PATIENCE;
+    while !flag.load(Ordering::SeqCst) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    flag.load(Ordering::SeqCst)
+}
+
+/// The frame's page, made larger than what is kept of a response for a document, with the count of
+/// the requests for it. The first answer begins when the page that holds the frame has been left,
+/// and does not end before the engine closes the connection. So the page does not go Back before
+/// the limit is passed, however slowly the bytes go.
+fn respond_left_big(stream: &mut TcpStream) -> std::io::Result<()> {
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    let request = REQUESTS.fetch_add(1, Ordering::SeqCst) + 1;
+    let (first, rest) = LEFT_SCRIPTS_FRAME
+        .split_once("<!-- cut -->")
+        .unwrap_or((LEFT_SCRIPTS_FRAME, ""));
+    let first = format!(
+        "{first}<script>window.request = {request};</script><!--{}",
+        "x".repeat(LARGER_THAN_KEPT)
+    );
+    if request > 1 {
+        return respond(
+            stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            format!("{first}-->{rest}").as_bytes(),
+        );
+    }
+    wait_for(&LEFT_BIG_AWAY);
+    // No length: the response ends when the connection does.
+    let mut send = || -> std::io::Result<()> {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Cache-Control: no-store\r\nConnection: close\r\n\r\n{first}"
+        )?;
+        // A byte now and then: the engine sees that it has cancelled the fetch when more
+        // arrives, and a write fails once it has closed the connection.
+        let deadline = Instant::now() + LEFT_BIG_PATIENCE;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            stream.write_all(b"x")?;
+        }
+        write!(stream, "-->{rest}")
+    };
+    if send().is_err() {
+        LEFT_BIG_DROPPED.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
 
 /// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
 /// second and a half.
