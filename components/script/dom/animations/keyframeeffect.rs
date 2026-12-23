@@ -514,8 +514,8 @@ fn compute_offsets(keyframes: &mut [Keyframe]) -> ErrorResult {
     }
     for pair in known.windows(2) {
         let ((start, from), (end, to)) = (pair[0], pair[1]);
-        for index in start..=end {
-            keyframes[index].computed_offset =
+        for (index, keyframe) in keyframes.iter_mut().enumerate().take(end + 1).skip(start) {
+            keyframe.computed_offset =
                 from + (to - from) * (index - start) as f64 / (end - start) as f64;
         }
     }

@@ -135,9 +135,7 @@ impl Animation {
     }
 
     pub(crate) fn effect(&self) -> Option<DomRoot<KeyframeEffect>> {
-        self.associated_effect
-            .get()
-            .and_then(|effect| DomRoot::downcast(effect))
+        self.associated_effect.get().and_then(DomRoot::downcast)
     }
 
     pub(crate) fn set_id(&self, id: DOMString) {
@@ -256,7 +254,7 @@ impl Animation {
         };
         if !promise.is_fulfilled() {
             promise.set_promise_is_handled(cx);
-            promise.reject_error(cx, Error::Abort(None));
+            promise.reject_error(cx, Error::Abort(Some("The animation was canceled".into())));
         }
     }
 
@@ -387,7 +385,9 @@ impl Animation {
             self.hold_time.set(Some(0.));
         } else if rate < 0. && current.is_none_or(|time| time <= 0. || time > end) {
             if end.is_infinite() {
-                return Err(Error::InvalidState(None));
+                return Err(Error::InvalidState(Some(
+                    "An animation without an end cannot play backwards".into(),
+                )));
             }
             self.hold_time.set(Some(end));
         } else if self.pending.get() != PendingTask::Pause && self.hold_time.get().is_none() {
@@ -755,7 +755,9 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         let rate = self.playback_rate.get();
         let end = self.end_time();
         if rate == 0. || (rate > 0. && end.is_infinite()) {
-            return Err(Error::InvalidState(None));
+            return Err(Error::InvalidState(Some(
+                "The animation has no end to jump to".into(),
+            )));
         }
         let limit = if rate > 0. { end } else { 0. };
         self.seek(limit);
@@ -792,7 +794,9 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             if self.playback_rate.get() >= 0. {
                 self.hold_time.set(Some(0.));
             } else if end.is_infinite() {
-                return Err(Error::InvalidState(None));
+                return Err(Error::InvalidState(Some(
+                    "An animation without an end cannot be held at its end".into(),
+                )));
             } else {
                 self.hold_time.set(Some(end));
             }
@@ -810,7 +814,9 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     /// <https://drafts.csswg.org/web-animations-1/#reversing-an-animation-section>
     fn Reverse(&self, cx: &mut JSContext) -> ErrorResult {
         if self.css.is_some() || self.timeline_time().is_none() {
-            return Err(Error::InvalidState(None));
+            return Err(Error::InvalidState(Some(
+                "This animation cannot be reversed".into(),
+            )));
         }
         let rate = self.playback_rate.get();
         let current = self.current_time();

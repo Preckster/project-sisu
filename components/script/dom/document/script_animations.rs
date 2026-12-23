@@ -345,7 +345,9 @@ impl ScriptAnimations {
         };
         let Some(element) = effect.element_target() else {
             if effect.has_pseudo_element() {
-                return Err(Error::NoModificationAllowed(None));
+                return Err(Error::NoModificationAllowed(Some(
+                    "A pseudo-element has no style attribute".into(),
+                )));
             }
             return Ok(());
         };
@@ -360,7 +362,9 @@ impl ScriptAnimations {
             .map(|target| target.base.clone())
             .unwrap_or_default();
         let Some(values) = self.values_for(&element, &mut base, Some(animation)) else {
-            return Err(Error::InvalidState(None));
+            return Err(Error::InvalidState(Some(
+                "The target of the animation is not rendered".into(),
+            )));
         };
 
         let mut css_text = String::new();
