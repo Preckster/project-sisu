@@ -26,6 +26,9 @@ fn the_node_that_has_the_keyboard_follows_the_control_that_has_it() {
         (Focus::Tab(0), "Page one"),
         (Focus::Tab(1), "New tab"),
         (Focus::Button(Command::NewTab), "Open a new tab"),
+        (Focus::Window(WindowButton::Minimise), "Minimize"),
+        (Focus::Window(WindowButton::Maximise), "Maximize"),
+        (Focus::Window(WindowButton::Close), "Close"),
         (Focus::Button(Command::Back), "Back"),
         (Focus::Button(Command::Forward), "Forward"),
         (Focus::Button(Command::Reload), "Reload"),
@@ -50,9 +53,59 @@ fn the_node_that_has_the_keyboard_follows_the_control_that_has_it() {
 }
 
 #[test]
+fn the_window_describes_the_title_bar_it_draws() {
+    let mut state = state();
+    // With the system's title bar there is nothing of ours to say.
+    state.window_buttons = None;
+    let tree = read(&state, &layout());
+    assert!(
+        tree.state()
+            .node_by_tree_local_id(TITLE_BAR, TreeId::ROOT)
+            .is_none()
+    );
+    assert!(!Focus::order(&state).contains(&Focus::Window(WindowButton::Close)));
+
+    state.window_buttons = Some(false);
+    let order = Focus::order(&state);
+    let new_tab = order
+        .iter()
+        .position(|focus| *focus == Focus::Button(Command::NewTab))
+        .expect("the button that opens a tab");
+    assert_eq!(
+        order[new_tab + 1..new_tab + 4],
+        WindowButton::ALL.map(Focus::Window)
+    );
+    let outline = outline(&build(&state, &layout()));
+    for name in ["System", "Minimize", "Maximize", "Close"] {
+        assert!(outline.contains(name), "{name} in {outline}");
+    }
+    let tree = read(&state, &layout());
+    for button in WindowButton::ALL {
+        let node = tree
+            .state()
+            .node_by_tree_local_id(window_button_node(button), TreeId::ROOT)
+            .expect("a button");
+        assert_eq!(node.role(), Role::Button);
+        assert_eq!(node.label().as_deref(), Some(button.name(false)));
+        assert!(node.data().supports_action(Action::Click));
+        assert!(node.data().supports_action(Action::Focus));
+        assert_eq!(
+            focus_of(window_button_node(button), 1),
+            Some(Focus::Window(button))
+        );
+    }
+    state.window_buttons = Some(true);
+    state.focus = Focus::Window(WindowButton::Maximise);
+    let (node, name) = focused(&state);
+    assert_eq!(node, window_button_node(WindowButton::Maximise));
+    assert_eq!(name.as_deref(), Some("Restore"));
+}
+
+#[test]
 fn every_control_that_can_take_the_keyboard_says_so() {
     let mut state = state();
     state.can_go_forward = true;
+    state.window_buttons = Some(false);
     let tree = read(&state, &layout());
     let tree_state = tree.state();
     for focus in Focus::order(&state) {
