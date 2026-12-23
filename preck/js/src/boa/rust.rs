@@ -758,6 +758,7 @@ pub mod wrappers2 {
     use std::ffi::{CStr, c_char};
 
     use boa_engine::builtins::object::OrdinaryObject;
+    use boa_engine::builtins::typed_array::TypedArray;
     use boa_engine::object::builtins::{JsArray, JsPromise, JsWeakMap};
     use boa_engine::object::{IntegrityLevel, JsObject};
     use boa_engine::property::{PropertyDescriptor as BoaPropertyDescriptor, PropertyKey};
@@ -1066,6 +1067,21 @@ pub mod wrappers2 {
                 continue;
             }
             if flags & JSITER_HIDDEN == 0 {
+                // An index of an array or a typed array is looked up without the descriptor object that
+                // `own_property` makes: `console.log` asks this of arrays with millions of elements.
+                if let PropertyKey::Index(_) = key {
+                    if object.is::<TypedArray>() {
+                        wanted.push(key);
+                        continue;
+                    }
+                    if object.is_array() {
+                        let found = object.borrow().properties().get(key);
+                        if found.is_some_and(|found| found.enumerable() == Some(true)) {
+                            wanted.push(key);
+                        }
+                        continue;
+                    }
+                }
                 let Ok(found) = own_property(cx, &object, key) else {
                     return false;
                 };

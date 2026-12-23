@@ -7,5 +7,6 @@
 //! The runtime of the script thread on Boa (issue 4 of `docs/design/boa-swap/milestone-4.md`): the Boa versions
 //! of `runtime/script_runtime.rs` and `runtime/job_queue.rs`, whose own files keep SpiderMonkey's text.
 
+pub(crate) mod finalization_registry;
 pub(crate) mod job_queue;
 pub(crate) mod script_runtime;
