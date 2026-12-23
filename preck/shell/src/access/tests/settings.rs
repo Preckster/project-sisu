@@ -9,6 +9,19 @@
 use super::*;
 
 #[test]
+fn a_node_of_another_part_of_the_window_is_no_item_of_settings() {
+    assert_eq!(settings_item_of(settings_node(0)), Some(0));
+    for node in [
+        side_node(crate::sidebar::Entry::History),
+        bookmarks_node(0),
+        history_node(0),
+        answer_node(crate::question::Answer::Allow),
+    ] {
+        assert_eq!(settings_item_of(node), None, "{node:?}");
+    }
+}
+
+#[test]
 fn the_page_of_settings_is_a_document_in_the_page_group_with_its_categories_and_controls() {
     let update = build(&settings_state(), &Layout::default());
     let text = uia_lines(&update);
