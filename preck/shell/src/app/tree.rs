@@ -85,6 +85,7 @@ impl App {
                     None => self.page_stops().len(),
                 },
             },
+            window_buttons: self.chrome.map(|chrome| chrome.maximised),
             focus: Focus::default(),
             page_tree: self.access.page_tree.map(|id| access::PageTree {
                 id,
@@ -387,6 +388,13 @@ impl App {
             return self.menu_press(stop);
         }
         match request.action {
+            AccessAction::Click if request.target_node == access::SYSTEM_MENU => {
+                self.chrome_message(ChromeMessage::Menu)
+            },
+            AccessAction::Click if access::window_button_of(request.target_node).is_some() => {
+                access::window_button_of(request.target_node)
+                    .map_or_else(Task::none, |button| self.window_button(button))
+            },
             AccessAction::Click if request.target_node == access::STAR => {
                 eprintln!("preck-shell: an assistive tool pressed the star");
                 self.bookmark_this_page()

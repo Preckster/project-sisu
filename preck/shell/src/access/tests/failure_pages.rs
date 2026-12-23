@@ -46,6 +46,7 @@ fn the_line_is_a_status_between_the_toolbar_and_the_page() {
         roles,
         [
             Role::TabList,
+            Role::TitleBar,
             Role::Toolbar,
             Role::Status,
             Role::Group,
@@ -131,6 +132,7 @@ fn a_page_for_a_failed_load_is_a_document_named_by_its_heading() {
         roles,
         [
             Role::TabList,
+            Role::TitleBar,
             Role::Toolbar,
             Role::Group,
             Role::Document,

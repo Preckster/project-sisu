@@ -133,6 +133,12 @@ windows = { workspace = true, features = [
     "Foundation",
     "System",
     "Win32_Foundation",
+    # The title bar that the window draws itself (`src/frame.rs`): its shadow, the subclass that
+    # answers where its parts are, and the pointer on its buttons.
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
@@ -235,4 +241,10 @@ required-features = ["window"]
 # `preck-shell --check-system-location`, which the automated checks run on Windows too.
 [[test]]
 name = "location_system_page"
+required-features = ["window"]
+
+# The search field of the settings page, laid out as the window lays it out (issue #548): a long
+# text stays on one line with its end in view.
+[[test]]
+name = "settings_search_field"
 required-features = ["window"]

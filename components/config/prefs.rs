@@ -117,11 +117,16 @@ pub fn set(preferences: Preferences) {
 
 /// A convenience macro for accessing a preference value using its static path.
 /// Passing an invalid path is a compile-time error.
+///
+/// The lock is let go before the value is given back. Without the `let`, the guard would live
+/// until the end of the caller's whole statement, and a second `pref!` there would wait behind
+/// a writer that waits for the first one: a deadlock.
 #[macro_export]
 macro_rules! pref {
-    ($name: ident) => {
-        $crate::prefs::get().$name.clone()
-    };
+    ($name: ident) => {{
+        let value = $crate::prefs::get().$name.clone();
+        value
+    }};
 }
 
 /// The groups of preferences that a content process is given, by the start of their names
