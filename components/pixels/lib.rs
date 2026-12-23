@@ -5,6 +5,7 @@
 mod cur_decoder;
 mod default_image_codec;
 mod snapshot;
+mod svg_entities;
 mod traits;
 
 use std::borrow::Cow;
@@ -30,6 +31,7 @@ use webrender_api::{
 
 pub use crate::default_image_codec::DefaultImageCodec;
 use crate::default_image_codec::ImageFormat;
+pub use crate::svg_entities::{MAX_ENTITY_GROWTH, svg_entities_are_within_limit};
 pub use crate::traits::ImageCodec;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]

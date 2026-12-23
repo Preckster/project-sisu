@@ -480,11 +480,14 @@ impl ChannelAnswers {
     }
 }
 
+/// Why a sender that is read after the process is gone is turned away.
+pub(crate) const PROCESS_HAS_ENDED: &str = "the process has ended";
+
 impl AnswerScope for ChannelScope {
     fn admit(&self) -> Result<AnswerPlace, String> {
         let answers = &self.answers;
         if answers.closed.load(Ordering::Relaxed) {
-            return Err("the process has ended".to_owned());
+            return Err(PROCESS_HAS_ENDED.to_owned());
         }
         // Count first, and undo if it is too many: two senders read at once must not both pass.
         if self.count.fetch_add(1, Ordering::Relaxed) >= answers.bounds.per_channel {
