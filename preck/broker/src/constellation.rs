@@ -351,10 +351,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::TriggerGarbageCollection |
         M::AcquireWakeLock(_) |
         M::ReleaseWakeLock(_) |
-        M::AddTupleToUpgradeInsecureNavigationsSet(_) |
-        // Of the sender's own document. What it says is the process's word, as the answer of
-        // its script thread was.
-        M::SetDocumentOriginDetails(..) => Ok(()),
+        M::AddTupleToUpgradeInsecureNavigationsSet(_) => Ok(()),
         // Check 33: the size of the canvas, and how many the process may have. What the canvas
         // thread answers is made the process's own by `rule`.
         M::CreateCanvasPaintThread(size, _) => {
@@ -405,6 +402,16 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
             ))
         },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
+        // Check 15: the constellation answers other pages' processes from this, so the origin is
+        // one that the process may have: of a site that it holds, or opaque. An `about:blank`
+        // page that a page of another process navigated has the origin of that one, which the
+        // constellation named for it.
+        M::SetDocumentOriginDetails(origin, _) => {
+            if record.is_initiator_of(pipeline, origin.immutable()) {
+                return Ok(());
+            }
+            origin_of_a_held_site(record, "SetDocumentOriginDetails", origin.immutable())
+        },
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
         },

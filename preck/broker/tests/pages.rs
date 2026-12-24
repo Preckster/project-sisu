@@ -461,6 +461,30 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
     }
 }
 
+/// The origin that a page says is its own, which the constellation tells to the pages below it,
+/// is of a site that the process holds, or opaque, or the one that the constellation named as
+/// the initiator of that page (an `about:blank` page that another process's page navigated).
+#[test]
+fn check_15_the_origin_that_a_page_says_is_its_own_is_of_a_site_the_process_holds() {
+    let world = world();
+    let said = |origin_of: ImmutableOrigin| {
+        M::SetDocumentOriginDetails(MutableOrigin::new(origin_of).snapshot(), Vec::new())
+    };
+
+    assert_eq!(says(&world, said(origin(&own()))), Ok(()));
+    assert_eq!(says(&world, said(ImmutableOrigin::new_opaque())), Ok(()));
+    assert!(says(&world, said(origin(&other()))).is_err());
+
+    // Named for another page: still not this one's.
+    world
+        .record
+        .name_initiator(pipeline(1, 2), &origin(&other()));
+    assert!(says(&world, said(origin(&other()))).is_err());
+
+    world.record.name_initiator(world.page, &origin(&other()));
+    assert_eq!(says(&world, said(origin(&other()))), Ok(()));
+}
+
 /// Checks 2 and 3 of the client-storage channel are not on a connection that the constellation
 /// hands to that thread (`NewClientStorageConnection`), so `constellation::check` refuses it: for
 /// another site and for the process's own. It names no other page.
