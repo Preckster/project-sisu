@@ -376,7 +376,7 @@ The price is the portals. The file dialogues of servoshell and of the window ask
 
 And without a lockdown it would protect little. A content process that has been taken over then opens any file that the user can, the profile among them, and reads `environ` of the user's other processes, where the same proxy variables usually are, because the whole session has them. So the protection is the lockdown's work: a lockdown that is to be a boundary refuses `/proc` of every other process. Ask again if the first process no longer talks to a portal itself.
 
-**The lockdown refuses `/proc` of other processes (issue #621).** A content or worker process under `--sandbox` on Linux takes over the media process's rule over paths ([process-broker.md, 8.3](process-broker.md#83-what-the-media-process-may-open-and-call), `preck/process/src/media_lockdown.rs`), with a list of its own:
+**The lockdown refuses `/proc` of other processes (issue #621).** A content or worker process under `--sandbox` on Linux takes over the media process's rule over paths ([454-media-process.md, 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call), `preck/process/src/media_lockdown.rs`), with a list of its own:
 
 | Taken over from the media process's lockdown | Its own, or not taken |
 | --- | --- |

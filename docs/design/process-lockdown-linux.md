@@ -105,7 +105,7 @@ When the Boa swap has landed, the feature is the one thing to take out of `js_ji
 
 ### 2.5 The rule over paths
 
-Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content process could read the first process's environment, proxy password included, through `/proc`, by way of the descriptor of [2.6](#26-the-files-that-describe-the-machine). The mechanism is that of the media process's lockdown ([process-broker.md, 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with a shorter list; [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child) says what was taken over.
+Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content process could read the first process's environment, proxy password included, through `/proc`, by way of the descriptor of [2.6](#26-the-files-that-describe-the-machine). The mechanism is that of the media process's lockdown ([454-media-process.md, 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call)), with a shorter list; [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child) says what was taken over.
 
 - **A new user, mount and network namespace**, with an empty root that holds the listed paths, read-only. Nothing else exists: not `/proc` of any other process, not the user's files.
 - **Landlock** where the system refuses that (Ubuntu's AppArmor does, to an ordinary program). The paths exist and are refused. It also refuses the parts of another process's `/proc` that the kernel guards as it guards a debugger.
@@ -161,7 +161,7 @@ preck-lockdown-log: content process 4242: prctl(option=0x3) is not on the list
 
 Each call is written **once for each process and each set of those arguments**, not each time it is made, and at most 10,000 lines for a process: a log of every single call would fill a disk within one page load, and which calls are made is what the list needs. `preck-headless smoke --sandbox` shows the lines with the other lines of the lockdown.
 
-**The list** that calls are measured against is that of the media process's lockdown ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with `clone` for a new thread only. It is where the list of a content process starts from ([#937](https://github.com/preck-dev/project-sisu/issues/937)).
+**The list** that calls are measured against is that of the media process's lockdown ([454-media-process.md, section 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call)), with `clone` for a new thread only. It is where the list of a content process starts from ([#937](https://github.com/preck-dev/project-sisu/issues/937)).
 
 **What the log cannot see.**
 

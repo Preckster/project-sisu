@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The lockdown of the media process on Linux (issue #460,
-//! `docs/design/process-broker.md`, sections 8.3 and 8.7).
+//! `docs/design/process-broker/454-media-process.md`, sections 8.3 and 8.7).
 //!
 //! Unlike the test lockdown of a content process ([`LinuxLockdown`](crate::LinuxLockdown)), which
 //! lists what to refuse, this one lists what to allow. The media process is there to run code on

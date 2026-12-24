@@ -6,7 +6,7 @@
 
 //! Tests of the media process's lockdown (issue #460) against a real child,
 //! `preck-process-media-child`, one for each row of the table of section 8.3 of
-//! `docs/design/process-broker.md`.
+//! `docs/design/process-broker/454-media-process.md`.
 //!
 //! Each runs under every rule over paths that this machine has: a mount namespace, and Landlock
 //! (with the namespace refused to the child). A machine may refuse one of them; with
