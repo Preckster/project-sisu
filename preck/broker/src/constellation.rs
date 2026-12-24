@@ -207,6 +207,26 @@ fn iframe(
     load_data(record, message, &load.load_data)
 }
 
+/// An answer to the constellation's question for a new page for an iframe whose frame, in another
+/// process, asked for a load. The process says that it is one with a number, and the
+/// constellation then loads what the frame asked for, in the frame's name. So it must be a
+/// question that the constellation asked this process, for that iframe, and has not had an answer
+/// to: otherwise a process could say when a frame of another site loads.
+fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Result<(), Refused> {
+    match load.info.frame_request {
+        Some(request) if !record.expects_frame_load(load.info.browsing_context_id, request) => {
+            Err(Refused::new(
+                "ScriptLoadedURLInIFrame",
+                format!(
+                    "it answered for a load of the frame {:?} that nobody asked for",
+                    load.info.browsing_context_id
+                ),
+            ))
+        },
+        _ => Ok(()),
+    }
+}
+
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
@@ -324,7 +344,8 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::TitleChanged(named, _) => own_pipeline(record, "TitleChanged", *named),
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
-            iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
+            iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)?;
+            asked_frame_load(record, load)
         },
         M::ScriptNewIFrame(load) => iframe(record, "ScriptNewIFrame", webview, load, true),
         M::CreateAuxiliaryWebView(request) => {
@@ -771,6 +792,12 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
                 &message
             {
                 record.note_history_address(*pipeline, url);
+            }
+            // A question is answered once.
+            if let M::ScriptLoadedURLInIFrame(load) = &message.2 &&
+                let Some(request) = load.info.frame_request
+            {
+                record.use_up_frame_load(load.info.browsing_context_id, request);
             }
             // The answer to a request for a canvas passes through the first process once more,
             // so that the canvas is the process's and its sender is the process's gate (check 33).

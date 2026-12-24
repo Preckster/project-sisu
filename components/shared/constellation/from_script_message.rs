@@ -550,6 +550,11 @@ pub struct IFrameLoadInfo {
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub name: Option<String>,
+    /// Set when this load is the answer to a `NavigateIframe` of the constellation for a
+    /// navigation that the frame asked for from another event loop: the number that came with
+    /// it. The constellation then loads what the frame asked for, and nothing that this message
+    /// says about the load.
+    pub frame_request: Option<u64>,
 }
 
 /// Specifies the information required to load a URL in an iframe.

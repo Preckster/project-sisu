@@ -21,7 +21,7 @@ use media::WindowGLContext;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::{PipelineId, ScriptEventLoopId, WebViewId};
+use servo_base::id::{BrowsingContextId, PipelineId, ScriptEventLoopId, WebViewId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
@@ -576,6 +576,19 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
+    }
+
+    /// The constellation is about to ask this event loop for a new page for the iframe
+    /// `browsing_context`, whose frame asked for a load from elsewhere: the answer with the number
+    /// `request` is passed on once (docs/design/process-broker.md). This must happen before the
+    /// question is sent.
+    pub(crate) fn expect_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.expect_frame_load(browsing_context, request);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (browsing_context, request);
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the

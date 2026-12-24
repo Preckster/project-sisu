@@ -222,6 +222,9 @@ pub enum ScriptThreadMessage {
         LoadData,
         NavigationHistoryBehavior,
         TargetSnapshotParams,
+        // Set when the frame asked from another event loop: the number to send back
+        // (`IFrameLoadInfo::frame_request`). The `LoadData` then says nothing of the load.
+        Option<u64>,
     ),
     /// Post a message to a given window.
     PostMessage {

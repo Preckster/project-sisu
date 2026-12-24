@@ -2043,6 +2043,7 @@ impl ScriptThread {
                 load_data,
                 history_handling,
                 target_snapshot_params,
+                frame_request,
             ) => self.handle_navigate_iframe(
                 cx,
                 parent_pipeline_id,
@@ -2050,6 +2051,7 @@ impl ScriptThread {
                 load_data,
                 history_handling,
                 target_snapshot_params,
+                frame_request,
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
@@ -4323,6 +4325,7 @@ impl ScriptThread {
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
+        frame_request: Option<u64>,
     ) {
         let iframe = self
             .documents
@@ -4335,6 +4338,7 @@ impl ScriptThread {
                 history_handling,
                 ProcessingMode::NotFirstTime,
                 target_snapshot_params,
+                frame_request,
             );
         }
     }

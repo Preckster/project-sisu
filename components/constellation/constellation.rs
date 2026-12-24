@@ -216,6 +216,18 @@ struct PendingApprovalNavigation {
 
 type PendingApprovalNavigations = FxHashMap<PipelineId, PendingApprovalNavigation>;
 
+/// A navigation that a frame asked for from another event loop than its parent's, kept until the
+/// parent's event loop has answered with a number for the new page. What is loaded is what is
+/// kept here, which the frame's own process said, and not the parent's: the parent may be of
+/// another site, which may neither choose it nor read it (docs/design/process-broker.md).
+struct AskedFrameLoad {
+    /// The number that the parent's answer must carry.
+    request: u64,
+    load_data: LoadData,
+    history_handling: NavigationHistoryBehavior,
+    target_snapshot_params: TargetSnapshotParams,
+}
+
 #[derive(Debug)]
 /// The state used by MessagePortInfo to represent the various states the port can be in.
 enum TransferState {
@@ -562,6 +574,12 @@ pub struct Constellation<STF, SWF> {
     /// Navigation requests from script awaiting approval from the embedder.
     pending_approval_navigations: PendingApprovalNavigations,
 
+    /// The navigations of frames that wait for their parent's event loop, the newest for each.
+    asked_frame_loads: FxHashMap<BrowsingContextId, AskedFrameLoad>,
+
+    /// The number of the last one.
+    last_frame_request: u64,
+
     /// Bitmask which indicates which combination of mouse buttons are
     /// currently being pressed.
     pressed_mouse_buttons: MouseButtons,
@@ -843,6 +861,8 @@ where
                     webxr_registry: state.webxr_registry,
                     canvas: OnceCell::new(),
                     pending_approval_navigations: Default::default(),
+                    asked_frame_loads: Default::default(),
+                    last_frame_request: 0,
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
@@ -4342,8 +4362,25 @@ where
             mut history_handling,
             target_snapshot_params,
             name,
+            frame_request,
             ..
         } = load_info.info;
+
+        let mut load_data = load_info.load_data;
+        let mut target_snapshot_params = target_snapshot_params;
+        if let Some(request) = frame_request {
+            let Entry::Occupied(asked) = self.asked_frame_loads.entry(browsing_context_id) else {
+                return debug!("{browsing_context_id}: No load is asked for");
+            };
+            if asked.get().request != request {
+                // The frame has asked for something else since: that answer is on its way.
+                return debug!("{browsing_context_id}: The load that was asked for is replaced");
+            }
+            let asked = asked.remove();
+            load_data = asked.load_data;
+            history_handling = asked.history_handling;
+            target_snapshot_params = asked.target_snapshot_params;
+        }
 
         // If no url is specified, reload.
         let old_pipeline = load_info
@@ -4411,7 +4448,7 @@ where
             Some(parent_pipeline_id),
             None,
             browsing_context_size,
-            load_info.load_data,
+            load_data,
             is_private,
             target_snapshot_params,
             name,
@@ -5170,21 +5207,46 @@ where
             Some(parent_pipeline_id) => {
                 // Find the script thread for the pipeline containing the iframe
                 // and issue an iframe load through there.
+                let (Some(source), Some(parent_pipeline)) = (
+                    self.pipelines.get(&source_id),
+                    self.pipelines.get(&parent_pipeline_id),
+                ) else {
+                    warn!("{}: Child loaded after closure", parent_pipeline_id);
+                    return None;
+                };
+                let parent_loop = parent_pipeline.event_loop.clone();
+                // A frame of another event loop asks for itself. The parent's event loop only
+                // makes the number of the new page, and is told nothing of the load: it may be
+                // the process of another site. A `javascript:` URL is run by the parent's thread.
+                let (load_data, frame_request) = if source.event_loop.id() != parent_loop.id() &&
+                    load_data.url.scheme() != "javascript"
+                {
+                    self.last_frame_request += 1;
+                    let request = self.last_frame_request;
+                    parent_loop.expect_frame_load(browsing_context_id, request);
+                    self.asked_frame_loads.insert(
+                        browsing_context_id,
+                        AskedFrameLoad {
+                            request,
+                            load_data,
+                            history_handling,
+                            target_snapshot_params,
+                        },
+                    );
+                    let nothing = LoadData::new_for_new_unrelated_webview(ServoUrl::parse("about:blank").unwrap());
+                    (nothing, Some(request))
+                } else {
+                    (load_data, None)
+                };
                 let msg = ScriptThreadMessage::NavigateIframe(
                     parent_pipeline_id,
                     browsing_context_id,
                     load_data,
                     history_handling,
                     target_snapshot_params,
+                    frame_request,
                 );
-                let result = match self.pipelines.get(&parent_pipeline_id) {
-                    Some(parent_pipeline) => parent_pipeline.event_loop.send(msg),
-                    None => {
-                        warn!("{}: Child loaded after closure", parent_pipeline_id);
-                        return None;
-                    },
-                };
-                if let Err(e) = result {
+                if let Err(e) = parent_loop.send(msg) {
                     self.handle_send_error(parent_pipeline_id, e);
                 }
 
@@ -7038,6 +7100,7 @@ where
         };
 
         webview.close_browsing_context(browsing_context_id);
+        self.asked_frame_loads.remove(&browsing_context_id);
 
         let Some(browsing_context) = self.browsing_contexts.remove(&browsing_context_id) else {
             warn!("fn close_browsing_context: {browsing_context_id}: Closing twice");

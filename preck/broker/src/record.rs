@@ -561,6 +561,10 @@ struct Held {
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
     initiators: VecDeque<Initiator>,
+    /// The iframes that the constellation has asked this process to make a new page for, because
+    /// the frame asked for a load from elsewhere, each with the number of the question. The
+    /// answer is passed on once.
+    frame_loads: VecDeque<(BrowsingContextId, u64)>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
@@ -744,6 +748,32 @@ impl ProcessRecord {
                 address: navigation_key(url),
             },
         );
+    }
+
+    /// The constellation asks the process for a new page for its iframe `browsing_context`,
+    /// whose frame, in another process, asked for a load: an answer with the number `request`
+    /// is the answer to that question.
+    pub fn expect_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
+        keep_newest(
+            &mut self.held().frame_loads,
+            MOST_NAMED_PAGES,
+            (browsing_context, request),
+        );
+    }
+
+    /// Whether the constellation asked the question `request` for `browsing_context`, and it has
+    /// not been answered.
+    pub fn expects_frame_load(&self, browsing_context: BrowsingContextId, request: u64) -> bool {
+        self.held()
+            .frame_loads
+            .contains(&(browsing_context, request))
+    }
+
+    /// The question has been answered.
+    pub fn use_up_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
+        take_first(&mut self.held().frame_loads, |asked| {
+            *asked == (browsing_context, request)
+        });
     }
 
     /// The constellation names `origin` as the **initiator** of the navigation of `pipeline`'s
