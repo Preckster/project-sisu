@@ -1166,9 +1166,7 @@ impl ProcessRecord {
         origin: &ImmutableOrigin,
     ) -> bool {
         self.held().initiators.iter().any(|initiator| {
-            initiator.pipeline == pipeline &&
-                initiator.of_blank_page &&
-                initiator.origin == *origin
+            initiator.pipeline == pipeline && initiator.of_blank_page && initiator.origin == *origin
         })
     }
 
