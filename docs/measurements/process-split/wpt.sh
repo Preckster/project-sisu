@@ -19,6 +19,7 @@
 # does what is left. A slice that was stopped at its time limit (SLICE_TIMEOUT seconds, 5400 if not set) has
 # not run all its tests: it is run again at the next start, and until it has ended nothing is compared.
 
+set -o errexit
 set -o nounset
 set -o pipefail
 

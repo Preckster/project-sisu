@@ -10,6 +10,7 @@
 # Windows: builds servoshell in release mode, as a published build is (no GStreamer), and runs measure.py.
 # With two parts, the first takes the pages of the script itself and the second the target sites.
 
+set -o errexit
 set -o nounset
 set -o pipefail
 
@@ -26,7 +27,7 @@ fi
 } > "${results}/environment.txt"
 
 if [[ "${JOB_SYSTEM:-linux}" == windows ]]; then
-    powershell -NoProfile -Command ".\\mach build --release --media-stack dummy --locked; exit \$LASTEXITCODE" || exit 1
+    powershell -NoProfile -Command ".\\mach build --release --media-stack dummy --locked; exit \${LASTEXITCODE}" || exit 1
 else
     ./mach build --release --media-stack dummy --locked || exit 1
 fi

@@ -8,6 +8,7 @@
 
 # Builds servoshell as job.sh does and runs hang.py on site 22 (issue #942; Linux only).
 
+set -o errexit
 set -o nounset
 set -o pipefail
 

@@ -8,6 +8,7 @@
 
 # Builds servoshell as job.sh does and runs refusals.py on sites 12 and 22 (issue #942).
 
+set -o errexit
 set -o nounset
 set -o pipefail
 

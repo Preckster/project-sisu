@@ -191,7 +191,8 @@ no part in it: target sites are loaded from the network.
 
 Sites 14 and 18 gave the short page in one process too, so it needs neither the split nor the lockdown. Site 35
 gave it once, with the lockdown on Windows. Why the sites do this is not known, and two visits are too few to say
-that a mode makes it more frequent, or that it does not.
+that a mode makes it more frequent, or that it does not. Site 26 also gave a much shorter page on Linux (497
+letters in the second round, 9522 to 9834 in the first), but in all three modes alike, so it speaks against none.
 
 **Memory of a single site.** With the split it is between x 1.04 and x 1.40 of one process on Linux, and between
 x 1.01 and x 1.31 on Windows, without three sites there:
