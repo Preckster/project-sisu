@@ -32,6 +32,7 @@
       input.value = value;
       say("typed");
     } else if (command === "post") {
+      document.forms[0].action = value;
       document.forms[0].submit();
     } else if (command === "mark") {
       window.marked = true;
