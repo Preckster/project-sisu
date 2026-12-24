@@ -14,7 +14,7 @@
 //! until the keyboard is put there (rule PK5).
 
 use iced::advanced::widget::Id;
-use iced::widget::text::Span;
+use iced::widget::text::{LineHeight, Span};
 use iced::widget::{button, column, container, mouse_area, rich_text, row, span, text, tooltip};
 use iced::{Element, Fill, Length, alignment};
 
@@ -80,6 +80,12 @@ fn ring<'a, M: 'a>(
         .style(paint.ring(focused))
 }
 
+/// The height of a line of the label: two lines fit its button. In a narrow window the label
+/// wraps, and with the text's usual line height the first line was cut off.
+fn label_line() -> LineHeight {
+    LineHeight::Absolute((look::FIELD_BUTTON / 2.0).into())
+}
+
 /// The label that stands beside the site button: the question in three or four words while it is
 /// open (rule PQ5), and after a blocked request that followed a click, "Location blocked" (rule
 /// PA6). A press on either goes to what it is about: into the question, or into the panel.
@@ -93,15 +99,21 @@ pub fn label<'a, M: Clone + 'a>(
     ring(
         paint,
         container(
+            // The words stand in the middle. Where they are higher than the button, they start at
+            // its top and lose their end, never their first line.
             button(
-                text(words.to_owned())
-                    .size(look::SMALL_TEXT)
-                    .font(fonts::BOLD)
-                    .height(Fill)
-                    .align_y(iced::Center),
+                container(
+                    text(words.to_owned())
+                        .size(look::SMALL_TEXT)
+                        .font(fonts::BOLD)
+                        .line_height(label_line()),
+                )
+                .height(Fill)
+                .align_y(iced::Center),
             )
             .height(look::FIELD_BUTTON)
             .padding([0.0, look::ZOOM_PADDING])
+            .clip(true)
             .style(paint.button())
             .on_press(press),
         )
@@ -308,6 +320,35 @@ mod tests {
             let marked = sentence_spans(&sentence, host, Some("example.org"));
             let plain = sentence_spans(&sentence, host, None);
             assert!(width(&marked) > width(&plain) + 1.0, "{host}");
+        }
+    }
+
+    #[test]
+    fn at_400_wide_the_wrapped_label_keeps_its_first_line() {
+        use iced::advanced::text::{self as core_text, Paragraph as _};
+        type Paragraph = <iced::Renderer as core_text::Renderer>::Paragraph;
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("the font system")
+            .load_font(std::borrow::Cow::Borrowed(fonts::BOLD_BYTES));
+        // The room for the words in a window 400 wide, and a little more than their longest one.
+        for room in [96.0, 64.0] {
+            let height = Paragraph::with_text(core_text::Text {
+                content: "Use your location?",
+                bounds: iced::Size::new(room, f32::INFINITY),
+                size: look::SMALL_TEXT.into(),
+                line_height: label_line(),
+                font: fonts::BOLD,
+                align_x: iced::widget::text::Alignment::Default,
+                align_y: alignment::Vertical::Top,
+                shaping: iced::widget::text::Shaping::default(),
+                wrapping: iced::widget::text::Wrapping::default(),
+            })
+            .min_bounds()
+            .height;
+            // Two lines, both inside the button.
+            assert!(height > look::SMALL_TEXT * 1.5, "{room}: {height}");
+            assert!(height <= look::FIELD_BUTTON, "{room}: {height}");
         }
     }
 
