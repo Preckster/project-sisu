@@ -355,24 +355,27 @@ fn without_room_the_mark_and_put_back_go_onto_a_line_of_their_own() {
 
 #[test]
 fn a_tap_on_put_back_puts_back_and_its_area_is_large_enough() {
-    let (_, [_, _, button]) = put_back_places(700.0, None);
-    // The place is that of the button with the room of its ring round it.
-    let ring = look::RING_WIDTH + look::RING_GAP;
-    assert!(button.width - 2.0 * ring >= 24.0, "{button:?}");
-    assert!(button.height - 2.0 * ring >= 24.0, "{button:?}");
-    for at in [
-        button.center(),
-        Point::new(button.x + ring + 1.0, button.y + ring + 1.0),
-        Point::new(
-            button.x + button.width - ring - 1.0,
-            button.y + button.height - ring - 1.0,
-        ),
-    ] {
-        let (said, _) = put_back_places(700.0, Some(at));
-        assert_eq!(
-            said,
-            [Act::Press(Stop::PutBack("appearance.theme"))],
-            "{at:?}"
-        );
+    // On the line of the sentence, and on a line of its own, where no sentence makes it high.
+    for width in [700.0, 480.0] {
+        let (_, [_, _, button]) = put_back_places(width, None);
+        // The place is that of the button with the room of its ring round it.
+        let ring = look::RING_WIDTH + look::RING_GAP;
+        assert!(button.width - 2.0 * ring >= 24.0, "{button:?}");
+        assert!(button.height - 2.0 * ring >= 24.0, "{button:?}");
+        for at in [
+            button.center(),
+            Point::new(button.x + ring + 1.0, button.y + ring + 1.0),
+            Point::new(
+                button.x + button.width - ring - 1.0,
+                button.y + button.height - ring - 1.0,
+            ),
+        ] {
+            let (said, _) = put_back_places(width, Some(at));
+            assert_eq!(
+                said,
+                [Act::Press(Stop::PutBack("appearance.theme"))],
+                "{at:?}"
+            );
+        }
     }
 }
