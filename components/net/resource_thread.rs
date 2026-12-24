@@ -1306,6 +1306,12 @@ impl CoreResourceManager {
                         &context,
                     )
                     .await;
+                    // A redirect that cannot be followed ends before main fetch, which is
+                    // what tells the target. Tell it here, or the load never ends.
+                    if !sender.answered() {
+                        sender.process_response(&fetch_params.request, &response);
+                        sender.process_response_eof(&fetch_params.request, &response);
+                    }
                     if transfers_request_body_stream_to_later_manual_redirect(
                         &fetch_params.request,
                         &response,

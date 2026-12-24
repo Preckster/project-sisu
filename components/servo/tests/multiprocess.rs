@@ -38,6 +38,7 @@ mod common;
 mod multiprocess {
     pub(crate) mod bitmaprenderer;
     pub(crate) mod cancelled_frame_load;
+    pub(crate) mod file_bodies;
     pub(crate) mod fonts_that_go;
     pub(crate) mod left_page_frames;
     pub(crate) mod media_process;
