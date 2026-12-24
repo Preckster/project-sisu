@@ -340,6 +340,7 @@ The download appears only after all the parts passed. In run 50638499611 the bui
      and `frame-ancestors 'self'` refuses a frame below a sandboxed frame, whose origin is opaque, without a crash (issue [#659](https://github.com/Preckster/project-sisu/issues/659)).
      Another check leaves a page while the scripts of its frames are still on their way:
      after Back, every frame has run its parsed, `async`, `defer` and module scripts, each once and those of the parser in order, and none ran while the page was away;
+     the server holds the frames' answers until the next page says that the first one was left, so that a busy machine does not let a script run before that (issue [#1261](https://github.com/preck-dev/project-sisu/issues/1261));
      a response larger than what is kept for such a frame (4 MB) is asked for again, and nothing is kept of a response that the frame may not show (issue [#736](https://github.com/preck-dev/project-sisu/issues/736)).
      Since issue [#843](https://github.com/preck-dev/project-sisu/issues/843) a frame also reloads itself, follows a link in itself, sends a form with `GET` and `POST`, sets `location` to a page of its site and of another, and Back shows the page before:
      a frame of another site, one inside a frame of the page's own site, and one of the page's own site inside a frame of another; each must load with the right address, history length and `load` event, the same in one process and in several.
