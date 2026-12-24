@@ -50,6 +50,11 @@ impl WebViewDelegate for Opener {
             .build();
         self.opened.borrow_mut().push(webview);
     }
+
+    /// A screenshot, which the test waits for before a click, is taken only after a paint.
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
 }
 
 enum Click {
