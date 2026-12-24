@@ -61,7 +61,7 @@ The commands are for Debian and Ubuntu. On another distribution, only step 1 dif
 5. Clone the repository. `--filter=blob:none` downloads the full history but leaves the contents of old files on the server until they are needed.
 
    ```sh
-   git clone --filter=blob:none https://github.com/Preckster/project-sisu.git
+   git clone --filter=blob:none https://github.com/preck-dev/project-sisu.git
    cd project-sisu
    ```
 

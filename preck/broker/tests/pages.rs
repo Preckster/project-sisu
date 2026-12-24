@@ -15,6 +15,8 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
+use euclid::{Point2D, Rect, Size2D};
+use net_traits::request::{BodySource, RequestBody, UnreadableReport};
 use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
@@ -25,9 +27,9 @@ use servo_base::id::{
     PipelineNamespaceId, WebViewId,
 };
 use servo_constellation_traits::{
-    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, KeyboardScroll, LoadData,
-    LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage as M,
-    SessionHistoryTraversalRequest, TraversalDirection,
+    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior,
+    ScriptToConstellationMessage as M, SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -804,6 +806,7 @@ fn check_16_an_answer_that_leads_to_a_file_or_another_scheme_is_not_a_final_addr
 /// What the constellation says of its pages, for [`constellation::check_named`].
 struct Known {
     pipelines_in_group: HashSet<PipelineId>,
+    pipelines_in_process_or_above: HashSet<PipelineId>,
     contexts_in_group: HashSet<BrowsingContextId>,
     iframes_of_the_process: HashSet<BrowsingContextId>,
     top_level: bool,
@@ -812,6 +815,9 @@ struct Known {
 impl Pages for Known {
     fn pipeline_in_group(&self, _: PipelineId, pipeline: PipelineId) -> Option<bool> {
         Some(self.pipelines_in_group.contains(&pipeline))
+    }
+    fn pipeline_in_process_or_above(&self, _: PipelineId, pipeline: PipelineId) -> Option<bool> {
+        Some(self.pipelines_in_process_or_above.contains(&pipeline))
     }
     fn browsing_context_in_group(&self, _: PipelineId, context: BrowsingContextId) -> Option<bool> {
         Some(self.contexts_in_group.contains(&context))
@@ -825,6 +831,9 @@ impl Pages for Known {
     fn knows_page(&self, _: PipelineId) -> bool {
         true
     }
+    fn is_being_closed(&self, _: PipelineId) -> bool {
+        false
+    }
 }
 
 /// What the constellation knows of nothing: every page has closed.
@@ -832,6 +841,9 @@ struct Closed;
 
 impl Pages for Closed {
     fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
         None
     }
     fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
@@ -846,6 +858,9 @@ impl Pages for Closed {
     fn knows_page(&self, _: PipelineId) -> bool {
         true
     }
+    fn is_being_closed(&self, _: PipelineId) -> bool {
+        false
+    }
 }
 
 /// What the constellation knows of a page that is not one of its own: the sender is no page that it
@@ -854,6 +869,9 @@ struct Stranger;
 
 impl Pages for Stranger {
     fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
         None
     }
     fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
@@ -868,6 +886,56 @@ impl Pages for Stranger {
     fn knows_page(&self, _: PipelineId) -> bool {
         false
     }
+    fn is_being_closed(&self, _: PipelineId) -> bool {
+        false
+    }
+}
+
+#[test]
+fn check_41_a_visible_part_is_a_rectangle_of_a_frame_of_the_process() {
+    // The `IFrameVisibleParts` arm of `constellation::check`, and `constellation::named`.
+    let world = world();
+    let frame = context(1, 10);
+    let message = |visible_part| {
+        (
+            world.webview,
+            world.page,
+            M::IFrameVisibleParts(vec![IFrameVisiblePart {
+                browsing_context_id: frame,
+                visible_part,
+            }]),
+        )
+    };
+    let rect =
+        |x, y, width, height| Some(Rect::new(Point2D::new(x, y), Size2D::new(width, height)));
+
+    assert!(constellation::check(&world.record, &message(None)).is_ok());
+    // Edge to edge is in view, as `IntersectionObserver` counts it.
+    assert!(constellation::check(&world.record, &message(rect(0., 0., 0., 0.))).is_ok());
+    assert!(constellation::check(&world.record, &message(rect(0., 300., 300., 100.))).is_ok());
+    for bad in [
+        rect(f32::NAN, 0., 1., 1.),
+        rect(0., f32::INFINITY, 1., 1.),
+        rect(0., 0., f32::NAN, 1.),
+        rect(0., 0., 1., f32::INFINITY),
+        rect(0., 0., -1., 1.),
+        rect(0., 0., 1., -1.),
+    ] {
+        assert!(
+            constellation::check(&world.record, &message(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+
+    let known = |frames: &[BrowsingContextId]| Known {
+        pipelines_in_group: HashSet::new(),
+        pipelines_in_process_or_above: HashSet::new(),
+        contexts_in_group: HashSet::new(),
+        iframes_of_the_process: frames.iter().copied().collect(),
+        top_level: true,
+    };
+    assert!(constellation::check_named(&known(&[frame]), &message(None)).is_ok());
+    assert!(constellation::check_named(&known(&[]), &message(None)).is_err());
 }
 
 #[test]
@@ -886,6 +954,7 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
     let outside_context = context(1, 20);
     let known = Known {
         pipelines_in_group: HashSet::from([in_group_page, world.page]),
+        pipelines_in_process_or_above: HashSet::from([world.page]),
         contexts_in_group: HashSet::from([in_group_context]),
         iframes_of_the_process: HashSet::from([in_group_context]),
         top_level: false,
@@ -1013,13 +1082,190 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
 
     // And what the table lists as naming nothing names nothing.
     assert!(constellation::named(&M::PipelineExited).is_empty());
+}
+
+#[test]
+fn check_17_the_origin_of_a_page_is_told_to_its_process_and_to_those_of_the_frames_in_it() {
+    // `constellation::named` (`Named::OwnOrAncestor`) and `constellation::check_named`. Which
+    // pages are above which is `components/constellation/ancestors.rs`, with tests of its own.
+    let world = world();
+    let parent = pipeline(1, 10);
+    let sibling = pipeline(1, 11);
+    let known = Known {
+        // The frame beside the page is in its group, which is enough for the other questions.
+        pipelines_in_group: HashSet::from([world.page, parent, sibling]),
+        pipelines_in_process_or_above: HashSet::from([world.page, parent]),
+        contexts_in_group: HashSet::new(),
+        iframes_of_the_process: HashSet::new(),
+        top_level: false,
+    };
+    let asks = |named: PipelineId| -> Vec<M> {
+        vec![
+            M::GetDocumentOrigin(named, channel().expect("a channel").0),
+            M::GetDocumentOriginDetails(named, channel().expect("a channel").0),
+        ]
+    };
+    let checked = |passes: &dyn Fn(&(WebViewId, PipelineId, M)) -> bool, named: PipelineId| {
+        asks(named)
+            .into_iter()
+            .map(|content| passes(&(world.webview, world.page, content)))
+            .collect::<Vec<bool>>()
+    };
+    let of_known = |message: &_| constellation::check_named(&known, message).is_ok();
+    assert_eq!(checked(&of_known, world.page), [true, true], "its own");
+    assert_eq!(checked(&of_known, parent), [true, true], "its parent's");
+    assert_eq!(checked(&of_known, sibling), [false, false], "a sibling's");
+    // A page that has closed: the question has no effect, as before.
+    let of_closed = |message: &_| constellation::check_named(&Closed, message).is_ok();
+    assert_eq!(checked(&of_closed, sibling), [true, true], "a closed page");
+
+    for content in asks(sibling) {
+        assert_eq!(
+            constellation::named(&content),
+            vec![Named::OwnOrAncestor(sibling)]
+        );
+    }
+    // A refused question is answered as one for a page that nobody knows.
+    let (reply, answer) = channel().expect("a channel");
+    constellation::answer_refusal(M::GetDocumentOrigin(sibling, reply));
+    assert!(matches!(answer.recv(), Ok(None)));
+    let (reply, answer) = channel().expect("a channel");
+    constellation::answer_refusal(M::GetDocumentOriginDetails(sibling, reply));
+    assert!(matches!(answer.recv(), Ok(None)));
+}
+
+/// What the constellation says while it closes pages, for [`constellation::rule_named`].
+struct Closing {
+    known: HashSet<PipelineId>,
+    being_closed: HashSet<PipelineId>,
+    /// Whether the page that is asked about is the process's, or above one of its pages.
+    own_or_above: bool,
+}
+
+impl Pages for Closing {
+    fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        Some(false)
+    }
+    fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        Some(self.own_or_above)
+    }
+    fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        Some(false)
+    }
+    fn iframe_in_process_of(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        Some(false)
+    }
+    fn is_top_level_page(&self, _: PipelineId) -> Option<bool> {
+        Some(false)
+    }
+    fn knows_page(&self, pipeline: PipelineId) -> bool {
+        self.known.contains(&pipeline)
+    }
+    fn is_being_closed(&self, pipeline: PipelineId) -> bool {
+        self.being_closed.contains(&pipeline)
+    }
+}
+
+/// What became of a question.
+#[derive(Debug, Eq, PartialEq)]
+enum Became {
+    PassedOn,
+    /// Answered `None`, and not counted as a refusal.
+    AnsweredNone,
+    /// Answered `None`, and counted.
+    Refused,
+}
+
+#[test]
+fn check_17_a_page_that_is_being_closed_is_told_no_origin_and_that_is_no_refusal() {
+    // `constellation::rule_named`, `Pages::is_being_closed`. A frame that was loading when it was
+    // removed asks for the origin of its parent, and the constellation has forgotten what is above
+    // it. That the constellation says so of the right pages has no unit test.
+    let world = world();
+    let parent = pipeline(1, 10);
+    let made = PipelineId::new();
+    let elsewhere = pipeline(1, 11);
+    let became = |record: &ProcessRecord, pages: &Closing, webview: WebViewId, sender| {
+        let mut both = Vec::new();
+        for details in [false, true] {
+            let before = record.refused();
+            let (passed, none) = if details {
+                let (reply, answer) = channel().expect("a channel");
+                let question = M::GetDocumentOriginDetails(parent, reply);
+                let passed = constellation::rule_named(record, pages, (webview, sender, question));
+                let none = passed.is_none() && matches!(answer.recv(), Ok(None));
+                (passed, none)
+            } else {
+                let (reply, answer) = channel().expect("a channel");
+                let question = M::GetDocumentOrigin(parent, reply);
+                let passed = constellation::rule_named(record, pages, (webview, sender, question));
+                let none = passed.is_none() && matches!(answer.recv(), Ok(None));
+                (passed, none)
+            };
+            both.push(match (passed, record.refused() - before) {
+                (Some((_, said, _)), 0) => {
+                    assert_eq!(said, sender, "it is still sent for the page that asked");
+                    Became::PassedOn
+                },
+                (None, 0) if none => Became::AnsweredNone,
+                (None, 1) if none => Became::Refused,
+                (passed, count) => panic!("passed on: {}, {count}", passed.is_some()),
+            });
+        }
+        assert_eq!(both[0], both[1], "the two messages have one rule");
+        both.remove(0)
+    };
+    let pages = |being_closed: &[PipelineId], own_or_above: bool| Closing {
+        known: HashSet::from([world.page, elsewhere]),
+        being_closed: being_closed.iter().copied().collect(),
+        own_or_above,
+    };
+    let of = |pages: &Closing, sender| became(&world.record, pages, world.webview, sender);
+
+    // The page that asks is being closed: `None`, whatever is still above it.
     assert_eq!(
-        constellation::named(&M::GetDocumentOrigin(
-            outside_page,
-            channel().expect("a channel").0
-        )),
-        vec![Named::Pipeline(outside_page)]
+        of(&pages(&[world.page], false), world.page),
+        Became::AnsweredNone
     );
+    assert_eq!(
+        of(&pages(&[world.page], true), world.page),
+        Became::AnsweredNone
+    );
+    // It is not, also when another page is: as ever.
+    assert_eq!(of(&pages(&[elsewhere], false), world.page), Became::Refused);
+    assert_eq!(of(&pages(&[elsewhere], true), world.page), Became::PassedOn);
+
+    // An iframe that the constellation has not heard of is judged as the page of its web view.
+    assert_eq!(of(&pages(&[world.page], false), made), Became::AnsweredNone);
+    assert_eq!(of(&pages(&[world.page], true), made), Became::PassedOn);
+    assert_eq!(of(&pages(&[], false), made), Became::Refused);
+    // For a web view that is none of the process's, as a page of any that it holds: one that stays
+    // is enough to refuse.
+    let another_window = WebViewId::new(PainterId::from(IdNamespace(5)));
+    world
+        .record
+        .hold_pipeline(elsewhere, another_window, &own());
+    let of_no_window = |pages: &Closing| became(&world.record, pages, world.foreign_webview, made);
+    assert_eq!(of_no_window(&pages(&[world.page], false)), Became::Refused);
+    assert_eq!(
+        of_no_window(&pages(&[world.page, elsewhere], false)),
+        Became::AnsweredNone
+    );
+
+    // Any other question of a page that is being closed is refused and counted, as before.
+    let before = world.record.refused();
+    let (reply, answer) = channel().expect("a channel");
+    let question = M::GetBrowsingContextInfo(parent, reply);
+    let message = (world.webview, world.page, question);
+    let closing = pages(&[world.page], false);
+    assert!(constellation::rule_named(&world.record, &closing, message).is_none());
+    assert!(matches!(answer.recv(), Ok(None)));
+    assert_eq!(world.record.refused(), before + 1);
+
+    // A process that holds no page is refused.
+    world.record.release_pipeline(world.page);
+    world.record.release_pipeline(elsewhere);
+    assert_eq!(of(&pages(&[world.page], false), made), Became::Refused);
 }
 
 #[test]
@@ -1258,17 +1504,35 @@ fn small_image() -> ImageDescriptor {
     ImageDescriptor::new(4, 3, ImageFormat::BGRA8, ImageDescriptorFlags::empty())
 }
 
-/// Each update that carries the data of an image, with `data` made for each.
+/// The key of an image that [`world_with_images`] has added.
+const ADDED: ImageKey = ImageKey(IdNamespace(3), 9);
+
+/// A process that has the keys 1 and 2 of its window, and an image in painting, [`ADDED`].
+fn world_with_images() -> World {
+    let world = world();
+    let new = [1, 2].map(|key| ImageKey::new(IdNamespace(3), key));
+    world.record.hold_image_keys(new);
+    world.record.hold_image_keys([ADDED]);
+    let data = SerializableImageData::Raw(GenericSharedMemory::from_byte(0, 48));
+    let add = ImageUpdate::AddImage(ADDED, small_image(), data, false);
+    let painter = PainterId::from(world.webview);
+    let message = PaintMessage::UpdateImages(painter, vec![add].into());
+    assert!(paint::rule(&world.record, message).is_some());
+    world
+}
+
+/// Each update that carries the data of an image, with `data` made for each, as a process of
+/// [`world_with_images`] may name it.
 fn updates_with(data: impl Fn() -> SerializableImageData) -> [(&'static str, ImageUpdate); 2] {
-    let key = ImageKey::new(IdNamespace(3), 1);
+    let new = ImageKey::new(IdNamespace(3), 1);
     [
         (
             "AddImage",
-            ImageUpdate::AddImage(key, small_image(), data(), false),
+            ImageUpdate::AddImage(new, small_image(), data(), false),
         ),
         (
             "UpdateImage",
-            ImageUpdate::UpdateImage(key, small_image(), data(), None),
+            ImageUpdate::UpdateImage(ADDED, small_image(), data(), None),
         ),
     ]
 }
@@ -1276,7 +1540,7 @@ fn updates_with(data: impl Fn() -> SerializableImageData) -> [(&'static str, Ima
 #[test]
 fn check_18_an_external_image_is_the_first_processs_own() {
     // `paint::image`.
-    let world = world();
+    let world = world_with_images();
     for image_type in [
         ExternalImageType::TextureHandle(ImageBufferKind::Texture2D),
         ExternalImageType::Buffer,
@@ -1291,7 +1555,7 @@ fn check_18_an_external_image_is_the_first_processs_own() {
         };
         for (name, update) in updates_with(external) {
             // After an update that may be sent: each one is looked at.
-            let delete = ImageUpdate::DeleteImage(ImageKey::new(IdNamespace(3), 2));
+            let delete = ImageUpdate::DeleteImage(ADDED);
             let refused = update_images(&world, vec![delete, update]).expect_err(name);
             assert!(refused.contains("external image"), "{name}: {refused}");
         }
@@ -1302,7 +1566,7 @@ fn check_18_an_external_image_is_the_first_processs_own() {
 fn check_18_an_image_lies_within_its_data() {
     // `paint::image_of`. What it asks of a descriptor is `check_image_descriptor`, which has tests
     // of its own beside it.
-    let world = world();
+    let world = world_with_images();
     let pixels =
         |length| move || SerializableImageData::Raw(GenericSharedMemory::from_byte(0, length));
     for (name, update) in updates_with(pixels(48)) {
@@ -1328,10 +1592,9 @@ fn check_18_an_image_lies_within_its_data() {
     assert!(update_images(&world, bundle([48, 47])).is_err());
 
     // What carries no data. The painter looks at where the frame of an animation is.
-    let key = ImageKey::new(IdNamespace(3), 1);
     let without_data = vec![
-        ImageUpdate::UpdateImageForAnimation(key, small_image()),
-        ImageUpdate::DeleteImage(key),
+        ImageUpdate::UpdateImageForAnimation(ADDED, small_image()),
+        ImageUpdate::DeleteImage(ADDED),
     ];
     assert_eq!(update_images(&world, without_data), Ok(()));
 }
@@ -1866,4 +2129,100 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         )
         .is_err()
     );
+}
+
+/// A body as a content process puts it into a load, saying that `report` is told of it.
+fn body_saying(report: UnreadableReport) -> Option<RequestBody> {
+    let (stream, _) = ipc_channel::ipc::channel().expect("a channel");
+    let mut body = RequestBody::new(stream, BodySource::Object, None);
+    body.set_unreadable_report(report);
+    Some(body)
+}
+
+/// The report of the body that is in `message` once the gate has passed it on.
+fn passed_report(world: &World, message: M) -> UnreadableReport {
+    let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+    let load = match passed {
+        Some((_, _, M::LoadUrl(load, ..))) => load,
+        Some((_, _, M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load))) => load.load_data,
+        Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
+        _ => panic!("the load was refused: {:?}", world.record.refusals()),
+    };
+    load.data.expect("a body").unreadable_report()
+}
+
+/// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
+/// carries a load.
+#[test]
+fn a_process_cannot_say_whom_is_told_of_its_body() {
+    let world = world();
+    let victim = ProcessRecord::quiet("victim");
+    let forged = victim.unreadable_report();
+    let (sender, _receiver) = channel().expect("a channel");
+
+    let mut load = load_of(own(), Some(world.page));
+    load.data = body_saying(forged);
+    let url_load = M::LoadUrl(load, NavigationHistoryBehavior::Push, Default::default());
+
+    let mut iframe = iframe_load(
+        world.page,
+        world.webview,
+        PipelineId::new(),
+        BrowsingContextId::new(),
+        url("about:blank"),
+    );
+    iframe.load_data.data = body_saying(forged);
+
+    let mut opened = load_of(own(), Some(world.page));
+    opened.data = body_saying(forged);
+    let auxiliary = M::CreateAuxiliaryWebView(
+        servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+            load_data: opened,
+            opener_webview_id: world.webview,
+            opener_pipeline_id: world.page,
+            response_sender: sender,
+        },
+    );
+
+    let messages = [url_load, M::ScriptNewIFrame(iframe), auxiliary];
+    for (counted, message) in messages.into_iter().enumerate() {
+        passed_report(&world, message).tell("not a message");
+        assert_eq!(world.record.refused(), counted + 1);
+        assert_eq!(victim.refused(), 0);
+    }
+}
+
+/// Issue #835: a form that targets an iframe. The body goes from the page that wrote it to the
+/// constellation, from there to the page that embeds the iframe, and back. It stays its writer's.
+#[test]
+fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
+    let parent = world();
+    let writer = ProcessRecord::quiet("writer");
+    let victim = ProcessRecord::quiet("victim");
+    let frame = context(OWN_NAMESPACE, 9);
+    let mut load = load_of(own(), Some(parent.page));
+    load.data = body_saying(writer.unreadable_report());
+    parent.record.carry_body(frame, &load);
+
+    let back = || {
+        let mut loaded = iframe_load(
+            parent.page,
+            parent.webview,
+            pipeline(OWN_NAMESPACE, 9),
+            frame,
+            own(),
+        );
+        // What the parent writes in the report is not used.
+        loaded.load_data.data = body_saying(victim.unreadable_report());
+        passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))
+    };
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 0);
+
+    // It was carried once: the next body is the parent's own.
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 1);
+    assert_eq!(victim.refused(), 0);
 }

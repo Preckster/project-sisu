@@ -25,6 +25,7 @@ impl App {
             title: self.title(),
             tabs,
             active_tab: self.tabs.active_index(),
+            groups: self.group_facts(),
             can_go_back: tab.page.can_go_back ||
                 matches!(
                     tab.content,
@@ -118,6 +119,7 @@ impl App {
         self.access.surveyed = Some(self.surveyable_state());
         let mut wanted = surveyed_parts(
             self.tabs.len(),
+            self.group_facts().into_iter().map(|group| group.id),
             self.site_panel().as_ref(),
             self.settings_items.len(),
         );
@@ -141,19 +143,25 @@ impl App {
             &self.surveyable_state(),
             self.history_items.len(),
         ));
-        // The items of the bookmarks page that stand in the part that scrolls: those from the
-        // list on. The history page scrolls as one, all but the bar under it, and is the only
-        // one of the two that is shown when it has items.
-        let list_at = self
+        // The pages of bookmarks and of history scroll as one, all but the bar under them.
+        // Only one of the two is shown when it has items.
+        let bookmarks_scrolls = self
             .bookmarks_items
             .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+            .enumerate()
+            .filter(|(_, item)| {
+                let line = self.bookmarks.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
+                    item.stop != Some(crate::bookmarks::page::Stop::Undo)
+            })
+            .map(|(index, _)| index);
         let history_scrolls = self
             .history_items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.kind != crate::bookmarks::describe::Kind::Status &&
+                let line = self.history.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
                     item.stop != Some(crate::history::page::Stop::Undo)
             })
             .map(|(index, _)| index);
@@ -169,7 +177,7 @@ impl App {
                 .enumerate()
                 .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
                 .map(|(index, _)| index)
-                .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
+                .chain(bookmarks_scrolls)
                 .chain(history_scrolls)
                 .collect(),
             scroll: 0.0,
@@ -607,6 +615,25 @@ impl App {
                 }
                 eprintln!("preck-shell: an assistive tool pressed button {index} of the page");
                 self.notice_press(index)
+            },
+            // A label folds or opens its group (rule GR13).
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if access::group_of(request.target_node).is_some() =>
+            {
+                let Some(id) = access::group_of(request.target_node) else {
+                    return Task::none();
+                };
+                // A request that the group be as it is already does nothing.
+                match self.tabs.group(id) {
+                    Some(group)
+                        if request.action == AccessAction::Click ||
+                            (request.action == AccessAction::Expand) == group.folded =>
+                    {
+                        eprintln!("preck-shell: an assistive tool pressed a group of tabs");
+                        self.toggle_group(id)
+                    },
+                    _ => Task::none(),
+                }
             },
             AccessAction::Click
                 if matches!(

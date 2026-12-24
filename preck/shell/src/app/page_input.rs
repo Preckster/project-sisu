@@ -40,6 +40,11 @@ impl App {
     /// them (rule PG1).
     pub(super) fn page_key(&mut self, event: &keyboard::Event) {
         let on_page = self.page_has_keyboard();
+        // Typing in the page ends what was said of the groups. Only there: the Enter that folded
+        // a group from its label comes this way too, and so does its release.
+        if on_page && matches!(event, keyboard::Event::KeyPressed { .. }) {
+            self.tabs_said = None;
+        }
         let tab = self.tabs.active();
         let owner = Owner {
             profile: &self.loaded.profile,

@@ -455,6 +455,8 @@ pub struct Preferences {
     pub network_http_disk_cache_enabled: bool,
     /// Maximum size of the disk cache file in bytes.
     pub network_http_disk_cache_size: u64,
+    /// How long a request with `keepalive` may go on once its page is gone, in milliseconds.
+    pub network_keepalive_time_after_page_ms: u64,
     /// Which proxy is used (`docs/design/proxy.md`, section 2): `none`, `manual`, `system` (the
     /// usual value) or `refuse`. A value that is not known refuses every request. Only the first
     /// process reads this and the two below (`components/net/door.rs`). Empty, the built-in value,
@@ -694,6 +696,7 @@ impl Preferences {
             network_http_cache_size: 5000,
             network_local_directory_listing_enabled: true,
             network_use_webpki_roots: false,
+            network_keepalive_time_after_page_ms: 30_000,
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
             session_history_max_length: 20,

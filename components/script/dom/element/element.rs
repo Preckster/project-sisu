@@ -1905,11 +1905,6 @@ impl Element {
         if !self.owner_document().scripting_enabled() {
             return false;
         }
-        // TODO: Remove after intersection observers can see a top-level document in another
-        // script thread; until then a lazy element there would never load.
-        if self.owner_window().top_level_document_if_local().is_none() {
-            return false;
-        }
         // Step 2. If element's lazy loading attribute is in the Lazy state, then return true.
         if let Some(loading) = self.get_attribute_string_ref(&local_name!("loading")) &&
             loading.eq_ignore_ascii_case("lazy")
