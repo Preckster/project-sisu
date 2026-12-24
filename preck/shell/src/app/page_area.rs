@@ -92,8 +92,7 @@ pub(super) fn question<'a, Message: 'a>(
         .align_left(Fill)
         .align_top(Fill);
     if low {
-        // Over the rows, it keeps the room that it has from the toolbar when there are none.
-        (page, Some(hung(card, self::inset(false))))
+        (page, Some(hung(card, inset)))
     } else {
         (page.push(hung(card, inset)), None)
     }

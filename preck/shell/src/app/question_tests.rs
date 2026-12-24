@@ -93,7 +93,8 @@ impl<'a> Laid<'a> {
             .write()
             .expect("the fonts")
             .load_font(Cow::Borrowed(crate::fonts::BOLD_BYTES));
-        let renderer = iced::Renderer::new(crate::fonts::REGULAR, Pixels(look::TEXT));
+        let renderer =
+            crate::drawing::processor_renderer(crate::fonts::REGULAR, Pixels(look::TEXT));
         let mut tree = Tree::new(&element);
         let limits = layout::Limits::new(Size::ZERO, room);
         let node = element
@@ -178,7 +179,7 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
     } else {
         Vec::new()
     };
-    let inset = page_area::inset(!rows.is_empty());
+    let inset = page_area::inset();
     let page = page_area::page_area(
         paint(),
         Space::new().width(Fill).height(Fill).into(),
@@ -194,7 +195,7 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
         crate::toolbar::is_low(window.height),
         Message::QuestionScrolled,
     );
-    let low = crate::toolbar::is_low(window.height);
+    let low = crate::toolbar::is_low(window.height) && !rows.is_empty();
     let (page, over) = page_area::question(page, card, low, inset);
     let below = page_area::below(rows, page.into());
     Laid::new(

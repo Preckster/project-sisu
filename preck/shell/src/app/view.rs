@@ -487,9 +487,19 @@ impl App {
                 inset,
             ));
         }
-        // In a low window the question hangs over the rows under the toolbar too, unless the
-        // menu is open, which stands over the question.
-        let low = crate::toolbar::is_low(self.window_height) && state.menu.is_none();
+        // The refusal of an address that was typed stands under the address field, where the
+        // person is looking; every other message stands at the lower left corner (issue #472,
+        // W5).
+        let at_field = state.status.is_some() &&
+            tab.notice_is_refusal() &&
+            tab.notice.as_ref() == state.status.as_ref();
+        // In a low window the question hangs over the rows under the toolbar too, if there are
+        // any, unless the menu is open or that refusal is shown, which the question must not
+        // cover.
+        let low = crate::toolbar::is_low(self.window_height) &&
+            (state.line.is_some() || find_bar.is_some()) &&
+            state.menu.is_none() &&
+            !at_field;
         let mut over_rows = None;
         if let Some(question) = &state.question {
             // The question hangs from the site button, under the toolbar, and does not stop the
@@ -506,10 +516,6 @@ impl App {
             (page, over_rows) = page_area::question(page, card, low, inset);
         }
         if let Some(status) = state.status {
-            // The refusal of an address that was typed stands under the address field, where
-            // the person is looking; every other message stands at the lower left corner (issue
-            // #472, W5).
-            let at_field = tab.notice_is_refusal() && tab.notice.as_ref() == Some(&status);
             let panel = container(text(status).size(look::SMALL_TEXT))
                 .padding(look::PANEL_PADDING)
                 .style(paint.panel())
