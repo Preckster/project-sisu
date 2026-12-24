@@ -23,7 +23,7 @@ use crate::first_channel::{Accepted, Meeting};
 use crate::kind::{ChildKind, Confinement};
 #[cfg(windows)]
 use crate::lockdown::Inherited;
-use crate::lockdown::{Lockdown, lockdown_for_this_system};
+use crate::lockdown::{Lockdown, lockdown_for_this_system, start_unconfined};
 use crate::output::Output;
 use crate::process::ChildProcess;
 use crate::protocol::{FromChild, ToChild};
@@ -216,13 +216,14 @@ impl Launcher {
 
         // A lockdown may have to start the child itself (`Lockdown::start`): on Windows the
         // token, the handles that are inherited and the policies are given when a process is
-        // made. Without a lockdown the child is started as Rust starts any program.
+        // made. Without a lockdown a child on Windows is given its written list of handles too
+        // (issue #1066).
         let started = meeting.spawn(&mut command, |command, inherited| {
             #[cfg(windows)]
             let inherited = &pipes.add_to(inherited);
             match lockdown {
                 Some(lockdown) => lockdown.start(kind, command, inherited),
-                None => ChildProcess::spawn(kind, command),
+                None => start_unconfined(kind, command, inherited),
             }
         });
         // The command holds this process's copies of the child's ends of the pipes. They go now,
@@ -506,7 +507,7 @@ impl Launcher {
 struct Pipes {
     output: PipeReader,
     error: PipeReader,
-    /// The child's ends, for a lockdown that makes the process itself and does not see what the
+    /// The child's ends, for the making of a process on Windows, which does not see what the
     /// command says about them.
     #[cfg(windows)]
     for_child: [PipeWriter; 2],

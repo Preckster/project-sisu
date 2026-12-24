@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.3.1"
+version = "0.4.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -37,6 +37,7 @@ window = [
     "dep:iced",
     "dep:iced_tiny_skia",
     "dep:image",
+    "dep:preck-process",
     "dep:rfd",
     "dep:rustls",
     "dep:servo",
@@ -85,6 +86,9 @@ jiff = { workspace = true }
 # types are also the site button's (issue #278): what a stop is, and why it was made. The part that
 # joins it to the engine is only built with the window.
 preck-blocker = { workspace = true }
+# How the file manager is started for a download (`src/download_manager.rs`, issue #1066). The
+# engine already holds it, so the lock file gains no new package.
+preck-process = { workspace = true, optional = true }
 # The Public Suffix List, which gives the site name of a host (rule D7 of the address field, and
 # `docs/design/ux/site-button.md`, section 2). The blocker's matching library holds the same
 # crate, so the lock file gains no new package.

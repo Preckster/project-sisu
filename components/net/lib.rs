@@ -6,6 +6,7 @@
 
 pub mod async_runtime;
 mod byte_range;
+pub mod connections;
 pub mod connector;
 pub mod cookie;
 pub mod cookie_storage;
@@ -28,6 +29,7 @@ pub mod protocols;
 pub mod request_interceptor;
 pub mod resource_thread;
 pub mod subresource_integrity;
+mod svg_circles;
 mod svg_drawing;
 mod svg_work;
 #[cfg(feature = "test-util")]
