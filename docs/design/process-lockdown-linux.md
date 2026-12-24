@@ -196,7 +196,7 @@ Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/proce
 - **A call that is not listed** is answered with a trap, so it gets `EPERM` and a line in the log, and nothing is killed. **One exception:** a trapped call that a thread makes while it blocks `SIGSYS` ends the process.
 - **A call with a number above 469** (`file_setattr`, Linux 6.17) gets `ENOSYS`, so that a newer C library falls back. The number is raised when the list is read against a newer table of the kernel.
 - **No new process.** `clone` is for a thread of the same process, with no new namespace; any other gets `EPERM` and no line, because the C library blocks every signal while it starts a program. So an attempt to start a program that begins with a new process is refused without a line; `execve` itself is still trapped and named.
-- **Limits:** 512 threads (`RLIMIT_NPROC`, which the kernel does not apply to `root`) and 1 TiB of addresses (`RLIMIT_AS`).
+- **Limits:** 512 threads (`RLIMIT_NPROC`, which the kernel does not apply to `root`) and 1 TiB of addresses (`RLIMIT_AS`). The most that a content process held in a measurement (x86-64, SpiderMonkey, a debug build, the smoke test and the first 16 of the script's directories of web platform tests) was 50 threads and 72 GiB of addresses.
 
 **What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. The list is measured on x86-64; aarch64 is not yet measured.
 

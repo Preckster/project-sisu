@@ -84,9 +84,9 @@ peaks() {
 # calls LOG...: for each kind of process and call, the number of processes that made it.
 calls() {
     { grep -ahoE 'preck-lockdown-log: [a-z]+ process [0-9]+: [^"\\]* (is not on the list|was called)' "$@" || true; } |
-        sed -E 's/^preck-lockdown-log: ([a-z]+) process ([0-9]+): (.*) (is not on the list|was called)$/\1\t\3\t\2/' |
+        sed -E 's#^preck-lockdown-log: ([a-z]+) process ([0-9]+): (.*) (is not on the list|was called)$#\1\t\3\t\2#' |
         sort -u | cut -f1,2 | uniq -c |
-        sed -E 's/^ *([0-9]+) (.*)$/\2\t\1/'
+        sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#'
 }
 
 for mode in unlisted all; do
@@ -94,7 +94,7 @@ for mode in unlisted all; do
     PRECK_LOCKDOWN_LOG=${mode} timeout 1800 target/debug/preck-headless smoke --sandbox --timeout 240 \
         > "${work}/smoke-${mode}.log" 2>&1 || status=$?
     calls "${work}/smoke-${mode}.log" > "${results}/smoke-${mode}.tsv"
-    echo "- smoke test, \`${mode}\`: exit status ${status}" >> "${results}/summary.md"
+    echo "- smoke test, mode ${mode}: exit status ${status}" >> "${results}/summary.md"
     grep -aE '^(ok|FAIL) ' "${work}/smoke-${mode}.log" | sed 's/^/    /' >> "${results}/summary.md" || true
     peaks
 done
@@ -140,11 +140,11 @@ peaks
 
 { grep -ahoE 'preck-lockdown: [a-z]+ process [0-9]+: [a-z0-9_]+[( ][^"\\]*' "${work}"/*.log "${work}"/*.wpt-log || true; } |
     { grep -v 'open, socket and exec' || true; } |
-    sed -E 's/^preck-lockdown: ([a-z]+) process ([0-9]+): ([a-z0-9_]+).*$/\1\t\3\t\2/' |
-    sort -u | cut -f1,2 | uniq -c | sed -E 's/^ *([0-9]+) (.*)$/\2\t\1/' > "${results}/refused.tsv"
+    sed -E 's#^preck-lockdown: ([a-z]+) process ([0-9]+): ([a-z0-9_]+).*$#\1\t\3\t\2#' |
+    sort -u | cut -f1,2 | uniq -c | sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#' > "${results}/refused.tsv"
 
 for file in peaks.txt smoke-unlisted.tsv refused.tsv wpt-unlisted.tsv; do
-    printf '\n## %s\n\n```\n' "${file}" >> "${results}/summary.md"
+    printf '\n## %s\n\n~~~\n' "${file}" >> "${results}/summary.md"
     head -n 200 "${results}/${file}" >> "${results}/summary.md" || true
-    echo '```' >> "${results}/summary.md"
+    echo '~~~' >> "${results}/summary.md"
 done
