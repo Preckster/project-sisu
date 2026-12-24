@@ -296,12 +296,17 @@ fn refused(message: &'static str, reason: String) -> Result<(), Refused> {
     Err(Refused::new(message, reason))
 }
 
+/// As [`refused`], for what a page's script asks too much of (check 50).
+fn too_much(message: &'static str, reason: String) -> Result<(), Refused> {
+    Err(Refused::asked_by_a_page(message, reason))
+}
+
 /// Whether the names of the features of a request are the kind that the specification has.
 fn features_are_sane(message: &'static str, lists: &[&Vec<String>]) -> Result<(), Refused> {
     for list in lists {
         if list.len() > MOST_FEATURES || list.iter().any(|feature| feature.len() > LONGEST_FEATURE)
         {
-            return refused(
+            return too_much(
                 message,
                 format!(
                     "it named more than {MOST_FEATURES} features, or one of more than {LONGEST_FEATURE} bytes"
@@ -321,7 +326,7 @@ fn may_request(message: &'static str, state: &State, now: Instant) -> Result<(),
         .filter(|when| now.duration_since(**when) < REQUEST_WINDOW)
         .count();
     if recent >= MOST_REQUESTS {
-        return refused(
+        return too_much(
             message,
             format!(
                 "it made {MOST_REQUESTS} requests for a session in the last {} seconds",
@@ -373,7 +378,7 @@ fn look(
                     if !prefs.assume_user_intent &&
                         !record.activated_in_painter(init.painter_id, WRITE_WINDOW)
                     {
-                        return refused(
+                        return too_much(
                             "RequestSession",
                             format!(
                                 "it asked for an immersive session, and the person did not act on a page that the window of the painter {:?} shows now in the last {} seconds",
@@ -390,7 +395,7 @@ fn look(
             )?;
             let held = state.sessions_held();
             if held >= MOST_SESSIONS {
-                return refused(
+                return too_much(
                     "RequestSession",
                     format!("it has {held} sessions already, and may have {MOST_SESSIONS}"),
                 );
@@ -406,7 +411,7 @@ fn look(
             }
             features_are_sane("SimulateDeviceConnection", &[&init.supported_features])?;
             if state.mock_devices >= MOST_MOCK_DEVICES {
-                return refused(
+                return too_much(
                     "SimulateDeviceConnection",
                     format!("it has made {MOST_MOCK_DEVICES} mock devices already"),
                 );
@@ -429,7 +434,7 @@ fn look(
                 );
             }
             if state.callbacks.len() >= MOST_CALLBACKS {
-                return refused(
+                return too_much(
                     "SetDeviceChangeCallback",
                     format!("it has {MOST_CALLBACKS} callbacks already"),
                 );
@@ -531,7 +536,7 @@ where
         Ok(pending) => pending,
         Err(reason) => {
             return Err((
-                Refused::new(
+                Refused::asked_by_a_page(
                     message,
                     format!("it asked for something more, and {reason}"),
                 ),
@@ -548,7 +553,7 @@ where
         Ok(ours) => ours,
         Err(error) => {
             return Err((
-                Refused::new(
+                Refused::asked_by_a_page(
                     message,
                     format!("the first process could not make a channel for the answer: {error:?}"),
                 ),
@@ -574,7 +579,7 @@ where
         // The system would not give the first process another thread: the request is refused
         // (the process's callback went with the closure, and the page's promise sees it close).
         Err(error) => Err((
-            Refused::new(
+            Refused::asked_by_a_page(
                 message,
                 format!("the first process could not start a thread for the answer: {error}"),
             ),
@@ -644,7 +649,7 @@ fn forward(
             let undo = |reason: String| {
                 shared.state().callbacks.remove(&pipeline);
                 Err(Box::new((
-                    Refused::new("SetDeviceChangeCallback", reason),
+                    Refused::asked_by_a_page("SetDeviceChangeCallback", reason),
                     None::<RegistryMsg>,
                 )))
             };
@@ -688,7 +693,7 @@ pub fn rule(
         },
         Err(refused) => (refused, Some(message)),
     };
-    record.refuse(CHANNEL, refused.message, refused.reason);
+    record.turn_away(CHANNEL, &refused);
     if let Some(message) = message {
         answer_refusal(message);
     }

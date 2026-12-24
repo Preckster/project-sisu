@@ -116,7 +116,7 @@ mod tests {
 
     /// What the page is told when the pointer moves to `at`, in a window of this size.
     fn moved(mut window: Element<'_, PageEvent>, size: Size, at: Point) -> Option<PageEvent> {
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&window);
         let limits = layout::Limits::new(Size::ZERO, size);
         let node = window.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -169,6 +169,9 @@ mod tests {
     struct Drawn {
         quads: Vec<Rectangle>,
         pictures: Vec<Rectangle>,
+        /// The pictures that were asked to be copied to the card, and how many were drawn
+        /// by then.
+        copied: std::cell::RefCell<Vec<(image::Id, usize)>>,
     }
 
     impl renderer::Renderer for Drawn {
@@ -188,10 +191,19 @@ mod tests {
         }
     }
 
+    impl crate::drawing::Draws for Drawn {
+        fn drawer(&self) -> crate::drawing::Drawer {
+            crate::drawing::Drawer::Card
+        }
+    }
+
     impl image::Renderer for Drawn {
         type Handle = Handle;
 
-        fn load_image(&self, _handle: &Handle) -> Result<image::Allocation, image::Error> {
+        fn load_image(&self, handle: &Handle) -> Result<image::Allocation, image::Error> {
+            self.copied
+                .borrow_mut()
+                .push((handle.id(), self.pictures.len()));
             Err(image::Error::Unsupported)
         }
         fn measure_image(&self, _handle: &Handle) -> Option<Size<u32>> {
@@ -220,7 +232,8 @@ mod tests {
                         // What is above the rows: the toolbar (91), and what makes the page begin
                         // where it does under the find bar.
                         let mut window = web(rows, false);
-                        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+                        let renderer =
+                            crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
                         let mut tree = Tree::new(&window);
                         let room = Size::new(size.width, size.height - above);
                         let limits = layout::Limits::new(Size::ZERO, room);
@@ -277,6 +290,9 @@ mod tests {
                         assert_eq!(whole(told.width), width, "{case}");
                         assert_eq!(whole(told.height), height - top, "{case}");
                         assert_eq!((drawn.quads.len(), drawn.pictures.len()), (1, 1), "{case}");
+                        // The picture is on the card before it is drawn, or the GPU renderer
+                        // would show white first.
+                        assert_eq!(*drawn.copied.borrow(), [(frame.id(), 0)], "{case}");
                         for bounds in drawn.quads.iter().chain(&drawn.pictures) {
                             assert_eq!(whole(bounds.x), 0.0, "{case}");
                             assert_eq!(whole(bounds.y), top, "{case}");
@@ -319,7 +335,7 @@ mod tests {
     fn the_windows_own_things_keep_their_room() {
         assert_eq!(inset(), Padding::new(10.0));
         let mut own: Element<'_, ()> = hung(Space::new().width(Fill).height(Fill), inset());
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&own);
         let limits = layout::Limits::new(Size::ZERO, Size::new(600.0, 500.0));
         let node = own.as_widget_mut().layout(&mut tree, &renderer, &limits);
