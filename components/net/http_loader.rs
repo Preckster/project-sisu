@@ -86,8 +86,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, Road,
-    TlsHandshakeInfo, VerifierChoice, tls_config_with,
+    CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
+    Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -820,6 +820,9 @@ async fn obtain_response(
             };
             if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
+            }
+            if let Some(why) = causes().find_map(Distrust::of_cause) {
+                return NetworkError::HttpError(why.to_string());
             }
             // hyper says no more than that the connection failed. Why the door refused it is
             // for the person to read. `source()` of a `ConnectionError` skips its own error.
@@ -2401,8 +2404,18 @@ async fn http_network_fetch(
                 fetch_terminated_sender,
             );
 
-            // This will only get the headers, the body is read later
-            let (response_stream, msg) = match response_future.await {
+            // This will only get the headers, the body is read later. A server may never send
+            // them, so a cancelled fetch stops waiting here and drops the connection.
+            let cancelled = context
+                .cancellation_listener
+                .clone()
+                .cancellation_notified();
+            let response = tokio::select! {
+                biased;
+                _ = cancelled => Err(NetworkError::LoadCancelled),
+                response = response_future => response,
+            };
+            let (response_stream, msg) = match response {
                 Ok(wrapped_response) => wrapped_response,
                 Err(error) => return Response::network_error(error),
             };

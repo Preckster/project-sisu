@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
+use euclid::{Point2D, Rect, Size2D};
 use net_traits::request::{BodySource, RequestBody, UnreadableReport};
 use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
@@ -26,9 +27,9 @@ use servo_base::id::{
     PipelineNamespaceId, WebViewId,
 };
 use servo_constellation_traits::{
-    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, KeyboardScroll, LoadData,
-    LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage as M,
-    SessionHistoryTraversalRequest, TraversalDirection,
+    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior,
+    ScriptToConstellationMessage as M, SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -872,6 +873,52 @@ impl Pages for Stranger {
 }
 
 #[test]
+fn check_41_a_visible_part_is_a_rectangle_of_a_frame_of_the_process() {
+    // The `IFrameVisibleParts` arm of `constellation::check`, and `constellation::named`.
+    let world = world();
+    let frame = context(1, 10);
+    let message = |visible_part| {
+        (
+            world.webview,
+            world.page,
+            M::IFrameVisibleParts(vec![IFrameVisiblePart {
+                browsing_context_id: frame,
+                visible_part,
+            }]),
+        )
+    };
+    let rect =
+        |x, y, width, height| Some(Rect::new(Point2D::new(x, y), Size2D::new(width, height)));
+
+    assert!(constellation::check(&world.record, &message(None)).is_ok());
+    // Edge to edge is in view, as `IntersectionObserver` counts it.
+    assert!(constellation::check(&world.record, &message(rect(0., 0., 0., 0.))).is_ok());
+    assert!(constellation::check(&world.record, &message(rect(0., 300., 300., 100.))).is_ok());
+    for bad in [
+        rect(f32::NAN, 0., 1., 1.),
+        rect(0., f32::INFINITY, 1., 1.),
+        rect(0., 0., f32::NAN, 1.),
+        rect(0., 0., 1., f32::INFINITY),
+        rect(0., 0., -1., 1.),
+        rect(0., 0., 1., -1.),
+    ] {
+        assert!(
+            constellation::check(&world.record, &message(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+
+    let known = |frames: &[BrowsingContextId]| Known {
+        pipelines_in_group: HashSet::new(),
+        contexts_in_group: HashSet::new(),
+        iframes_of_the_process: frames.iter().copied().collect(),
+        top_level: true,
+    };
+    assert!(constellation::check_named(&known(&[frame]), &message(None)).is_ok());
+    assert!(constellation::check_named(&known(&[]), &message(None)).is_err());
+}
+
+#[test]
 fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsing_context_group() {
     // `constellation::named` and `constellation::check_named`.
     let world = world();
@@ -1259,17 +1306,35 @@ fn small_image() -> ImageDescriptor {
     ImageDescriptor::new(4, 3, ImageFormat::BGRA8, ImageDescriptorFlags::empty())
 }
 
-/// Each update that carries the data of an image, with `data` made for each.
+/// The key of an image that [`world_with_images`] has added.
+const ADDED: ImageKey = ImageKey(IdNamespace(3), 9);
+
+/// A process that has the keys 1 and 2 of its window, and an image in painting, [`ADDED`].
+fn world_with_images() -> World {
+    let world = world();
+    let new = [1, 2].map(|key| ImageKey::new(IdNamespace(3), key));
+    world.record.hold_image_keys(new);
+    world.record.hold_image_keys([ADDED]);
+    let data = SerializableImageData::Raw(GenericSharedMemory::from_byte(0, 48));
+    let add = ImageUpdate::AddImage(ADDED, small_image(), data, false);
+    let painter = PainterId::from(world.webview);
+    let message = PaintMessage::UpdateImages(painter, vec![add].into());
+    assert!(paint::rule(&world.record, message).is_some());
+    world
+}
+
+/// Each update that carries the data of an image, with `data` made for each, as a process of
+/// [`world_with_images`] may name it.
 fn updates_with(data: impl Fn() -> SerializableImageData) -> [(&'static str, ImageUpdate); 2] {
-    let key = ImageKey::new(IdNamespace(3), 1);
+    let new = ImageKey::new(IdNamespace(3), 1);
     [
         (
             "AddImage",
-            ImageUpdate::AddImage(key, small_image(), data(), false),
+            ImageUpdate::AddImage(new, small_image(), data(), false),
         ),
         (
             "UpdateImage",
-            ImageUpdate::UpdateImage(key, small_image(), data(), None),
+            ImageUpdate::UpdateImage(ADDED, small_image(), data(), None),
         ),
     ]
 }
@@ -1277,7 +1342,7 @@ fn updates_with(data: impl Fn() -> SerializableImageData) -> [(&'static str, Ima
 #[test]
 fn check_18_an_external_image_is_the_first_processs_own() {
     // `paint::image`.
-    let world = world();
+    let world = world_with_images();
     for image_type in [
         ExternalImageType::TextureHandle(ImageBufferKind::Texture2D),
         ExternalImageType::Buffer,
@@ -1292,7 +1357,7 @@ fn check_18_an_external_image_is_the_first_processs_own() {
         };
         for (name, update) in updates_with(external) {
             // After an update that may be sent: each one is looked at.
-            let delete = ImageUpdate::DeleteImage(ImageKey::new(IdNamespace(3), 2));
+            let delete = ImageUpdate::DeleteImage(ADDED);
             let refused = update_images(&world, vec![delete, update]).expect_err(name);
             assert!(refused.contains("external image"), "{name}: {refused}");
         }
@@ -1303,7 +1368,7 @@ fn check_18_an_external_image_is_the_first_processs_own() {
 fn check_18_an_image_lies_within_its_data() {
     // `paint::image_of`. What it asks of a descriptor is `check_image_descriptor`, which has tests
     // of its own beside it.
-    let world = world();
+    let world = world_with_images();
     let pixels =
         |length| move || SerializableImageData::Raw(GenericSharedMemory::from_byte(0, length));
     for (name, update) in updates_with(pixels(48)) {
@@ -1329,10 +1394,9 @@ fn check_18_an_image_lies_within_its_data() {
     assert!(update_images(&world, bundle([48, 47])).is_err());
 
     // What carries no data. The painter looks at where the frame of an animation is.
-    let key = ImageKey::new(IdNamespace(3), 1);
     let without_data = vec![
-        ImageUpdate::UpdateImageForAnimation(key, small_image()),
-        ImageUpdate::DeleteImage(key),
+        ImageUpdate::UpdateImageForAnimation(ADDED, small_image()),
+        ImageUpdate::DeleteImage(ADDED),
     ];
     assert_eq!(update_images(&world, without_data), Ok(()));
 }
