@@ -86,7 +86,7 @@ fn network() -> &'static Mutex<ResourceThreads> {
             sender: unbounded().0,
             event_loop_waker: Box::new(NoWaker),
         };
-        let (threads, _private, runtime) = new_resource_threads(
+        let (threads, _private, _private_sessions, runtime) = new_resource_threads(
             None,
             ProfilerChan(Some(time)),
             MemProfilerChan(memory),

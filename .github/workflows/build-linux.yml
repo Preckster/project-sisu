@@ -853,6 +853,15 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_page
 
+      # A check box at the lower edge of a scrolling area leaves no tick below the edge (issue
+      # #500). The box is drawn by the software renderer into memory; no display and no engine.
+      - name: The tick of a check box stays in its scrolling area (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test check_box
+
       # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
       # run for a picture prints its steps from the start on. It needs no display, and the
       # program is built by the step that built the window above.

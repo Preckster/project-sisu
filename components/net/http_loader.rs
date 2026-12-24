@@ -2361,6 +2361,7 @@ async fn http_network_fetch(
                 request,
                 tls_config,
                 dom_action_receiver,
+                context.cancellation_listener.clone(),
             )
             .await
             {
@@ -2626,24 +2627,25 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let _ = async move {
-        // A server that sends nothing for now gives no chunk after which the flag would be seen,
-        // so wait for the cancellation too.
-        let mut cancelled = std::pin::pin!(cancellation_listener.clone().cancellation_notified());
+        let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
         loop {
+            // Also a body that the server has stopped sending is left at once when cancelled.
             let next = tokio::select! {
                 biased;
                 _ = &mut cancelled => None,
-                chunk = body_stream.try_next() => Some(chunk?),
+                next = body_stream.try_next() => Some(next?),
             };
-            if cancellation_listener.cancelled() {
+            if let Some(None) = next {
+                break;
+            }
+            let Some(Some(chunk)) = next else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
-            let Some(Some(chunk)) = next else { break };
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;
