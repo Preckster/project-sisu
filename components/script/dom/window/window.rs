@@ -173,7 +173,6 @@ use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
-use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::location::Location;
@@ -910,9 +909,13 @@ impl Window {
 
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
-        no_gc: &NoGC,
+        cx: &mut JSContext,
         response: RasterizationCompleteResponse,
     ) {
+        if let Some(refusal) = response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal);
+        }
+
         let mut images = self.pending_images_for_rasterization.borrow_mut();
         let nodes = images.entry((response.image_id, response.requested_size));
         let nodes = match nodes {
@@ -920,7 +923,7 @@ impl Window {
             Entry::Vacant(_) => return,
         };
         for node in nodes.get() {
-            node.dirty(no_gc, NodeDamage::Other);
+            node.dirty(cx.no_gc(), NodeDamage::Other);
         }
         nodes.remove();
     }
@@ -2530,19 +2533,18 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         }
         let document = self.Document();
 
-        // https://html.spec.whatwg.org/multipage/#document-tree-child-browsing-context-name-property-set
-        let iframes: Vec<_> = document
+        // https://html.spec.whatwg.org/multipage/#document-tree-child-navigable-target-name-property-set
+        // Step 2. The first child navigable whose target name is `name`, in tree order. The standard's set of
+        // supported names leaves out a frame of another origin; Chrome, Firefox and Safari all give it (WPT
+        // frameElement.sub.html), and sites expect that, so its origin is not asked.
+        let frame = document
             .iframes()
             .iter()
-            .filter(|iframe| {
-                if let Some(window) = iframe.GetContentWindow() {
-                    return window.get_name() == name;
-                }
-                false
-            })
-            .collect();
-
-        let iframe_iter = iframes.iter().map(|iframe| iframe.upcast::<Element>());
+            .filter_map(|iframe| iframe.GetContentWindow())
+            .find(|window| window.get_name() == name);
+        if let Some(frame) = frame {
+            return Some(NamedPropertyValue::WindowProxy(frame));
+        }
 
         let name = Atom::from(name);
 
@@ -2559,21 +2561,11 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             .map(|element| &**element)
             .filter(|elem| is_named_element_with_id_attribute(elem));
 
-        // Step 2.
-        for elem in iframe_iter.clone() {
-            if let Some(nested_window_proxy) = elem
-                .downcast::<HTMLIFrameElement>()
-                .and_then(|iframe| iframe.GetContentWindow())
-            {
-                return Some(NamedPropertyValue::WindowProxy(nested_window_proxy));
-            }
-        }
-
-        let mut elements = iframe_iter.chain(name_iter).chain(id_iter);
-
+        let mut elements = name_iter.chain(id_iter);
         let first = elements.next()?;
 
-        if elements.next().is_none() {
+        // The same element can be in both lists, by its `name` and by its `id`.
+        if elements.all(|other| other == first) {
             // Step 3.
             return Some(NamedPropertyValue::Element(DomRoot::from_ref(first)));
         }

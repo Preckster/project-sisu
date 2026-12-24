@@ -621,12 +621,15 @@ impl ResourceThreads {
         ResourceThreads { core_thread }
     }
 
+    // A private session's thread leaves when the session is over, maybe while it is asked. Then
+    // no answer comes: each call here that waits for one returns, with nothing.
+
     pub fn cache_entries(&self) -> Vec<CacheEntryDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self
             .core_thread
             .send(CoreResourceMsg::GetCacheEntries(sender));
-        receiver.recv().unwrap()
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cache(&self) {
@@ -646,7 +649,7 @@ impl ResourceThreads {
     pub fn cookies(&self) -> Vec<SiteDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self.core_thread.send(CoreResourceMsg::ListCookies(sender));
-        receiver.recv().unwrap()
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
@@ -673,7 +676,7 @@ impl ResourceThreads {
             .send(CoreResourceMsg::GetCookiesForUrl(url, sender, source));
         receiver
             .recv()
-            .unwrap()
+            .unwrap_or_default()
             .into_iter()
             .map(|cookie| cookie.into_inner())
             .collect()
@@ -819,7 +822,8 @@ pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
     /// The page is gone: forget the answers that are kept for its preloads and that no request
-    /// has used. Only the constellation sends this.
+    /// has used, and start the time limit of its `keepalive` requests. Only the constellation
+    /// sends this.
     ForgetPreloadsOfPage(PipelineId),
     /// The last private page is closed: cancel every request of private pages and drop all
     /// that is kept for them. Only the constellation sends this.

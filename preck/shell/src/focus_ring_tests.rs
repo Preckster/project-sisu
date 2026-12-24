@@ -112,6 +112,11 @@ fn in_bookmarks(page: &bookmarks_page::Page, rings: bool) -> usize {
             |_| (),
             true,
             None,
+            bookmarks_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: (),
+            },
         ));
     })
 }
@@ -198,12 +203,18 @@ fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
     let filled = bookmarks_page::Page::new(bookmarks, None);
     let mut import = filled.clone();
     import.click(bookmarks_page::Stop::Import);
+    let mut edit = filled.clone();
+    edit.click(bookmarks_page::Stop::More(vec![0]));
+    edit.click(bookmarks_page::Stop::Edit(vec![0]));
     let mut fields = 0;
-    for mut page in [filled, import] {
+    for mut page in [filled, import, edit] {
         for _ in 0..page.stops().len() {
             let field = matches!(
                 page.focus,
-                bookmarks_page::Stop::Search | bookmarks_page::Stop::File
+                bookmarks_page::Stop::Search |
+                    bookmarks_page::Stop::File |
+                    bookmarks_page::Stop::Name |
+                    bookmarks_page::Stop::Address
             );
             fields += usize::from(field);
             assert_eq!(in_bookmarks(&page, true), 1, "{:?}", page.focus);
@@ -216,8 +227,8 @@ fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
             page.press(bookmarks_page::Key::Tab);
         }
     }
-    // The search field of each of the two, and the field of the file.
-    assert_eq!(fields, 3);
+    // The search field of each of the three, the field of the file, and the two of the form.
+    assert_eq!(fields, 6);
 }
 
 #[test]

@@ -304,6 +304,11 @@ fn a_bookmark_acts_at_the_lift() {
             |stop| format!("{stop:?}"),
             true,
             None,
+            crate::bookmarks_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: INSIDE.to_string(),
+            },
         )
     };
     check(make, WIDE, any);
