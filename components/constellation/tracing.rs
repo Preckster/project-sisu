@@ -86,6 +86,7 @@ mod from_embedder {
                 Self::SetNetworkOnlineState(..) => target!("SetNetworkOnlineState"),
                 Self::StoreCacheToDisk(..) => target!("StoreCacheToDisk"),
                 Self::ResetPermission(..) => target!("ResetPermission"),
+                Self::SetConnectionIsDirect(..) => target!("SetConnectionIsDirect"),
             }
         }
     }

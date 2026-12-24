@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
+use net_traits::request::{BodySource, RequestBody, UnreadableReport};
 use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
+use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -35,7 +36,7 @@ use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use webrender_api::{
     ExternalImageData, ExternalImageId, ExternalImageType, FontInstanceKey, FontInstanceOptions,
     FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace, ImageBufferKind,
-    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey, NativeFontHandle,
     PipelineId as WebRenderPipelineId,
 };
 
@@ -1098,11 +1099,12 @@ fn check_18_a_font_instance_names_few_variations() {
     // variations are counted here.
     let world = world();
     let painter = PainterId::from(world.webview);
+    assert!(paint::rule(&world.record, add_font(painter, font_of(painter, 1))).is_some());
     let instance = |count: usize| {
         PaintMessage::AddFontInstance(
             painter,
-            FontInstanceKey(IdNamespace(1), 1),
-            FontKey(IdNamespace(1), 1),
+            instance_of(painter, 1),
+            font_of(painter, 1),
             16.0,
             FontInstanceOptions::default(),
             FontInstancePlatformOptions::default(),
@@ -1111,6 +1113,160 @@ fn check_18_a_font_instance_names_few_variations() {
     };
     assert_eq!(painting(&world, instance(MOST_FONT_VARIATIONS)), Ok(()));
     assert!(painting(&world, instance(MOST_FONT_VARIATIONS + 1)).is_err());
+}
+
+fn font_of(painter: PainterId, number: u32) -> FontKey {
+    FontKey(painter.into(), number)
+}
+
+fn instance_of(painter: PainterId, number: u32) -> FontInstanceKey {
+    FontInstanceKey(painter.into(), number)
+}
+
+fn add_font(painter: PainterId, font: FontKey) -> PaintMessage {
+    PaintMessage::AddFont(
+        painter,
+        font,
+        Arc::new(GenericSharedMemory::from_bytes(b"a font")),
+        0,
+    )
+}
+
+fn add_instance(painter: PainterId, instance: FontInstanceKey, font: FontKey) -> PaintMessage {
+    PaintMessage::AddFontInstance(
+        painter,
+        instance,
+        font,
+        16.0,
+        FontInstanceOptions::default(),
+        FontInstancePlatformOptions::default(),
+        Vec::new(),
+    )
+}
+
+#[test]
+fn check_18_a_font_instance_is_of_a_font_that_the_process_added_and_not_deleted() {
+    // `paint::check` and `paint::rule` (#968): WebRender `assert!`s that it knows the font.
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let font = font_of(painter, 1);
+    let instance = instance_of(painter, 2);
+    let passes = |message| paint::rule(record, message).is_some();
+
+    assert!(!passes(add_instance(painter, instance, font)));
+    assert!(passes(add_font(painter, font)));
+    assert!(passes(add_instance(painter, instance, font)));
+
+    // Another process of the same window has not added it.
+    let another = ProcessRecord::quiet("test");
+    another.set_own_namespace(PipelineNamespaceId(OWN_NAMESPACE));
+    another.hold_url(&own());
+    another.hold_pipeline(world.page, world.webview, &own());
+    assert!(paint::rule(&another, add_instance(painter, instance, font)).is_none());
+    assert_eq!(another.refused(), 1);
+    // And cannot delete it, or its instance: painting does not hear of them.
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        &another,
+        PaintMessage::RemoveFonts(painter, vec![font], vec![instance]),
+    ) else {
+        panic!("what is left of the message passes");
+    };
+    assert!(fonts.is_empty() && instances.is_empty());
+    assert_eq!(another.refused(), 2);
+    assert!(passes(add_instance(painter, instance, font)));
+
+    // What a process added, it deletes, and only that of what it names.
+    let refused = record.refused();
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        record,
+        PaintMessage::RemoveFonts(
+            painter,
+            vec![font, font_of(painter, 3)],
+            vec![instance, instance_of(painter, 4)],
+        ),
+    ) else {
+        panic!("the message passes");
+    };
+    assert_eq!((fonts, instances), (vec![font], vec![instance]));
+    assert_eq!(record.refused(), refused + 1);
+    // Deleted.
+    assert!(!passes(add_instance(painter, instance, font)));
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        record,
+        PaintMessage::RemoveFonts(painter, vec![font], vec![instance]),
+    ) else {
+        panic!("the message passes");
+    };
+    assert!(fonts.is_empty() && instances.is_empty());
+}
+
+#[test]
+fn check_18_the_keys_of_a_font_are_of_the_window_that_the_message_is_for() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let elsewhere = PainterId::from(world.foreign_webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    assert!(!passes(add_font(painter, font_of(elsewhere, 1))));
+    assert!(passes(add_font(painter, font_of(painter, 1))));
+    assert!(!passes(add_instance(
+        painter,
+        instance_of(elsewhere, 2),
+        font_of(painter, 1)
+    )));
+    // A font of this window in a message for another is not that window's.
+    record.hold_pipeline(PipelineId::new(), world.foreign_webview, &own());
+    assert!(!passes(add_instance(
+        elsewhere,
+        instance_of(elsewhere, 2),
+        font_of(painter, 1)
+    )));
+}
+
+#[test]
+fn check_18_a_process_adds_a_bounded_number_of_fonts_and_instances() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    let most = MOST_FONT_KEYS as u32;
+    for number in 0..most {
+        assert!(passes(add_font(painter, font_of(painter, number))));
+    }
+    assert!(!passes(add_font(painter, font_of(painter, most))));
+    // One that it has already is not one more.
+    assert!(passes(add_font(painter, font_of(painter, 0))));
+    let font = font_of(painter, 0);
+    for number in 0..most {
+        assert!(passes(add_instance(
+            painter,
+            instance_of(painter, number),
+            font
+        )));
+    }
+    assert!(!passes(add_instance(
+        painter,
+        instance_of(painter, most),
+        font
+    )));
+    assert!(passes(add_instance(painter, instance_of(painter, 0), font)));
+}
+
+#[test]
+fn check_18_a_system_font_is_added_by_the_first_process_only() {
+    // The handle names a file, which painting opens.
+    let world = world();
+    let painter = PainterId::from(world.webview);
+    let message = PaintMessage::AddSystemFont(
+        painter,
+        font_of(painter, 1),
+        NativeFontHandle {
+            path: "a-file-of-the-first-process".into(),
+            index: 0,
+        },
+    );
+    assert!(painting(&world, message).is_err());
 }
 
 /// An `UpdateImages` of the process's own window.
@@ -1734,4 +1890,100 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         )
         .is_err()
     );
+}
+
+/// A body as a content process puts it into a load, saying that `report` is told of it.
+fn body_saying(report: UnreadableReport) -> Option<RequestBody> {
+    let (stream, _) = ipc_channel::ipc::channel().expect("a channel");
+    let mut body = RequestBody::new(stream, BodySource::Object, None);
+    body.set_unreadable_report(report);
+    Some(body)
+}
+
+/// The report of the body that is in `message` once the gate has passed it on.
+fn passed_report(world: &World, message: M) -> UnreadableReport {
+    let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+    let load = match passed {
+        Some((_, _, M::LoadUrl(load, ..))) => load,
+        Some((_, _, M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load))) => load.load_data,
+        Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
+        _ => panic!("the load was refused: {:?}", world.record.refusals()),
+    };
+    load.data.expect("a body").unreadable_report()
+}
+
+/// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
+/// carries a load.
+#[test]
+fn a_process_cannot_say_whom_is_told_of_its_body() {
+    let world = world();
+    let victim = ProcessRecord::quiet("victim");
+    let forged = victim.unreadable_report();
+    let (sender, _receiver) = channel().expect("a channel");
+
+    let mut load = load_of(own(), Some(world.page));
+    load.data = body_saying(forged);
+    let url_load = M::LoadUrl(load, NavigationHistoryBehavior::Push, Default::default());
+
+    let mut iframe = iframe_load(
+        world.page,
+        world.webview,
+        PipelineId::new(),
+        BrowsingContextId::new(),
+        url("about:blank"),
+    );
+    iframe.load_data.data = body_saying(forged);
+
+    let mut opened = load_of(own(), Some(world.page));
+    opened.data = body_saying(forged);
+    let auxiliary = M::CreateAuxiliaryWebView(
+        servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+            load_data: opened,
+            opener_webview_id: world.webview,
+            opener_pipeline_id: world.page,
+            response_sender: sender,
+        },
+    );
+
+    let messages = [url_load, M::ScriptNewIFrame(iframe), auxiliary];
+    for (counted, message) in messages.into_iter().enumerate() {
+        passed_report(&world, message).tell("not a message");
+        assert_eq!(world.record.refused(), counted + 1);
+        assert_eq!(victim.refused(), 0);
+    }
+}
+
+/// Issue #835: a form that targets an iframe. The body goes from the page that wrote it to the
+/// constellation, from there to the page that embeds the iframe, and back. It stays its writer's.
+#[test]
+fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
+    let parent = world();
+    let writer = ProcessRecord::quiet("writer");
+    let victim = ProcessRecord::quiet("victim");
+    let frame = context(OWN_NAMESPACE, 9);
+    let mut load = load_of(own(), Some(parent.page));
+    load.data = body_saying(writer.unreadable_report());
+    parent.record.carry_body(frame, &load);
+
+    let back = || {
+        let mut loaded = iframe_load(
+            parent.page,
+            parent.webview,
+            pipeline(OWN_NAMESPACE, 9),
+            frame,
+            own(),
+        );
+        // What the parent writes in the report is not used.
+        loaded.load_data.data = body_saying(victim.unreadable_report());
+        passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))
+    };
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 0);
+
+    // It was carried once: the next body is the parent's own.
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 1);
+    assert_eq!(victim.refused(), 0);
 }
