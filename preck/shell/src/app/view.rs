@@ -309,6 +309,7 @@ impl App {
                 stop,
                 Message::Choose,
                 Message::Proceed,
+                self.pixel_scale(),
             ),
             Content::Settings => match &self.settings {
                 Some(page) => settings_view::page(
@@ -369,6 +370,7 @@ impl App {
                         edit: Message::ReportEdit,
                         press: Message::ReportPressed,
                     },
+                    self.pixel_scale(),
                 ),
                 None => Space::new().into(),
             },

@@ -191,6 +191,7 @@ use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmlmediaelement::HTMLMediaElement;
+use crate::dom::html::htmlobjectelement::HTMLObjectElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
@@ -7395,23 +7396,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         }
         impl CollectionFilter for DocumentNamedGetter {
             fn filter(&self, elem: &Element, _root: &Node) -> bool {
-                let type_ = match elem.upcast::<Node>().type_id() {
-                    NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
-                    _ => return false,
-                };
-                match type_ {
-                    HTMLElementTypeId::HTMLFormElement | HTMLElementTypeId::HTMLIFrameElement => {
-                        elem.get_name().as_ref() == Some(&self.name)
-                    },
-                    HTMLElementTypeId::HTMLImageElement => elem.get_name().is_some_and(|name| {
-                        name == *self.name ||
-                            !name.is_empty() && elem.get_id().as_ref() == Some(&self.name)
-                    }),
-                    // TODO handle <embed> and <object>; these depend on whether the element is
-                    // “exposed”, a concept that doesn’t fully make sense until embed/object
-                    // behaviour is actually implemented
-                    _ => false,
-                }
+                (is_named_element_with_name_attribute(elem) &&
+                    elem.get_name().as_ref() == Some(&self.name)) ||
+                    (is_named_element_with_id_attribute(elem) &&
+                        elem.get_id().as_ref() == Some(&self.name))
             }
         }
         let collection = HTMLCollection::create(
@@ -8103,22 +8091,20 @@ fn is_named_element_with_name_attribute(elem: &Element) -> bool {
         NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
         _ => return false,
     };
-    match type_ {
-        HTMLElementTypeId::HTMLFormElement |
-        HTMLElementTypeId::HTMLIFrameElement |
-        HTMLElementTypeId::HTMLImageElement => true,
-        // TODO handle <embed> and <object>; these depend on whether the element is
-        // “exposed”, a concept that doesn’t fully make sense until embed/object
-        // behaviour is actually implemented
-        _ => false,
-    }
+    matches!(
+        type_,
+        HTMLElementTypeId::HTMLEmbedElement |
+            HTMLElementTypeId::HTMLFormElement |
+            HTMLElementTypeId::HTMLIFrameElement |
+            HTMLElementTypeId::HTMLImageElement |
+            HTMLElementTypeId::HTMLObjectElement
+    )
 }
 
+/// An `object` is named by its `id` too, and so is an `img` that also has a `name`.
 fn is_named_element_with_id_attribute(elem: &Element) -> bool {
-    // TODO handle <embed> and <object>; these depend on whether the element is
-    // “exposed”, a concept that doesn’t fully make sense until embed/object
-    // behaviour is actually implemented
-    elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
+    elem.is::<HTMLObjectElement>() ||
+        elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
 }
 
 impl DocumentHelpers for Document {
