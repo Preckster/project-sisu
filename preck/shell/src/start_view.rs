@@ -13,9 +13,10 @@
 //! (`docs/shell.md`), so the window keeps the focus itself (`app.rs`), and these functions only
 //! draw a ring round the stop that has it.
 
-use iced::widget::{Space, button, checkbox, column, container, row, text};
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Center, Element, Fill, Padding};
 
+use crate::check_box::check_box;
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::start_page::{Choice, Choices, PinnedSite, blocking_sentence};
@@ -123,17 +124,15 @@ pub fn welcome<'a, M: Clone + 'a>(
     focus: Option<usize>,
     toggle: fn(Choice) -> M,
     proceed: M,
+    scale: f32,
 ) -> Element<'a, M> {
     let sentence = |words: &'static str| text(words).size(look::TEXT);
     let choice = |choice: Choice, label: &'static str, index: usize| {
         stop(
             paint,
-            checkbox(choices.is_chosen(choice))
-                .label(label)
-                .size(look::SMALL_TARGET)
-                .text_size(look::TEXT)
-                .style(paint.checkbox())
-                .on_toggle(move |_| toggle(choice)),
+            check_box(paint, scale, choices.is_chosen(choice), label, move |_| {
+                toggle(choice)
+            }),
             focus == Some(index),
         )
     };

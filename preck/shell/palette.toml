@@ -166,6 +166,8 @@ icon_close_window = 15.0
 icon_site = 15.0
 # The sides of the icons in the field and on the rows and lists of Settings.
 icon_field = 15.0
+# The tick in a check box (`src/check_box.rs`).
+icon_tick = 18.0
 # Back and Forward, Reload, and the button of the downloads when it has no share to show.
 icon_history = 17.0
 icon_reload = 16.0
