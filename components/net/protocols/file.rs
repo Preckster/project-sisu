@@ -73,9 +73,8 @@ impl ProtocolHandler for FileProtocolHander {
                 } else {
                     None
                 };
-                let (start, length) = part.map_or((0, u64::MAX), |(first, last)| {
-                    (first, last - first + 1)
-                });
+                let (start, length) =
+                    part.map_or((0, u64::MAX), |(first, last)| (first, last - first + 1));
                 let mut reader = BufReader::with_capacity(FILE_CHUNK_SIZE, file);
                 if reader.seek(SeekFrom::Start(start)).is_err() {
                     return Box::pin(ready(Response::network_error(NetworkError::InvalidMethod)));

@@ -277,8 +277,7 @@ impl FileManager {
         // A range is counted within the blob, which may be a slice of what is stored.
         let size = blob.range.end - blob.range.start;
         let part = requested_part(requested, size)?;
-        let content_range =
-            requested.and_then(|_| ContentRange::bytes(part.clone(), size).ok());
+        let content_range = requested.and_then(|_| ContentRange::bytes(part.clone(), size).ok());
         let start = blob.range.start + part.start;
         let len = part.end - part.start;
 

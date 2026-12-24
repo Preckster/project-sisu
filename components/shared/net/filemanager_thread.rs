@@ -94,7 +94,6 @@ impl RelativePos {
             end: (start + span).to_usize().unwrap(),
         }
     }
-
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -8,7 +8,7 @@
 //! held in memory or in a file (issue #1161). The requests carry a token, as a page's do.
 
 use bytes::Bytes;
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::unbounded;
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, FilePickerRequest, FilterPattern,
 };
@@ -44,7 +44,6 @@ const BACKINGS: [Backing; 2] = [Backing::Memory, Backing::File];
 
 struct Blobs {
     context: FetchContext,
-    embedder: Receiver<NetToEmbedderMsg>,
     origin: ImmutableOrigin,
     directory: TempDir,
 }
@@ -54,9 +53,17 @@ impl Blobs {
         // Starts the async runtime that the file manager needs.
         let _ = create_generic_embedder_proxy::<NetToEmbedderMsg>();
         let (proxy, embedder) = create_generic_embedder_proxy_and_receiver();
+        // Every fetch asks the embedder whether it takes the request over, and waits until the
+        // question is answered or dropped.
+        std::thread::spawn(move || {
+            for message in embedder {
+                if let NetToEmbedderMsg::SelectFiles(_, request, response) = message {
+                    response.send(Some(request.current_paths)).unwrap();
+                }
+            }
+        });
         Blobs {
             context: new_fetch_context(None, Some(proxy), None),
-            embedder,
             origin: ServoUrl::parse("http://www.example.org/").unwrap().origin(),
             directory: tempfile::tempdir().unwrap(),
         }
@@ -125,14 +132,6 @@ impl Blobs {
             },
             callback,
         ));
-        loop {
-            if let NetToEmbedderMsg::SelectFiles(_, request, response) =
-                self.embedder.recv().unwrap()
-            {
-                response.send(Some(request.current_paths)).unwrap();
-                break;
-            }
-        }
         match receiver.recv().unwrap() {
             EmbedderControlResponse::FilePicker(Some(files)) => files[0].id,
             _ => panic!("the file was not chosen"),
@@ -159,11 +158,8 @@ impl Blobs {
     }
 
     fn fetch_with_token(&self, id: Uuid, token: Uuid, range: Option<&str>) -> (Response, Vec<u8>) {
-        let url = ServoUrl::parse(&format!(
-            "blob:{}/{id}",
-            self.origin.ascii_serialization()
-        ))
-        .unwrap();
+        let url =
+            ServoUrl::parse(&format!("blob:{}/{id}", self.origin.ascii_serialization())).unwrap();
         let mut headers = HeaderMap::new();
         if let Some(range) = range {
             headers.insert(header::RANGE, HeaderValue::from_str(range).unwrap());
@@ -239,7 +235,11 @@ fn assert_whole(blobs: &Blobs, id: Uuid, bytes: &[u8], what: &str) {
     );
     assert_eq!(body, bytes, "{what}");
     let (_, size, read) = blobs.read(id).unwrap();
-    assert_eq!((size, read.as_slice()), (bytes.len() as u64, bytes), "{what}");
+    assert_eq!(
+        (size, read.as_slice()),
+        (bytes.len() as u64, bytes),
+        "{what}"
+    );
 }
 
 #[test]
@@ -258,14 +258,24 @@ fn a_slice_is_read_exactly() {
             (7, Some(3), b""),
         ] {
             let slice = blobs.slice(whole, start, end, "");
-            assert_whole(&blobs, slice, bytes, &format!("{backing:?} {start} {end:?}"));
+            assert_whole(
+                &blobs,
+                slice,
+                bytes,
+                &format!("{backing:?} {start} {end:?}"),
+            );
         }
         // Each slice counts within the one that it was cut from.
         let outer = blobs.slice(whole, 2, Some(8), "");
         let inner = blobs.slice(outer, 1, Some(-1), "");
         assert_whole(&blobs, inner, b"3456", &format!("{backing:?} nested"));
         let innermost = blobs.slice(inner, -2, None, "");
-        assert_whole(&blobs, innermost, b"56", &format!("{backing:?} twice nested"));
+        assert_whole(
+            &blobs,
+            innermost,
+            b"56",
+            &format!("{backing:?} twice nested"),
+        );
     }
 }
 
@@ -340,7 +350,11 @@ fn a_blob_answers_with_its_own_type_or_none() {
             let what = format!("{backing:?} {what}");
             for range in [None, Some("bytes=0-1")] {
                 let (response, _) = blobs.fetch(id, range);
-                assert_eq!(response.headers[header::CONTENT_TYPE], type_string, "{what}");
+                assert_eq!(
+                    response.headers[header::CONTENT_TYPE],
+                    type_string,
+                    "{what}"
+                );
             }
         }
         // A script is told the slice's type too.
@@ -360,7 +374,11 @@ fn a_slice_holds_its_parent_as_long_as_it_is_needed() {
 
     let drop_url_and_blob = |id| {
         let (sender, receiver) = generic_channel::channel().unwrap();
-        blobs.send(FileManagerThreadMsg::DecRef(id, blobs.origin.clone(), sender));
+        blobs.send(FileManagerThreadMsg::DecRef(
+            id,
+            blobs.origin.clone(),
+            sender,
+        ));
         receiver.recv().unwrap().unwrap();
         let (sender, receiver) = generic_channel::channel().unwrap();
         blobs.send(FileManagerThreadMsg::RevokeBlobURL(

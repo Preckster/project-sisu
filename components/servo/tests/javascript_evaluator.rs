@@ -186,8 +186,7 @@ fn runs_in_csp_restricted() {
 fn test_a_blob_without_a_type_is_shown_as_text() {
     let servo_test = ServoTest::new();
     let (server, url) = make_server(
-        |_: HyperRequest<Incoming>,
-         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+        |_: HyperRequest<Incoming>, response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             response.headers_mut().insert(
                 http::header::CONTENT_TYPE,
                 HeaderValue::from_static("text/html"),
@@ -195,7 +194,11 @@ fn test_a_blob_without_a_type_is_shown_as_text() {
             *response.body_mut() = make_body(
                 b"<body><script>
                     const frame = document.createElement('iframe');
-                    frame.onload = () => window.shown = frame.contentDocument.contentType;
+                    // The empty page that a new frame holds first may tell of itself too.
+                    frame.onload = () => {
+                        if (frame.contentDocument.URL.startsWith('blob:'))
+                            window.shown = frame.contentDocument.contentType;
+                    };
                     frame.src = URL.createObjectURL(new Blob(['<p>data</p>']));
                     document.body.append(frame);
                 </script>"
