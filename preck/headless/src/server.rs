@@ -425,7 +425,9 @@ fn handle(
         ),
         // A video that can be asked for in parts, as a media element does: the whole file from
         // `START` on (`Range: bytes=START-`).
-        CROSS_SITE_VIDEO_PATH => respond_video(&mut stream, CROSS_SITE_VIDEO, "no-store", part_from),
+        CROSS_SITE_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "no-store", part_from)
+        },
         CROSS_SITE_CACHED_VIDEO_PATH => {
             respond_video(&mut stream, CROSS_SITE_VIDEO, "max-age=3600", part_from)
         },
