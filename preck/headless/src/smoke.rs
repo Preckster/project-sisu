@@ -124,7 +124,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         #[cfg(target_os = "linux")]
         if !options.load.shell.sandbox {
             report(check_video_of_another_site_seeks(&server, &options.load));
-            report(check_cached_video_of_another_site_seeks(&server, &options.load));
+            report(check_cached_video_of_another_site_seeks(
+                &server,
+                &options.load,
+            ));
         }
         report(check_pages_say_what_they_hold(&server, &options.load));
     }

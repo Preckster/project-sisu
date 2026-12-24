@@ -212,7 +212,9 @@ async fn a_part_of_a_stored_206_that_begins_in_the_middle() {
         Some("bytes 20-99/100"),
         whole_body()[20..].to_vec(),
     );
-    cache.store(&range_request(Some("bytes=20-")), &stored).await;
+    cache
+        .store(&range_request(Some("bytes=20-")), &stored)
+        .await;
 
     assert_part(&part_from_cache(&cache, "bytes=50-").await, 50, 99);
     assert_part(&part_from_cache(&cache, "bytes=30-39").await, 30, 39);
