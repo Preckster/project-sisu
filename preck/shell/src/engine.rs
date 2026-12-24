@@ -903,20 +903,23 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None)
+        Engine::with_blocker(wake, size, scale, url, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
     /// every request the engine makes for it, is put to `blocker` before anything is sent
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
-    /// opens at its start is not a way round it.
+    /// opens at its start is not a way round it. `less_motion` is what
+    /// [`Engine::set_less_motion`] takes, given here so that the first page is told from its
+    /// start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        less_motion: bool,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
@@ -976,12 +979,21 @@ impl Engine {
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
         };
+        engine.set_less_motion(less_motion);
         limit::step("making the first page");
         let first = engine.make_view(url);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
         Ok(engine)
+    }
+
+    /// Whether pages are told that the person wants less motion (the setting
+    /// `accessibility.motion_pages`): `prefers-reduced-motion` then answers `reduce` in every
+    /// page and frame, also in the pages that are open. Off, they are told nothing.
+    pub fn set_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
