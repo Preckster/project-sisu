@@ -2301,7 +2301,9 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     next.set_host(Some("localhost")).unwrap();
     let webview = web_view_loading(&servo_test, page.url("/a"));
     page.wait_for_requests(&servo_test, "/a", 1);
-    // A frame of the next page's site, whose script keeps that site's event loop busy.
+    // A frame of the next page's site, whose script keeps that site's event loop busy twice:
+    // the headers arrive during the first task and are taken together with the second, so
+    // they are handled before what Stop sends during that one.
     page.answer(
         "/a",
         &format!(
@@ -2315,8 +2317,10 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     other.wait_for_requests(&servo_test, "/frame", 1);
     other.answer(
         "/frame",
-        "<!DOCTYPE html><script>fetch('/go').then(() => { fetch('/busy'); \
-         const end = Date.now() + 2000; while (Date.now() < end) {} })</script>",
+        "<!DOCTYPE html><script>\
+         const busy = () => { const end = Date.now() + 2000; while (Date.now() < end) {} }; \
+         onmessage = () => { fetch('/second'); busy(); }; \
+         fetch('/go').then(() => { postMessage(0, '*'); fetch('/busy'); busy(); })</script>",
     );
     webview.load(next);
     other.wait_for_requests(&servo_test, "/next", 1);
@@ -2324,7 +2328,7 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     other.answer("/go", "");
     other.wait_for_requests(&servo_test, "/busy", 1);
     other.answer_headers("/next", 100_000);
-    std::thread::sleep(Duration::from_millis(300));
+    other.wait_for_requests(&servo_test, "/second", 1);
     webview.stop();
 
     spin_for(&servo_test, "the content process to come back", || {
