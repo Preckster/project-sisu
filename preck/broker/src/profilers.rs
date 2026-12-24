@@ -217,7 +217,8 @@ pub fn check_memory(record: &ProcessRecord, message: &mem::ProfilerMsg) -> Resul
             Err(Refused::new(
                 "UnregisterReporter",
                 format!("{name:?} is not a reporter that it registered"),
-            ))
+            )
+            .asked_by_a_page_if(record.has_refused_a_reporter()))
         },
         mem::ProfilerMsg::Exit => first_process_only("Exit"),
         mem::ProfilerMsg::Report(_) => first_process_only("Report"),
@@ -246,7 +247,7 @@ pub fn memory_rule(
                     if record.note_late_reporter(name) {
                         return None;
                     }
-                    Some(Refused::new("RegisterReporter", reason))
+                    Some(Refused::asked_by_a_page("RegisterReporter", reason))
                 } else {
                     None
                 }
@@ -268,7 +269,7 @@ pub fn memory_rule(
     match refused {
         None => Some(message),
         Some(refused) => {
-            record.refuse(MEMORY_PROFILER, refused.message, refused.reason);
+            record.turn_away(MEMORY_PROFILER, &refused);
             None
         },
     }
@@ -331,7 +332,7 @@ pub fn hang_rule(record: &Arc<ProcessRecord>, alert: HangAlert) -> Option<HangAl
     let refused = match check_hang(record, &alert) {
         Ok(()) => match record.note_hang_alert() {
             Ok(()) => return Some(alert),
-            Err(reason) => Refused::new(
+            Err(reason) => Refused::asked_by_a_page(
                 match alert {
                     HangAlert::Transient(..) => "Transient",
                     HangAlert::Permanent(..) => "Permanent",
@@ -341,7 +342,7 @@ pub fn hang_rule(record: &Arc<ProcessRecord>, alert: HangAlert) -> Option<HangAl
         },
         Err(refused) => refused,
     };
-    record.refuse(HANG_MONITOR, refused.message, refused.reason);
+    record.turn_away(HANG_MONITOR, &refused);
     None
 }
 
@@ -486,7 +487,7 @@ pub fn namespace_gate_at(
                     Ok(request) => {
                         // Dropped: its reply sender closes, and the descriptor is let go.
                         drop(request);
-                        record.refuse(
+                        record.refuse_asked(
                             NAMESPACE,
                             "PipelineNamespaceRequest",
                             format!(

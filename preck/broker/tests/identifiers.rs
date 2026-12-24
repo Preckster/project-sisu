@@ -10,7 +10,7 @@
 //! One test for each check, and in each a table with one row for each message (arm) that the
 //! check covers: what a process that holds the number may do, what another process and a process
 //! that was never given it may not, and the answer that a refused message gets. As for #95 and
-//! #396, each arm was shown to be needed by making it pass everything, alone (section 4.1b of the
+//! #396, each arm was shown to be needed by making it pass everything, alone (see the
 //! design note), and the tests name the function that the arm is in.
 
 use std::path::PathBuf;

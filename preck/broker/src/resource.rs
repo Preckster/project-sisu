@@ -116,7 +116,7 @@ fn file_request(
         .find(|url| url.scheme() == "file")
     {
         None => Ok(()),
-        Some(url) => Err(Refused::new(
+        Some(url) => Err(Refused::asked_by_a_page(
             message,
             format!("it asked for {url}, and it holds no file: page"),
         )),
@@ -137,7 +137,7 @@ fn no_address_of_the_browser(
         .find(|url| url.scheme() == "chrome")
     {
         None => Ok(()),
-        Some(url) => Err(Refused::new(
+        Some(url) => Err(Refused::asked_by_a_page(
             message,
             format!("it asked for {url}, which is not for a content process"),
         )),
@@ -203,7 +203,8 @@ fn made_for_a_held_origin(
                     origin.ascii_serialization(),
                     record.sites()
                 ),
-            ));
+            )
+            .asked_by_a_page_if(record.has_forgotten_names()));
         }
     }
     Ok(())
@@ -314,7 +315,8 @@ fn navigation_to_a_named_address(
             builder.pipeline_id,
             record.sites()
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.has_forgotten_names()))
 }
 
 /// **Check 8, the redirect.** A navigation that the network answered with a redirect is followed
@@ -368,7 +370,8 @@ fn redirect_that_the_network_answered(
              of {:?} to, or that it has followed already",
             answer.location_url, builder.pipeline_id
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.has_forgotten_names()))
 }
 
 /// **Check 9, the mediator.** A service worker's manager tells the network that it answers the
@@ -403,7 +406,9 @@ fn requests_of_the_process(
 ) -> Result<(), Refused> {
     match ids.iter().find(|id| !record.made_request(id)) {
         None => Ok(()),
-        Some(id) => Err(Refused::new(
+        // Not one that ends the process: the engine cancels a request that a page's script aborts,
+        // also one that was refused and so is not noted.
+        Some(id) => Err(Refused::asked_by_a_page(
             message,
             format!(
                 "it named request {}, which it did not make (or made so long ago that it is forgotten)",
@@ -546,7 +551,7 @@ fn blob_of_a_held_site(
         }
         let origin = claim.origin();
         if !record.holds_site_of_origin(&origin) {
-            return Err(Refused::new(
+            return Err(Refused::asked_by_a_page(
                 message,
                 format!(
                     "it asked for {}, a blob of {}, an origin whose site it does not hold (it \
@@ -569,7 +574,8 @@ fn blob_of_a_held_site(
                     token.token,
                     token.file_id
                 ),
-            ));
+            )
+            .asked_by_a_page_if(record.has_forgotten_tokens()));
         }
     }
     Ok(())
@@ -605,8 +611,8 @@ fn every_field_is_known(builder: &RequestBuilder) {
         headers: _,
         method: _,
         // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process. Section 4.1x of `docs/design/process-broker.md` says of each
-        // what a process gains by writing it.
+        // gave to another process. `docs/design/process-broker/877-marks-of-the-first-process.md` says of
+        // each what a process gains by writing it.
         unsafe_request: _,
         reload_navigation: _,
         history_navigation: _,
@@ -1312,7 +1318,7 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
                 )),
                 Err(error) => {
                     let reason = format!("its answer could not be checked ({error:?})");
-                    record.refuse(CHANNEL, "Fetch", reason.clone());
+                    record.refuse_asked(CHANNEL, "Fetch", reason.clone());
                     answer_refusal(
                         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
                         &reason,
@@ -1364,7 +1370,7 @@ fn interpose_replies(
             match files::pass_token_message(record, message) {
                 Ok(message) => message,
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    record.turn_away(CHANNEL, &refused);
                     return None;
                 },
             }
@@ -1477,14 +1483,14 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");
-                record.refuse(CHANNEL, "Fetch", reason.clone());
+                record.refuse_asked(CHANNEL, "Fetch", reason.clone());
                 answer_refusal(message, &reason);
                 return None;
             }
             watch(record, interpose_replies(record, message)?)
         },
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason.clone());
+            record.turn_away(CHANNEL, &refused);
             answer_refusal(message, &refused.reason);
             None
         },
