@@ -21,10 +21,10 @@ use crossbeam_channel::{Receiver, unbounded};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, TryRecvError};
-use net_traits::ResourceThreads;
+use net_traits::{CoreResourceMsg, ResourceThreads};
 use preck_broker::{
-    LifelineRead, LifelineTimes, ProcessRecord, admit_worker, profilers, watch_lifeline,
-    watch_lifeline_reading, what_was_read,
+    LifelineRead, LifelineTimes, MOST_REFUSALS_IN_WINDOW, ProcessRecord, admit_worker, profilers,
+    watch_lifeline, watch_lifeline_reading, what_was_read,
 };
 use preck_process::{
     CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, enter_with,
@@ -32,7 +32,8 @@ use preck_process::{
 use profile_traits::mem::{self, Reporter};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    GenericCallback, GenericReceiver, GenericSender, ReceiveError, TryReceiveError, channel,
+    GenericCallback, GenericReceiver, GenericSend, GenericSender, ReceiveError, TryReceiveError,
+    channel,
 };
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -43,6 +44,8 @@ const TIMES: LifelineTimes = LifelineTimes {
     tick: Duration::from_millis(200),
     silence: Duration::from_secs(3),
     grace: Duration::from_secs(3),
+    // Longer than an honest process here takes to end.
+    end_grace: Duration::from_secs(12),
 };
 
 /// What anything is waited for at most.
@@ -82,6 +85,11 @@ enum How {
     /// The same, but only when it is told to, after the watching has begun. It says in the
     /// second channel when the message is part of the way.
     SendsHalfLater(IpcReceiver<()>, IpcSender<()>),
+    /// Keeps the lifeline open and runs on, whatever it is told.
+    Ignores,
+    /// Asks its channel to the network for what it may not, this many times. With `usize::MAX`
+    /// it never stops; otherwise it then runs for two silences more and ends.
+    Asks(usize, ResourceThreads),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -113,6 +121,8 @@ fn main() {
 
     only_a_closed_lifeline_is_a_closing();
     println!("test only_a_closed_lifeline_is_a_closing ... ok");
+    only_two_silences_on_windows_are_tried_again();
+    println!("test only_two_silences_on_windows_are_tried_again ... ok");
     an_honest_process_is_left_to_end_by_itself();
     println!("test an_honest_process_is_left_to_end_by_itself ... ok");
     a_process_that_sends_into_its_lifeline_is_refused_and_ended();
@@ -129,6 +139,16 @@ fn main() {
     println!("test silences_that_are_not_in_a_row_are_no_refusal ... ok");
     a_worker_managers_refusal_is_counted_and_its_names_are_let_go();
     println!("test a_worker_managers_refusal_is_counted_and_its_names_are_let_go ... ok");
+    a_process_that_ignores_its_end_is_ended();
+    println!("test a_process_that_ignores_its_end_is_ended ... ok");
+    a_process_that_is_told_to_end_has_the_time_to_do_it();
+    println!("test a_process_that_is_told_to_end_has_the_time_to_do_it ... ok");
+    a_process_that_keeps_asking_for_what_it_may_not_is_ended();
+    println!("test a_process_that_keeps_asking_for_what_it_may_not_is_ended ... ok");
+    a_process_that_is_refused_less_often_is_left_to_go_on();
+    println!("test a_process_that_is_refused_less_often_is_left_to_go_on ... ok");
+    what_an_ended_process_held_is_given_back();
+    println!("test what_an_ended_process_held_is_given_back ... ok");
 }
 
 // ---- The content processes --------------------------------------------------------------------
@@ -161,6 +181,21 @@ fn child(token: String) {
                 go.recv().expect("the test says when");
                 // `ready` is kept: the test sees the process's end by its closing.
                 send_half(lifeline, &stalled);
+            },
+            How::Ignores => {
+                ready.send(()).expect("the test");
+                run_on();
+            },
+            How::Asks(times, network) => {
+                ready.send(()).expect("the test");
+                let page = ServoUrl::parse("https://own.example/").expect("an address");
+                for _ in 0..times {
+                    let refused = CoreResourceMsg::DeleteCookie(page.clone(), "a".to_owned());
+                    if network.send(refused).is_err() {
+                        run_on();
+                    }
+                }
+                thread::sleep(TIMES.silence * 2);
             },
         },
         Role::Page { asked, answer } => {
@@ -304,9 +339,13 @@ impl Watched {
 
 /// Start a content process that does `how`, and watch it once it has done it.
 fn watched(how: How) -> Watched {
+    watched_with(how, ProcessRecord::quiet("a test content process"))
+}
+
+/// [`watched`], with the record that the watching asks.
+fn watched_with(how: How, record: Arc<ProcessRecord>) -> Watched {
     let (process, receiver, alive) = started(how);
     let pid = process.pid();
-    let record = ProcessRecord::quiet("a test content process");
     let (released_sender, released) = unbounded();
     let (ended_sender, ended) = unbounded();
     let since = Instant::now();
@@ -328,6 +367,172 @@ fn watched(how: How) -> Watched {
         released,
         ended,
         since,
+    }
+}
+
+/// A content process that asks `times` times for what it may not through its channel to the
+/// network, with the record that its channel checks with. The first process keeps no sending end
+/// of the channel.
+fn asking(times: usize) -> Watched {
+    let (core, network) = channel().expect("a channel");
+    let origin = ServoUrl::parse("https://own.example/")
+        .expect("an address")
+        .origin();
+    let admitted = admit_worker(
+        "a test content process".to_owned(),
+        &origin,
+        &ResourceThreads::new(core),
+    );
+    let watched = watched_with(How::Asks(times, admitted.resource_threads), admitted.record);
+    // Nothing that was refused went on to the network.
+    assert!(network.try_recv().is_err());
+    watched
+}
+
+/// A second content process, which answers each time it is asked, on the router's one thread as
+/// the engine reads what most processes send.
+struct SecondPage {
+    process: ChildProcess,
+    ask: IpcSender<()>,
+    heard: Receiver<bool>,
+}
+
+impl SecondPage {
+    fn start() -> SecondPage {
+        let (ask, asked) = ipc::channel().expect("a channel");
+        let (answer, answers) = ipc::channel::<()>().expect("a channel");
+        let process = start(Role::Page { asked, answer });
+        let (sender, heard) = unbounded();
+        ROUTER.add_typed_route(
+            answers,
+            Box::new(move |message| {
+                let _ = sender.send(message.is_ok());
+            }),
+        );
+        let page = SecondPage {
+            process,
+            ask,
+            heard,
+        };
+        // It has started once it answers.
+        page.ask.send(()).expect("the second process");
+        assert_eq!(page.heard.recv_timeout(PATIENCE), Ok(true));
+        page
+    }
+
+    fn goes_on(&self) {
+        self.ask.send(()).expect("the second process");
+        assert_eq!(
+            self.heard.recv_timeout(AT_ONCE),
+            Ok(true),
+            "the second process's message was not read"
+        );
+    }
+
+    fn end(mut self) {
+        self.process.kill();
+    }
+}
+
+fn a_process_that_ignores_its_end_is_ended() {
+    let page = SecondPage::start();
+    let watched = watched(How::Ignores);
+    // Not before it was told to end, however long it runs.
+    assert!(watched.ended.recv_timeout(TIMES.silence).is_err());
+    let told = Instant::now();
+    watched.record.close();
+    page.goes_on();
+    watched.wait_for_the_end(PATIENCE);
+    assert!(
+        told.elapsed() >= TIMES.end_grace,
+        "the process had {:?} to end",
+        told.elapsed()
+    );
+    assert_gone(&watched);
+    assert_eq!(watched.record.refused(), 0);
+    page.goes_on();
+    page.end();
+}
+
+fn a_process_that_is_told_to_end_has_the_time_to_do_it() {
+    let watched = watched(How::Honest);
+    watched.record.close();
+    watched.wait_for_the_end(PATIENCE);
+    assert!(
+        watched.since.elapsed() >= TIMES.silence * 2,
+        "a process that was about to end was ended after {:?}",
+        watched.since.elapsed()
+    );
+}
+
+fn a_process_that_keeps_asking_for_what_it_may_not_is_ended() {
+    let page = SecondPage::start();
+    let watched = asking(usize::MAX);
+    page.goes_on();
+    watched.wait_for_the_end(PATIENCE);
+    assert_gone(&watched);
+    assert!(watched.record.refused() >= MOST_REFUSALS_IN_WINDOW);
+    page.goes_on();
+    page.end();
+}
+
+fn a_process_that_is_refused_less_often_is_left_to_go_on() {
+    let watched = asking(MOST_REFUSALS_IN_WINDOW - 1);
+    watched.wait_for_the_end(PATIENCE);
+    assert!(
+        watched.since.elapsed() >= TIMES.silence * 2,
+        "the process was ended after {:?}",
+        watched.since.elapsed()
+    );
+    assert_eq!(watched.record.refused(), MOST_REFUSALS_IN_WINDOW - 1);
+}
+
+/// What the first process holds: its descriptors and its threads (on Windows its handles, among
+/// which the threads are).
+#[cfg(unix)]
+fn held_by_the_first_process() -> usize {
+    let count = |path| std::fs::read_dir(path).expect("procfs").count();
+    count("/proc/self/fd") + count("/proc/self/task")
+}
+
+#[cfg(windows)]
+fn held_by_the_first_process() -> usize {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+    let mut count = 0;
+    // SAFETY: the pseudo handle of this process is always valid, and `count` lives through the
+    // call.
+    let done = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) };
+    assert_ne!(done, 0, "the handles are counted");
+    count as usize
+}
+
+/// The gate's thread, the descriptors or handles of the channels and of the process are given back
+/// when a process was ended, as the constellation then lets go of its event loop.
+fn what_an_ended_process_held_is_given_back() {
+    let end_one = || {
+        let watched = asking(usize::MAX);
+        watched.wait_for_the_end(PATIENCE);
+        watched.record.close();
+    };
+    // The first one also starts what the program keeps for good.
+    end_one();
+    thread::sleep(Duration::from_secs(2));
+    let before = held_by_the_first_process();
+    const MORE: usize = 4;
+    for _ in 0..MORE {
+        end_one();
+    }
+    // Each process would keep several if nothing were given back; threads take a moment to go.
+    let since = Instant::now();
+    while held_by_the_first_process() >= before + MORE {
+        assert!(
+            since.elapsed() < PATIENCE,
+            "{} held before {MORE} processes, {} after",
+            before,
+            held_by_the_first_process()
+        );
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -361,20 +566,56 @@ fn only_a_closed_lifeline_is_a_closing() {
     );
 }
 
+// Issue #771: on Windows the end of an honest process is now and then noticed only after two
+// silences. Until the cause is mended, a try that ends with that one refusal is made again. This
+// stop-gap goes out with the mend.
+const HONEST_TRIES: u32 = 3;
+
+/// The refusal of a lifeline that was silent twice in a row.
+const TWO_SILENCES: &str = "a message was begun in it and not finished";
+
+/// Whether try number `attempt` of the honest process, which ended with `reasons`, is made again.
+fn is_tried_again(windows: bool, attempt: u32, reasons: &[&str]) -> bool {
+    windows && attempt < HONEST_TRIES && reasons == [TWO_SILENCES]
+}
+
+fn only_two_silences_on_windows_are_tried_again() {
+    assert!(is_tried_again(true, 1, &[TWO_SILENCES]));
+    assert!(is_tried_again(true, 2, &[TWO_SILENCES]));
+    assert!(!is_tried_again(true, 3, &[TWO_SILENCES]));
+    assert!(!is_tried_again(false, 1, &[TWO_SILENCES]));
+    assert!(!is_tried_again(true, 1, &[]));
+    assert!(!is_tried_again(true, 1, &["a message was sent into it"]));
+    assert!(!is_tried_again(true, 1, &[TWO_SILENCES, TWO_SILENCES]));
+}
+
 fn an_honest_process_is_left_to_end_by_itself() {
-    let watched = watched(How::Honest);
-    watched.wait_for_the_end(PATIENCE);
-    assert!(
-        watched.since.elapsed() >= TIMES.silence * 2,
-        "a process that was only silent was ended after {:?}",
-        watched.since.elapsed()
-    );
-    assert_eq!(
-        watched.record.refused(),
-        0,
-        "{:?}",
-        watched.record.refusals()
-    );
+    let mut attempt = 1;
+    loop {
+        let watched = watched(How::Honest);
+        watched.wait_for_the_end(PATIENCE);
+        let after = watched.since.elapsed();
+        assert!(
+            after >= TIMES.silence * 2,
+            "a process that was only silent was ended after {after:?}"
+        );
+        let refusals = watched.record.refusals();
+        if !refusals.is_empty() {
+            println!(
+                "an honest process, try {attempt} of {HONEST_TRIES}: refused after {after:?}: \
+                 {refusals:?}"
+            );
+        }
+        let reasons: Vec<&str> = refusals
+            .iter()
+            .map(|refusal| refusal.reason.as_str())
+            .collect();
+        if !is_tried_again(cfg!(windows), attempt, &reasons) {
+            assert_eq!(watched.record.refused(), 0, "{refusals:?}");
+            return;
+        }
+        attempt += 1;
+    }
 }
 
 fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {

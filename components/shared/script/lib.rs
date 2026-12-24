@@ -160,6 +160,15 @@ pub enum UpdatePipelineIdReason {
     Reload,
 }
 
+/// The document that is left or closed, of which a frame is told.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct LeftPage {
+    /// The browsing context of the page. After a navigation it shows the next page.
+    pub browsing_context_id: BrowsingContextId,
+    /// The pipeline of the document that is left or closed.
+    pub pipeline_id: PipelineId,
+}
+
 /// Messages sent to the `ScriptThread` event loop from the `Constellation`, `Paint`, and (for
 /// now) `Layout`.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
@@ -197,6 +206,8 @@ pub enum ScriptThreadMessage {
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.
     UnloadDocument(PipelineId),
+    /// Notifies the script that the page around the frame with this pipeline is left or closed.
+    HidePage(PipelineId, LeftPage),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
     /// Notifies the script that the whole thread should be closed.
@@ -233,7 +244,9 @@ pub enum ScriptThreadMessage {
         BrowsingContextId,
         LoadData,
         NavigationHistoryBehavior,
-        TargetSnapshotParams,
+        // Set when the frame asked from another event loop: the number to send back
+        // (`IFrameLoadInfo::frame_request`). The `LoadData` then says nothing of the load.
+        Option<u64>,
     ),
     /// Post a message to a given window.
     PostMessage {
@@ -320,6 +333,8 @@ pub enum ScriptThreadMessage {
     ReportCSSError(PipelineId, String, u32, u32, String),
     /// Reload the given page.
     Reload(PipelineId),
+    /// Stop loading the given page, because the person asked to.
+    Stop(PipelineId),
     /// Notifies the script thread about a new recorded paint metric.
     PaintMetric(PipelineId, PaintMetricEvent),
     /// Notifies the media session about a user requested media session action.

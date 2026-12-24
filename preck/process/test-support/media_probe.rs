@@ -23,6 +23,16 @@ pub const FLOOD_DESCRIPTORS: &str = "flood-descriptors";
 /// argument says.
 pub const HOLD_THREADS_ARGUMENT: &str = "--hold-threads";
 
+/// The stacks of the threads that the child starts when the test asks for them.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum ThreadStack {
+    /// 64 KiB, so that only the limit on threads can stop them.
+    Small,
+    /// What the C library gives a thread when nothing is said, as the media library's threads
+    /// have it.
+    OfTheCLibrary,
+}
+
 /// What the child is asked to try, after it has entered the lockdown.
 #[derive(Deserialize, Serialize)]
 pub struct Tries {
@@ -34,6 +44,7 @@ pub struct Tries {
     pub abstract_name: String,
     /// The process of the test.
     pub test_process: i32,
-    /// Where the test asks for threads: the child waits here until the test says to start them.
-    pub threads_when: Option<IpcReceiver<()>>,
+    /// Where the test asks for threads: the child waits here until the test says how many it
+    /// is to start at most, and with which stacks.
+    pub threads_when: Option<IpcReceiver<(usize, ThreadStack)>>,
 }

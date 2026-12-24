@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use euclid::default::{Rect, Size2D};
 use glow::{
-    self as gl, NativeBuffer, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer,
-    NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
+    self as gl, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer, NativeSampler,
+    NativeShader, NativeTexture, NativeVertexArray,
 };
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
@@ -616,6 +616,8 @@ pub enum WebGLCommand {
     FramebufferTextureLayer(u32, u32, Option<WebGLTextureId>, i32, i32),
     ReadBuffer(u32),
     DrawBuffers(Vec<u32>),
+    /// Whether the thread refused a draw since this was last asked (#1064).
+    TakeDrawError(GenericSender<bool>),
 }
 
 /// WebXR layer management
@@ -732,7 +734,8 @@ macro_rules! define_resource_id {
     };
 }
 
-define_resource_id!(WebGLBufferId, u32, NativeBuffer);
+// A number of the WebGL thread and not GL's name of the buffer (`components/webgl/draws.rs`).
+define_resource_id!(WebGLBufferId, u32);
 define_resource_id!(WebGLFramebufferId, u32, NativeFramebuffer);
 define_resource_id!(WebGLRenderbufferId, u32, NativeRenderbuffer);
 define_resource_id!(WebGLTextureId, u32, NativeTexture);
@@ -819,8 +822,6 @@ pub struct ActiveUniformInfo {
     pub size: Option<i32>,
     /// The type of the uniform.
     pub type_: u32,
-    /// The index of the indexed uniform buffer binding, if it is bound.
-    pub bind_index: Option<u32>,
 }
 
 impl ActiveUniformInfo {
@@ -842,6 +843,8 @@ pub struct ActiveUniformBlockInfo {
     pub name: String,
     /// The size of the uniform block.
     pub size: i32,
+    /// The uniform buffer binding that the block reads from (`uniformBlockBinding`).
+    pub binding: u32,
 }
 
 macro_rules! parameters {
@@ -1260,6 +1263,42 @@ pub fn is_webgl_buffer_target(target: u32) -> bool {
     )
 }
 
+/// How many bytes of a buffer one vertex takes, for an attribute of `components` components of
+/// `type_`; `None` if WebGL has no such attribute.
+pub fn vertex_bytes(type_: u32, components: i32) -> Option<u32> {
+    let components = u32::try_from(components)
+        .ok()
+        .filter(|components| (1..=4).contains(components))?;
+    match type_ {
+        gl::BYTE | gl::UNSIGNED_BYTE => Some(components),
+        gl::SHORT | gl::UNSIGNED_SHORT | gl::HALF_FLOAT => Some(components * 2),
+        gl::INT | gl::UNSIGNED_INT | gl::FLOAT | gl::FIXED => Some(components * 4),
+        // All four components are packed into one number.
+        gl::INT_2_10_10_10_REV | gl::UNSIGNED_INT_2_10_10_10_REV if components == 4 => Some(4),
+        _ => None,
+    }
+}
+
+/// How many whole vertices of `bytes` bytes a buffer of `len` bytes holds, the first at `offset`
+/// and each `stride` bytes after the one before (0: one follows the other).
+pub fn vertices_in_buffer(len: u64, offset: u64, stride: u64, bytes: u64) -> u64 {
+    let stride = if stride == 0 { bytes } else { stride };
+    match len.checked_sub(offset) {
+        Some(room) if room >= bytes && stride > 0 => (room - bytes) / stride + 1,
+        _ => 0,
+    }
+}
+
+/// How many attributes an active attribute of `type_` takes: one for each column of a matrix.
+pub fn attribute_columns(type_: u32) -> u32 {
+    match type_ {
+        gl::FLOAT_MAT2 | gl::FLOAT_MAT2x3 | gl::FLOAT_MAT2x4 => 2,
+        gl::FLOAT_MAT3 | gl::FLOAT_MAT3x2 | gl::FLOAT_MAT3x4 => 3,
+        gl::FLOAT_MAT4 | gl::FLOAT_MAT4x2 | gl::FLOAT_MAT4x3 => 4,
+        _ => 1,
+    }
+}
+
 /// Whether a list of `held` values is as long as what GL reads for a `ClearBufferfv`,
 /// `ClearBufferiv` or `ClearBufferuiv` of `buffer`: four for a color, one for the depth or the
 /// stencil. GL is given the address of the list and not its length. No other buffer is cleared
@@ -1342,6 +1381,17 @@ impl TexFormat {
                 gl::COMPRESSED_RGBA_S3TC_DXT5_EXT |
                 gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL
         )
+    }
+
+    /// The bytes of a block of 4 by 4 texels of a compressed format whose images can be uploaded
+    /// in parts. `None` for ETC1, which has no such upload, and for a format that is not
+    /// compressed.
+    pub fn compressed_block_bytes(self) -> Option<usize> {
+        match self {
+            TexFormat::CompressedRgbS3tcDxt1 | TexFormat::CompressedRgbaS3tcDxt1 => Some(8),
+            TexFormat::CompressedRgbaS3tcDxt3 | TexFormat::CompressedRgbaS3tcDxt5 => Some(16),
+            _ => None,
+        }
     }
 
     /// Returns whether this format is a known sized or unsized format.

@@ -22,117 +22,7 @@ impl App {
             dark: false,
             contrast: appearance::contrast(),
         };
-        limit::step("reading the profile");
-        let (hook, site, blocker_failed) = start_blocker(&options);
-        let context = settings_window::context();
-        let loaded = settings_window::load(
-            options.profile.as_deref(),
-            settings_window::fixed_file_beside_the_program().as_deref(),
-            site.off_sites(),
-        );
-        let text_scale = settings_window::text_scale(&loaded.profile, &context);
-        let downloads_folder = options
-            .downloads_folder
-            .clone()
-            .or_else(|| settings_window::downloads_folder(&loaded.profile, &context));
-        let downloads_ask = settings_window::asks_where_to_save(&loaded.profile, &context);
-        let bookmarks_store = options.profile.as_deref().map(BookmarkStore::new);
-        let bookmarks = bookmarks::open(bookmarks_store.as_ref());
-        let history_store = options.profile.as_deref().map(HistoryStore::new);
-        let mut history = history::open(history_store.as_ref());
-        history.keeping = settings_window::keeps_history(&loaded.profile, &context);
-        let mut app = App {
-            bookmarks,
-            bookmarks_items: Vec::new(),
-            bookmarks_store,
-            history,
-            history_items: Vec::new(),
-            history_store,
-            suggestions: None,
-            suggestions_held: false,
-            announced: Default::default(),
-            typed_count: 0,
-            engine: None,
-            problem: None,
-            tabs: Tabs::default(),
-            pinned: start_page::default_sites(),
-            choices: Choices::default(),
-            demo_panel: false,
-            frame: None,
-            frames: 0,
-            redraws: 0,
-            scale: 1.0,
-            window_width: options.size.0 as f32,
-            window_height: options.size.1 as f32,
-            page_size: None,
-            access: Access::default(),
-            site,
-            notice: notice::State::default(),
-            notice_shown: None,
-            report_text: text_editor::Content::new(),
-            load: Load::default(),
-            load_phase: 0.0,
-            loaded_at: None,
-            less_motion: appearance::reduced_motion(),
-            blocker_failed,
-            panel_closed_by_page: false,
-            focus: Focus::default(),
-            by_keyboard: false,
-            keyboard_cues: appearance::keyboard_cues(),
-            system,
-            // Set from the settings below (`restyle`).
-            paint: Paint::new(look::Colours::new(
-                look::Scheme::default(),
-                look::Variant::Light,
-                &system,
-            )),
-            script: None,
-            screenshot_path: None,
-            bench: None,
-            started: Instant::now(),
-            stats: Stats::default(),
-            stats_printed: false,
-            _pages: None,
-            settings: None,
-            settings_items: Vec::new(),
-            loaded,
-            context,
-            text_scale,
-            licences: None,
-            permissions: Permissions::new(),
-            held: Held::default(),
-            notifications: Notifications::new(),
-            new_document: false,
-            question_from: Focus::Page,
-            page_keys: PageKeys::default(),
-            // The engine starts with the keyboard on its page.
-            page_told: true,
-            parked: HashMap::new(),
-            tabs_pointer: None,
-            label_pressed: None,
-            tabs_said: None,
-            chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
-            hand: Hand::default(),
-            tab_scroll: 0.0,
-            restore: None,
-            remembered: SavedTabs::default(),
-            find: find::FindState::default(),
-            zoom: zoom::ZoomState::open(options.profile.as_deref()),
-            downloads: Downloads::new(
-                options.profile.as_deref(),
-                downloads_folder,
-                downloads_ask,
-                Arc::new(wake),
-            ),
-            downloads_open: false,
-            menu: menu::MenuState::default(),
-            downloads_said: None,
-            options,
-        };
-        app.show_rings();
-        app.apply_permission_settings();
-        app.apply_blocking();
-        app.restyle();
+        let (mut app, hook) = App::without_engine(options, system);
 
         let start = app.choose_start_page();
         let size = PhysicalSize::new(
@@ -181,11 +71,142 @@ impl App {
         )
     }
 
+    /// The window as it is before its engine starts, and what the engine is to be given of the
+    /// content blocker. The tests of the window's wiring start here.
+    pub(super) fn without_engine(options: Options, system: look::System) -> (App, Option<Hook>) {
+        limit::step("reading the profile");
+        let (hook, site, blocker_failed) = start_blocker(&options);
+        let context = settings_window::context();
+        let loaded = settings_window::load(
+            options.profile.as_deref(),
+            settings_window::fixed_file_beside_the_program().as_deref(),
+            site.off_sites(),
+        );
+        let text_scale = settings_window::text_scale(&loaded.profile, &context);
+        let downloads_folder = options
+            .downloads_folder
+            .clone()
+            .or_else(|| settings_window::downloads_folder(&loaded.profile, &context));
+        let downloads_ask = settings_window::asks_where_to_save(&loaded.profile, &context);
+        let bookmarks_store = options.profile.as_deref().map(BookmarkStore::new);
+        let bookmarks = bookmarks::open(bookmarks_store.as_ref());
+        let history_store = options.profile.as_deref().map(HistoryStore::new);
+        let mut history = history::open(history_store.as_ref());
+        history.keeping = settings_window::keeps_history(&loaded.profile, &context);
+        let counts_blocked = settings_window::counts_blocked(&loaded.profile, &context);
+        let mut app = App {
+            bookmarks,
+            bookmarks_items: Vec::new(),
+            bookmarks_store,
+            history,
+            history_items: Vec::new(),
+            history_store,
+            suggestions: None,
+            suggestions_held: false,
+            announced: Default::default(),
+            typed_count: 0,
+            engine: None,
+            problem: None,
+            tabs: Tabs::default(),
+            pinned: start_page::default_sites(),
+            choices: Choices::default(),
+            demo_panel: false,
+            frame: None,
+            frames: 0,
+            redraws: 0,
+            scale: 1.0,
+            window_width: options.size.0 as f32,
+            window_height: options.size.1 as f32,
+            page_size: None,
+            access: Access::default(),
+            site,
+            notice: notice::State::default(),
+            notice_shown: None,
+            report_text: text_editor::Content::new(),
+            load: Load::default(),
+            load_began_at: 0,
+            load_phase: 0.0,
+            loaded_at: None,
+            less_motion: appearance::reduced_motion(),
+            blocker_failed,
+            panel_closed_by_page: false,
+            focus: Focus::default(),
+            by_keyboard: false,
+            keyboard_cues: appearance::keyboard_cues(),
+            system,
+            // Set from the settings below (`restyle`).
+            paint: Paint::new(look::Colours::new(
+                look::Scheme::default(),
+                look::Variant::Light,
+                &system,
+            )),
+            script: None,
+            screenshot_path: None,
+            bench: None,
+            started: Instant::now(),
+            stats: Stats::default(),
+            stats_printed: false,
+            _pages: None,
+            settings: None,
+            settings_items: Vec::new(),
+            loaded,
+            context,
+            text_scale,
+            licences: None,
+            permissions: Permissions::new(),
+            held: Held::default(),
+            notifications: Notifications::new(),
+            new_document: false,
+            question_from: Focus::Page,
+            page_keys: PageKeys::default(),
+            // The engine starts with the keyboard on its page.
+            page_told: true,
+            parked: HashMap::new(),
+            tabs_pointer: None,
+            label_pressed: None,
+            tabs_said: None,
+            chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
+            hand: Hand::default(),
+            tab_scroll: 0.0,
+            restore: None,
+            after_restart: None,
+            remembered: SavedTabs::default(),
+            find: find::FindState::default(),
+            zoom: zoom::ZoomState::open(options.profile.as_deref()),
+            blocked_days: BlockedDays::open(options.profile.as_deref(), counts_blocked),
+            downloads: Downloads::new(
+                options.profile.as_deref(),
+                downloads_folder,
+                downloads_ask,
+                Arc::new(wake),
+            ),
+            downloads_open: false,
+            menu: menu::MenuState::default(),
+            tab_menu: None,
+            downloads_said: None,
+            options,
+        };
+        app.show_rings();
+        app.apply_permission_settings();
+        app.apply_blocking();
+        app.restyle();
+        (app, hook)
+    }
+
     /// Decides which page to open, and sets up the script if there is one.
     pub(super) fn choose_start_page(&mut self) -> Url {
-        // The page test of the tabs, or its second half (`check_tabs.rs`).
-        if (self.options.check_tabs || self.options.check_tabs_again) &&
-            let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        // The page test of the tabs, or one of the runs after it (`check_tabs.rs`).
+        let tabs_run = if self.options.check_tabs {
+            Some(check_tabs::Run::First)
+        } else if self.options.check_tabs_again {
+            Some(check_tabs::Run::Again)
+        } else if self.options.check_tabs_restarted {
+            Some(check_tabs::Run::Restarted)
+        } else {
+            None
+        };
+        if let Some(run) = tabs_run &&
+            let Err(error) = self.start_tabs_check(run)
         {
             self.problem = Some(error);
             eprintln!(
@@ -208,6 +229,17 @@ impl App {
         // The page test of downloads (`check_downloads.rs`).
         if self.options.check_downloads &&
             let Err(error) = self.start_downloads_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of stopping a load (`check_stop.rs`).
+        if self.options.check_stop &&
+            let Err(error) = self.start_stop_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -311,10 +343,12 @@ impl App {
         }
         // The tabs of last time, when the person asked for them (the setting `startup.open`): one
         // of them is this window's first tab, and the others are opened round it (rules TB11 and
-        // GR11).
+        // GR11). Not after a restart that the window asked for: then the tabs that were open are
+        // opened beside the first tab, unloaded (`restore_tabs`).
         if self.options.address.is_none() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
+            !self.loaded.restarts_with_tabs() &&
             settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
             let Some(store) = &self.loaded.store
         {

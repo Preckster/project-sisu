@@ -245,8 +245,10 @@ glow = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
+inventory = { workspace = true }
 itertools = { workspace = true }
 net = { workspace = true, features = ["test-util"] }
+preck-broker = { workspace = true }
 rustls = { workspace = true, default-features = false }
 # This must always be a path dependency, we don't want to add a dependency on a
 # crates.io version of ourselves - we want to enable a feature of ourselves.
@@ -255,6 +257,10 @@ tempfile = { workspace = true }
 tracing = { workspace = true }
 tungstenite = { workspace = true }
 winit = { workspace = true }
+
+# The tests of the media process read how its pipe is open (issue #460).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

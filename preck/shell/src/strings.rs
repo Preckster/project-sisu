@@ -86,6 +86,21 @@ pub fn group_folded(name: &str, folded: bool) -> String {
     format!("Tab group {name} {done}.")
 }
 
+/// The menu of a tab (rule GR3): its name for a screen reader, and its entries.
+pub const TAB_MENU: &str = "Tab menu";
+pub const TAB_MENU_NEW_GROUP: &str = "Add to new group";
+pub const TAB_MENU_REMOVE: &str = "Remove from group";
+pub const TAB_MENU_CLOSE: &str = "Close tab";
+
+pub fn tab_menu_add_to(group: &str) -> String {
+    format!("Add to group \u{201c}{group}\u{201d}")
+}
+
+/// What the status says when a group was made (rule GR13).
+pub fn group_made(name: &str) -> String {
+    format!("Tab group {name} made.")
+}
+
 /// What the status says when a group cannot fold (rule GR8).
 pub const GROUP_CANNOT_FOLD: &str = "Every tab is in this group, so it cannot be folded.";
 
@@ -113,6 +128,17 @@ pub const STATUS: &str = "Status";
 /// Stands over the page's corner when the engine draws no more (issue #968).
 pub const DRAWING_STOPPED: &str =
     "Pages can no longer be drawn. Close the window and start the browser again.";
+/// The same, where the next start opens the pages of the tabs again (issue #1032).
+pub const DRAWING_STOPPED_TABS_KEPT: &str = "Pages can no longer be drawn. Close the window and start the browser again: your tabs with web pages will open again.";
+
+/// What the window says once the engine draws no more.
+pub fn drawing_stopped(tabs_come_back: bool) -> &'static str {
+    if tabs_come_back {
+        DRAWING_STOPPED_TABS_KEPT
+    } else {
+        DRAWING_STOPPED
+    }
+}
 /// The name of the line under the toolbar, which is a status of its own: the other is the panel
 /// over the page's corner.
 pub const LINE_REGION: &str = "Message";
@@ -155,6 +181,14 @@ pub const SOME_SUGGESTIONS: &str = "{count} suggestions.";
 // The new tab page (section 5.5 of the UX direction).
 pub const NEW_TAB_SITES: &str = "Your sites";
 pub const NEW_TAB_NO_SITES: &str = "Nothing is here until you pin a site.";
+/// The second line under the count of what was blocked.
+pub const BLOCKED_STAYS_HERE: &str = "Counted on this computer. Never sent anywhere.";
+
+/// The line of the new tab page that counts what was blocked (`blocked_days.rs`).
+pub fn blocked_in_seven_days(count: u64) -> String {
+    let requests = requests(u32::try_from(count).unwrap_or(u32::MAX));
+    format!("Blocked in the last 7 days: {requests}.")
+}
 
 // The welcome page (section 5.13 of the UX direction). It has no donation line and no choice of
 // search engine, by the owner's decisions 4 and 2.
@@ -178,9 +212,10 @@ pub const WELCOME_KEYS: &str = "Tab moves between the choices and Continue. Spac
 pub const DEFAULT_NOT_YET: &str = "Making this the default browser is not possible yet.";
 
 /// Every sentence of the two pages, so that a test can look at all of them at once.
-pub const START_PAGE_TEXT: [&str; 15] = [
+pub const START_PAGE_TEXT: [&str; 16] = [
     NEW_TAB_SITES,
     NEW_TAB_NO_SITES,
+    BLOCKED_STAYS_HERE,
     WELCOME_TAB,
     WELCOME_HEADING,
     WELCOME_BLOCKS,

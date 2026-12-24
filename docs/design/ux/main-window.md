@@ -76,7 +76,7 @@ The label "Use your location?" in the field; the question with an icon of its ki
 
 ![Sketch 5. A new tab: the address field has the keyboard, and the page has Your sites, a dashed tile with a plus sign, and the line that counts what was blocked.](main-window/05-new-tab.png)
 
-The tab's own icon (a plus sign); the field empty, with "Search or enter an address" and the ring; "Your sites", a dashed tile "Pin a site", "Nothing is here until you pin a site."; a dividing line; a shield, "Blocked in the last 7 days: 214 requests on 37 sites." and "Counted on this computer. Never sent anywhere." Built by #552.
+The tab's own icon (a plus sign); the field empty, with "Search or enter an address" and the ring; "Your sites", a dashed tile "Pin a site", "Nothing is here until you pin a site."; a dividing line; a shield, "Blocked in the last 7 days: 214 requests." and "Counted on this computer. Never sent anywhere." Built by #552. The picture also says "on 37 sites", which is left out: counting each site once over several days would need its name to be kept. The tile waits for pinning.
 
 ### 6. The menu
 
@@ -326,6 +326,8 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 9. **The word "On" or "Off" stays beside each switch** (sketches 3 and 7 draw none), so that colour and position are not the only sign ([SP5](site-button.md#52-the-rules), [EE7](settings.md#41-the-rules); #548, #552).
 10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
 11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
+
+**The page goes to the edges of the window** (#827). A page of the web starts right under the line of the toolbar and has no margin. When the keyboard has moved to it, its ring is drawn inside its edges, over the page, with a line of 2 in the colour of the window inside the ring; the page does not move or change its size. The window's own pages, the panels and cards that hang over the page, the line under the toolbar and the find bar keep their 6 and the ring's 4 from the edges. Under the line or the find bar there is 6 and then the page. In a window with its own title bar the outer 4 at each edge resize it, also over the page; a maximised window has no such strip.
 
 **Built by #545, and not yet as drawn:** the toolbar's buttons are 8 apart and not 4, because every control has room for its ring round it; the line that fills the downloads button is there only while a file is coming.
 

@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::Refused;
 use crate::gate::gate_late;
-use crate::record::{ProcessRecord, TokenGates};
+use crate::record::{ProcessRecord, Shown, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
 /// tokens (check 24). The messages that come in on the process's main channel to the network are
@@ -70,14 +70,20 @@ fn token_held(
     if record.holds_token(blob, token) {
         return Ok(());
     }
-    Err(token_not_given(message, blob, token))
+    Err(token_not_given(record, message, blob, token))
 }
 
-fn token_not_given(message: &'static str, blob: Uuid, token: Uuid) -> Refused {
+fn token_not_given(
+    record: &ProcessRecord,
+    message: &'static str,
+    blob: Uuid,
+    token: Uuid,
+) -> Refused {
     Refused::new(
         message,
         format!("it revoked token {token} of file {blob}, which the first process did not give it"),
     )
+    .asked_by_a_page_if(record.has_forgotten_tokens())
 }
 
 fn blob_with_a_token(
@@ -91,7 +97,8 @@ fn blob_with_a_token(
     Err(Refused::new(
         message,
         format!("it refreshed the tokens of file {blob}, which the first process gave it none of"),
-    ))
+    )
+    .asked_by_a_page_if(record.has_forgotten_tokens()))
 }
 
 /// A message on the channel that carries the revoking and refreshing of file tokens, which the
@@ -138,6 +145,17 @@ fn picker_of_a_page_of_the_process(
             format!(
                 "it asked for a file picker for {:?} of {:?}, a page that the first process did \
                  not put in it",
+                control.pipeline_id, control.webview_id
+            ),
+        ));
+    }
+    // Check 44: the picker comes up in the window, which may show another site by now.
+    if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
+        return Err(Refused::new(
+            "SelectFiles",
+            format!(
+                "it asked for a file picker for {:?}, a page that {:?} does not show now (it was \
+                 left, and is in the session history)",
                 control.pipeline_id, control.webview_id
             ),
         ));
@@ -194,6 +212,25 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
              gate that the first process gave for it"
                 .to_owned(),
         )),
+    }
+}
+
+/// Whether `message`, which [`check`] let by, comes too late to be passed on: it asks for a picker
+/// for a page that has just been left, or for a frame that was made in one (check 44). It is
+/// answered as if the person had chosen nothing, and not counted.
+pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -> bool {
+    match message {
+        FileManagerThreadMsg::SelectFiles(control, ..) => {
+            record.shown_page(control.pipeline_id, control.webview_id) != Shown::Now
+        },
+        FileManagerThreadMsg::ReadFile(..) |
+        FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::AddSlicedURLEntry(..) |
+        FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::ActivateBlobURL(..) |
+        FileManagerThreadMsg::RevokeBlobURL(..) |
+        FileManagerThreadMsg::GetTokenForFile(..) |
+        FileManagerThreadMsg::RevokeTokenForFile(..) => false,
     }
 }
 
@@ -273,7 +310,7 @@ pub fn hand_over_claim(
             .token_gates()
             .filter(|_| page.take_token(claim.file_id, claim.token))
         else {
-            page.refuse(
+            page.refuse_as(
                 TOKEN_CHANNEL,
                 "ConnectSharedWorker",
                 format!(
@@ -281,6 +318,7 @@ pub fn hand_over_claim(
                      not give it",
                     claim.token, claim.file_id
                 ),
+                !page.has_forgotten_tokens(),
             );
             return false;
         };
@@ -358,7 +396,7 @@ pub(crate) fn token_rule(
     match check_token_message(record, &message).and_then(|()| pass_token_message(record, message)) {
         Ok(message) => Some(message),
         Err(refused) => {
-            record.refuse(TOKEN_CHANNEL, refused.message, refused.reason);
+            record.turn_away(TOKEN_CHANNEL, &refused);
             None
         },
     }
@@ -375,6 +413,7 @@ pub(crate) fn pass_token_message(
         CoreResourceMsg::RevokeTokenForFile(request) => {
             if !record.take_token(request.blob_id, request.token) {
                 return Err(token_not_given(
+                    record,
                     "RevokeTokenForFile",
                     request.blob_id,
                     request.token,

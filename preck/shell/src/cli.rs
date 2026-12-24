@@ -45,7 +45,12 @@ Options:
                        Exit code 0 only if every step did what it should.
   --check-tabs-again   The second half of that test, run after it with the same --profile: the
                        window starts, and the three tabs must be there, in the order they were
-                       left. Cannot be combined with an address or another check.
+                       left. It then ends the engine's drawing and looks at what the window
+                       says. Cannot be combined with an address or another check.
+  --check-tabs-restarted
+                       The third part, run after --check-tabs-again with the same --profile:
+                       the three tabs must be there, none loaded until it is gone to. Cannot
+                       be combined with an address or another check.
   --check-downloads    Run the page test of downloads: a small server on the loopback address
                        sends a file, the window takes it, the button appears, the panel and
                        the page `about:downloads` show it, and \"Clear the list\" empties the
@@ -72,6 +77,10 @@ Options:
                        coordinates as three decimals, and the page, told nothing while Settings
                        is in front of it, is told the place when Back shows it again. Needs
                        --profile DIR. Exit code 0 only if every step did what it should.
+  --check-stop         Run the page test of stopping a load: a small server on the loopback
+                       address, one of whose addresses is never answered; the load is stopped
+                       with the button and with Escape. Cannot be combined with an address or
+                       another check.
   --check-typing       Open two pages of the program's own and type in the address field, one
                        character at a time, with a bookmark and open tabs to suggest. Nothing may
                        be sent while typing; the automated checks watch that with strace. Needs
@@ -94,6 +103,8 @@ Options:
                        in it). Without it they are forgotten when the window closes.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
+  --software           Draw the window on the processor. Without it the graphics card draws it,
+                       and the processor where there is no card that can.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are not locked down.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
@@ -144,6 +155,7 @@ pub struct Options {
     /// (`check_tabs.rs`).
     pub check_tabs: bool,
     pub check_tabs_again: bool,
+    pub check_tabs_restarted: bool,
     /// Run the page test of typing in the address field (`check_typing.rs`), and, as its
     /// control, send this text with Enter at the end.
     pub check_typing: bool,
@@ -180,8 +192,12 @@ pub struct Options {
     pub check_system_location: bool,
     /// Run the page test of the place in Settings in the window (`check_place.rs`).
     pub check_place: bool,
+    /// Run the page test of stopping a load in the window (`check_stop.rs`).
+    pub check_stop: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
+    /// `--software`: the processor draws the window (`drawing.rs`).
+    pub software: bool,
 }
 
 impl Default for Options {
@@ -193,6 +209,7 @@ impl Default for Options {
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
+            check_tabs_restarted: false,
             check_typing: false,
             check_typing_enter: None,
             screenshot: None,
@@ -211,7 +228,9 @@ impl Default for Options {
             check_location: false,
             check_system_location: false,
             check_place: false,
+            check_stop: false,
             multiprocess: false,
+            software: false,
         }
     }
 }
@@ -225,9 +244,11 @@ impl Options {
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
+            self.check_tabs_restarted ||
             self.check_typing ||
             self.check_downloads ||
-            self.check_place
+            self.check_place ||
+            self.check_stop
     }
 }
 
@@ -251,6 +272,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-start-pages" => options.check_start_pages = true,
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
+            "--check-tabs-restarted" => options.check_tabs_restarted = true,
             "--check-typing" => options.check_typing = true,
             "--check-typing-enter" => {
                 let text = args.next().ok_or("--check-typing-enter needs a text")?;
@@ -260,6 +282,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-location" => options.check_location = true,
             "--check-system-location" => options.check_system_location = true,
             "--check-place" => options.check_place = true,
+            "--check-stop" => options.check_stop = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -267,6 +290,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.downloads_folder = Some(PathBuf::from(path));
             },
             "--multiprocess" => options.multiprocess = true,
+            "--software" => options.software = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
@@ -344,25 +368,54 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 .to_string(),
         );
     }
-    if options.check_tabs || options.check_tabs_again {
+    let tab_runs = [
+        options.check_tabs,
+        options.check_tabs_again,
+        options.check_tabs_restarted,
+    ]
+    .iter()
+    .filter(|asked| **asked)
+    .count();
+    if tab_runs > 0 {
         let others = options.address.is_some() ||
             options.check ||
             options.welcome ||
             options.check_start_pages ||
             options.licences ||
-            (options.check_tabs && options.check_tabs_again);
+            tab_runs > 1;
         if others {
             return Err(
-                "--check-tabs and --check-tabs-again open their own pages, and run alone: \
-                 leave the address, --check, --welcome, --check-start-pages and the other of the \
-                 two out"
+                "--check-tabs, --check-tabs-again and --check-tabs-restarted open their own \
+                 pages, and run alone: leave the address, --check, --welcome, \
+                 --check-start-pages and the other two out"
                     .to_string(),
             );
         }
         if options.profile.is_none() {
             return Err(
-                "--check-tabs and --check-tabs-again keep the tabs in a profile: give \
-                 --profile DIR"
+                "--check-tabs, --check-tabs-again and --check-tabs-restarted keep the tabs in a \
+                 profile: give --profile DIR"
+                    .to_string(),
+            );
+        }
+    }
+    if options.check_stop {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.check_tabs ||
+            options.check_tabs_again ||
+            options.check_typing ||
+            options.check_downloads ||
+            options.check_place ||
+            options.check_location ||
+            options.check_system_location ||
+            options.licences;
+        if others {
+            return Err(
+                "--check-stop opens its own pages, and runs alone: leave the address and the \
+                 other checks out"
                     .to_string(),
             );
         }
@@ -377,6 +430,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.check_start_pages ||
             options.check_tabs ||
             options.check_tabs_again ||
+            options.check_tabs_restarted ||
             options.check_downloads ||
             options.check_place ||
             options.check_location ||
@@ -402,6 +456,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.check_start_pages ||
             options.check_tabs ||
             options.check_tabs_again ||
+            options.check_tabs_restarted ||
             options.licences;
         if others {
             return Err(
@@ -425,6 +480,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.check_start_pages ||
             options.check_tabs ||
             options.check_tabs_again ||
+            options.check_tabs_restarted ||
             options.check_downloads ||
             options.check_location ||
             options.check_system_location ||
@@ -614,6 +670,24 @@ mod tests {
             panic!("--check-tabs-again with a profile is a run");
         };
         assert!(again.check_tabs_again && !again.check_tabs);
+        let Ok(Command::Run(third)) = parse_all(&["--check-tabs-restarted", "--profile", "folder"])
+        else {
+            panic!("--check-tabs-restarted with a profile is a run");
+        };
+        assert!(third.check_tabs_restarted && !third.check_tabs_again);
+        assert!(
+            parse_all(&["--check-tabs-restarted"]).is_err(),
+            "no profile"
+        );
+        assert!(
+            parse_all(&[
+                "--check-tabs-again",
+                "--check-tabs-restarted",
+                "--profile",
+                "folder"
+            ])
+            .is_err()
+        );
         assert!(!Options::default().check_tabs && !Options::default().check_tabs_again);
         assert!(parse_all(&["--check-tabs"]).is_err(), "no profile");
         assert!(parse_all(&["--check-tabs-again"]).is_err(), "no profile");
@@ -668,6 +742,12 @@ mod tests {
         };
         assert!(options.check_place);
         assert!(!Options::default().check_place);
+        let Ok(Command::Run(stopping)) = parse_all(&["--check-stop"]) else {
+            panic!("--check-stop is a run");
+        };
+        assert!(stopping.check_stop && stopping.has_time_limit());
+        assert!(parse_all(&["--check-stop", "a.org"]).is_err());
+        assert!(parse_all(&["--check-stop", "--check"]).is_err());
         assert!(parse_all(&["--check-place"]).is_err(), "no profile");
         for other in [
             "--check",
