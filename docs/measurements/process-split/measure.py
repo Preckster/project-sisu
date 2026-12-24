@@ -26,8 +26,9 @@ server listens on 127.0.0.1 to 127.0.0.21, which are 21 sites to the browser (Li
 
 Memory. Linux: the proportional set size of every process (`Pss` in `smaps_rollup`): a page that N
 processes share counts 1/N in each, so that the sum counts it once. Windows: the working set, page by
-page (`QueryWorkingSet`), with 1/N for a shared page; the system counts to 7 only, so with more
-processes than that the sum is a little too high. `private` leaves shared pages out on both.
+page (`QueryWorkingSet`), with 1/N for a shared page; the system counts to 7 only, so a page that N
+processes share counts N/7 times when N is more than 7, and the sum is too high (`tables.py --windows`
+prints a lower bound). `private` leaves shared pages out on both.
 
 Each part writes OUT_DIR/<part>.jsonl, one line for each measurement, and nothing of a page but
 numbers. Addresses in the lines that the engine prints are replaced.

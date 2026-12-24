@@ -14,9 +14,10 @@
 #
 # The slices, the script that runs one, and the way of counting are those of
 # docs/design/process-split/wpt-multiprocess, without the tests of sound and video: a published build has
-# no media. With the names of slices only those are run, and nothing is compared. A slice that is there
-# already is not run again, so the script can be started again after it was ended, and the last start,
-# without names, does what is left.
+# no media. With the names of slices only those are run, and nothing is compared. A slice that has ended is
+# not run again, so the script can be started again after it was ended, and the last start, without names,
+# does what is left. A slice that was stopped at its time limit (SLICE_TIMEOUT seconds, 5400 if not set) has
+# not run all its tests: it is run again at the next start, and until it has ended nothing is compared.
 
 set -o nounset
 set -o pipefail
@@ -33,6 +34,15 @@ if [[ ! -x "${OUT}/bin/servoshell" ]]; then
 fi
 
 status=0
+stopped=0
+
+# ended NAME: that slice has a log and was not stopped at its time limit (124 and 137, see run_slice.sh).
+ended() {
+    [[ -s "${OUT}/logs/${1}.log.xz" && -s "${OUT}/logs/${1}.status" ]] || return 1
+    case "$(< "${OUT}/logs/${1}.status")" in
+        124 | 137) return 1 ;;
+    esac
+}
 
 # run ROUND SLICE FLAGS DIRECTORY...: one slice in the three modes.
 run() {
@@ -45,13 +55,19 @@ run() {
             lockdown) flags="--binary-arg=--multiprocess --binary-arg=--sandbox" ;;
         esac
         name=${mode}-${round}-${slice}
-        [[ -s "${OUT}/logs/${name}.log.xz" ]] && continue
-        SLICE_TIMEOUT=5400 bash "${tools}/run_slice.sh" "${name}" "${flags} ${more}" "${@}" < /dev/null || status=1
+        ended "${name}" && continue
+        SLICE_TIMEOUT=${SLICE_TIMEOUT:-5400} \
+            bash "${tools}/run_slice.sh" "${name}" "${flags} ${more}" "${@}" < /dev/null || status=1
+        ended "${name}" || { echo "wpt: ${name} did not end"; stopped=1; status=1; }
     done
 }
 
 digest() {
     local mode
+    if [[ ${stopped} -ne 0 ]]; then
+        echo "wpt: nothing is compared, because a slice did not end; start again, with a longer SLICE_TIMEOUT"
+        exit 1
+    fi
     for mode in one split lockdown; do
         python3 "${tools}/wpt_digest.py" "${OUT}/logs/${mode}-${1}-"*.log.xz > "${OUT}/${mode}-${1}.digest" || exit 1
     done

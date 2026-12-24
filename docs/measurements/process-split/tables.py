@@ -8,12 +8,15 @@
 
 """Turns the results of measure.py into tables (issue #942).
 
-Usage: tables.py DIR...
+Usage: tables.py [--windows] DIR...
 
 Every DIR is the output of one job; several parts of one job are given together. Each figure is the
 median over the rounds, with the smallest and the largest in brackets and the number of measurements
 behind it. `x` and `+` compare with one process. What failed comes first, because a table without its
 failures misleads.
+
+With more than seven processes the memory sums of Windows are too high, because the system counts at most
+seven sharers of a page. `--windows` adds tables of the lower bound; the truth lies between the two.
 """
 
 import json
@@ -87,6 +90,12 @@ def grouped(rows: list[Row], name: Any, value: Any) -> dict[str, dict[str, list[
     return groups
 
 
+def lower_bound(row: Row) -> float:
+    """The memory if every shared page were shared by all processes: Windows then counted it N/7 times."""
+    shared = row["mib"] - row["private_mib"]
+    return row["private_mib"] + shared * min(1, 7 / row["processes"])
+
+
 def count(row: Row) -> str:
     for key in ("tabs", "sites"):
         if key in row:
@@ -135,7 +144,7 @@ def sites(rows: list[Row]) -> None:
                 reasons.append(f"opened {sum(opened[mode])} times, in one process {sum(opened['one'])}")
             if texts["one"] and texts[mode]:
                 # A page changes between visits, so only what lies outside all visits in one process by half.
-                if max(texts[mode]) < 0.5 * min(texts["one"]) or min(texts[mode]) > 2 * max(texts["one"]):
+                if min(texts[mode]) < 0.5 * min(texts["one"]) or max(texts[mode]) > 2 * max(texts["one"]):
                     reasons.append(f"letters of text {texts[mode]}, in one process {texts['one']}")
             if reasons:
                 print(f"- site {site}, {mode}: " + "; ".join(reasons))
@@ -149,7 +158,8 @@ def sites(rows: list[Row]) -> None:
 
 
 def main() -> None:
-    directories = sys.argv[1:]
+    windows = "--windows" in sys.argv[1:]
+    directories = [argument for argument in sys.argv[1:] if argument != "--windows"]
     if not directories or not all(Path(directory).is_dir() for directory in directories):
         sys.exit(__doc__)
     parts = {part: read(directories, part) for part in ("memory", "tabs", "time", "input", "sites")}
@@ -161,6 +171,8 @@ def main() -> None:
             print(f"- {part}: no results at all")
     for part in ("memory", "tabs"):
         table(f"Memory in MiB ({part})", grouped(parts[part], count, lambda row: row["mib"]), True)
+        if windows:
+            table(f"Memory in MiB, lower bound ({part})", grouped(parts[part], count, lower_bound), True)
         table(f"Processes ({part})", grouped(parts[part], count, lambda row: row["processes"]), False)
     table("Time in ms", grouped(parts["time"], lambda row: row["what"], lambda row: row["ms"]), False)
     for key, title in (("action_ms", "one action"), ("frame_gap_ms", "the gap between two frames")):
@@ -173,6 +185,13 @@ def main() -> None:
             table(f"Input: ms for {title}, {of}", groups, False)
     visits = grouped(parts["sites"], lambda row: f"site {row['site']}", lambda row: row.get("mib"))
     table("Memory in MiB (target sites)", visits, True)
+    if windows:
+        bounds = grouped(
+            parts["sites"],
+            lambda row: f"site {row['site']}",
+            lambda row: lower_bound(row) if row.get("mib") else None,
+        )
+        table("Memory in MiB, lower bound (target sites)", bounds, True)
     sites(parts["sites"])
 
 
