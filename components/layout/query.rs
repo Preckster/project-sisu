@@ -49,7 +49,7 @@ use style::values::generics::position::AspectRatio;
 use style::values::specified::GenericGridTemplateComponent;
 use style::values::specified::box_::DisplayInside;
 use style_traits::{CSSPixel, ParsingMode, ToCss};
-use webrender_api::units::{LayoutPixel, RectExt};
+use webrender_api::units::{LayoutPixel, LayoutTransform, RectExt};
 
 use crate::cell::RefOrAtomicRef;
 use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to_length_rect};
@@ -130,6 +130,70 @@ pub(crate) fn process_box_area_request(
     })
 }
 
+/// What comes closer to the plane of the viewer than this, in the `w` of a projected point,
+/// counts as behind the viewer.
+const NEAREST_W: f32 = 1e-3;
+
+/// Where `transform` puts the plane `z = 0` of `rect`: the corners, in order, of the part of
+/// it that is in front of the viewer. There are none if all of it is behind.
+fn project_rect_in_front(
+    rect: Rect<f32, CSSPixel>,
+    transform: &LayoutTransform,
+) -> Vec<Point2D<f32, CSSPixel>> {
+    let corners = [
+        rect.origin,
+        rect.top_right(),
+        rect.bottom_right(),
+        rect.bottom_left(),
+    ]
+    .map(|corner| transform.transform_point2d_homogeneous(corner.cast_unit()));
+    let mut projected = Vec::new();
+    for (index, from) in corners.iter().enumerate() {
+        let to = &corners[(index + 1) % corners.len()];
+        if from.w >= NEAREST_W {
+            projected.push(Point2D::new(from.x / from.w, from.y / from.w));
+        }
+        // An edge that passes the viewer is cut there.
+        if (from.w >= NEAREST_W) != (to.w >= NEAREST_W) {
+            let part = (NEAREST_W - from.w) / (to.w - from.w);
+            projected.push(Point2D::new(
+                (from.x + (to.x - from.x) * part) / NEAREST_W,
+                (from.y + (to.y - from.y) * part) / NEAREST_W,
+            ));
+        }
+    }
+    projected
+}
+
+/// Whether a polygon is thinner than a layout unit, as a box that is turned edge-on is. Its
+/// bounding box does not tell: the line that is left of the box need not be level or upright.
+/// The cut at the plane of the viewer can put corners very far out, where their rounding is
+/// larger than a layout unit, so what counts as thin grows with the length.
+fn is_seen_edge_on(corners: &[Point2D<f32, CSSPixel>]) -> bool {
+    let Some(first) = corners.first() else {
+        return true;
+    };
+    let mut doubled_area = 0.;
+    let mut longest_edge: f64 = 0.;
+    for (index, from) in corners.iter().enumerate() {
+        let from_first = (*from - *first).to_f64();
+        let to_first = (corners[(index + 1) % corners.len()] - *first).to_f64();
+        doubled_area += from_first.cross(to_first);
+        longest_edge = longest_edge.max((to_first - from_first).length());
+    }
+    let thickness = (1. / f64::from(Au::from_px(1).0)).max(longest_edge * 1e-6);
+    doubled_area.abs() / 2. <= longest_edge * thickness
+}
+
+/// The bounding box of projected corners, if there are any. What is projected further out
+/// than an [`Au`] can say is cut to what it can.
+fn bounding_au_rect(corners: Vec<Point2D<f32, CSSPixel>>) -> Option<Rect<Au, CSSPixel>> {
+    if corners.is_empty() {
+        return None;
+    }
+    Some(f32_rect_to_au_rect(Box2D::from_points(corners).to_rect()))
+}
+
 pub(crate) fn process_content_box_mapping_request(
     layout_thread: &LayoutThread,
     stacking_context_tree: &StackingContextTree,
@@ -139,33 +203,46 @@ pub(crate) fn process_content_box_mapping_request(
 ) -> Option<Rect<Au, CSSPixel>> {
     node.with_fragments(|fragments| {
         // The content box before any transform.
-        let origin = fragments
+        let content_box = fragments
             .first()?
-            .cumulative_box_area_rect(BoxAreaType::Content, layout_thread.into())?
-            .origin
-            .to_vector();
-        let transform =
-            root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, fragments)?;
-        match direction {
-            ContentBoxMapping::ToDocument => {
-                transform_au_rectangle(rect.translate(origin), transform)
+            .cumulative_box_area_rect(BoxAreaType::Content, layout_thread.into())?;
+        let origin = content_box.origin.to_vector();
+        let scroll_tree = &stacking_context_tree.paint_info.scroll_tree;
+        let transform = match root_transform_for_fragments(scroll_tree, fragments)? {
+            FastLayoutTransform::Offset(offset) => {
+                LayoutTransform::translation(offset.x, offset.y, 0.)
             },
+            FastLayoutTransform::Transform { transform, .. } => transform,
+        };
+        // A box that is turned edge-on shows nothing of what is in it, whereas its edge
+        // would still intersect what it reaches.
+        let outline = project_rect_in_front(au_rect_to_f32_rect(content_box), &transform);
+        if !content_box.is_empty() && is_seen_edge_on(&outline) {
+            return None;
+        }
+        match direction {
+            ContentBoxMapping::ToDocument => bounding_au_rect(project_rect_in_front(
+                au_rect_to_f32_rect(rect.translate(origin)),
+                &transform,
+            )),
             ContentBoxMapping::FromDocument => {
-                // Projecting, as hit testing does, finds the point of the box's own
-                // plane also when the box is turned in space.
-                let inverse = transform.inverse()?;
-                let rect = au_rect_to_f32_rect(rect);
-                let mut corners = [Point2D::zero(); 4];
-                for (corner, point) in corners.iter_mut().zip([
-                    rect.origin,
-                    rect.top_right(),
-                    rect.bottom_left(),
-                    rect.bottom_right(),
-                ]) {
-                    *corner = inverse.project_point2d(point.cast_unit())?;
-                }
-                let mapped = f32_rect_to_au_rect(Box2D::from_points(corners).to_rect());
-                Some(mapped.cast_unit().translate(-origin))
+                // From the document back to the plane of the box, which is not the same
+                // as inverting `transform` when the box is turned in space.
+                let plane = LayoutTransform {
+                    m13: 0.,
+                    m23: 0.,
+                    m31: 0.,
+                    m32: 0.,
+                    m33: 1.,
+                    m34: 0.,
+                    m43: 0.,
+                    ..transform
+                };
+                let mapped = bounding_au_rect(project_rect_in_front(
+                    au_rect_to_f32_rect(rect),
+                    &plane.inverse()?,
+                ))?;
+                Some(mapped.translate(-origin))
             },
         }
     })

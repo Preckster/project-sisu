@@ -217,3 +217,45 @@ fn test_scroll_tree_chain_through_overflow_hidden() {
         Some(LayoutVector2D::new(0.0, 0.0))
     );
 }
+
+#[test]
+fn test_scroll_target_counts_what_is_pending_and_moves_nothing() {
+    let mut scroll_tree = ScrollTree::default();
+    let (parent_id, parent) = add_mock_scroll_node(&mut scroll_tree);
+    let (child_id, child) = add_mock_scroll_node(&mut scroll_tree);
+    let down = |y| LayoutVector2D::new(0.0, y);
+    let target = |pending_for_child: Option<f32>| {
+        scroll_tree.scroll_target(child, down(60.0), ScrollType::InputEvents, |node| {
+            pending_for_child.filter(|_| node == child).map(down)
+        })
+    };
+
+    // Each node can go 100 down. The child takes the step from where it is, or from where
+    // it is going.
+    assert_eq!(target(None), Some((child, down(60.0))));
+    assert_eq!(target(Some(30.0)), Some((child, down(90.0))));
+    assert_eq!(target(Some(60.0)), Some((child, down(100.0))));
+    // A child that is on its way to its end passes the step on to its parent, also when the
+    // content has shrunk since it set out.
+    assert_eq!(target(Some(100.0)), Some((parent, down(60.0))));
+    assert_eq!(target(Some(130.0)), Some((parent, down(60.0))));
+    assert_eq!(scroll_tree.get_node(child_id).offset(), Some(down(0.0)));
+    assert_eq!(scroll_tree.get_node(parent_id).offset(), Some(down(0.0)));
+
+    // Nothing can go up from the start.
+    assert_eq!(
+        scroll_tree.scroll_target(child, down(-60.0), ScrollType::InputEvents, |_| None),
+        None
+    );
+
+    // A child that has arrived at its end passes the step on too.
+    scroll_tree.set_scroll_offset_for_node_with_external_scroll_id(
+        child,
+        down(100.0),
+        ScrollType::Script,
+    );
+    assert_eq!(
+        scroll_tree.scroll_target(child, down(60.0), ScrollType::InputEvents, |_| None),
+        Some((parent, down(60.0)))
+    );
+}
