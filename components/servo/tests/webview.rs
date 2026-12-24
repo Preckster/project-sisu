@@ -3555,8 +3555,8 @@ fn test_a_page_that_pushes_on_hashchange_adds_one_entry_while_back_is_pending() 
 }
 
 /// A page that added an entry while Back waited, and is still kept when Forward comes to it
-/// again, is put at the state of that entry then. It had added one before, so only the page
-/// that Back went to was no longer kept.
+/// again, is put at the state of that entry then. Documents are dropped when another one is
+/// shown, so the tab goes a page further and comes back, to have only the one Back goes to gone.
 #[test]
 fn test_a_kept_page_is_put_back_when_forward_comes_to_it_again() {
     let servo_test = servo_test_keeping_one_document();
@@ -3570,6 +3570,11 @@ fn test_a_kept_page_is_put_back_when_forward_comes_to_it_again() {
     wait_for_page(&servo_test, &webview, &first);
     webview.load(slow.url("/c"));
     answer_page(&servo_test, &slow, "/c", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/c"));
+    webview.load(slow.url("/d"));
+    answer_page(&servo_test, &slow, "/d", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/d"));
+    webview.go_back(1);
     wait_for_page(&servo_test, &webview, &slow.url("/c"));
     run_script(&servo_test, &webview, "history.pushState(1, '', '/one')");
     spin_a_while(&servo_test);
