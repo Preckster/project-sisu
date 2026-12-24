@@ -16,9 +16,11 @@
 //! in `docs/measurements/svg-image-limits.md`.
 
 use resvg::tiny_skia::{IntRect, Path, PathSegment, PathStroker, Point, Transform};
-use resvg::usvg::filter::{EdgeMode, Filter, Input, Kind};
+use resvg::usvg::filter::Filter;
+use resvg::usvg::filtra_types::{Primitive, TransferFunction};
 use resvg::usvg::{
-    BlendMode, ClipPath, Group, Image, ImageKind, Mask, Node, Paint, Pattern, Stroke, Tree,
+    BaseGradient, BlendMode, ClipPath, ColorInterpolation, Group, Image, ImageKind, Mask, Node,
+    Paint, Pattern, Stop, Stroke, Tree,
 };
 
 /// The largest amount of work that it may be to draw one SVG picture at one size.
@@ -38,6 +40,8 @@ const SLOW_LAYER_PIXEL: u64 = 250;
 const CLIP_PIXEL: u64 = 60;
 /// The same for a mask.
 const MASK_PIXEL: u64 = 120;
+/// What a pixel of a mask costs beside that if its colours are converted to linear ones.
+const LINEAR_MASK_PIXEL: u64 = 150;
 /// A pixel of the tile of a pattern. Its shapes count for themselves, but a tile can be very large.
 const PATTERN_PIXEL: u64 = 60;
 /// A pixel of the picture itself.
@@ -105,6 +109,10 @@ const GRADIENT: Shader = Shader {
 const STOP: u64 = 10;
 /// What a stop costs once for each shape.
 const STOP_SETUP: u64 = 500;
+/// A stop that `resvg` works out for a gradient between linear colours, here and when it draws.
+const LINEAR_STOP: u64 = 3_000;
+/// `resvg` halves the space between two stops at most this many times.
+const MAX_LINEAR_DEPTH: u32 = 8;
 
 /// A pixel of a filter: it is copied, and drawn on its layer at the end.
 const FILTER_PIXEL: u64 = 200;
@@ -114,10 +122,14 @@ const PRIMITIVE: u64 = 20_000;
 const PRIMITIVE_PIXEL: u64 = 120;
 /// A pixel of each input of a part: it is copied, and its colours are converted.
 const INPUT_PIXEL: u64 = 200;
-/// An earlier part that is looked at to find an input by its name.
-const NAME: u64 = 30;
-/// A byte of the name of a part, which is copied each time.
-const NAME_BYTE: u64 = 3;
+/// An earlier part. Its buffer is looked at to find a free one for a new part.
+const EARLIER_PART: u64 = 30;
+/// An input, beside its pixels.
+const INPUT: u64 = 100;
+/// A number in the table of a function of `feComponentTransfer`, which is made each time.
+const TABLE_VALUE: u64 = 20;
+/// The 255 pieces that a function of the type `gamma` is made of.
+const GAMMA: u64 = 130_000;
 /// A blur of two pixels or more. A smaller one is made in another way, which takes longer.
 const BLUR_PIXEL: u64 = 1_500;
 const SMALL_BLUR_PIXEL: u64 = 3_300;
@@ -130,12 +142,12 @@ const LIGHTING_PIXEL: u64 = 1_500;
 const TILE_PIXEL: u64 = 400;
 const FLOOD_PIXEL: u64 = 60;
 const MORPHOLOGY_PIXEL: u64 = 300;
-/// A pixel that `feMorphology` looks at for each pixel.
-const MORPHOLOGY_STEP: u64 = 10;
 /// A number of the matrix of `feConvolveMatrix`, for each pixel.
 const MATRIX_STEP: u64 = 110;
 /// One octave of `feTurbulence` for each pixel, and its tables.
 const OCTAVE: u64 = 1_700;
+/// The octaves beyond these are left out.
+const MAX_OCTAVES: u32 = 24;
 const TURBULENCE: u64 = 1_400_000;
 
 /// A pixel that such a picture is drawn on: a PNG, JPEG, GIF or WebP.
@@ -204,6 +216,25 @@ impl Canvas {
             self.width.checked_mul(5)?,
             self.height.checked_mul(5)?,
         )
+    }
+}
+
+/// Where a layer may be, seen from the layer or the picture that it is drawn on.
+#[derive(Clone, Copy)]
+struct Bounds {
+    /// For a layer with filters.
+    largest: IntRect,
+    /// For any other. What is outside is not seen.
+    needed: IntRect,
+}
+
+impl Bounds {
+    fn transform(self, transform: Transform) -> Option<Self> {
+        let map = |rect: IntRect| rect.to_rect().transform(transform)?.round_out();
+        Some(Bounds {
+            largest: map(self.largest)?,
+            needed: map(self.needed)?,
+        })
     }
 }
 
@@ -336,31 +367,34 @@ impl Work {
 
     fn tree(&mut self, tree: &Tree, transform: Transform, canvas: Canvas) -> Result<()> {
         // `resvg` takes a very large region if this one overflows. Such a picture does not exist.
-        let largest = canvas.largest_layer().ok_or(TooMuchWork)?;
-        self.nodes(tree.root(), largest, transform, canvas)
+        let bounds = Bounds {
+            largest: canvas.largest_layer().ok_or(TooMuchWork)?,
+            needed: canvas.rect().ok_or(TooMuchWork)?,
+        };
+        self.nodes(tree.root(), bounds, transform, canvas)
     }
 
     fn nodes(
         &mut self,
         parent: &Group,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
         canvas: Canvas,
     ) -> Result<()> {
         for node in parent.children() {
             self.take(1, NODE)?;
             match node {
-                Node::Group(group) => self.group(group, largest, transform, canvas)?,
-                Node::Text(text) => self.group(text.flattened(), largest, transform, canvas)?,
+                Node::Group(group) => self.group(group, bounds, transform, canvas)?,
+                Node::Text(text) => self.group(text.flattened(), bounds, transform, canvas)?,
                 Node::Path(path) if path.is_visible() => {
                     if let Some(fill) = path.fill() {
                         let opaque = fill.opacity().get() == 1.0;
-                        let shader = self.shader(fill.paint(), opaque, largest, transform)?;
+                        let shader = self.shader(fill.paint(), opaque, bounds, transform)?;
                         self.fill(path.data(), shader, None, transform, canvas)?;
                     }
                     if let Some(stroke) = path.stroke() {
                         let opaque = stroke.opacity().get() == 1.0;
-                        let shader = self.shader(stroke.paint(), opaque, largest, transform)?;
+                        let shader = self.shader(stroke.paint(), opaque, bounds, transform)?;
                         let smooth = path.rendering_mode().use_shape_antialiasing();
                         self.stroke(path.data(), stroke, smooth, shader, transform, canvas)?;
                     }
@@ -376,13 +410,13 @@ impl Work {
     fn group(
         &mut self,
         group: &Group,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
         canvas: Canvas,
     ) -> Result<()> {
         let transform = transform.pre_concat(group.transform());
         if !group.should_isolate() {
-            return self.nodes(group, largest, transform, canvas);
+            return self.nodes(group, bounds, transform, canvas);
         }
         self.take(1, LAYER)?;
 
@@ -402,31 +436,41 @@ impl Work {
         } else {
             Transform::identity()
         };
-        let Some((largest, transform, region)) = turn.invert().and_then(|back| {
-            let largest = largest.to_rect().transform(back)?.round_out()?;
+        let Some((bounds, transform, layer)) = turn.invert().and_then(|back| {
+            let bounds = bounds.transform(back)?;
             let transform = back.pre_concat(transform);
             let region = group.layer_bounding_box()?.transform(transform)?;
             let (x, y) = (region.x().floor() as i32, region.y().floor() as i32);
             let (width, height) = (region.width().ceil(), region.height().ceil());
             let region = if has_filters {
-                IntRect::from_xywh(x, y, width.max(1.0) as u32, height.max(1.0) as u32)?
+                let region =
+                    IntRect::from_xywh(x, y, width.max(1.0) as u32, height.max(1.0) as u32)?;
+                intersect(region, bounds.largest)?
             } else {
-                IntRect::from_xywh(
+                let region = IntRect::from_xywh(
                     x.checked_sub(2)?,
                     y.checked_sub(2)?,
                     (width as u32).checked_add(4)?,
                     (height as u32).checked_add(4)?,
-                )?
+                )?;
+                intersect(region, bounds.needed)?
             };
-            Some((largest, transform, intersect(region, largest)?))
+            let layer = Canvas {
+                width: region.width(),
+                height: region.height(),
+            };
+            // What is inside is seen from this layer.
+            let bounds = Bounds {
+                largest: bounds.largest.translate(-region.x(), -region.y())?,
+                needed: layer.rect()?,
+            };
+            let transform = Transform::from_translate(-region.x() as f32, -region.y() as f32)
+                .pre_concat(transform);
+            Some((bounds, transform, layer))
         }) else {
             return Ok(());
         };
 
-        let layer = Canvas {
-            width: region.width(),
-            height: region.height(),
-        };
         let is_fast = turn.is_identity() && is_fast_blend_mode(group.blend_mode());
         self.take(
             layer.pixels(),
@@ -436,9 +480,7 @@ impl Work {
                 SLOW_LAYER_PIXEL
             },
         )?;
-        let transform =
-            Transform::from_translate(-region.x() as f32, -region.y() as f32).pre_concat(transform);
-        self.nodes(group, largest, transform, layer)?;
+        self.nodes(group, bounds, transform, layer)?;
         for filter in group.filters() {
             self.filter(filter, transform, layer)?;
         }
@@ -446,7 +488,7 @@ impl Work {
             self.clip_path(clip_path, transform, layer)?;
         }
         if let Some(mask) = group.mask() {
-            self.mask(mask, largest, transform, layer)?;
+            self.mask(mask, bounds, transform, layer)?;
         }
         Ok(())
     }
@@ -495,15 +537,18 @@ impl Work {
     fn mask(
         &mut self,
         mask: &Mask,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
         canvas: Canvas,
     ) -> Result<()> {
         self.take(1, LAYER)?;
         self.take(canvas.pixels(), MASK_PIXEL)?;
-        self.nodes(mask.root(), largest, transform, canvas)?;
+        if mask.color_interpolation() == ColorInterpolation::LinearRGB {
+            self.take(canvas.pixels(), LINEAR_MASK_PIXEL)?;
+        }
+        self.nodes(mask.root(), bounds, transform, canvas)?;
         match mask.mask() {
-            Some(mask) => self.mask(mask, largest, transform, canvas),
+            Some(mask) => self.mask(mask, bounds, transform, canvas),
             None => Ok(()),
         }
     }
@@ -547,24 +592,34 @@ impl Work {
         &mut self,
         paint: &Paint,
         is_opaque: bool,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
     ) -> Result<Shader> {
-        let stops = match paint {
+        let gradient: &BaseGradient = match paint {
             Paint::Color(_) if is_opaque => return Ok(OPAQUE),
             Paint::Color(_) => return Ok(TRANSLUCENT),
             Paint::Pattern(pattern) => {
-                self.pattern(pattern, largest, transform)?;
+                self.pattern(pattern, bounds, transform)?;
                 return Ok(PATTERN);
             },
-            Paint::LinearGradient(gradient) => gradient.stops().len(),
-            Paint::RadialGradient(gradient) => gradient.stops().len(),
+            Paint::LinearGradient(gradient) => gradient,
+            Paint::RadialGradient(gradient) => gradient,
         };
+        let mut stops = gradient.stops().len();
         self.take(stops as u64, STOP_SETUP)?;
+        if gradient.color_interpolation() == ColorInterpolation::LinearRGB {
+            // `resvg` puts more stops between them, until the colours are right.
+            for pair in gradient.stops().windows(2) {
+                self.take(1, LINEAR_STOP)?;
+                let added = stops_between(&pair[0], &pair[1]);
+                self.take(added as u64, LINEAR_STOP)?;
+                stops += added;
+            }
+        }
         Ok(GRADIENT.with_stops(stops))
     }
 
-    fn pattern(&mut self, pattern: &Pattern, largest: IntRect, transform: Transform) -> Result<()> {
+    fn pattern(&mut self, pattern: &Pattern, bounds: Bounds, transform: Transform) -> Result<()> {
         self.take(1, LAYER)?;
         let rect = pattern.rect();
         let (x, y) = transform.pre_concat(pattern.transform()).get_scale();
@@ -572,15 +627,16 @@ impl Work {
             width: (rect.width() * x).round() as u32,
             height: (rect.height() * y).round() as u32,
         };
-        if tile.pixels() == 0 {
+        let Some(needed) = tile.rect() else {
             return Ok(());
-        }
+        };
         self.take(tile.pixels(), PATTERN_PIXEL)?;
         let transform = Transform::from_scale(
             tile.width as f32 / rect.width(),
             tile.height as f32 / rect.height(),
         );
-        self.nodes(pattern.root(), largest, transform, tile)
+        let bounds = Bounds { needed, ..bounds };
+        self.nodes(pattern.root(), bounds, transform, tile)
     }
 
     /// Fill a shape. If it is the outline of a line, `line_width` is the width of the line.
@@ -854,21 +910,21 @@ impl Work {
         self.take(pixels, HAIRLINE_PIXEL + 2 * shader.run + shader.pixel)
     }
 
-    /// As `apply_inner` of the filters in `resvg`. Each part works on the whole region.
+    /// As `plan` and `execute` in `filtra`, which draws the filters for `resvg`. No part works on more
+    /// than the whole region. Those that nothing uses are left out there, but not here.
     fn filter(&mut self, filter: &Filter, transform: Transform, canvas: Canvas) -> Result<()> {
-        let Some(region) = filter
-            .rect()
-            .transform(transform)
-            .and_then(|rect| intersect(rect.to_int_rect(), canvas.rect()?))
-        else {
-            return Ok(());
-        };
-        let transform = transform.post_translate(-region.x() as f32, -region.y() as f32);
-        let region = Canvas {
-            width: region.width(),
-            height: region.height(),
-        };
+        // `filtra` goes through all the parts also if nothing of the region can be seen.
+        let (x, y, region) = filter_region(filter, transform, canvas).unwrap_or((
+            0,
+            0,
+            Canvas {
+                width: 0,
+                height: 0,
+            },
+        ));
+        let transform = transform.post_translate(-(x as f32), -(y as f32));
         let pixels = region.pixels();
+        self.take(canvas.pixels(), FLOOD_PIXEL)?;
         self.take(pixels, FILTER_PIXEL)?;
         let (scale_x, scale_y) = transform.get_scale();
         let blur_pixel = |x: f32, y: f32| {
@@ -879,121 +935,162 @@ impl Work {
             }
         };
 
-        for (index, primitive) in filter.primitives().iter().enumerate() {
+        let places = filter.subregions();
+        for (index, (part, place)) in filter.nodes().iter().zip(places).enumerate() {
             self.take(1, PRIMITIVE)?;
-            self.take(primitive.result().len() as u64, NAME_BYTE)?;
+            self.take(index as u64, EARLIER_PART)?;
             self.take(pixels, PRIMITIVE_PIXEL)?;
-            let mut inputs: [Option<&Input>; 2] = [None; 2];
-            let weight = match primitive.kind() {
-                Kind::Blend(blend) => {
-                    inputs = [Some(blend.input1()), Some(blend.input2())];
-                    BLEND_PIXEL
-                },
-                Kind::Composite(composite) => {
-                    inputs = [Some(composite.input1()), Some(composite.input2())];
-                    BLEND_PIXEL
-                },
-                Kind::DisplacementMap(map) => {
-                    inputs = [Some(map.input1()), Some(map.input2())];
-                    DISPLACEMENT_PIXEL
-                },
-                Kind::ColorMatrix(matrix) => {
-                    inputs[0] = Some(matrix.input());
-                    COLOR_MATRIX_PIXEL
-                },
-                Kind::ComponentTransfer(transfer) => {
-                    inputs[0] = Some(transfer.input());
+            let inputs = part.inputs.len() as u64;
+            self.take(inputs, INPUT)?;
+            self.take(inputs.saturating_mul(pixels), INPUT_PIXEL)?;
+            let weight = match &part.primitive {
+                Primitive::Blend(_) | Primitive::Composite(_) => BLEND_PIXEL,
+                Primitive::DisplacementMap(_) => DISPLACEMENT_PIXEL,
+                Primitive::ColorMatrix(_) => COLOR_MATRIX_PIXEL,
+                Primitive::ComponentTransfer(transfer) => {
+                    for function in [
+                        &transfer.red,
+                        &transfer.green,
+                        &transfer.blue,
+                        &transfer.alpha,
+                    ] {
+                        match function {
+                            TransferFunction::Table(values) | TransferFunction::Discrete(values) => {
+                                self.take(values.len() as u64, TABLE_VALUE)?
+                            },
+                            TransferFunction::Gamma { .. } => self.take(1, GAMMA)?,
+                            TransferFunction::Identity | TransferFunction::Linear { .. } => {},
+                        }
+                    }
                     TRANSFER_PIXEL
                 },
-                Kind::ConvolveMatrix(convolve) => {
-                    inputs[0] = Some(convolve.input());
-                    let matrix = convolve.matrix();
-                    let numbers = u64::from(matrix.columns()) * u64::from(matrix.rows());
-                    // It goes round the picture one width or height at a time.
-                    let rounds = if convolve.edge_mode() == EdgeMode::Wrap {
-                        matrix.target_x() / region.width + matrix.target_y() / region.height
-                    } else {
-                        0
-                    };
-                    numbers
-                        .saturating_mul(u64::from(rounds) + 1)
-                        .saturating_mul(MATRIX_STEP)
+                Primitive::ConvolveMatrix(convolve) => {
+                    // The matrix is copied, also if there is nothing to draw.
+                    let numbers = convolve.kernel.len() as u64;
+                    self.take(numbers, TABLE_VALUE)?;
+                    // If the matrix is not valid, the input is only copied.
+                    numbers.saturating_mul(MATRIX_STEP).max(LAYER_PIXEL)
                 },
-                Kind::DiffuseLighting(lighting) => {
-                    inputs[0] = Some(lighting.input());
-                    LIGHTING_PIXEL
+                Primitive::DiffuseLighting(_) | Primitive::SpecularLighting(_) => LIGHTING_PIXEL,
+                Primitive::DropShadow(shadow) => {
+                    blur_pixel(shadow.std_dev_x, shadow.std_dev_y) + DROP_SHADOW_PIXEL
                 },
-                Kind::SpecularLighting(lighting) => {
-                    inputs[0] = Some(lighting.input());
-                    LIGHTING_PIXEL
-                },
-                Kind::DropShadow(shadow) => {
-                    inputs[0] = Some(shadow.input());
-                    blur_pixel(shadow.std_dev_x().get(), shadow.std_dev_y().get()) +
-                        DROP_SHADOW_PIXEL
-                },
-                Kind::GaussianBlur(blur) => {
-                    inputs[0] = Some(blur.input());
-                    blur_pixel(blur.std_dev_x().get(), blur.std_dev_y().get())
-                },
-                Kind::Morphology(morphology) => {
-                    inputs[0] = Some(morphology.input());
-                    let side = |radius: f32, scale: f32, length: u32| {
-                        (2.0 * f64::from(radius * scale).round() + 1.0).min(length.into())
-                    };
-                    let steps = side(morphology.radius_x().get(), scale_x, region.width) *
-                        side(morphology.radius_y().get(), scale_y, region.height);
-                    MORPHOLOGY_PIXEL + (steps as u64).saturating_mul(MORPHOLOGY_STEP)
-                },
-                Kind::Offset(offset) => {
-                    inputs[0] = Some(offset.input());
-                    LAYER_PIXEL
-                },
-                Kind::Tile(tile) => {
-                    inputs[0] = Some(tile.input());
-                    TILE_PIXEL
-                },
-                Kind::Merge(merge) => {
-                    for input in merge.inputs() {
-                        self.filter_input(input, index, pixels)?;
-                        self.take(pixels, LAYER_PIXEL)?;
-                    }
-                    0
-                },
-                Kind::Turbulence(turbulence) => {
+                Primitive::GaussianBlur(blur) => blur_pixel(blur.std_dev_x, blur.std_dev_y),
+                // The radius does not matter for the work.
+                Primitive::Morphology(_) => MORPHOLOGY_PIXEL,
+                Primitive::Offset(_) => LAYER_PIXEL,
+                Primitive::Tile(_) => TILE_PIXEL,
+                Primitive::Merge(_) => inputs.saturating_mul(LAYER_PIXEL),
+                Primitive::Turbulence(turbulence) => {
                     self.take(1, TURBULENCE)?;
-                    u64::from(turbulence.num_octaves()).saturating_mul(OCTAVE)
+                    let octaves = u32::try_from(turbulence.num_octaves).unwrap_or(1);
+                    u64::from(octaves.min(MAX_OCTAVES)) * OCTAVE
                 },
-                Kind::Image(image) => {
-                    // The position does not matter for the work, except for what lies outside.
-                    let place = primitive
-                        .rect()
-                        .transform(transform)
-                        .map_or((0.0, 0.0), |rect| (rect.x(), rect.y()));
-                    let transform =
-                        Transform::from_row(scale_x, 0.0, 0.0, scale_y, place.0, place.1);
-                    if let Some(largest) = region.rect() {
-                        self.nodes(image.root(), largest, transform, region)?;
+                Primitive::Image(root) => {
+                    // It is drawn on a layer as large as its place. The whole region is not smaller.
+                    if let Some(rect) = region.rect() {
+                        let bounds = Bounds {
+                            largest: rect,
+                            needed: rect,
+                        };
+                        let transform = Transform::from_row(
+                            scale_x,
+                            0.0,
+                            0.0,
+                            scale_y,
+                            place.x * scale_x + transform.tx,
+                            place.y * scale_y + transform.ty,
+                        );
+                        self.nodes(root, bounds, transform, region)?;
                     }
                     0
                 },
-                Kind::Flood(_) => FLOOD_PIXEL,
+                Primitive::Flood(_) => FLOOD_PIXEL,
             };
-            for input in inputs.into_iter().flatten() {
-                self.filter_input(input, index, pixels)?;
-            }
             self.take(pixels, weight)?;
         }
         Ok(())
     }
+}
 
-    fn filter_input(&mut self, input: &Input, parts_before: usize, pixels: u64) -> Result<()> {
-        if let Input::Reference(name) = input {
-            // The names are compared one by one, and they can be long.
-            self.take(parts_before as u64, NAME + name.len() as u64)?;
-        }
-        self.take(pixels, INPUT_PIXEL)
+/// The place and the size of the part of a filter's region that is on the canvas, as
+/// `covered_pixels` in `filtra` finds it.
+fn filter_region(
+    filter: &Filter,
+    transform: Transform,
+    canvas: Canvas,
+) -> Option<(u32, u32, Canvas)> {
+    let (scale_x, scale_y) = transform.get_scale();
+    let side = |start: f32, length: f32, scale: f32, shift: f32, limit: u32| {
+        let (start, end) = (start * scale + shift, (start + length) * scale + shift);
+        // A number that is too large becomes the largest one.
+        let (start, end) = (start.floor() as u32, (end.ceil() as u32).min(limit));
+        (start < end).then(|| (start, end - start))
+    };
+    let region = filter.region;
+    let (x, width) = side(region.x, region.width, scale_x, transform.tx, canvas.width)?;
+    let (y, height) = side(
+        region.y,
+        region.height,
+        scale_y,
+        transform.ty,
+        canvas.height,
+    )?;
+    Some((x, y, Canvas { width, height }))
+}
+
+/// How many stops `linear_rgb_stops` in `resvg` puts between two stops of a gradient. This has to do
+/// the same sums as that one.
+fn stops_between(first: &Stop, second: &Stop) -> usize {
+    if first.offset().get() >= second.offset().get() {
+        return 0;
     }
+    let channels = |stop: &Stop| {
+        let color = stop.color();
+        [color.red, color.green, color.blue].map(|channel| f32::from(channel) / 255.0)
+    };
+    let linear = |color: [f32; 3]| {
+        color.map(|channel| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    };
+    let (first, second) = (channels(first), channels(second));
+    let ends = [linear(first), linear(second)];
+    halve(&ends, (0.0, first), (1.0, second), 0)
+}
+
+/// As `split` in that function.
+fn halve(
+    ends: &[[f32; 3]; 2],
+    start: (f32, [f32; 3]),
+    end: (f32, [f32; 3]),
+    depth: u32,
+) -> usize {
+    if depth == MAX_LINEAR_DEPTH {
+        return 0;
+    }
+    let position = (start.0 + end.0) / 2.0;
+    let exact = std::array::from_fn(|index| {
+        let linear = ends[0][index] + (ends[1][index] - ends[0][index]) * position;
+        if linear <= 0.0031308 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        }
+    });
+    let is_close = (0..3).all(|index| {
+        let between = start.1[index] + (end.1[index] - start.1[index]) * 0.5;
+        (exact[index] - between).abs() <= 0.5 / 255.0
+    });
+    if is_close {
+        return 0;
+    }
+    let middle = (position, exact);
+    1 + halve(ends, start, middle, depth + 1) + halve(ends, middle, end, depth + 1)
 }
 
 /// As `fit_to_rect` in `resvg`.
@@ -1114,10 +1211,9 @@ fn pieces_of_curve(points: &[Point], tolerance: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use resvg::tiny_skia::PathBuilder;
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::fontdb::Database;
+    use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree};
 
     use super::*;
 
@@ -1130,11 +1226,17 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
             width="100" height="100"><defs>{defs}</defs>{content}</svg>"#
         );
-        let mut options = Options::default();
-        options
-            .fontdb_mut()
-            .load_font_data(include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec());
-        Tree::from_str(&source, &options).unwrap()
+        let fonts = FontdbResolver::new(|| {
+            let mut fonts = Database::new();
+            fonts
+                .load_font_data(include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec());
+            fonts
+        });
+        let resolvers = Resolvers {
+            font: &fonts,
+            ..Resolvers::default()
+        };
+        Tree::from_str(&source, &Options::default(), &resolvers).unwrap()
     }
 
     fn count(tree: &Tree, side: u32, limit: u64) -> Result<u64> {
@@ -1194,12 +1296,32 @@ mod tests {
     }
 
     #[test]
-    fn test_layer_is_not_larger_than_five_pictures_each_way() {
+    fn test_layer_is_not_larger_than_the_picture() {
         let layer = r#"<g opacity="0.5"><rect x="-9000" y="-9000" width="19000" height="19000"/>
             <path d="M0 0h1v1z"/></g>"#;
         let work = each("", layer);
-        assert!(work >= 25 * PIXELS * LAYER_PIXEL);
-        assert!(work < 50 * PIXELS * LAYER_PIXEL);
+        assert!(work >= PIXELS * LAYER_PIXEL);
+        assert!(work < 2 * PIXELS * LAYER_PIXEL);
+    }
+
+    #[test]
+    fn test_layer_of_a_filter_is_not_larger_than_five_pictures_each_way() {
+        let filter = r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>"#;
+        let far = r#"x="-9000" y="-9000" width="19000" height="19000""#;
+        let layer = |attributes: &str| format!(r#"<rect {far} {attributes}/>"#);
+        let work = each(filter, &layer(r#"filter="url(#f)""#));
+        assert!(work >= 25 * PIXELS * (LAYER_PIXEL + FILTER_PIXEL));
+        assert!(work < 50 * PIXELS * (LAYER_PIXEL + FILTER_PIXEL + PRIMITIVE_PIXEL + FLOOD_PIXEL));
+
+        // The five pictures are the same ones for a layer inside of another one, which begins at the
+        // right edge here. So only the 200 columns to the right of that are left.
+        let nested = format!(
+            r#"<g filter="url(#f)"><rect x="100" width="9" height="9"/>
+            <rect x="100" y="-9000" width="19000" height="19000" filter="url(#f)"/></g>"#
+        );
+        let work = each(filter, &nested);
+        assert!(work >= 2 * 10 * PIXELS * (LAYER_PIXEL + FILTER_PIXEL));
+        assert!(work < 2 * 15 * PIXELS * (LAYER_PIXEL + 2 * FILTER_PIXEL + PRIMITIVE_PIXEL));
     }
 
     #[test]
@@ -1251,6 +1373,8 @@ mod tests {
         assert!(one >= plain + PIXELS * MASK_PIXEL);
         assert!(mask(&SHAPE_100.repeat(5), "") >= one + 4 * SHAPE);
         assert!(mask(SHAPE_100, r#"mask="url(#a)""#) >= one + PIXELS * MASK_PIXEL);
+        let linear = mask(SHAPE_100, r#"color-interpolation="linearRGB""#);
+        assert_eq!(linear - one, PIXELS * LINEAR_MASK_PIXEL);
     }
 
     #[test]
@@ -1289,6 +1413,30 @@ mod tests {
             let runs = each(&gradient(tag, 82), thin) - each(&gradient(tag, 2), thin);
             assert!(runs >= 100 * 80 * STOP);
         }
+    }
+
+    #[test]
+    fn test_stops_between_linear_colours() {
+        let gradient = |colours: [&str; 2], space: &str| {
+            let defs = format!(
+                r#"<linearGradient id="c" color-interpolation="{space}">
+                <stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/>
+                </linearGradient>"#,
+                colours[0], colours[1]
+            );
+            each(&defs, &shape(r#"fill="url(#c)""#))
+        };
+        let plain = gradient(["black", "white"], "sRGB");
+        assert_eq!(gradient(["black", "black"], "sRGB"), plain);
+        // Between equal colours there is nothing to add.
+        assert_eq!(
+            gradient(["black", "black"], "linearRGB"),
+            plain + LINEAR_STOP
+        );
+        // `resvg` 0.51 adds more than ten stops here, and never more than 255.
+        let many = gradient(["black", "white"], "linearRGB") - plain;
+        assert!(many >= 10 * LINEAR_STOP + PIXELS * 10 * STOP / 8, "{many}");
+        assert!(many <= 256 * LINEAR_STOP + (PIXELS + 100 * 8) * 256 * STOP);
     }
 
     #[test]
@@ -1659,32 +1807,23 @@ mod tests {
                 3 * (one + LAYER_PIXEL),
             ),
         ] {
-            assert_eq!(
-                filter(part) - flood,
-                PIXELS * (weight - FLOOD_PIXEL),
-                "{part}"
+            // The tables and the inputs count beside the pixels.
+            let work = filter(part) - flood;
+            let least = PIXELS * (weight - FLOOD_PIXEL);
+            assert!(
+                (least..=least + GAMMA + 3 * INPUT).contains(&work),
+                "{part}: {work}, not {least}"
             );
         }
     }
 
     #[test]
     fn test_filters_whose_work_depends_on_their_values() {
-        let flood = filter("<feFlood/>") - PIXELS * FLOOD_PIXEL + PIXELS * INPUT_PIXEL;
-        let morphology =
-            |radius: &str| filter(&format!("<feMorphology radius='{radius}'/>")) - flood;
-        assert_eq!(
-            morphology("2"),
-            PIXELS * (MORPHOLOGY_PIXEL + 25 * MORPHOLOGY_STEP)
-        );
-        assert_eq!(
-            morphology("2 1"),
-            PIXELS * (MORPHOLOGY_PIXEL + 15 * MORPHOLOGY_STEP)
-        );
-        // It does not look beyond the region.
-        assert_eq!(
-            morphology("5000"),
-            PIXELS * (MORPHOLOGY_PIXEL + PIXELS * MORPHOLOGY_STEP)
-        );
+        let flood = filter("<feFlood/>") - PIXELS * FLOOD_PIXEL + PIXELS * INPUT_PIXEL + INPUT;
+        for radius in ["2", "2 1", "5000"] {
+            let morphology = filter(&format!("<feMorphology radius='{radius}'/>"));
+            assert_eq!(morphology - flood, PIXELS * MORPHOLOGY_PIXEL);
+        }
 
         let matrix = |attributes: &str, numbers: usize| {
             let numbers = "1 ".repeat(numbers);
@@ -1692,48 +1831,58 @@ mod tests {
                 "<feConvolveMatrix {attributes} kernelMatrix='{numbers}'/>"
             )) - flood
         };
-        assert_eq!(matrix("order='3'", 9), PIXELS * 9 * MATRIX_STEP);
-        assert_eq!(matrix("order='4 2'", 8), PIXELS * 8 * MATRIX_STEP);
-        let far = "order='250 1' targetX='249' edgeMode";
-        assert_eq!(
-            matrix(&format!("{far}='none'"), 250),
-            PIXELS * 250 * MATRIX_STEP
-        );
-        assert_eq!(
-            matrix(&format!("{far}='wrap'"), 250),
-            3 * PIXELS * 250 * MATRIX_STEP
-        );
+        let numbers = |count: u64| PIXELS * count * MATRIX_STEP + count * TABLE_VALUE;
+        assert_eq!(matrix("order='3'", 9), numbers(9));
+        assert_eq!(matrix("order='4 2'", 8), numbers(8));
+        for edge_mode in ["none", "wrap"] {
+            let far = format!("order='250 1' targetX='249' edgeMode='{edge_mode}'");
+            assert_eq!(matrix(&far, 250), numbers(250));
+        }
 
-        let turbulence = |octaves: u32| {
+        let table = |numbers: usize| {
+            let numbers = "1 ".repeat(numbers);
+            filter(&format!(
+                "<feComponentTransfer><feFuncA type='discrete' tableValues='{numbers}'/>
+                </feComponentTransfer>"
+            ))
+        };
+        assert_eq!(table(1010) - table(10), 1000 * TABLE_VALUE);
+
+        let turbulence = |octaves: &str| {
             filter(&format!(
                 "<feTurbulence baseFrequency='0.1' numOctaves='{octaves}'/>"
             ))
         };
-        assert_eq!(turbulence(9) - turbulence(1), 8 * PIXELS * OCTAVE);
-        assert!(turbulence(0) >= TURBULENCE);
-        // This does not overflow.
-        assert!(turbulence(u32::MAX) > u64::from(u32::MAX) * PIXELS);
+        assert_eq!(turbulence("9") - turbulence("1"), 8 * PIXELS * OCTAVE);
+        assert!(turbulence("0") >= TURBULENCE);
+        assert_eq!(turbulence("-5"), turbulence("1"));
+        assert_eq!(turbulence("4294967295"), turbulence("24"));
     }
 
     #[test]
-    fn test_pictures_and_names_in_filters() {
+    fn test_pictures_and_many_parts_in_filters() {
         let image = filter(r##"<feImage xlink:href="#ten"/>"##);
         assert!(image >= filter("<feFlood/>") + 10 * (SHAPE + PIXELS * OPAQUE.pixel));
 
-        // Each part looks for the first one through all those before it.
-        let named = |parts: usize| {
-            let part = r#"<feOffset in="abc" dx="1" result="other"/>"#.repeat(parts);
-            filter(&format!(r#"<feFlood result="abc"/>{part}"#))
-        };
-        let (second, last) = (named(2) - named(1), named(11) - named(10));
-        assert_eq!(last - second, 9 * (NAME + 3));
+        // The place for the result of each part is looked for among those before it.
+        let parts = |parts: usize| filter(&r#"<feOffset dx="1"/>"#.repeat(parts));
+        let (second, last) = (parts(2) - parts(1), parts(11) - parts(10));
+        assert_eq!(last - second, 9 * EARLIER_PART);
+    }
 
-        // The name of each part is copied, also if nothing uses it.
-        let result = |length: usize| {
-            let name = "a".repeat(length);
-            filter(&format!(r#"<feFlood result="{name}"/>"#))
+    #[test]
+    fn test_filter_counts_also_if_nothing_of_it_can_be_seen() {
+        let work = |parts: usize| {
+            let parts = "<feTurbulence/>".repeat(parts);
+            // The second filter works on the layer of the first one, which its region is not on.
+            let defs = format!(
+                r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>
+                <filter id="g" filterUnits="userSpaceOnUse" x="900" y="900" width="9" height="9">
+                {parts}</filter>"#
+            );
+            each(&defs, &shape(r#"filter="url(#f) url(#g)""#))
         };
-        assert_eq!(result(1010) - result(10), 1000 * NAME_BYTE);
+        assert!(work(11) - work(1) >= 10 * TURBULENCE);
     }
 
     #[test]
@@ -1756,7 +1905,7 @@ mod tests {
 
     #[test]
     fn test_real_pictures_are_far_below_the_limit() {
-        let options = Arc::new(Options::default());
+        let options = Options::default();
         for (name, source) in [
             (
                 "a map",
@@ -1779,7 +1928,7 @@ mod tests {
             ),
             ("icons", icon_sheet().as_bytes()),
         ] {
-            let tree = Tree::from_data(source, &options).unwrap();
+            let tree = Tree::from_data(source, &options, &Resolvers::default()).unwrap();
             let size = tree.size();
             // In a small picture all the lines are close together.
             for side in [16.0, 200.0, 2000.0] {
