@@ -107,9 +107,9 @@ impl BlockedDays {
         }
         self.days.clear();
         self.changed = false;
-        if let Some(file) = self.file.as_ref().filter(|_| !self.unreadable)
-            && let Err(error) = std::fs::remove_file(file)
-            && error.kind() != io::ErrorKind::NotFound
+        if let Some(file) = self.file.as_ref().filter(|_| !self.unreadable) &&
+            let Err(error) = std::fs::remove_file(file) &&
+            error.kind() != io::ErrorKind::NotFound
         {
             eprintln!("preck-shell: the count of blocked requests was not removed: {error}");
         }
