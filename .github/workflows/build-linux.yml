@@ -390,8 +390,15 @@ jobs:
         run: |
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
+          # The window wrote what websites keep when it closed (issue #1126).
+          test -s "$profile/websites/cookie_jar.json"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-restarted --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-restarted.png"
+          # The same folder as the account's: the tabs come back without --profile (issue #1126).
+          export XDG_DATA_HOME="$RUNNER_TEMP/preck-account"
+          mkdir -p "$XDG_DATA_HOME"
+          cp -r "$profile" "$XDG_DATA_HOME/web-browser"
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash etc/ci/check-tabs-without-profile.sh target/debug/preck-shell
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -929,6 +936,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
 
+      # What websites keep from one run of the window to the next (issue #1126, docs/checks.md):
+      # a cookie with an expiry date and `localStorage` are there, a session cookie is not, and
+      # clearing reaches what an earlier run left. It needs no display.
+      - name: What websites keep for the next run (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test kept_page
+
       # The page test of the setting that asks websites for less motion (issue #852,
       # docs/checks.md): what a page and its frames are told, with the setting on and off and
       # changed while they are open. It needs no display.
@@ -1009,6 +1026,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test permission_page
+
+      # A second start on a folder that a window holds hands its address over and ends (issue
+      # #1126, docs/checks.md). The test stands for the first window; no display is needed.
+      - name: A second start hands over its address (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test second_start
 
       # The search field of the settings page holds a long text in one line, inside the field, with
       # its end in view (issue #548). The field is laid out as the window lays it out; no display
