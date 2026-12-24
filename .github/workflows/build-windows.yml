@@ -1229,6 +1229,9 @@ jobs:
           $added = Import-Certificate -FilePath components\net\tests\certificates\root.crt -CertStoreLocation Cert:\LocalMachine\Root
           "PRECK_TEST_ROOT_THUMBPRINT=$($added.Thumbprint)" >> $env:GITHUB_ENV
 
+      # Issue #879: a test has now and then stood still until nextest ended it (here after 60
+      # seconds, .config/nextest.toml). While the tests run, the call stacks of a test that has run for 12
+      # seconds, and of its content processes, are read, and kept if it did not then end by itself.
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
@@ -1236,8 +1239,26 @@ jobs:
           NEXTEST_RETRIES: 3
           PRECK_TEST_ROOT_INSTALLED: 1
         run: |
+          $stacks = "$env:RUNNER_TEMP\test-stacks"
+          New-Item -ItemType Directory -Force $stacks | Out-Null
+          $watcher = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\etc\ci\hang_stacks.ps1", '-Watch', '-Tests', "$PWD\target\debug\deps", '-After', '12', '-Folder', $stacks
           .\mach test-unit --nextest-profile ci
-          if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+          $code = $LASTEXITCODE
+          New-Item -ItemType File "$stacks\stop" | Out-Null
+          $watcher | Wait-Process -Timeout 90 -ErrorAction SilentlyContinue
+          if ($code -ne 0) { throw 'mach test-unit failed' }
+
+      - name: The call stacks of a unit test that stood still (issue 879)
+        if: ${{ always() && matrix.group == 'unit' }}
+        run: |
+          $folder = "$env:RUNNER_TEMP\test-stacks"
+          if (-not (Test-Path "$folder\watching.log")) { 'The watcher was not started.'; return }
+          Get-Content "$folder\watching.log"
+          Get-ChildItem $folder -Filter 'stacks-*.txt' | ForEach-Object {
+            "::warning::A unit test seemed to stand still: call stacks are in $($_.Name), below."
+            "--- $($_.Name)"
+            Get-Content $_.FullName
+          }
 
       # A retry keeps a run green, so the tests that needed one are named (issue #879).
       - name: Name the tests that passed only on a retry (etc\ci\flaky_tests.py)
@@ -1426,7 +1447,7 @@ jobs:
           @"
           Test build of the browser's Windows programs (not for everyday use)
 
-          Built from commit $env:GITHUB_SHA of https://github.com/Preckster/project-sisu
+          Built from commit $env:GITHUB_SHA of https://github.com/preck-dev/project-sisu
           by run $env:GITHUB_RUN_ID of the Windows build and test check.
 
           These programs are unsigned. Windows may say "Windows protected your PC"
