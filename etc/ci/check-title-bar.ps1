@@ -265,6 +265,55 @@ try {
     $global:LASTEXITCODE = 0
 }
 
+# A page in a minimised window (issue #990): it is hidden, it is shown again when the window
+# comes back, and it gets no resize. The page writes what it is told into its title, which is in
+# the window's title.
+$page = Join-Path ([System.IO.Path]::GetTempPath()) 'preck-minimised.html'
+Set-Content -Path $page -Encoding ascii -Value @'
+<!doctype html><title>loading</title><script>
+var told = [];
+function say() { document.title = 'P:' + document.visibilityState + ':' + told.join() + ':'; }
+document.addEventListener('visibilitychange', () => { told.push(document.visibilityState); say(); });
+addEventListener('resize', () => { told.push('resize'); say(); });
+addEventListener('load', say);
+</script>
+'@
+
+function Title-Of {
+    $script:process.Refresh()
+    return $script:process.MainWindowTitle
+}
+
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x600', ([Uri]$page).AbsoluteUri -RedirectStandardError $script:errors -PassThru
+try {
+    # A debug build takes a while to open its window.
+    & $Uia --pid $script:process.Id --wait 120 expect Button Minimize
+    Check ($LASTEXITCODE -eq 0) 'the window on the page is open'
+    Check (Until { (Title-Of) -like '*P:visible:*' }) "the page is visible as the window opens: $(Title-Of)"
+    $script:hwnd = $script:process.MainWindowHandle
+    [void][Title]::SetForegroundWindow($script:hwnd)
+    # What the page is told while the window opens does not count.
+    Start-Sleep -Seconds 3
+    $before = [regex]::Match((Title-Of), 'P:visible:([^:]*):').Groups[1].Value
+    $hidden = (@($before -split ',' | Where-Object { $_ }) + 'hidden') -join ','
+
+    [void][Title]::ShowWindow($script:hwnd, 6)
+    Check (Until { [Title]::IsIconic($script:hwnd) }) 'the window is minimised'
+    Check (Until { (Title-Of).Contains("P:hidden:${hidden}:") }) "minimised, the page is hidden and not resized: $(Title-Of)"
+    Start-Sleep -Seconds 2
+    [void][Title]::ShowWindow($script:hwnd, 9)
+    [void][Title]::SetForegroundWindow($script:hwnd)
+    Check (Until { (Title-Of).Contains("P:visible:${hidden},visible:") }) "restored, the page is visible: $(Title-Of)"
+    Start-Sleep -Seconds 2
+    Check ((Title-Of).Contains("P:visible:${hidden},visible:")) "and was told no more, no resize: $(Title-Of)"
+} finally {
+    if (-not $script:process.HasExited) {
+        & taskkill.exe /PID $script:process.Id /T /F 2>&1 | Out-Null
+    }
+    Get-Content $script:errors -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "preck-shell: $_" }
+    $global:LASTEXITCODE = 0
+}
+
 if ($script:failed -gt 0) {
     Write-Host "check-title-bar: $script:failed step(s) failed"
     exit 1

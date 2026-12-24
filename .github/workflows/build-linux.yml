@@ -935,6 +935,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test location_system_page
 
+      # The page test of a minimised window (issue #990, docs/checks.md): the page is told that it
+      # is hidden and keeps its size, no tab is shown meanwhile, and it is shown again. It needs
+      # no display.
+      - name: A page in a minimised window (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test minimised_page
+
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
       # and after it was allowed ("Always allow", and again after the window is started again from
