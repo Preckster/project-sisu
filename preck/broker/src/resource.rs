@@ -1158,7 +1158,10 @@ pub(crate) fn late_keeping_alive(
         };
         if !builder.keep_alive ||
             builder.mode == RequestMode::Navigate ||
-            builder.body.as_ref().is_some_and(|body| body.kept().is_none()) ||
+            builder
+                .body
+                .as_ref()
+                .is_some_and(|body| body.kept().is_none()) ||
             passed_on.get() >= MOST_LATE_KEEP_ALIVE
         {
             return true;
