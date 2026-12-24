@@ -172,7 +172,8 @@ impl InlineSvgPictures {
     }
 
     /// The `<svg>` elements whose picture was made from something that has changed since. The
-    /// inline SVGs that the last reflow has styled anew are in `restyled`.
+    /// inline SVGs that the last reflow has styled anew are in `restyled`. They were updated
+    /// already.
     pub(crate) fn find_outdated(
         &self,
         no_gc: &NoGC,
@@ -205,7 +206,8 @@ impl InlineSvgPictures {
         let used = self.used.borrow();
         let mut seen = FxHashSet::default();
         candidates.retain(|svg| {
-            seen.insert(svg.upcast::<Node>().to_opaque()) && svg.has_outdated_picture(no_gc, &used)
+            let node = svg.upcast::<Node>().to_opaque();
+            seen.insert(node) && svg.has_outdated_picture(no_gc, &used, restyled.contains(&node))
         });
         candidates
     }

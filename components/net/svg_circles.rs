@@ -24,14 +24,20 @@ use rustc_hash::{FxHashMap, FxHashSet};
 const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
-/// The number of bytes at which a source gets no more copies. Symbols that all use each other have
-/// more ways through them than there is memory. A `<use>` whose copy is missing shows nothing.
+/// The largest number of bytes that the new source may have. Symbols that all use each other have
+/// more ways through them than there is memory, and what is short in the document, such as a prefix
+/// that stands for a long namespace, can be written out in many places.
 const MAX_SOURCE: usize = 16 * 1024 * 1024;
 
-/// The largest number of elements that all the ways to the copies have together.
+/// The largest number of elements that all the ways to the copies have together. A `<use>` whose
+/// copy is missing shows nothing.
 const MAX_WAY_ELEMENTS: usize = 1_000_000;
 
-/// The source of `document` without circles, or `None` if there is none in it.
+/// The largest number of elements that all the [`CircleUse::inside`] have together.
+const MAX_INSIDE_ELEMENTS: usize = 1_000_000;
+
+/// The source of `document` without circles, or `None` if there is none in it, or if it would take
+/// too much memory. `usvg` then gets the document as it is, and refuses it if it has a long circle.
 pub(crate) fn without_circles(document: &Document, max_depth: u32) -> Option<String> {
     const END: &str = "</svg>";
     let root = document.root_element();
@@ -45,17 +51,13 @@ pub(crate) fn without_circles(document: &Document, max_depth: u32) -> Option<Str
         pending: VecDeque::new(),
         way_elements: 0,
     };
-    writer.write(root, None, &[]);
+    writer.write(root, None, &[])?;
     writer.source.truncate(writer.source.len() - END.len());
     writer.source.push_str("<defs>");
     while let Some(copy) = writer.pending.pop_front() {
-        if writer.source.len() > MAX_SOURCE {
-            warn!("The elements of an SVG use each other in too many ways");
-            break;
-        }
         let name = writer.names[&copy].clone();
         let element = document.get_node(copy.element)?;
-        writer.write(element, Some(&name), &copy.way);
+        writer.write(element, Some(&name), &copy.way)?;
     }
     writer.source.push_str("</defs>");
     writer.source.push_str(END);
@@ -114,6 +116,7 @@ impl Circles {
 
         let used: FxHashSet<NodeId> = targets.values().copied().collect();
         let mut uses = FxHashMap::default();
+        let mut inside_elements = 0;
         for (element, target) in targets {
             let mut inside = Vec::new();
             for (depth, ancestor) in document.get_node(element)?.ancestors().enumerate() {
@@ -126,6 +129,11 @@ impl Circles {
                     return None;
                 }
                 if used.contains(&ancestor.id()) {
+                    inside_elements += 1;
+                    if inside_elements > MAX_INSIDE_ELEMENTS {
+                        warn!("Too many <use> elements of an SVG are deep inside of its circles");
+                        return None;
+                    }
                     inside.push(ancestor.id());
                 }
             }
@@ -260,8 +268,9 @@ impl Writer {
     }
 
     /// Write an element with everything in it. A copy gets an id of its own, and the elements in it
-    /// have none: what refers to them means the originals.
-    fn write(&mut self, element: Node, copy_id: Option<&str>, way: &[NodeId]) {
+    /// have none: what refers to them means the originals. Returns `None` if the source gets too
+    /// large.
+    fn write(&mut self, element: Node, copy_id: Option<&str>, way: &[NodeId]) -> Option<()> {
         enum Step<'a, 'input> {
             /// A node, and the namespace of its parent if that is written.
             Node(Node<'a, 'input>, Option<&'a str>),
@@ -274,14 +283,14 @@ impl Writer {
             let (node, parent_namespace) = match step {
                 Step::Node(node, parent_namespace) => (node, parent_namespace),
                 Step::End(name) => {
-                    self.source.push_str("</");
-                    self.source.push_str(name);
-                    self.source.push('>');
+                    self.push("</")?;
+                    self.push(name)?;
+                    self.push(">")?;
                     continue;
                 },
             };
             if node.is_text() {
-                self.push_escaped(node.text().unwrap_or_default());
+                self.push_escaped(node.text().unwrap_or_default())?;
                 continue;
             }
             if !node.is_element() {
@@ -290,15 +299,15 @@ impl Writer {
 
             let element_name = node.tag_name().name();
             let namespace = node.tag_name().namespace().unwrap_or_default();
-            self.source.push('<');
-            self.source.push_str(element_name);
+            self.push("<")?;
+            self.push(element_name)?;
             if parent_namespace != Some(namespace) {
-                self.push_attribute("xmlns", namespace);
+                self.push_attribute("xmlns", namespace)?;
             }
             if node == element {
-                self.push_attribute("xmlns:xlink", XLINK_NAMESPACE);
+                self.push_attribute("xmlns:xlink", XLINK_NAMESPACE)?;
                 if let Some(id) = copy_id {
-                    self.push_attribute("id", id);
+                    self.push_attribute("id", id)?;
                 }
             }
             let is_in_circle = self.circles.uses.contains_key(&node.id());
@@ -315,12 +324,12 @@ impl Writer {
                 if name == "href" && is_in_circle {
                     continue;
                 }
-                self.push_attribute(&format!("{prefix}{name}"), attribute.value());
+                self.push_attribute(&format!("{prefix}{name}"), attribute.value())?;
             }
             if is_in_circle && let Some(name) = self.name_of_copy(node.id(), way) {
-                self.push_attribute("href", &format!("#{name}"));
+                self.push_attribute("href", &format!("#{name}"))?;
             }
-            self.source.push('>');
+            self.push(">")?;
             steps.push(Step::End(element_name));
             steps.extend(
                 node.children()
@@ -328,25 +337,40 @@ impl Writer {
                     .map(|child| Step::Node(child, Some(namespace))),
             );
         }
+        Some(())
     }
 
-    fn push_attribute(&mut self, name: &str, value: &str) {
-        self.source.push(' ');
-        self.source.push_str(name);
-        self.source.push_str("=\"");
-        self.push_escaped(value);
-        self.source.push('"');
+    fn push_attribute(&mut self, name: &str, value: &str) -> Option<()> {
+        self.push(" ")?;
+        self.push(name)?;
+        self.push("=\"")?;
+        self.push_escaped(value)?;
+        self.push("\"")
     }
 
-    fn push_escaped(&mut self, text: &str) {
-        for character in text.chars() {
-            match character {
-                '&' => self.source.push_str("&amp;"),
-                '<' => self.source.push_str("&lt;"),
-                '>' => self.source.push_str("&gt;"),
-                '"' => self.source.push_str("&quot;"),
-                _ => self.source.push(character),
-            }
+    fn push_escaped(&mut self, text: &str) -> Option<()> {
+        let mut rest = text;
+        while let Some(index) = rest.find(['&', '<', '>', '"']) {
+            self.push(&rest[..index])?;
+            self.push(match rest.as_bytes()[index] {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                _ => "&quot;",
+            })?;
+            rest = &rest[index + 1..];
         }
+        self.push(rest)
+    }
+
+    /// Everything that is written from the document goes through here, so that nothing gets past
+    /// the limit.
+    fn push(&mut self, text: &str) -> Option<()> {
+        if self.source.len() + text.len() > MAX_SOURCE {
+            warn!("An SVG gets too large without the circles of its <use> elements");
+            return None;
+        }
+        self.source.push_str(text);
+        Some(())
     }
 }

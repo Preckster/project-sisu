@@ -261,8 +261,15 @@ impl SVGSVGElement {
 
     /// Whether the page has changed something that the current picture was made from. Of the styles
     /// only those of used elements in an inline SVG that the last reflow has styled anew are taken
-    /// into account. An element whose update was put off counts as outdated.
-    pub(crate) fn has_outdated_picture(&self, no_gc: &NoGC, used_ids: &UsedIds) -> bool {
+    /// into account, and not if this element `is_restyled` itself: then it was already compared
+    /// with them. A second update would let go of the old picture before the new one is ready. An
+    /// element whose update was put off counts as outdated.
+    pub(crate) fn has_outdated_picture(
+        &self,
+        no_gc: &NoGC,
+        used_ids: &UsedIds,
+        is_restyled: bool,
+    ) -> bool {
         if self.cached_serialized_data_url.borrow().is_none() {
             return false;
         }
@@ -277,7 +284,8 @@ impl SVGSVGElement {
         content.used.iter().any(|(id, used)| {
             let used_id = used_ids.get(id);
             let now = used_id.and_then(|used_id| used_id.element_outside_of(this_svg));
-            used.as_ref() != now || (now.is_some() && used_id.is_some_and(UsedId::is_restyled))
+            used.as_ref() != now ||
+                (!is_restyled && now.is_some() && used_id.is_some_and(UsedId::is_restyled))
         })
     }
 

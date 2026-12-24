@@ -63,17 +63,39 @@ impl WebViewDelegate for LateImage {
     }
 }
 
-/// Only the style of a symbol changes. The SVG that uses it shows its old picture until the new one
-/// is ready, which takes many frames here because of the noise, and never nothing.
+/// Only the style of a symbol changes, and not that of the SVG that uses it.
 #[test]
 fn test_old_picture_stays_until_the_new_one_is_ready() {
+    check_old_picture_stays(".mark { fill: red } .changed .mark { fill: blue }");
+}
+
+/// The symbol and the SVG that uses it inherit the color that changes, as with a dark theme.
+#[test]
+fn test_old_picture_stays_when_an_inherited_color_changes() {
+    check_old_picture_stays(
+        "html { color: red } .mark { fill: currentColor } .changed { color: blue }",
+    );
+}
+
+/// The style of a symbol changes, and with it another one of the SVG that uses it.
+#[test]
+fn test_old_picture_stays_when_the_svg_is_styled_anew_with_its_symbol() {
+    check_old_picture_stays(
+        ".mark { fill: red } .changed .mark { fill: blue } .changed svg { stroke-width: 2 }",
+    );
+}
+
+/// With these styles, a symbol turns from red to blue when the root element gets the class
+/// `changed`. The SVG that uses it shows its old picture until the new one is ready, which takes
+/// many frames here because of the noise, and never nothing.
+fn check_old_picture_stays(styles: &str) {
     let servo_test = ServoTest::new();
     // The box that moves makes a new frame each time.
-    let url = Url::parse(
+    let url = Url::parse(&format!(
         "data:text/html,<!DOCTYPE html>\
          <style>\
-           body { margin: 0 } .mark { fill: red } .changed .mark { fill: blue }\
-           div { position: absolute; top: 400px; height: 10px; background: green }\
+           body {{ margin: 0 }} {styles}\
+           div {{ position: absolute; top: 400px; height: 10px; background: green }}\
          </style>\
          <svg width='0' height='0' style='position: absolute'><symbol id='mark'>\
            <rect class='mark' width='100' height='300'/>\
@@ -86,12 +108,12 @@ fn test_old_picture_stays_until_the_new_one_is_ready() {
          <div></div>\
          <script>\
            let frames = 0;\
-           (function move() {\
+           (function move() {{\
              document.querySelector('div').style.width = (++frames & 63) + 'px';\
              requestAnimationFrame(move);\
-           })();\
-         </script>",
-    )
+           }})();\
+         </script>"
+    ))
     .unwrap();
     let colors = Rc::new(FrameColors::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())

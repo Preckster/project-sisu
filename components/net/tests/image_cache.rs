@@ -1034,6 +1034,55 @@ fn test_svg_with_very_many_ways_through_its_circles_comes_to_an_end() {
     }
 }
 
+/// An SVG with this content and a circle that only `svg_circles.rs` can take out: without its new
+/// source, the drawing is not shown.
+fn svg_with_circle(content: &str) -> Vec<u8> {
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \
+         width='40' height='10'>{CIRCLE_OF_THREE}<use href='#first'/>{content}</svg>"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn test_svg_circle_does_not_multiply_a_long_namespace() {
+    // Without the prefix, each of the elements has the whole address.
+    let svg = |address: usize, elements: usize| {
+        svg_with_circle(&format!(
+            "<g xmlns:p='{}'>{}</g>",
+            "u".repeat(address),
+            "<p:a/>".repeat(elements)
+        ))
+    };
+    assert!(is_svg_shown(&svg(100, 100)));
+    // 63 kB that would become 30 MB.
+    assert!(!is_svg_shown(&svg(3_000, 10_000)));
+}
+
+#[test]
+fn test_svg_circle_does_not_multiply_escaped_characters() {
+    let svg = |marks: usize| svg_with_circle(&format!("<desc>{}</desc>", "\"".repeat(marks)));
+    assert!(is_svg_shown(&svg(1_000)));
+    // 3 MB that would become 18 MB.
+    assert!(!is_svg_shown(&svg(3_000_000)));
+}
+
+#[test]
+fn test_svg_with_too_many_uses_deep_inside_of_a_circle_is_broken() {
+    // All 450 elements around a `<use>` are used, and are kept for it.
+    let svg = |uses: usize| {
+        let elements: String = (0..450).map(|i| format!("<g id='g{i}'>")).collect();
+        let uses_of_all: String = (0..450).map(|i| format!("<use href='#g{i}'/>")).collect();
+        svg_with_circle(&format!(
+            "{elements}{uses_of_all}{}{}",
+            "<use href='#g0'/>".repeat(uses),
+            "</g>".repeat(450)
+        ))
+    };
+    assert!(is_svg_shown(&svg(500)));
+    assert!(!is_svg_shown(&svg(2_500)));
+}
+
 /// Load an SVG at `url`, and wait until it is there.
 fn load_svg(
     cache: &Arc<dyn ImageCache>,
