@@ -243,7 +243,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
 - Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules), `step5-all-sites.tsv` (before and after) and `step5-kernels.tsv` (hot loops).
-- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv` and `step5-release-counted.tsv`.
+- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv`, `step5-release-counted.tsv` and `step5-reading-counted.tsv`.
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -562,6 +562,30 @@ One job on 24 December 2026, all builds with fat link-time optimisation and one 
 - `simple-opcodes` and `lean-calls` were not merged when this was written.
 
 The file is `step5-release-counted.tsv`. Its column `config` says `dev`, `base`, `v2` and `calls` for the columns above, and `v1` for `simple-opcodes` without captured variables.
+
+### Step 5, two small topics for reading scripts
+
+Counted in the same way on 24 December 2026, on a newer state of the fork (`preck-0.22` at `f1a78756`, which has the three topics of the first step above, but not `simple-opcodes` and `lean-calls`). So the sums must not be compared with those of the table before. Instructions in millions:
+
+| Position | Before | `regexp-check` alone | `name-lists` alone | Both |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2,845 | -0.3% | -1.8% | -2.0% |
+| 53 | 2,389 | -1.4% | -3.6% | -5.0% |
+| 119 | 3,806 | -1.0% | -4.2% | -4.9% |
+| 129 | 3,636 | -1.1% | -2.5% | -3.5% |
+| 135 | 21,833 | -1.9% | -1.0% | -2.8% |
+| 171 | 8,124 | -0.3% | -0.4% | -0.7% |
+| 173 | 4,183 | 0.0% | -0.6% | -0.7% |
+| 175 | 21,553 | -0.3% | -0.9% | -1.3% |
+| 184 | 9,725 | -0.4% | -1.3% | -1.9% |
+| All added up | 78,094 | -0.8% | -1.3% | **-2.1%** |
+| Mean of the sites | | -0.7% | -1.8% | -2.5% |
+
+- **`regexp-check`:** a pattern is tested without the flag `i`, because the rules of its grammar do not depend on it and the test looked up every letter in a table.
+- **`name-lists`:** the lists of declared names answer at once whether they have a name; they were searched from the front.
+- Neither was merged when this was written.
+
+The file is `step5-reading-counted.tsv`. Its column `config` says `dev`, `recheck`, `names` and `two` for the columns above.
 
 ### A step back that the counts did not show: the stack of a worker
 
