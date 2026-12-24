@@ -100,6 +100,20 @@ const WORKERS: Files = &[
         "/again.js",
         "for (;;) { try { importScripts('/never.js') } catch (error) {} }",
     ),
+    // Has closed itself, so whoever ends it finds the closing flag set already.
+    ("/closes-import.js", "close(); importScripts('/never.js')"),
+    (
+        "/closes-xhr.js",
+        "close(); const request = new XMLHttpRequest();\
+         request.open('GET', '/never.js', false); request.send();",
+    ),
+    // Goes on for a while after the load fails, unless its script is aborted.
+    (
+        "/closes-goes-on.js",
+        "close(); try { importScripts('/never.js') } catch (error) {}\
+         const until = Date.now() + 500; while (Date.now() < until) {}\
+         new BroadcastChannel('went-on').postMessage('went on')",
+    ),
     (
         "/timeout.js",
         "const request = new XMLHttpRequest(); request.open('GET', '/never.js', false);\
@@ -374,6 +388,64 @@ fn test_close_a_tab_while_its_worker_imports_a_script() {
 #[test]
 fn test_close_a_tab_while_its_worker_sends_a_synchronous_request() {
     close_a_tab_while_its_worker_loads("/xhr.js");
+}
+
+#[test]
+fn test_shutdown_while_a_closed_worker_imports_a_script() {
+    shut_down_while_a_worker_loads(WORKERS, &start("/closes-import.js"));
+}
+
+#[test]
+fn test_shutdown_while_a_closed_worker_sends_a_synchronous_request() {
+    shut_down_while_a_worker_loads(WORKERS, &start("/closes-xhr.js"));
+}
+
+#[test]
+fn test_shutdown_while_a_closed_shared_worker_imports_a_script() {
+    shut_down_while_a_worker_loads(WORKERS, "new SharedWorker('/closes-import.js'); 'started'");
+}
+
+#[test]
+fn test_terminate_a_closed_worker_that_imports_a_script() {
+    terminate_a_worker_that_loads("/closes-import.js");
+}
+
+#[test]
+fn test_terminate_a_closed_worker_that_sends_a_synchronous_request() {
+    terminate_a_worker_that_loads("/closes-xhr.js");
+}
+
+#[test]
+fn test_close_a_tab_while_its_closed_worker_imports_a_script() {
+    close_a_tab_while_its_worker_loads("/closes-import.js");
+}
+
+#[test]
+fn test_close_a_tab_while_its_closed_worker_sends_a_synchronous_request() {
+    close_a_tab_while_its_worker_loads("/closes-xhr.js");
+}
+
+/// `terminate()` aborts the script of a worker that has closed itself, too.
+#[test]
+fn test_terminate_aborts_the_script_of_a_closed_worker() {
+    let browser = Browser::new(WORKERS, 20);
+    browser.run(
+        &browser.webview,
+        "new BroadcastChannel('went-on').onmessage = event => document.title = event.data;\
+         window.worker = new Worker('/closes-goes-on.js'); 'started'",
+    );
+    browser.wait_until_a_worker_asks();
+    browser.run(&browser.webview, "window.worker.terminate(); 'ended'");
+    browser.wait_until_the_request_is_cancelled();
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(2) {
+        assert_eq!(
+            browser.run(&browser.webview, "document.title"),
+            JSValue::String("page".into()),
+            "the script went on"
+        );
+    }
+    browser.shut_down();
 }
 
 /// With no session history kept, leaving a page discards it, and ends its worker.

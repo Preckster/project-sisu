@@ -17,6 +17,9 @@ pub(crate) struct AutoCloseWorker {
     /// <https://html.spec.whatwg.org/multipage/#dom-workerglobalscope-closing>
     #[conditional_malloc_size_of]
     pub(super) closing: Arc<AtomicBool>,
+    /// Set before the thread is joined, see `WorkerGlobalScope::is_told_to_end`.
+    #[conditional_malloc_size_of]
+    pub(super) told_to_end: Arc<AtomicBool>,
     #[conditional_malloc_size_of]
     pub(super) animation_frame_provider_supported: Arc<AtomicBool>,
     /// A handle to join on the worker thread.
@@ -39,6 +42,7 @@ impl Drop for AutoCloseWorker {
     fn drop(&mut self) {
         // Step 1. Set the worker's `WorkerGlobalScope` object's closing flag to true.
         self.closing.store(true, Ordering::SeqCst);
+        self.told_to_end.store(true, Ordering::SeqCst);
         if let Some(control) = &self.shared_worker_control {
             control.wake_waiters();
         }

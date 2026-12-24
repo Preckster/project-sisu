@@ -2041,6 +2041,7 @@ impl GlobalScope {
     pub(crate) fn track_worker(
         &self,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         join_handle: JoinHandle<()>,
         control_sender: Sender<DedicatedWorkerControlMsg>,
@@ -2050,6 +2051,7 @@ impl GlobalScope {
             .borrow_mut()
             .push(AutoCloseWorker {
                 closing,
+                told_to_end,
                 animation_frame_provider_supported,
                 join_handle: Some(join_handle),
                 control_sender,

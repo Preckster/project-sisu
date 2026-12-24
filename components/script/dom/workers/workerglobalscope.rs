@@ -340,8 +340,10 @@ pub(crate) struct WorkerGlobalScope {
     worker_url: DomRefCell<ServoUrl>,
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
-    /// The worker's script called `close()`. It runs on to the end of its task, loads included.
-    closed_by_script: Cell<bool>,
+    /// Set by whoever ends this worker. `close()`, called by its script, does not set it: the task
+    /// runs on to its end, loads included.
+    #[conditional_malloc_size_of]
+    told_to_end: Arc<AtomicBool>,
     execution_ready: AtomicBool,
     #[ignore_malloc_size_of = "Defined in js"]
     runtime: DomRefCell<Option<Runtime>>,
@@ -440,6 +442,7 @@ impl WorkerGlobalScope {
         runtime: Runtime,
         devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         insecure_requests_policy: InsecureRequestsPolicy,
         font_context: Arc<FontContext>,
@@ -479,7 +482,7 @@ impl WorkerGlobalScope {
             worker_type,
             worker_url: DomRefCell::new(worker_url),
             closing: closing.clone(),
-            closed_by_script: Cell::new(false),
+            told_to_end,
             execution_ready: AtomicBool::new(false),
             runtime: DomRefCell::new(Some(runtime)),
             location: Default::default(),
@@ -622,17 +625,8 @@ impl WorkerGlobalScope {
     }
 
     /// Whether someone else ends this worker: they join its thread, so it must not go on waiting.
-    ///
-    /// A worker that called `close()` itself is not told apart if it is also ended later.
     pub(crate) fn is_told_to_end(&self) -> bool {
-        self.is_closing() && !self.closed_by_script.get()
-    }
-
-    /// The `close()` that the worker's script calls.
-    pub(crate) fn close_by_script(&self) {
-        if self.close() {
-            self.closed_by_script.set(true);
-        }
+        self.told_to_end.load(Ordering::SeqCst)
     }
 
     pub(crate) fn is_execution_ready(&self) -> bool {
@@ -1297,9 +1291,7 @@ impl WorkerGlobalScope {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#close-a-worker>
-    ///
-    /// Returns whether the worker was not closing before.
-    pub(crate) fn close(&self) -> bool {
+    pub(crate) fn close(&self) {
         // Step 1. Discard any tasks that have been added to workerGlobal's relevant
         // agent's event loop's task queues.
         //
@@ -1310,8 +1302,9 @@ impl WorkerGlobalScope {
 
         // Step 2. Set workerGlobal's closing flag to true. (This prevents any
         // further tasks from being queued.)
-        let first = !self.closing.swap(true, Ordering::SeqCst);
-        if first && let Some(shared) = self.downcast::<SharedWorkerGlobalScope>() {
+        if !self.closing.swap(true, Ordering::SeqCst) &&
+            let Some(shared) = self.downcast::<SharedWorkerGlobalScope>()
+        {
             shared.notify_closing();
         }
         if let Some(control) = self.shared_worker_control() {
@@ -1328,7 +1321,6 @@ impl WorkerGlobalScope {
         if let Some(factory) = self.upcast::<GlobalScope>().indexeddb_factory() {
             factory.abort_pending_upgrades_and_close_databases();
         }
-        first
     }
 }
 
