@@ -22,7 +22,7 @@ use crate::group_row::{self, Hit, Sizes, Strip};
 use crate::permission::Kind;
 use crate::tab::Closed;
 use crate::tab::group::GroupId;
-use crate::{group_view, title_bar};
+use crate::{data_folder, group_view, title_bar};
 
 /// What stands on a tab, given what its page is using now.
 fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
@@ -162,6 +162,7 @@ impl App {
             notice: self.notice.swap_page(other.notice),
             notice_shown: std::mem::replace(&mut self.notice_shown, other.notice_shown),
             load: std::mem::replace(&mut self.load, other.load),
+            load_began_at: std::mem::replace(&mut self.load_began_at, other.load_began_at),
             loaded_at: std::mem::replace(&mut self.loaded_at, other.loaded_at),
             panel_closed_by_page: std::mem::replace(
                 &mut self.panel_closed_by_page,
@@ -316,6 +317,52 @@ impl App {
         } else {
             Task::none()
         }
+    }
+
+    /// Opens what second starts of the program handed over (rule DF5): each in a new tab, and
+    /// the window asks to be in front.
+    pub(super) fn take_second_starts(&mut self) -> Task<Message> {
+        if !self.options.takes_second_starts || self.engine.is_none() {
+            return Task::none();
+        }
+        let Some(folder) = self.options.profile.clone() else {
+            return Task::none();
+        };
+        let addresses = data_folder::take_requests(&folder);
+        if addresses.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for address in addresses {
+            tasks.push(self.open_tab(None, true));
+            if address.is_empty() {
+                tasks.push(self.set_focus(Focus::Address));
+            } else {
+                // What the command line would refuse is refused here too, and not searched for
+                // as words typed in the field are.
+                match parse_address(&address) {
+                    Ok(_) => {
+                        self.tabs.active_mut().address = address;
+                        tasks.push(self.submit_address());
+                    },
+                    Err(error @ AddressError::CannotOpen(_)) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        self.notice.sent_to(address);
+                    },
+                    Err(error) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        let tab = self.tabs.active_mut();
+                        tab.address = address;
+                        tab.refuse_address(&error);
+                    },
+                }
+            }
+        }
+        tasks.push(
+            window::oldest()
+                .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
+        );
+        Task::batch(tasks)
     }
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
@@ -563,6 +610,7 @@ impl App {
             let refused = engine.take_refused_of(index);
             let asks = engine.take_permission_asks_of(index);
             let loading = engine.is_loading_of(index);
+            let pending = engine.pending_url_of(index).is_some();
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
@@ -587,7 +635,13 @@ impl App {
                 .url
                 .clone()
                 .filter(|url| tab.content == Content::Web && url != "about:blank");
-            let shows_a_page = address.is_some() && tab.page.failure.is_none();
+            let shows_a_page = loading::shows_a_page(
+                tab.content == Content::Web,
+                pending,
+                address.as_deref(),
+                tab.page.failure.is_some(),
+            );
+            let loads = tab.page.loads;
             // A page that a page of the window's own stands in front of is the same document
             // (section 3.6 of `docs/design/location.md`, rule PQ9 with LQ3): what it was
             // allowed "this time" goes on.
@@ -609,7 +663,10 @@ impl App {
                 )
             });
             let before = parked.load;
-            parked.load = before.next(loading, shows_a_page);
+            parked.load = before.next(loading, shows_a_page, loads > parked.load_began_at);
+            if before != Load::Loading && parked.load == Load::Loading {
+                parked.load_began_at = loads;
+            }
             if before == Load::Loading && parked.load == Load::Loaded {
                 parked.loaded_at = Some(Instant::now());
             }

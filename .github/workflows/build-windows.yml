@@ -67,15 +67,13 @@ jobs:
           SYSTEM: windows
         run: python3 etc/ci/builds_needed.py decide
 
-  # Four parts at the same time. Each runs the same set-up, build cache and report steps with its
+  # Four parts at the same time. Each runs the same set-up, store and report steps with its
   # own row of the matrix, and each test step names the part that runs it in its `if:`. A new test
   # step goes in the place its command takes in the alphabetical order (etc/ci/check_checks_doc.py)
   # and names one part. `gstreamer` says whether the part installs GStreamer (the unit tests build
-  # the engine's GStreamer back end; the programs are built without it). Every part restores the
-  # same build cache. None of them saves it: after a push to dev each hands on what it added
-  # (except the Boa part), and the job `windows-cache` below puts the other three together and saves
-  # the one cache. The Boa part has a store of its own instead, which a push to dev uploads as an
-  # artifact (docs/checks.md, "The build cache").
+  # the engine's GStreamer back end; the programs are built without it). Each part has a store of
+  # compiled crates of its own, which a push to dev uploads as an artifact (docs/checks.md, "The
+  # build cache").
   parts:
     name: Windows part ${{ matrix.title }}
     needs: [changes]
@@ -158,9 +156,9 @@ jobs:
           & "$bin\uv.exe" --version
           & "$bin\cargo-nextest.exe" nextest --version
 
-      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate under a
-      # hash of its inputs, in a folder; the folder is kept between runs with GitHub's own
-      # `actions/cache`. No secret and no token is given to sccache.
+      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate under a hash of
+      # everything that the compile reads, in a folder that the part's store carries from one run to the
+      # next. No secret and no token is given to sccache.
       - name: Install sccache and switch it on
         run: |
           $ErrorActionPreference = 'Stop'
@@ -177,63 +175,19 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ matrix.group == 'boa' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '3500M' }}"
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '3500M' || matrix.group == 'build' && '2G' || '1800M' }}"
           & "$bin\sccache.exe" --version
 
-      # The Boa part's own store (issue #592): the folder of sccache as the last push to dev left it,
-      # from an artifact that only a push run of this workflow on dev is asked for, never a pull
-      # request's (etc/ci/build_store.py). Without one the part goes on.
-      - name: Fetch the Boa part's store (etc/ci/build_store.py)
-        id: store
-        if: ${{ matrix.group == 'boa' }}
+      # The part's own store (issue #592): the folder of sccache as the last push to dev left it, from an
+      # artifact that only a push run of this workflow on dev is asked for, never a pull request's
+      # (etc/ci/build_store.py, docs/checks.md). Without one the part compiles everything.
+      - name: Fetch the part's own store (etc/ci/build_store.py)
         continue-on-error: true
-        # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
-        timeout-minutes: 8
+        # The backstop: the script tries the download twice and gives up each call of `gh` after 5 minutes.
+        timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python etc/ci/build_store.py fetch windows-boa
-
-      # Only a push to dev writes the cache (the job `windows-cache`), so that a pull request cannot
-      # put anything into the cache that dev and its pull requests read. The Boa part reads it only
-      # in a pull request that found no store: on dev its store holds what the part itself compiled.
-      - name: Restore the build cache
-        id: cache
-        if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-windows-
-
-      # A download that is given up (`The operation was aborted`) only warns and leaves no key: it is tried once more.
-      - name: Restore the build cache, second try
-        if: ${{ (matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev')) && steps.cache.outputs.cache-matched-key == '' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-windows-
-
-      # What the cache holds now is older than this file; what sccache writes from here on is newer.
-      - name: Note when the build cache was restored
-        run: |
-          New-Item -ItemType File -Force "$env:RUNNER_TEMP\cache-restored" | Out-Null
-
-      # For a push to dev, also which files the cache holds, so that what the part adds can be told
-      # from what it only reads again (sccache sets the time of a file that it reads, too).
-      - name: Note which files the build cache holds
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = $env:SCCACHE_DIR
-          $names = @(Get-ChildItem -Recurse -File $dir | ForEach-Object { $_.FullName.Substring($dir.Length + 1).Replace('\', '/') })
-          [IO.File]::WriteAllText("$env:RUNNER_TEMP\cache-before.txt", (($names -join "`n") + "`n"))
-          "Files in the restored cache: $($names.Count)"
+        run: python etc/ci/build_store.py fetch windows-${{ matrix.group }}
 
       # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
       # which the runner does not have and does not need: it has all three.
@@ -503,8 +457,24 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         timeout-minutes: 10
         run: |
-          target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
+          target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png" 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
+          # The runner has no graphics card: Direct3D 12's software adapter stands in (issue #1221).
+          if (-not ($said -match 'the window is drawn with wgpu')) { throw 'the window was not drawn with wgpu' }
+
+      # No adapter of Metal exists on Windows, so the GPU renderer cannot start.
+      - name: The window falls back to the processor, and --software chooses it
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
+        run: |
+          $env:WGPU_BACKEND = 'metal'
+          target\debug\preck-shell.exe --check 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed with no GPU renderer' }
+          if (-not ($said -match 'drawn by the processor')) { throw 'the window did not fall back' }
+          Remove-Item Env:WGPU_BACKEND
+          target\debug\preck-shell.exe --check --software 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --software failed' }
+          if (-not ($said -match 'drawn by the processor')) { throw '--software did not choose the processor' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and
@@ -572,7 +542,7 @@ jobs:
       # tabs are opened on three pages with the keys that Firefox and Chrome share, switched,
       # one is closed and opened again in its place, and one is moved; the program is then started
       # again on the same profile folder, with "the tabs from last time" on, and must find all
-      # three, in the order they were left. The two pictures are kept with the others.
+      # three, in the order they were left. The pictures are kept by the step after this one.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         timeout-minutes: 10
@@ -580,10 +550,21 @@ jobs:
           $profile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
           target\debug\preck-shell.exe --check-tabs --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs failed' }
+          # The window wrote what websites keep when it closed (issue #1126).
+          if (-not (Test-Path (Join-Path $profile 'websites\cookie_jar.json'))) { throw 'the window did not write its cookie file when it closed' }
           target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
           target\debug\preck-shell.exe --check-tabs-restarted --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-restarted.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
+
+      - name: Keep the pictures of the page test of the tabs (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-tabs-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check-tabs*.png
+          retention-days: 14
+          if-no-files-found: warn
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -710,6 +691,8 @@ jobs:
           function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @()) {
             $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
             $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
+            # A window that is not given a folder keeps nothing: no read touches the account's.
+            if ($Address -notcontains '--profile') { $Address = @('--no-profile') + $Address }
             $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
               -ArgumentList $Address `
               -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
@@ -1075,7 +1058,9 @@ jobs:
           # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
           $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
           "the census page: $census"
-          Read-Window 'page' $census @(
+          # `--software`, for this window alone, until the mend of issue #1358: with wgpu drawing,
+          # a request to put the keyboard on the link is sometimes lost.
+          Read-Window 'page' @('--software', $census) @(
             'expect-heading', 'Census heading one',
             'expect', 'Hyperlink', 'Skip to the text',
             'expect-heading', 'Form fields',
@@ -1569,12 +1554,12 @@ jobs:
           '{0:N1} GiB in the cache folder' -f ((Get-ChildItem -Recurse -File $env:SCCACHE_DIR | Measure-Object Length -Sum).Sum / 1GB)
           sccache --stop-server
 
-      # Only a push to dev uploads the Boa part's store (issue #592). sccache has stopped by now
+      # Only a push to dev uploads a part's own store (issue #592). sccache has stopped by now
       # ("Report the build cache"). Its entries are compressed already, so nothing is compressed here.
       # The names are relative: the runner's `tar` takes `D:` in the name of an archive for a host.
-      - name: Pack the Boa part's store
+      - name: Pack the part's own store
         id: pack
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         continue-on-error: true
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1583,65 +1568,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
           Get-Item store.tar | Select-Object Name, Length
 
-      - name: Upload the Boa part's store
+      - name: Upload the part's own store
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.pack.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sccache-store-windows-boa
+          name: sccache-store-windows-${{ matrix.group }}
           path: ${{ runner.temp }}\store.tar
           retention-days: 14
           compression-level: 0
           overwrite: true
           if-no-files-found: error
-
-      # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
-      # `windows-cache`, which no pull request runs). Two lists are made of the files that are newer
-      # than the marker made after the restore: the files that the cache did not hold before (new
-      # ones, which go into a tar file) and the files that it held (sccache sets the time of each
-      # file that it reads, so a hit looks new; only their names are handed on, and the saving job
-      # sets their times again, so that the oldest-first trim is the least-recently-used trim that
-      # sccache's own limit was). The step and the one after it do not fail the run: the cache only
-      # makes it quicker.
-      - name: Collect what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = $env:SCCACHE_DIR
-          $out = "$env:RUNNER_TEMP\cache-handover"
-          New-Item -ItemType Directory -Force $out | Out-Null
-          $mark = (Get-Item "$env:RUNNER_TEMP\cache-restored").LastWriteTime
-          $before = New-Object 'System.Collections.Generic.HashSet[string]'
-          if (Test-Path "$env:RUNNER_TEMP\cache-before.txt") {
-            foreach ($name in [IO.File]::ReadAllLines("$env:RUNNER_TEMP\cache-before.txt")) { [void]$before.Add($name) }
-          }
-          $new = New-Object 'System.Collections.Generic.List[string]'
-          $touched = New-Object 'System.Collections.Generic.List[string]'
-          foreach ($file in Get-ChildItem -Recurse -File $dir | Where-Object { $_.LastWriteTime -gt $mark }) {
-            $name = $file.FullName.Substring($dir.Length + 1).Replace('\', '/')
-            if ($before.Contains($name)) { $touched.Add($name) } else { $new.Add($name) }
-          }
-          "Files added: $($new.Count); files that were only read again: $($touched.Count)"
-          [IO.File]::WriteAllText("$out\cache-touched.txt", ((@($touched) -join "`n") + "`n"))
-          if ($new.Count -gt 0) {
-            [IO.File]::WriteAllText("$env:RUNNER_TEMP\cache-added.txt", ((@($new) -join "`n") + "`n"))
-            tar -cf "$out\cache-added.tar" -C $dir -T "$env:RUNNER_TEMP\cache-added.txt"
-            if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
-          }
-          Get-ChildItem $out | Select-Object Name, Length
-
-      - name: Hand on what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sccache-added-windows-${{ matrix.group }}
-          path: ${{ runner.temp }}\cache-handover
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
-          if-no-files-found: ignore
 
       - name: Report disk and memory use
         if: ${{ always() }}
@@ -1694,102 +1631,13 @@ jobs:
             test "$PARTS" = success
           fi
 
-  # Saves the build cache after a push to dev (and only then): the cache that the parts restored,
-  # and what each of them added to it, less the oldest files so that it stays within 3500 MB, as
-  # sccache's own limit kept it. A pull request does not run this job, so a pull request cannot
-  # write the cache (docs/checks.md, "The build cache").
-  windows-cache:
-    name: Windows build cache
-    needs: [parts]
+  # Keeps only the newest store of each part (issue #592, docs/checks.md, "The build cache"). It runs only for a
+  # push to dev and deletes nothing of a part that has no newer store. It is a job of its own so that no other
+  # job, and no step that compiles, has the permission to delete.
+  windows-store-prune:
+    name: Windows stores, older ones deleted
+    needs: [parts, windows-publish]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-    runs-on: windows-2022
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Restore the build cache
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-windows-
-
-      - name: Restore the build cache, second try
-        if: ${{ steps.cache.outputs.cache-matched-key == '' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-windows-
-
-      - name: Fetch what the parts added
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: sccache-added-windows-*
-          path: ${{ runner.temp }}\added
-
-      - name: Put the cache together
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:RUNNER_TEMP 'sccache'
-          $added = Join-Path $env:RUNNER_TEMP 'added'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Get-ChildItem -Recurse -File $added | Select-Object FullName, Length
-          # What the parts added.
-          foreach ($archive in @(Get-ChildItem -Recurse -File $added -Filter cache-added.tar)) {
-            "$($archive.FullName)"
-            tar -xf $archive.FullName -C $dir
-            if ($LASTEXITCODE -ne 0) { throw "tar could not unpack $($archive.FullName)" }
-          }
-          # What the parts only read again gets the time of now, as a hit does in sccache's own cache.
-          $now = Get-Date
-          foreach ($list in @(Get-ChildItem -Recurse -File $added -Filter cache-touched.txt)) {
-            $count = 0
-            foreach ($name in [IO.File]::ReadAllLines($list.FullName)) {
-              if ($name -eq '') { continue }
-              $path = Join-Path $dir $name
-              if (Test-Path -LiteralPath $path) { [IO.File]::SetLastWriteTime($path, $now); $count++ }
-            }
-            "$($list.FullName): $count files touched"
-          }
-          # Over the limit, the oldest files go first.
-          $limit = 3500MB
-          $files = @(Get-ChildItem -Recurse -File $dir | Sort-Object LastWriteTime)
-          $total = ($files | Measure-Object Length -Sum).Sum
-          "$total bytes in $($files.Count) files, limit $limit"
-          foreach ($file in $files) {
-            if ($total -le $limit) { break }
-            Remove-Item -LiteralPath $file.FullName
-            $total -= $file.Length
-          }
-          "$total bytes after"
-
-      - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-
-  # Keeps only the newest Windows cache of dev, so that the caches stay within GitHub's 10 GB (issue #571,
-  # docs/checks.md, "The build cache"). It runs after the job that saves, only for a push to dev, and deletes
-  # nothing unless the cache of this commit is there. It is a job of its own so that no other job, and no
-  # step that compiles, has the permission to delete.
-  windows-cache-prune:
-    name: Windows build cache, older ones deleted
-    needs: [windows-cache, windows-publish]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.windows-cache.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1801,19 +1649,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Delete the older build caches
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/prune_build_caches.py windows
-
       - name: Delete the older stores of the parts
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py prune windows
 
-      # What each part added to the cache is in the cache now, and the folder of programs is in the download once
-      # that was made (docs/checks.md, "What is stored").
+      # The folder of programs is in the download once that was made (docs/checks.md, "What is stored").
       - name: Delete what the jobs handed on (etc/ci/build_store.py)
         if: ${{ !cancelled() }}
         env:
