@@ -25,7 +25,7 @@ The list of milestone 4, with its 22 tests that reached the classic-script stub,
 
 | Question | Answer |
 | --- | --- |
-| What share of the list gives the same result on both builds? | RENAMED_SHARE |
+| What share of the list gives the same result on both builds? | **21,065 of 21,065 tests: 100 %**, the 18 renamed ones counted under their new names. |
 | Is there a crash on either build? | **No.** |
 | What became of the 134 that differed? | All have the same status on both builds. The 22 classic-script tests among them: `PASS` 10 and `FAIL` 12 on both. |
 | What still differs? | No status. **Two screenshots**, of two tests that `FAIL` on both builds: one because Boa has no `location` yet ([#626](https://github.com/Preckster/project-sisu/issues/626)), one seen in one run and not in three more. |
@@ -42,9 +42,9 @@ The full run, under the ids of the list:
 | `CRASH` | 0 | 0 |
 | ended | 21,047 | 21,047 |
 
-The other 18 ids of the list name files that have been renamed since the list was made (most lost `.tentative` or moved from `css/css-grid` to `css/css-align`, and the one of section 5 lost `.sub`), so no test ran under them. RENAMED_RESULT
+The other 18 ids of the list name files that have been renamed since the list was made (most lost `.tentative` or moved from `css/css-grid` to `css/css-align`, and the one of section 5 lost `.sub`), so no test ran under them. They were run under their new names on both builds, from the same commit, in a run of their own: all 18 are `FAIL` on both, each with the same two screenshot hashes. With them, SpiderMonkey and Boa each have `PASS` 14,457, `FAIL` 6,607, `TIMEOUT` 1 and `CRASH` 0.
 
-Of the 21,047, 21,045 have the same message too (for a `FAIL`, the same two screenshot hashes).
+Of all 21,065, 21,063 have the same message too (for a `FAIL`, the same two screenshot hashes).
 
 ### What still differs
 
@@ -70,6 +70,8 @@ python3 docs/design/boa-swap/measure/reftest_causes.py differences.tsv boa.log -
 ```
 
 The ids that differed in status or message were then run three more times on each build. The tests of one part took 21 to 29 minutes on either build.
+
+The 18 renamed tests ran apart from the four parts, on the team's build machine: the same two builds and the same `./mach test-wpt` command, with the 18 new ids as the list. A new id is the old one without `.tentative` or `.sub`, or in the directory the file moved to.
 
 ## In brief (the run of milestone 4)
 
