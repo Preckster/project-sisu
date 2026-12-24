@@ -61,7 +61,8 @@ Read in `webgl_thread.rs` and in `glow` 0.17, command by command. "The driver" m
 | `GetActiveUniformBlockParameter` | The address of room, with no length | The one name with several values gets the room that the driver says it needs; GL has one value for the others |
 | `GetActiveUniformBlockName`, `GetTransformFeedbackVarying`, `GetShaderInfoLog`, `GetProgramInfoLog`, `LinkProgram` | The address of room for a name or a log, and its length | The length is that of the room |
 | `InvalidateFramebuffer`, `InvalidateSubFramebuffer`, `DrawBuffers`, `TransformFeedbackVaryings` | The address of a list and its length | Address and length come from one list |
-| `CompileShader` | The address of the source and its length | Address and length come from one string |
+| `GetShaderPrecisionFormat`, `GetProgramActiveUniforms`, `GetProgramValidateStatus`, `CreateBuffer`, `CreateTexture` and the other commands that make an object | The address of room of a fixed size | The name is the thread's own, or GL has no longer answer to it |
+| `CompileShader` | The address of the source and its length | Address and length come from one string; only the versions, extensions and directives of WebGL are taken, and the rest of the source is not looked at ([#1158](1158-shader-languages.md)) |
 | `BindAttribLocation`, `GetFragDataLocation`, `GetUniformLocation`, `GetUniformBlockIndex` | The address of a name | `glow` ends the name with a zero |
 | `IsSync`, `ClientWaitSync`, `WaitSync`, `GetSyncParameter`, `DeleteSync` | The address of a sync | [The page on the two waits of WebGL](858-two-waits-of-webgl.md): only an address that the driver itself made (#858) |
 
@@ -82,9 +83,9 @@ Mesa refuses some of this itself. Where it does, a test that only runs the comma
 | The thread: a buffer has to be bound, its length, the offset; row length, skipped rows and skipped pixels of the pack state | 6 | 6 |
 | The thread: no buffer is bound during `ReadPixels` and each of the 5 uploads, and it is bound again | 7 | 7 |
 | The thread: `BindBuffer`, the three `ClearBuffer…`, the two `GetSamplerParameter…`, the room for a uniform, the range of the indices | 8 | 8 |
-| The thread, `TexStorage…`: the shared rule, GL's own limits, no zeros for a texture that GL refused | 3 | 2 |
+| The thread, `TexStorage…`: the shared rule, GL's own limits, no zeros for a texture that GL refused | 3 | 3 |
 
-The one that was not caught took the shared rule of `TexStorage…` out of the thread. Mesa refuses the sizes and levels of that test itself, so nothing changed. `check_34_a_texture_is_made_for_a_target_of_webgl_only` was written for it afterwards: it names two targets that desktop GL has and WebGL has not, and its control shows that GL alone makes the texture.
+One of them was not caught at first: it took the shared rule of `TexStorage…` out of the thread. Mesa refuses the sizes and levels of that test itself, so nothing changed. `check_34_a_texture_is_made_for_a_target_of_webgl_only` was written for it afterwards and catches it (run again by itself): it names two targets that desktop GL has and WebGL has not, and its control shows that GL alone makes the texture.
 
 **Conformance tests.** 268 files of the WebGL conformance suite (buffers, reading, rendering, samplers, uniforms, textures/misc) ran with the change and without it. No result differs, except that a file that runs out of time in both runs came one subtest further with the change.
 

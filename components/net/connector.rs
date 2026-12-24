@@ -1079,6 +1079,9 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
 }
 
 pub type BoxedBody = BoxBody<Bytes, hyper::Error>;
+/// The body of a request. Its error is ours: hyper lets nobody else make one of its own, and a
+/// request body that breaks off has to end in an error.
+pub type RequestBoxedBody = BoxBody<Bytes, std::io::Error>;
 
 #[derive(Debug)]
 /// The error type of the door (`door.rs`).
@@ -1103,7 +1106,7 @@ impl std::error::Error for ConnectionError {
     }
 }
 
-pub type ServoClient = Client<InstrumentedConnector<Door>, BoxedBody>;
+pub type ServoClient = Client<InstrumentedConnector<Door>, RequestBoxedBody>;
 
 /// What connects under one proxy configuration: the configuration, the HTTP client that was made
 /// for it and the connections that were opened with it. A change of the configuration closes all

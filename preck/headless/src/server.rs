@@ -69,6 +69,11 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check that a frame navigates itself (issue #843): the page, a frame around the
+/// frame, and the frame, whose text holds how it was asked for.
+const SELF_NAVIGATION_PAGE: &str = include_str!("../tests/broker/self-navigation.html");
+const SELF_MIDDLE_PAGE: &str = include_str!("../tests/broker/self-middle.html");
+const SELF_FRAME_PAGE: &str = include_str!("../tests/broker/self-frame.html");
 /// The pages of the check that a frame of another site hears that it came into view (issue #711).
 const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
 const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
@@ -465,6 +470,29 @@ fn serve(
             &body,
         );
     }
+    // It answers a `GET` and a `POST`, and says which it got, and the body.
+    if path == "/self-frame.html" {
+        let sent = if body.is_empty() {
+            "-".to_owned()
+        } else {
+            // A form of letters only: nothing in it can end the script's string.
+            String::from_utf8_lossy(&body)
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '=')
+                .collect()
+        };
+        let page = SELF_FRAME_PAGE
+            .replace("{{METHOD}}", if method == "POST" { "POST" } else { "GET" })
+            .replace("{{BODY}}", &sent);
+        thread::sleep(pause);
+        return respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            page.as_bytes(),
+        );
+    }
     if method != "GET" && method != "HEAD" {
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
@@ -630,6 +658,20 @@ fn serve(
                     sec_fetch_site.as_deref().unwrap_or("absent"),
                 )
                 .as_bytes(),
+        ),
+        "/self-navigation.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_NAVIGATION_PAGE.as_bytes(),
+        ),
+        "/self-middle.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_MIDDLE_PAGE.as_bytes(),
         ),
         "/unasked-frame.html" => respond(
             &mut stream,

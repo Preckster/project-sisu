@@ -107,7 +107,7 @@ impl Serializable<crate::DomTypeHolder> for Blob {
         let blob_id = self.blob_id;
 
         // 1. Get a clone of the blob impl.
-        let blob_impl = self.global().serialize_blob(&blob_id);
+        let blob_impl = self.global().serialize_blob(&blob_id)?;
 
         // We clone the data, but the clone gets its own Id.
         let new_blob_id = blob_impl.blob_id();

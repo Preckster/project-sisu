@@ -33,6 +33,9 @@ tests![
     test_media_process,
     test_media_process_ends_a_clip_at_its_duration,
     test_media_process_idle,
+    test_media_process_sound,
+    test_media_process_without_a_device,
+    test_media_process_whose_device_fails,
     test_media_process_that_does_not_answer,
     test_media_process_of_the_other_page,
     test_media_process_that_ends_by_itself,
@@ -93,12 +96,12 @@ struct MediaPage {
 }
 
 fn media_page() -> MediaPage {
-    media_page_with(true)
+    media_page_with(true, "")
 }
 
-/// The same page; without a media process the content process plays the clip itself, and is not
-/// locked down.
-fn media_page_with(media_process: bool) -> MediaPage {
+/// [`media_page`], with the element that the first process plays the sound on. Without a
+/// media process the content process plays the clip itself, and is not locked down.
+fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
     let list = PathBuf::from(
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
             .expect("The test program should have been started with a list of content processes"),
@@ -135,6 +138,7 @@ fn media_page_with(media_process: bool) -> MediaPage {
         opts.hard_fail = false;
         let mut prefs = prefs::Preferences::default();
         prefs.media_process_enabled = media_process;
+        prefs.media_process_audio_sink = sink.to_owned();
         builder.opts(opts).preferences(prefs)
     });
     // After Servo: the server takes its async runtime, which only Servo may start.
@@ -189,6 +193,147 @@ fn goes_away(servo_test: &ServoTest, process: u32) -> bool {
     !process.exists()
 }
 
+/// The descriptors of a process: the number, what it is, and how it is open (`O_RDONLY`,
+/// `O_WRONLY` or `O_RDWR`).
+fn descriptors(process: u32) -> Vec<(u32, PathBuf, i32)> {
+    std::fs::read_dir(format!("/proc/{process}/fd"))
+        .expect("The descriptors of the process should be readable")
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let number = entry.file_name().to_str()?.parse().ok()?;
+            let target = std::fs::read_link(entry.path()).ok()?;
+            let info = std::fs::read_to_string(format!("/proc/{process}/fdinfo/{number}")).ok()?;
+            let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+            let flags = i32::from_str_radix(flags.trim(), 8).ok()?;
+            Some((number, target, flags & libc::O_ACCMODE))
+        })
+        .collect()
+}
+
+/// What the first process has written to the sink of
+/// [`test_media_process_sound`], as samples.
+fn samples_of(file: &Path) -> Vec<f32> {
+    std::fs::read(file)
+        .unwrap_or_default()
+        .chunks_exact(4)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .collect()
+}
+
+/// Waits until the clip of a page has ended, and returns how long it took.
+fn seconds_to_the_end(servo_test: &ServoTest, webview: &servo::WebView) -> (f64, f64) {
+    assert!(
+        comes_true(servo_test, webview, "window.seconds > 0"),
+        "The clip should play to its end"
+    );
+    let number = |script: &str| match evaluate_javascript(servo_test, webview.clone(), script) {
+        Ok(JSValue::Number(number)) => number,
+        other => panic!("{script} should be a number: {other:?}"),
+    };
+    (number("window.seconds"), number("video.duration"))
+}
+
+/// Issue #460: the sound goes through the first process to its device, here a file that is
+/// written at the pace of a device. A muted element is silent, two tabs play at once, and each
+/// clip plays at real time.
+fn test_media_process_sound() {
+    let directory = tempfile::tempdir().expect("A directory for the sound");
+    let file = directory.path().join("sound");
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate,
+        server,
+        url,
+        ..
+    } = media_page_with(true, &format!(
+        "identity sync=true ! filesink append=true buffer-mode=unbuffered location={}",
+        file.display()
+    ));
+    let real_time = |(seconds, duration): (f64, f64)| {
+        assert!(
+            seconds > duration * 0.9 && seconds < duration * 1.2 + 1.5,
+            "The clip of {duration} s should play in about that time, not in {seconds} s"
+        );
+        duration
+    };
+    // Frames of two samples, 48,000 in a second.
+    let seconds_in = |samples: usize| samples as f64 / 96_000.0;
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "play(); video.muted = true");
+    let duration = real_time(seconds_to_the_end(&servo_test, &webview));
+    let muted = samples_of(&file);
+    assert!(
+        seconds_in(muted.len()) > duration * 0.8,
+        "The device should be given the whole clip: {} s",
+        seconds_in(muted.len())
+    );
+    // The element is muted a moment after it starts, so the first moment may be heard.
+    let loud = muted.iter().filter(|sample| sample.abs() > 0.001).count();
+    assert!(
+        seconds_in(loud) < 0.5,
+        "A muted element was heard for {loud} samples"
+    );
+
+    // Two tabs, each with its own media process, at once.
+    let other = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .delegate(delegate.clone())
+        .build();
+    assert!(wait_for_title(&servo_test, &other, "media"));
+    let before = samples_of(&file).len();
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.seconds = 0; video.remove(); play(); video.volume = 0.5",
+    );
+    let _ = evaluate_javascript(&servo_test, other.clone(), "play()");
+    real_time(seconds_to_the_end(&servo_test, &webview));
+    real_time(seconds_to_the_end(&servo_test, &other));
+    let both = samples_of(&file)[before..].to_vec();
+    assert!(
+        seconds_in(both.len()) > duration * 1.6,
+        "Each tab should have a stream of its own: {} s",
+        seconds_in(both.len())
+    );
+    assert!(
+        both.iter().any(|sample| sample.abs() > 0.01),
+        "The sound should be heard"
+    );
+    assert!(both.iter().all(|sample| sample.abs() <= 1.0));
+    assert_eq!(delegate.crashes.get(), 0);
+    server.close();
+}
+
+/// Issue #460: a device that cannot be opened. The clip plays to its end at real time all the
+/// same.
+fn test_media_process_without_a_device() {
+    plays_at_real_time_on("filesink location=/nonexistent/sound");
+}
+
+/// Issue #460: a device that fails while a clip plays.
+fn test_media_process_whose_device_fails() {
+    plays_at_real_time_on("identity error-after=20 ! fakesink sync=true");
+}
+
+fn plays_at_real_time_on(sink: &str) {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate,
+        server,
+        ..
+    } = media_page_with(true, sink);
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    let (seconds, duration) = seconds_to_the_end(&servo_test, &webview);
+    assert!(
+        seconds > duration * 0.9 && seconds < duration * 1.2 + 1.5,
+        "With the sink {sink:?} the clip of {duration} s took {seconds} s"
+    );
+    assert_eq!(delegate.crashes.get(), 0);
+    server.close();
+}
+
 /// Issue #460: with the preference, the players of a locked-down content process run in a media
 /// process. `canPlayType` is answered without one; a clip with sound plays to its end, with its
 /// picture in the page; the first process holds no end of the channel; and after the media
@@ -237,6 +382,29 @@ fn test_media_process() {
     );
     let mine = sockets(std::process::id());
     let theirs = sockets(media);
+    // The sound's pipe: the media process writes it, this process only reads it, and nobody
+    // else has it (check 19).
+    let pipes: Vec<_> = descriptors(media)
+        .into_iter()
+        .filter(|(number, target, _)| *number > 2 && target.to_string_lossy().starts_with("pipe:"))
+        .collect();
+    assert_eq!(pipes.len(), 1, "The media process should have one pipe");
+    let (_, pipe, access) = &pipes[0];
+    assert_eq!(*access, libc::O_WRONLY);
+    let held_of_it: Vec<_> = descriptors(std::process::id())
+        .into_iter()
+        .filter(|(_, target, _)| target == pipe)
+        .map(|(_, _, access)| access)
+        .collect();
+    assert_eq!(held_of_it, [libc::O_RDONLY]);
+    for process in &before {
+        assert!(
+            descriptors(*process)
+                .iter()
+                .all(|(_, target, _)| target != pipe),
+            "A content process holds the pipe of the sound"
+        );
+    }
     assert!(!theirs.is_empty());
     assert!(
         mine.is_disjoint(&theirs),
@@ -276,7 +444,7 @@ fn test_media_process() {
         panic!("The end and the duration should be known");
     };
     assert!(
-        seconds > duration * 0.9 && seconds < duration * 1.5 + 2.0,
+        seconds > duration * 0.9 && seconds < duration * 1.2 + 1.5,
         "The clip of {duration} s should play at the clock's pace, not in {seconds} s"
     );
     assert!(
@@ -385,7 +553,7 @@ fn test_media_ends_at_its_duration(media_process: bool) {
         delegate: _delegate,
         server,
         ..
-    } = media_page_with(media_process);
+    } = media_page_with(media_process, "");
     const AT_THE_END: &str = "window.seconds > 0 && video.ended && video.paused && \
                               video.currentTime === video.duration";
     const STATE: &str = "`error ${video.error && video.error.message}, at ${video.currentTime} \

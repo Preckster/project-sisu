@@ -203,4 +203,11 @@ fn check_19_a_process_is_started_a_bounded_number_of_media_processes_a_minute() 
     let answer = process.ask();
     assert!(answer.try_recv_timeout(PATIENCE).ok().unwrap().is_none());
     assert_eq!(process.record.refused(), 1);
+    never_ends::never_ends(&process.record, || {
+        let answer = process.ask();
+        assert!(answer.try_recv_timeout(PATIENCE).ok().unwrap().is_none());
+    });
 }
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
