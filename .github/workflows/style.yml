@@ -63,7 +63,9 @@ jobs:
       # Reads text files only: the `cargo test` commands of the build workflows against
       # the table of tests in docs/checks.md.
       - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
-        run: python3 etc/ci/check_checks_doc.py
+        run: |
+          python3 etc/ci/check_checks_doc.py
+          python3 etc/ci/check_checks_doc.py --self-test
 
       # Reads preck/shell/palette.toml, the one file the window's colours and sizes are built
       # from: no text under 4.5 to 1, no outline or ring under 3 to 1, in every palette and in
