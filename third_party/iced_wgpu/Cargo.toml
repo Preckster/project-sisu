@@ -115,6 +115,12 @@ features = [
 ]
 default-features = false
 
+# `ID3D12Device5::RemoveDevice`, with which `--lose-card` takes the device away (ours, issue
+# #1221). The version that `wgpu-hal` has.
+[target."cfg(windows)".dependencies.windows]
+version = "0.58"
+features = ["Win32_Graphics_Direct3D12"]
+
 [lints.clippy]
 default_trait_access = "deny"
 filter_map_next = "deny"

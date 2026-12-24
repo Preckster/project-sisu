@@ -70,30 +70,67 @@ use crate::graphics::mesh;
 use crate::graphics::text::{Editor, Paragraph};
 use crate::graphics::{Shell, Viewport};
 
+/// A part that lives on the graphics device, until it is let go. Using it after that is a fault
+/// of this crate.
+pub(crate) struct Held<T>(Option<T>);
+
+impl<T> Held<T> {
+    pub(crate) fn new(part: T) -> Self {
+        Self(Some(part))
+    }
+
+    pub(crate) fn get(&self) -> Option<&T> {
+        self.0.as_ref()
+    }
+
+    fn get_mut(&mut self) -> Option<&mut T> {
+        self.0.as_mut()
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl<T> std::ops::Deref for Held<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("the graphics device is held")
+    }
+}
+
+impl<T> std::ops::DerefMut for Held<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_mut().expect("the graphics device is held")
+    }
+}
+
 /// A [`wgpu`] graphics renderer for [`iced`].
 ///
 /// [`wgpu`]: https://github.com/gfx-rs/wgpu-rs
 /// [`iced`]: https://github.com/iced-rs/iced
 pub struct Renderer {
-    engine: Engine,
+    // What lives on the graphics device is `Held`: it is let go when the device is lost.
+    engine: Held<Engine>,
 
     default_font: Font,
     default_text_size: Pixels,
     layers: layer::Stack,
 
-    quad: quad::State,
-    triangle: triangle::State,
-    text: text::State,
-    text_viewport: text::Viewport,
+    quad: Held<quad::State>,
+    triangle: Held<triangle::State>,
+    text: Held<text::State>,
+    text_viewport: Held<text::Viewport>,
 
     #[cfg(any(feature = "svg", feature = "image"))]
-    image: image::State,
+    image: Held<image::State>,
 
     // TODO: Centralize all the image feature handling
     #[cfg(any(feature = "svg", feature = "image"))]
-    image_cache: std::cell::RefCell<image::Cache>,
+    image_cache: Held<std::cell::RefCell<image::Cache>>,
 
-    staging_belt: wgpu::util::StagingBelt,
+    staging_belt: Held<wgpu::util::StagingBelt>,
 }
 
 impl Renderer {
@@ -107,28 +144,32 @@ impl Renderer {
             default_text_size,
             layers: layer::Stack::new(),
 
-            quad: quad::State::new(),
-            triangle: triangle::State::new(
+            quad: Held::new(quad::State::new()),
+            triangle: Held::new(triangle::State::new(
                 &engine.device,
                 &engine.triangle_pipeline,
+            )),
+            text: Held::new(text::State::new()),
+            text_viewport: Held::new(
+                engine.text_pipeline.create_viewport(&engine.device),
             ),
-            text: text::State::new(),
-            text_viewport: engine.text_pipeline.create_viewport(&engine.device),
 
             #[cfg(any(feature = "svg", feature = "image"))]
-            image: image::State::new(),
+            image: Held::new(image::State::new()),
 
             #[cfg(any(feature = "svg", feature = "image"))]
-            image_cache: std::cell::RefCell::new(engine.create_image_cache()),
+            image_cache: Held::new(std::cell::RefCell::new(
+                engine.create_image_cache(),
+            )),
 
             // TODO: Resize belt smartly (?)
             // It would be great if the `StagingBelt` API exposed methods
             // for introspection to detect when a resize may be worth it.
-            staging_belt: wgpu::util::StagingBelt::new(
+            staging_belt: Held::new(wgpu::util::StagingBelt::new(
                 buffer::MAX_WRITE_SIZE as u64,
-            ),
+            )),
 
-            engine,
+            engine: Held::new(engine),
         }
     }
 
@@ -163,8 +204,25 @@ impl Renderer {
         encoder
     }
 
-    pub(crate) fn generation(&self) -> u64 {
-        self.engine.generation
+    pub(crate) fn generation(&self) -> Option<u64> {
+        self.engine.get().map(|engine| engine.generation)
+    }
+
+    /// Lets go of all that lives on the lost device. What is left records what is drawn,
+    /// until `window::compositor` makes a new renderer.
+    pub(crate) fn release(&mut self) {
+        #[cfg(any(feature = "svg", feature = "image"))]
+        {
+            // The cache first: it ends the thread that has the device too.
+            self.image_cache.release();
+            self.image.release();
+        }
+        self.quad.release();
+        self.triangle.release();
+        self.text.release();
+        self.text_viewport.release();
+        self.staging_belt.release();
+        self.engine.release();
     }
 
     pub fn present(
@@ -713,9 +771,10 @@ impl core::Renderer for Renderer {
         + 'static,
     ) {
         #[cfg(feature = "image")]
-        self.image_cache
-            .get_mut()
-            .allocate_image(_handle, _callback);
+        match self.image_cache.get_mut() {
+            Some(cache) => cache.get_mut().allocate_image(_handle, _callback),
+            None => _callback(Err(core::image::Error::OutOfMemory)),
+        }
     }
 }
 
@@ -797,21 +856,35 @@ impl core::image::Renderer for Renderer {
         &self,
         handle: &Self::Handle,
     ) -> Result<core::image::Allocation, core::image::Error> {
-        // Until `present` has made a new renderer, this one still has the lost device,
+        // Until `present` has made a new renderer, this one has the lost device or none,
         // and a copy to it would end the program.
-        if self.engine.lost.load(std::sync::atomic::Ordering::Relaxed) {
+        let Some(engine) = self.engine.get().filter(|engine| {
+            !engine.lost.load(std::sync::atomic::Ordering::Relaxed)
+        }) else {
             return Err(core::image::Error::OutOfMemory);
-        }
+        };
 
-        self.image_cache.borrow_mut().load_image(
-            &self.engine.device,
-            &self.engine.queue,
-            handle,
-        )
+        window::compositor::unless_lost(&engine.device, &engine.lost, || {
+            self.image_cache.borrow_mut().load_image(
+                &engine.device,
+                &engine.queue,
+                handle,
+            )
+        })
+        .unwrap_or(Err(core::image::Error::OutOfMemory))
     }
 
     fn measure_image(&self, handle: &Self::Handle) -> Option<core::Size<u32>> {
-        self.image_cache.borrow_mut().measure_image(handle)
+        match self.image_cache.get() {
+            Some(cache) => cache.borrow_mut().measure_image(handle),
+            // No device: the layout still needs the size of a picture that is in memory.
+            None => match handle {
+                core::image::Handle::Rgba { width, height, .. } => {
+                    Some(core::Size::new(*width, *height))
+                }
+                _ => None,
+            },
+        }
     }
 
     fn draw_image(
@@ -828,7 +901,9 @@ impl core::image::Renderer for Renderer {
 #[cfg(feature = "svg")]
 impl core::svg::Renderer for Renderer {
     fn measure_svg(&self, handle: &core::svg::Handle) -> core::Size<u32> {
-        self.image_cache.borrow_mut().measure_svg(handle)
+        self.image_cache.get().map_or_else(Default::default, |cache| {
+            cache.borrow_mut().measure_svg(handle)
+        })
     }
 
     fn draw_svg(
