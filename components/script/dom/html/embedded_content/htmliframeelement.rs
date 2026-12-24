@@ -316,6 +316,8 @@ impl HTMLIFrameElement {
         let old_pipeline_id = self.pipeline_id();
         let new_pipeline_id = PipelineId::new();
         self.pending_pipeline_id.set(Some(new_pipeline_id));
+        // The end of a load that history started is no longer waited for.
+        self.reloaded_pipeline_id.set(None);
 
         let load_info = IFrameLoadInfo {
             parent_pipeline_id: window.pipeline_id(),

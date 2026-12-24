@@ -15,14 +15,26 @@ use crate::resting;
 use crate::resting_view::RestingText;
 
 impl App {
-    /// Draws in the colours that `--colours` and the system now call for.
+    /// What the system says, with the person's own light or dark in the place of the system's.
+    fn chosen_system(&self) -> look::System {
+        look::System {
+            dark: settings_window::dark(&self.loaded.profile, &self.context, self.system.dark),
+            ..self.system
+        }
+    }
+
+    /// Which variant the window is drawn in.
+    pub(super) fn variant(&self) -> look::Variant {
+        look::variant(self.options.colours, &self.chosen_system())
+    }
+
+    /// Draws in the colours that `--colours`, `--palette`, Settings and the system now call for.
     pub(super) fn restyle(&mut self) {
-        let variant = look::variant(self.options.colours, &self.system);
-        self.paint = Paint::new(look::Colours::new(
-            self.options.palette,
-            variant,
-            &self.system,
-        ));
+        let scheme = self
+            .options
+            .palette
+            .unwrap_or_else(|| settings_window::palette(&self.loaded.profile, &self.context));
+        self.paint = Paint::new(look::Colours::new(scheme, self.variant(), &self.system));
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
@@ -303,6 +315,13 @@ impl App {
                         narrow,
                         scale: self.pixel_scale(),
                         active: focus == Focus::Page,
+                        sample: look::variant(
+                            self.options.colours,
+                            &look::System {
+                                contrast: None,
+                                ..self.chosen_system()
+                            },
+                        ),
                         press: Message::SidePressed,
                     },
                 ),
@@ -323,6 +342,11 @@ impl App {
                 Message::HistoryAct,
                 focus == Focus::Page,
                 rows,
+                history_view::Around {
+                    narrow,
+                    scale: self.pixel_scale(),
+                    close: Message::HistoryMenuClose,
+                },
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {

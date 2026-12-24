@@ -18,6 +18,8 @@ pub enum Kind {
     /// The page: a document named "Bookmarks".
     Document,
     Heading,
+    /// A heading inside a page: a day of the history.
+    Subheading,
     /// A folder's name, drawn in bold where a bookmark's name is a button.
     Name,
     /// A line of text that is not a control.

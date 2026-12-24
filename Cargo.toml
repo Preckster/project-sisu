@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "098b1f191436ae5c85f35aa00fbf735eaa96fe55", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "098b1f191436ae5c85f35aa00fbf735eaa96fe55", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "3dbbac5c7f5e18cc900b1108704688b52ef42daa", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "3dbbac5c7f5e18cc900b1108704688b52ef42daa", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -145,7 +145,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "e1bdbca7e8d3b2ff608279b57295626c40ef7493" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "586e4cd9eff4d69ee2111c041e92b263f242026f" }
 ipnet = "2"
 itertools = "0.15"
 jiff = "1.0.0"
@@ -165,7 +165,7 @@ mime_guess = "2.0.5"
 ml-dsa = { version = "0.1", features = ["zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "pkcs8", "zeroize"] }
 mozangle = "0.7"
-mozjs = { version = "=0.28.0", default-features = false }
+mozjs = { version = "=0.29.2", default-features = false }
 napi-derive-ohos = "1.2.0"
 napi-ohos = "1.2.0"
 nix = "0.30"
@@ -245,18 +245,19 @@ rustls = { version = "0.23", default-features = false, features = ["logging", "s
 rustls-native-certs = "0.8"
 rustls-pki-types = "1.14"
 rustls-platform-verifier = "0.7.0"
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 sea-query-rusqlite = "0.8.0"
 seccompiler = { version = "0.5.0", default-features = false }
-selectors = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
+selectors = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 serde = "1.0.228"
 serde_bytes = "0.11"
 serde_core = "1.0.226"
 serde_json = "1.0"
 serde_test = "1.0"
 serde_with = "3.13"
-servo_arc = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
+servo_arc = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
@@ -267,12 +268,12 @@ speexdsp-resampler = "0.1.0"
 sponge-cursor = "0.1"
 string_cache = "0.11"
 strum = { version = "0.28", features = ["derive"] }
-stylo = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_atoms = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_dom = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_malloc_size_of = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
-stylo_traits = { git = "https://github.com/servo/stylo", rev = "c8875e6aa6cd8b83afc1677fa6834c932b96d886" }
+stylo = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 surfman = "0.14.0"
 svgtypes = "0.16"
 swapper = "0.1"
@@ -464,11 +465,20 @@ opt-level = 3
 [profile.dev.package.tikv-jemalloc-sys]
 opt-level = 1
 
+# The build that people get: the whole program is optimised as one (issue #751;
+# docs/design/boa-speed.md, "Step 4"). It takes longer to build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # An optimized build for CI, to improve test runtime, but with debug assertions turned on.
+# It keeps Cargo's own two settings for a release build, so that it builds as fast as before.
 [profile.checked-release]
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
+lto = false
+codegen-units = 16
 
 # Disk-space is limited in CI, so we disabled features that are not needed for code coverage.
 # Locally using the default `dev` profile is perfectly fine.
@@ -508,10 +518,10 @@ codegen-units = 1
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
@@ -539,7 +549,7 @@ wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f00
 #
 # Or for Stylo:
 #
-# [patch."https://github.com/servo/stylo"]
+# [patch."https://github.com/Preckster/stylo"]
 # selectors = { path = "../stylo/selectors" }
 # servo_arc = { path = "../stylo/servo_arc" }
 # stylo = { path = "../stylo/style" }
