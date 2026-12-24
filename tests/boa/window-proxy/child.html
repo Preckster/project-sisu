@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The frame of the same origin as index.html. -->
+<meta charset="utf-8">
+<script>
+// The query of this document's address, which `location` does not give on Boa yet.
+var childName = document.URL.slice(document.URL.indexOf("?"));
+document.title = "child" + childName;
+var thisWasWindow = this === window && window === globalThis && self === window;
+var parentSaw = parent.variable;
+function readWritten() { return window.written; }
+var heard = 0;
+function handleEvent() { heard += 1; }
+</script>

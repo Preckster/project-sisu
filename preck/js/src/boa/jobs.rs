@@ -280,10 +280,13 @@ pub struct Hooks {
     /// `Context::create_realm` that `reflect_as_global` makes. Boa's hook has no argument for it.
     #[cfg(target_pointer_width = "64")]
     pub(crate) pending_global: RefCell<Option<super::dom::PendingGlobal>>,
-    /// Whether the realm that is being made for a `Window`'s global is to have a plain object for its `this`, and
-    /// the object once the hook has made it (`MaybeUnreflectedDom::reflect_as_window_global`).
+    /// The window proxy that is to be the `this` of the realm that is being made for a `Window`'s global, until
+    /// the hook has taken it (`MaybeUnreflectedDom::reflect_as_window_global`).
     #[cfg(target_pointer_width = "64")]
-    pub(crate) window_this: RefCell<super::dom::ThisRequest>,
+    pub(crate) window_this: RefCell<Option<JsObject>>,
+    /// The proxy that the next window's realm is to have again (`js::dom::reuse_window_proxy`).
+    #[cfg(target_pointer_width = "64")]
+    pub(crate) reused_window_this: RefCell<Option<JsObject>>,
 }
 
 impl Hooks {
@@ -334,11 +337,11 @@ impl HostHooks for Hooks {
         }
     }
 
-    /// The `this` of the realm of a window's global is a plain object that points at the global object (the object
-    /// that a `WindowProxy` is made from, issue 6 of milestone 4); any other realm's is its global object.
+    /// The `this` of the realm of a window's global is its window proxy (decision D3 of milestone 5); any other
+    /// realm's is its global object.
     #[cfg(target_pointer_width = "64")]
-    fn create_global_this(&self, intrinsics: &Intrinsics) -> Option<JsObject> {
-        super::dom::make_window_this(&mut self.window_this.borrow_mut(), intrinsics)
+    fn create_global_this(&self, _intrinsics: &Intrinsics) -> Option<JsObject> {
+        self.window_this.borrow_mut().take()
     }
 
     fn ensure_can_compile_strings(

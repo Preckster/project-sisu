@@ -2,7 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
 use log::error;
 use net_traits::http_status::HttpStatus;
@@ -10,6 +9,7 @@ use net_traits::request::{Request, RequestMode, RequestPurpose};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTimingContainer};
 
+use crate::download::is_navigation_of_a_tab;
 use crate::embedder::NetToEmbedderMsg;
 
 #[derive(Clone)]
@@ -29,9 +29,10 @@ impl RequestInterceptor {
         timing_info: &ResourceFetchTimingContainer,
     ) {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let is_for_main_frame = matches!(request.destination, Destination::Document);
+        let is_for_main_frame = is_navigation_of_a_tab(request);
         let is_redirect = request.redirect_count > 0;
         let web_resource_request = WebResourceRequest {
+            webview_id: request.target_webview_id,
             method: request.method.clone(),
             url: request.url(),
             headers: request.headers.clone(),
