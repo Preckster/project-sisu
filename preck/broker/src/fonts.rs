@@ -37,7 +37,6 @@ use std::sync::Arc;
 use fonts_traits::{FontIdentifier, SystemFontServiceMessage};
 use paint_api::{unused_font_instance_key, unused_font_key};
 use servo_base::id::PainterId;
-use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::Refused;
 use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};

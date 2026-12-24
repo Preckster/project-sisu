@@ -113,12 +113,7 @@ pub(crate) fn new_font_keys(
     number_of_font_instance_keys: usize,
 ) -> (Vec<FontKey>, Vec<FontInstanceKey>) {
     let font_keys = (0..number_of_font_keys)
-        .map(|_| {
-            api.map_or_else(
-                || unused_font_key(painter_id),
-                RenderApi::generate_font_key,
-            )
-        })
+        .map(|_| api.map_or_else(|| unused_font_key(painter_id), RenderApi::generate_font_key))
         .collect();
     let font_instance_keys = (0..number_of_font_instance_keys)
         .map(|_| {
