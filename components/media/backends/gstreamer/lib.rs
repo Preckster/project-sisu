@@ -15,6 +15,7 @@ pub mod player;
 mod registry_scanner;
 mod render;
 mod source;
+mod track_choice;
 pub mod webrtc;
 
 use std::collections::HashMap;

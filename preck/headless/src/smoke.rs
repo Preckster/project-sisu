@@ -43,8 +43,15 @@ use crate::shell::{
 use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
-/// it. A page that is right at once costs none of it.
-const PAGE_PATIENCE: Duration = Duration::from_secs(10);
+/// it. A page that is right at once costs none of it. The longest honest one is `gallery.html`:
+/// its 400 fetches go to one site, which has 64 connections at most (#743), so they are answered
+/// in seven turns of 1.5 seconds.
+const PAGE_PATIENCE: Duration = Duration::from_secs(30);
+
+/// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
+/// far the load got (issue #1067).
+const UNREACHABLE_LOG: &str = "warn,webdriver_server=debug,servoshell=info,\
+    servo_constellation::constellation=debug";
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
