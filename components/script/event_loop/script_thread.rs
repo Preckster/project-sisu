@@ -4658,13 +4658,18 @@ impl ScriptThread {
         };
 
         let url_str = incomplete.load_data.url.as_str();
-        if url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some() {
+        // The page shown for a crash is fetched, whatever the page that crashed was made of:
+        // what is parsed here and now is that page's own content.
+        let is_crash_page = incomplete.load_data.crash.is_some();
+        if !is_crash_page &&
+            (url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some())
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if url_str == "about:srcdoc" {
+        if !is_crash_page && url_str == "about:srcdoc" {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);

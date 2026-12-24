@@ -9,8 +9,57 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use preck_shell::cli::{self, Command};
-use preck_shell::{content_process, drawing, licences, limit};
+use preck_shell::cli::{self, Command, Options};
+use preck_shell::data_folder::{self, Held, Nothing, Opened};
+use preck_shell::{address, content_process, drawing, licences, limit};
+
+/// Takes the folder that this run keeps things in (rules DF1 to DF9), and tells `options` which
+/// it is, or why there is none. `None`: another window has the folder and took the address, and
+/// this program has nothing left to do.
+fn take_folder(options: &mut Options) -> Option<Option<Held>> {
+    let asked = options.no_profile || (options.profile.is_none() && options.has_time_limit());
+    let folder = if asked {
+        Err(Nothing::Asked)
+    } else {
+        options
+            .profile
+            .take()
+            .or_else(|| data_folder::default_folder(|name| std::env::var_os(name)))
+            .ok_or(Nothing::NoPlace)
+    };
+    let opened = match folder {
+        Ok(folder) => {
+            // A run that ends by itself, and a page that belongs to this start, stay here.
+            let own = options.has_time_limit() || options.licences || options.welcome;
+            // A path is read from this program's working directory, so the first window is
+            // given the whole address. What is no address is given as typed, to be refused.
+            let typed = options.address.clone().unwrap_or_default();
+            let whole = address::parse_address(&typed).map_or(typed, |url| url.to_string());
+            data_folder::open(
+                &folder,
+                (!own).then_some(whole.as_str()),
+                data_folder::HAND_OVER_WAIT,
+            )
+        },
+        Err(why) => Opened::Nothing(why),
+    };
+    match opened {
+        Opened::Use(held) => {
+            options.profile = Some(held.folder.clone());
+            options.takes_second_starts = true;
+            Some(Some(held))
+        },
+        Opened::HandedOver => None,
+        Opened::Nothing(why) => {
+            options.profile = None;
+            if let Some(said) = why.said() {
+                eprintln!("preck-shell: {said}");
+            }
+            options.keeps_nothing = Some(why);
+            Some(None)
+        },
+    }
+}
 
 fn main() -> ExitCode {
     // Before anything else: a program that was started to run pages for another one opens no
@@ -125,6 +174,14 @@ fn main() -> ExitCode {
         }
     } else {
         None
+    };
+
+    // Where this run keeps things, and the lock on that folder, which is held until the window
+    // and the engine are gone (`data_folder.rs`). `None`: the window that is open has the
+    // address now.
+    let Some(_held) = take_folder(&mut options) else {
+        eprintln!("preck-shell: the address was given to the window that is open");
+        return ExitCode::SUCCESS;
     };
 
     // Two frames are shown first, so that the loss is one of a window that was being drawn.
