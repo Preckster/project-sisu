@@ -170,6 +170,13 @@ impl From<Vector2D<f32, CSSPixel>> for WebViewVector {
     }
 }
 
+/// Which ways the area under an autoscroll can go, as `WebView::start_autoscroll` found it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AutoscrollAxes {
+    pub sideways: bool,
+    pub up_and_down: bool,
+}
+
 /// Represents the destination of a scroll operation.
 #[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
 pub enum Scroll {
@@ -532,6 +539,11 @@ pub enum EmbedderMsg {
     RegisterCursor(WebViewId, CursorId, Image, CursorMetadata),
     /// Changes the cursor.
     SetCursor(WebViewId, Cursor),
+    /// The middle button was pressed on a part of the page that has no use of its own for it:
+    /// not a link, and the page did not prevent the press (issue #1227).
+    UnusedMiddlePress(WebViewId),
+    /// A link was clicked with the middle button, and the page did not prevent it.
+    MiddleClickedLink(WebViewId, Url),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
     /// that there is no favicon, `None` is sent.
     SetFavicon(WebViewId, Option<Image>),

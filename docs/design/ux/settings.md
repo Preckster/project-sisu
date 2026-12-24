@@ -31,10 +31,10 @@ It is a specification for a browser that has no settings, no profile, no blocker
 | --- | --- |
 | What is it? | A tab, `about:settings`, with a search field at the top, a list of seven categories, and one category shown at a time ([section 3](#3-the-page)). Opening it, or any part of it, sends nothing. |
 | Which categories? | The seven of the UX direction, in its order: General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. There is no account category, nothing asks for anything, and nothing mentions donations ([EL5](#32-the-rules)). |
-| How many settings? | Thirty-three settings and five lists, with nine lines, buttons and pages beside them: forty-seven things in all (changed with the proxy, #539, the palette, #550, and #852). Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
+| How many settings? | Thirty-four settings and five lists, with nine lines, buttons and pages beside them: forty-eight things in all (changed with the proxy, #539, the palette, #550, #852, and scrolling with the middle button, #1227). Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
 | What does a setting say? | Its name, one sentence about what it does, and its state in words. If the browser sends something because of it, the sentence says what and to whom, in both states ([section 4](#4-every-setting)). |
 | What is the usual value in each mode? | The same in both, except for the three settings that the mode itself sets. The tables of [section 5](#5-the-seven-categories) give both columns for every setting. |
-| What leaves the computer? | Twenty-two of the forty-seven things (changed with the proxy, #539, the palette, #550, and #852) can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
+| What leaves the computer? | Twenty-two of the forty-eight things (changed with the proxy, #539, the palette, #550, and #852) can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
 | How does the search work? | As the person types, on the computer. Every word typed has to begin a word of the setting: of its name, its sentence, its values, its category, or of a short list of other words such as "third party" and "IP". Any word of a name or a description therefore finds its setting ([section 6](#6-search)). |
 | What if there is no such setting? | The page says so, and for eight subjects it says why: there is no language setting, no telemetry, no account, and so on ([EF7](#61-the-rules)). |
 | How is everything put back? | One button at the end of General. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, the three lists and your proxy settings (changed with the proxy, #539). "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
@@ -219,6 +219,8 @@ General
     Ask where to save each file  [switch, `downloads.ask`]
   New tab page
     Show how much was blocked  [switch, `new_tab.blocked_count`]
+  Scrolling
+    Scroll with the middle button  [switch, `scrolling.middle_button`]
   Network
     Proxy  [choice, `network.proxy`]
     Proxy server  [server, `network.proxy_server`]
@@ -287,7 +289,7 @@ About
 Put all settings back  [button, at the end of General]
 ```
 
-Forty-seven things have a place on the page: thirty-three settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539, the palette, #550, and #852). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-seven that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Forty-eight things have a place on the page: thirty-four settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539, the palette, #550, and #852). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-seven that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 
@@ -357,7 +359,7 @@ Every thing on the page because of which something leaves the computer, or becau
 | About | Check for updates automatically | The browser sends | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed |
 | About | Report a problem | The browser sends | Nothing when the button is pressed. A report goes out only when you send it, as #77 specifies |
 
-Twenty-two of forty-seven (changed with the proxy, #539, the palette, #550, and #852). The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
+Twenty-two of forty-eight (changed with the proxy, #539, the palette, #550, and #852). The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
 
 ## 5. The seven categories
 
@@ -372,6 +374,7 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 | `downloads.folder` | Save downloaded files in (folder) | Files you download are saved in this folder. | the system's folder for downloads, for this account | the system's folder for downloads, for this account | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "downloads folder" |
 | `downloads.ask` | Ask where to save each file (switch) | Each file you download waits in the downloads panel, with its name and folder, until you choose Save. Nothing is fetched while it waits. | `off`: Off | `off`: Off | Nothing | [Downloads](downloads.md), rule DL3 (issue #348) |
 | `new_tab.blocked_count` | Show how much was blocked (switch) | The new tab page shows one line that counts the requests blocked in the last 7 days, counted on this computer and sent nowhere. | `on`: On | `on`: On | Nothing | [the UX direction](../ux-direction.md#55-the-new-tab-page), section 5.5: the line "can be hidden". Shown when the new tab page has that line, which waits for the blocker |
+| `scrolling.middle_button` | Scroll with the middle button (switch) | A click with the middle mouse button on a page shows a sign, and the page moves the way you move the pointer from it. | `on`: On (Windows); elsewhere `off`: Off | the same | Nothing | issue #1227 |
 | `network.proxy` | Proxy (choice) | Decides whether this browser connects to sites itself or sends everything, names included, through a proxy, which then sees which sites you contact. | `none`: No proxy | `none`: No proxy | `none`: nothing more. `system`, `manual`: every request and name lookup goes to the proxy | [the design of proxy settings](../proxy.md), sections 2 and 5 (changed with the proxy, #539) |
 | `network.proxy_server` | Proxy server (server) | The proxy that everything is sent to when you set one; your user name and password reach it unencrypted. | none | none | To this server: every request. It cannot read pages that use encryption | [the design of proxy settings](../proxy.md), rules XP6 and XP9. Shown with `manual` (changed with the proxy, #539) |
 | `network.proxy_bypass` | Sites that do not use the proxy (list) | These sites are contacted directly, so they see your internet address and your system looks up their names. | empty | empty | To the listed sites, directly | [the design of proxy settings](../proxy.md), rule XP7. Shown with `manual` (changed with the proxy, #539) |
@@ -385,6 +388,8 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 **EG4. The downloads folder** is the system's folder for downloads until the person chooses another. Whether to ask each time where a file goes is not asked for by any specification, and is not here.
 
 **EG5. The line on the new tab page** that counts what was blocked can be hidden ([section 5.5 of the UX direction](../ux-direction.md#55-the-new-tab-page)); this is the switch. Hiding the line does not stop the counting that [the site button's panel](site-button.md#54-blocking) shows for a page.
+
+**EG7. Scrolling with the middle button** (issue #1227) is one switch in the group "Scrolling". It is on by default on Windows, where other browsers do this, and off elsewhere, where the middle button usually pastes. Opening a link with the middle button does not depend on it.
 
 **EG6. Network: the proxy.** (changed with the proxy, #539) The group "Network" is the last of General. `network.proxy` has three values: "No proxy" (the usual one), "The system's proxy settings" and "A proxy you set". Under the second, a line says what was read from the system: the server, or that the system names none and the browser connects directly, or why it cannot be used; on Linux a further line says that only the environment variables are read. Under the third stand `network.proxy_server` (the kind, "HTTP" or "SOCKS5"; the server; the port; a user name, which may be empty) and `network.proxy_bypass`. The password is no setting: it is asked for when the proxy wants it and kept until the browser is closed. A server that is not complete is kept as typed and pages fail until it is complete: the choice never falls back to "No proxy". A choice takes effect at once (EE5): open connections are closed and pages that were loading fail. Going from either of the two back to "No proxy", by the choice or by "Put back", asks first, with focus on "Cancel", because sites see the internet address from then on. "Remove" on a site of the list takes it off without asking. A profile that holds no choice, where the environment names a proxy, is shown and behaves as "The system's proxy settings" ([section 5 of the design](../proxy.md#5-the-systems-settings)). A choice is written to the file when it is made, "No proxy" too. When the file is there and cannot be read, or holds a value of `network.proxy` that is not known, pages do not load: the page says why, no value is chosen, and a choice made there holds until the browser is closed; "No proxy" asks the same question first. The same settings hold in private windows. While the choice is one of the two proxy choices and a proxy or a refusal comes of it, certificates on Windows are checked by the browser alone ([rule XP14 of the design](../proxy.md#3-rules), issue #585), and the person loses two things, which the description of the setting says: **a certificate that was revoked is not noticed**, and **a site whose server leaves out its intermediate certificate does not load**, although it may load with no proxy. A root certificate that a workplace installed still works.
 
@@ -962,6 +967,7 @@ Rows 7, 12 and 14 are the cases in which the question has no rows: only a settin
 | `downloads.folder` | Put back to its usual value |
 | `downloads.ask` | Put back to its usual value |
 | `new_tab.blocked_count` | Put back to its usual value |
+| `scrolling.middle_button` | Put back to its usual value |
 | `network.proxy` | Left alone (changed with the proxy, #539) |
 | `network.proxy_server` | Left alone (changed with the proxy, #539) |
 | `network.proxy_bypass` | Left alone (changed with the proxy, #539) |
@@ -1195,6 +1201,7 @@ The other specifications proposed names "for #79, which owns how settings are na
 | `downloads.folder` | a folder | the system's folder for downloads, for this account | the system's folder for downloads, for this account | this document |
 | `downloads.ask` | `on`, `off` | `off` | `off` | this document |
 | `new_tab.blocked_count` | `on`, `off` | `on` | `on` | this document |
+| `scrolling.middle_button` | `on`, `off` | `on` on Windows, else `off` | the same | issue #1227 |
 | `network.proxy` | `none`, `system`, `manual` | `none` | `none` | the design of proxy settings |
 | `network.proxy_server` | none, or `http://` or `socks5://`, then an optional user name, the server and the port; never a password | none | none | the design of proxy settings |
 | `protection.mode` | `user-friendly`, `privacy-first` | none | none | the first-run screen, section 15 |

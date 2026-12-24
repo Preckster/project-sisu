@@ -102,6 +102,7 @@ use crate::{
 };
 
 mod address;
+mod autoscroll;
 mod bookmarks_page;
 mod chrome;
 mod command;
@@ -560,6 +561,8 @@ enum Message {
     TabsPressed,
     /// The left button was let go over the row of tabs.
     TabsReleased,
+    /// The window no longer has the keyboard.
+    Unfocused,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
     /// The pointer left the row of tabs.
@@ -732,6 +735,8 @@ struct App {
     page_keys: PageKeys,
     /// Whether the engine was last told that the page has the keyboard.
     page_told: bool,
+    /// Scrolling with the middle button (`app/autoscroll.rs`).
+    middle: autoscroll::MiddleScroll,
     /// The bookmarks, and the page that shows them (`bookmarks/`). Held from the start whether
     /// or not a tab shows the page: the star, the commands and the suggestions ask it.
     bookmarks: BookmarkPage,
@@ -893,6 +898,7 @@ impl App {
         // `app/zoom.rs`).
         self.find_follow();
         self.zoom_follow();
+        self.autoscroll_follow();
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -917,6 +923,9 @@ impl App {
     /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
     /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if self.autoscroll_takes_key(&message) {
+            return Task::none();
+        }
         let travels = match &message {
             Message::Key(shortcut) => {
                 Some(!shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6))
@@ -970,7 +979,8 @@ impl App {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
-                self.pump()
+                let pumped = self.pump();
+                Task::batch([pumped, self.pump_middle()])
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
@@ -984,7 +994,8 @@ impl App {
             },
             Message::Tick => {
                 self.redraws += 1;
-                self.pump()
+                let pumped = self.pump();
+                Task::batch([pumped, self.pump_middle()])
             },
             Message::AddressEdited(typed) => self.type_address(typed),
             Message::TypingPaused(count) => {
@@ -1018,6 +1029,10 @@ impl App {
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsReleased => self.tabs_released(),
+            Message::Unfocused => {
+                self.end_autoscroll();
+                Task::none()
+            },
             Message::TabsMiddle => self.tabs_middle(),
             // The pointer is no longer followed: `follow_pointer` has done that.
             Message::TabsLeft => {

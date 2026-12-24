@@ -124,6 +124,8 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) crashes: Cell<usize>,
     pub(crate) input_event_result: RefCell<Option<InputEventResult>>,
     pub(crate) input_events_handled: Cell<usize>,
+    pub(crate) middle_presses: Cell<usize>,
+    pub(crate) middle_links: RefCell<Vec<url::Url>>,
 }
 
 #[allow(dead_code)] // Used by some tests and not others
@@ -144,6 +146,8 @@ impl WebViewDelegateImpl {
         self.crashes.set(0);
         *self.input_event_result.borrow_mut() = None;
         self.input_events_handled.set(0);
+        self.middle_presses.set(0);
+        self.middle_links.borrow_mut().clear();
     }
 
     pub fn last_embedder_control_rect(&self) -> DeviceIntRect {
@@ -166,6 +170,14 @@ impl WebViewDelegateImpl {
 }
 
 impl WebViewDelegate for WebViewDelegateImpl {
+    fn notify_unused_middle_press(&self, _webview: WebView) {
+        self.middle_presses.set(self.middle_presses.get() + 1);
+    }
+
+    fn notify_middle_clicked_link(&self, _webview: WebView, url: url::Url) {
+        self.middle_links.borrow_mut().push(url);
+    }
+
     fn notify_url_changed(&self, _webview: servo::WebView, _url: url::Url) {
         self.url_changed.set(true);
     }

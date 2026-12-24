@@ -744,6 +744,16 @@ impl ServoInner {
                     webview.set_cursor(cursor);
                 }
             },
+            EmbedderMsg::UnusedMiddlePress(webview_id) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.delegate().notify_unused_middle_press(webview);
+                }
+            },
+            EmbedderMsg::MiddleClickedLink(webview_id, url) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.delegate().notify_middle_clicked_link(webview, url);
+                }
+            },
             EmbedderMsg::SetFavicon(webview_id, image) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_favicon(image);

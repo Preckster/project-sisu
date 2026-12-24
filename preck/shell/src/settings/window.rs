@@ -357,6 +357,12 @@ pub fn asks_where_to_save(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "downloads.ask") == "on"
 }
 
+/// Whether a click with the middle button on a page scrolls it (the switch
+/// `scrolling.middle_button`).
+pub fn scrolls_with_middle_button(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "scrolling.middle_button") == "on"
+}
+
 /// The folder that downloads go to, if the person (or the file beside the program) chose one
 /// (the setting `downloads.folder`); none means the system's folder for downloads.
 pub fn downloads_folder(profile: &Profile, _context: &Context) -> Option<std::path::PathBuf> {

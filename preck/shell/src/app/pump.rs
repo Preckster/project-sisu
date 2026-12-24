@@ -351,16 +351,23 @@ impl App {
                 }
             },
             PageEvent::Moved(point) => {
-                if let Some(engine) = &self.engine {
+                if !self.autoscroll_moved(point) &&
+                    let Some(engine) = &self.engine
+                {
                     engine.mouse_moved(point.x * scale, point.y * scale);
                 }
             },
             PageEvent::Left => {},
+            PageEvent::PressedOutside => self.end_autoscroll(),
             PageEvent::Button {
                 button,
                 pressed,
                 point,
             } => {
+                // The click that ends scrolling with the middle button does nothing else.
+                if self.autoscroll_takes(button, pressed) {
+                    return Task::none();
+                }
                 let mut moved = Task::none();
                 if pressed {
                     // A click on the page takes the keyboard to the page, out of the address
@@ -370,7 +377,7 @@ impl App {
                     // question that is open unless that has only just appeared (rule PK9).
                     moved = Task::batch([moved, self.page_clicked()]);
                 }
-                let button = match button {
+                let page_button = match button {
                     mouse::Button::Left => Some(PageButton::Left),
                     mouse::Button::Middle => Some(PageButton::Middle),
                     mouse::Button::Right => Some(PageButton::Right),
@@ -378,12 +385,17 @@ impl App {
                     mouse::Button::Forward => Some(PageButton::Forward),
                     mouse::Button::Other(_) => None,
                 };
-                if let (Some(engine), Some(button)) = (&self.engine, button) {
-                    engine.mouse_button(pressed, button, point.x * scale, point.y * scale);
+                if let (Some(engine), Some(page_button)) = (&self.engine, page_button) {
+                    engine.mouse_button(pressed, page_button, point.x * scale, point.y * scale);
                 }
+                self.autoscroll_button(button, pressed, point);
                 return moved;
             },
             PageEvent::Wheel { delta, point } => {
+                // The wheel ends scrolling with the middle button, and does no more.
+                if self.autoscroll_takes_wheel() {
+                    return Task::none();
+                }
                 // With Ctrl held down the wheel zooms the page and does not scroll it (rule PZ1).
                 if self.zoom.ctrl {
                     return self.zoom_wheel(delta);

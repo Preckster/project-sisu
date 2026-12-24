@@ -16,6 +16,7 @@ impl App {
             window::events().filter_map(|(_, event)| match event {
                 window::Event::Rescaled(scale) => Some(Message::Scale(scale)),
                 window::Event::Resized(size) => Some(Message::Width(size.width, size.height)),
+                window::Event::Unfocused => Some(Message::Unfocused),
                 _ => None,
             }),
         ];

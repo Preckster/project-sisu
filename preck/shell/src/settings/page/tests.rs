@@ -259,6 +259,7 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Thing("downloads.folder"),
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
+            Stop::Thing("scrolling.middle_button"),
             Stop::PutAllBack,
         ]
     );
