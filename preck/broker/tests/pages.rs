@@ -2232,12 +2232,14 @@ fn check_49_a_process_cannot_say_which_history_state_a_page_starts_with() {
         ),
         M::ScriptLoadedURLInIFrame(loaded_iframe),
         M::ScriptNewIFrame(new_iframe),
-        M::CreateAuxiliaryWebView(servo_constellation_traits::AuxiliaryWebViewCreationRequest {
-            load_data: forged(),
-            opener_webview_id: world.webview,
-            opener_pipeline_id: world.page,
-            response_sender: sender,
-        }),
+        M::CreateAuxiliaryWebView(
+            servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+                load_data: forged(),
+                opener_webview_id: world.webview,
+                opener_pipeline_id: world.page,
+                response_sender: sender,
+            },
+        ),
     ];
     for message in messages {
         let passed = constellation::rule(&world.record, (world.webview, world.page, message));
