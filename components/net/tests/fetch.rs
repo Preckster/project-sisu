@@ -2055,9 +2055,9 @@ fn test_a_cancelled_fetch_does_not_wait_for_the_answer() {
 
 /// Keeps the body of a fetch, which a blob hands over only in pieces.
 #[derive(Default)]
-struct BodyCollector {
-    body: Vec<u8>,
-    done: Option<Sender<(Response, Vec<u8>)>>,
+pub(crate) struct BodyCollector {
+    pub(crate) body: Vec<u8>,
+    pub(crate) done: Option<Sender<(Response, Vec<u8>)>>,
 }
 
 impl FetchTaskTarget for BodyCollector {

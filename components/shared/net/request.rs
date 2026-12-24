@@ -495,7 +495,8 @@ impl RequestBody {
     /// Step 12 of <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>
     pub fn extract_source(&mut self) {
         match self.source {
-            BodySource::Null => panic!("Null sources should never be re-directed."),
+            // The redirect fetch ends with a network error before it comes here.
+            BodySource::Null => error!("A request body without a source cannot be sent again."),
             BodySource::Object => {
                 let (chan, port) = ipc::channel().unwrap();
                 let mut lock = self.body_chunk_request_channel.lock();
