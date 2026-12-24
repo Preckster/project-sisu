@@ -771,8 +771,8 @@ impl DrawState {
         result.is_ok()
     }
 
-    /// The limit of the software driver is higher than any index of a test.
-    #[cfg(test)]
+    /// The limit of the software driver is higher than any index of a test. Only Linux has it.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn set_max_element_index(&mut self, limit: u32) {
         self.max_element_index = limit;
     }
