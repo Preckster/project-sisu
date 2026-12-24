@@ -76,7 +76,7 @@ pub trait Lockdown: Send + Sync {
 }
 ```
 
-The default of `start` is what the launcher did before: `Command::spawn`. `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
+The default of `start`, which is also the start of a child with no lockdown, makes the process with the list of `inherited` and nothing else on it (issue #1066; [3.3](#33-what-a-child-inherits-since-1066)). `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
 
 - is made **suspended**: not one instruction of it runs until the lockdown has looked at it from outside and resumed its first thread;
 - inherits **only the handles that are listed** (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), whatever else in the first process happens to be inheritable at that moment;
@@ -136,6 +136,15 @@ What this costs is said in [the risks](#10-risks): between the moment the first 
 ### 3.5 Asking for pieces
 
 The environment variable `PRECK_WINDOWS_LOCKDOWN` names a token and any of the other pieces, with commas between them, as in `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`. servoshell reads it when `--sandbox` is given; the first process passes it on to each child, so that the child knows what to find itself under. Without the variable, `--sandbox` was the test token of #91 when this note was written, and since issue #270 it is the pieces that are turned on, `WindowsLockdown::TURNED_ON` ([5.10](#510-what---sandbox-is-since-270)). A value that names something that is no piece gives a lockdown that refuses every start with the reason, so that a mistyped name cannot end in a child that is confined less than was asked for (`a_name_that_is_no_piece_starts_nothing`).
+\n
+### 3.3 What a child inherits (since #1066)
+
+On Windows a handle that may be inherited goes to every process that is made with inheritance and no list, for as long as it may be. Before #1066 only `WindowsLockdown` gave a list: a child with no lockdown, or under the test token, was started with `Command::spawn` and held every such handle of the first process, a socket for one. Now:
+
+- **Every start of a content process gives a list** (`ChildProcess::listed_suspended`): with no lockdown, with a lockdown that does not override `Lockdown::start`, with the test token and with `WindowsLockdown`. A lockdown that overrides `start` and calls `Command::spawn` would not; none of the crate's does.
+- **A program that the first process starts inherits nothing** (`preck_process::start_program`, `bInheritHandles` false). The launcher makes the ends of a child's channels inheritable while it starts it, so a program that `Command::spawn` starts at that moment holds them. The window's one such program is the file manager, for a download. A new start of a program in the first process has to use `start_program`; only the source of the download manager is checked for that.
+
+The tests are `preck/process/tests/windows_inherit.rs`.
 
 ## 4. The probe
 

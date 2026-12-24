@@ -12,6 +12,8 @@ use std::process::{Child, Command, ExitStatus};
 use log::warn;
 
 use crate::kind::ChildKind;
+#[cfg(windows)]
+use crate::lockdown::Inherited;
 use crate::output::{DRAIN, Output};
 
 /// A child that has started. Every kind of child is looked at, ended and collected the same way.
@@ -61,6 +63,41 @@ impl ChildProcess {
         match &self.child {
             Started::ByRust(_) => None,
             Started::ByTheLockdown(process) => Some(process.first_thread()),
+        }
+    }
+
+    /// Make a child with no lockdown, suspended, with the written list of handles that it
+    /// inherits: those in `inherited` and no other of this process (issue #1066). Rust's
+    /// `Command` cannot pass such a list.
+    #[cfg(windows)]
+    pub(crate) fn listed_suspended(
+        kind: ChildKind,
+        command: &Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        use crate::windows_create::{Creation, create};
+
+        let creation = Creation::unconfined(inherited.handles(), inherited.output());
+        Ok(ChildProcess::made(kind, create(command, &creation)?))
+    }
+
+    /// Let the first thread of a child that was made suspended run. It must have been
+    /// suspended once, which says that nothing has let it run before.
+    #[cfg(windows)]
+    pub(crate) fn resume(&self) -> io::Result<()> {
+        let Some(first_thread) = self.first_thread() else {
+            return Err(io::Error::other("the child was not made suspended"));
+        };
+        // SAFETY: the handle is the first thread's, which this value owns.
+        #[allow(unsafe_code)]
+        let before = unsafe { windows_sys::Win32::System::Threading::ResumeThread(first_thread) };
+        match before {
+            1 => Ok(()),
+            u32::MAX => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::other(format!(
+                "the first thread of process {} was suspended {before} times and not once",
+                self.pid()
+            ))),
         }
     }
 

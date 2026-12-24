@@ -22,6 +22,7 @@ use std::io;
 const QUOTE: u16 = b'"' as u16;
 const BACKSLASH: u16 = b'\\' as u16;
 const SPACE: u16 = b' ' as u16;
+const TAB: u16 = b'\t' as u16;
 
 /// The command line for `program` and `arguments`, ending in the zero that Windows wants.
 ///
@@ -29,6 +30,29 @@ const SPACE: u16 = b' ' as u16;
 /// to check than two. A zero inside the program's name or an argument would cut the line short,
 /// so it is an error.
 pub(crate) fn command_line(program: &[u16], arguments: &[Vec<u16>]) -> io::Result<Vec<u16>> {
+    line(program, arguments, |_| true)
+}
+
+/// [`command_line`] with an argument in quotes only where it needs them: when it is empty or
+/// holds a space, a tab or a quotation mark. This is what Rust's `Command` writes for a path,
+/// and it is for a program that reads its command line itself, as Windows' file manager does.
+pub(crate) fn command_line_quoted_as_needed(
+    program: &[u16],
+    arguments: &[Vec<u16>],
+) -> io::Result<Vec<u16>> {
+    line(program, arguments, |argument| {
+        argument.is_empty() ||
+            argument
+                .iter()
+                .any(|&unit| [SPACE, TAB, QUOTE].contains(&unit))
+    })
+}
+
+fn line(
+    program: &[u16],
+    arguments: &[Vec<u16>],
+    quoted: impl Fn(&[u16]) -> bool,
+) -> io::Result<Vec<u16>> {
     if program.contains(&0) || program.contains(&QUOTE) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -48,7 +72,11 @@ pub(crate) fn command_line(program: &[u16], arguments: &[Vec<u16>]) -> io::Resul
             ));
         }
         line.push(SPACE);
-        append_argument(&mut line, argument);
+        if quoted(argument) {
+            append_argument(&mut line, argument);
+        } else {
+            line.extend_from_slice(argument);
+        }
     }
     line.push(0);
     Ok(line)
@@ -78,7 +106,28 @@ fn append_argument(line: &mut Vec<u16>, argument: &[u16]) {
 
 #[cfg(test)]
 mod tests {
-    use super::command_line;
+    use super::{command_line, command_line_quoted_as_needed};
+
+    /// The file manager is given `/select,` and a path as Rust's `Command` gave it: in quotes
+    /// only if it holds a space.
+    #[test]
+    fn an_argument_is_quoted_only_where_it_needs_it() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let line = command_line_quoted_as_needed(
+            &wide("e.exe"),
+            &[
+                wide(r"/select,C:\a\b"),
+                wide(r"C:\a b\"),
+                wide(""),
+                wide("x\ty"),
+            ],
+        )
+        .expect("a line");
+        assert_eq!(
+            String::from_utf16(&line).expect("text"),
+            "\"e.exe\" /select,C:\\a\\b \"C:\\a b\\\\\" \"\" \"x\ty\"\0"
+        );
+    }
 
     /// Cut a command line into its arguments by the rules of Microsoft's C run-time library
     /// (the ones in force since its 2008 version), written here from their description and not

@@ -895,6 +895,9 @@ the Windows job does not build Boa.
   each line it writes is passed on with the mark of its process;
   a child that stops halfway or floods holds up nobody;
   and it is collected only when its output has been passed on.
+- `tests/windows_inherit.rs`: On Windows (issue #1066), a socket of the first process that may be inherited is in no content process, started with no lockdown, with a lockdown that leaves the start as it is, with the test token or with the lockdown of `--sandbox`;
+  and a program that `start_program` starts while the ends of a content process's channels may be inherited holds none of them, where one that Rust starts at that moment holds all three.
+  These tests run in the workflow `Windows lockdown` too.
 - `tests/windows_lockdown.rs`: Since issue #96 also, on Windows: the probe of the pieces of the Windows lockdown ([`design/process-lockdown-windows.md`](design/process-lockdown-windows.md)), which are a test tool;
   since issue #270 the ones that are turned on are what `--sandbox` uses, eight since issue #944.
   For each of 23 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;

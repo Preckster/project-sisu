@@ -46,11 +46,11 @@ use windows_sys::Win32::System::Threading::{
     PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-use crate::command_line::command_line;
+use crate::command_line::{command_line, command_line_quoted_as_needed};
 
 /// The value of the attribute that keeps a process from making child processes
 /// (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`).
@@ -81,6 +81,23 @@ pub(crate) struct Creation<'a> {
     /// The name of the desktop that the process is made on. `None` is the desktop of this
     /// process.
     pub(crate) desktop: Option<&'a str>,
+}
+
+impl<'a> Creation<'a> {
+    /// A process with no lockdown: the token and the desktop of this process, no AppContainer
+    /// and no policies, the handles in `inherit` and the two ends in `output`.
+    pub(crate) fn unconfined(inherit: &'a [RawHandle], output: Option<[RawHandle; 2]>) -> Self {
+        Creation {
+            token: None,
+            inherit,
+            output,
+            app_container: None,
+            less_privileged: false,
+            mitigations: [0, 0],
+            no_child_processes: false,
+            desktop: None,
+        }
+    }
 }
 
 /// A process that was made here: its handle, the handle of its first thread, and its number.
@@ -324,6 +341,55 @@ pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<M
         pid: made.dwProcessId,
         kept: Vec::new(),
     })
+}
+
+/// Start `program` as it is, running, with this process's environment and directory, and with
+/// no inheritance at all (`bInheritHandles` is false). Returns the handle of the process.
+pub(crate) fn start_inheriting_nothing(
+    program: &OsStr,
+    arguments: &[&OsStr],
+) -> io::Result<OwnedHandle> {
+    let program = wide(program)?;
+    let arguments: Vec<Vec<u16>> = arguments
+        .iter()
+        .map(|argument| argument.encode_wide().collect())
+        .collect();
+    let mut line = command_line_quoted_as_needed(&program[..program.len() - 1], &arguments)?;
+    // SAFETY: both structures are plain numbers and pointers, and all zero is a valid value.
+    #[allow(unsafe_code)]
+    let (mut startup, mut made): (STARTUPINFOW, PROCESS_INFORMATION) =
+        unsafe { (mem::zeroed(), mem::zeroed()) };
+    startup.cb = mem::size_of::<STARTUPINFOW>() as u32;
+    // SAFETY: the program's name and the command line (writable, as the call wants it) end in a
+    // zero and live until the call has returned, as do the two structures.
+    #[allow(unsafe_code)]
+    let created = unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            ptr::null(),
+            ptr::null(),
+            &startup,
+            &mut made,
+        )
+    };
+    if created == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so both are handles that Windows has just made for this
+    // process and that nothing else owns.
+    #[allow(unsafe_code)]
+    let (process, _first_thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(made.hProcess),
+            OwnedHandle::from_raw_handle(made.hThread),
+        )
+    };
+    Ok(process)
 }
 
 /// A list of attributes for the making of a process, and the memory that it lives in.

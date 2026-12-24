@@ -31,6 +31,10 @@
 //!   the launcher serves the requests from the moment the child exists, on the control pipe
 //!   that the child inherits.
 //!
+//! On Windows a child inherits only the handles that the launcher names, with and without a
+//! lockdown, and another program that the first process starts is started with
+//! [`start_program`], which gives it none (issue #1066).
+//!
 //! A child is given no handle to the standard streams of the process that starts it. What it
 //! writes comes through a pipe of its own, and is passed on line by line, marked with the
 //! process (issue #936, the module `output`).
@@ -89,6 +93,7 @@ mod lockdown_log;
 mod media_lockdown;
 mod output;
 mod process;
+mod program;
 mod protocol;
 #[cfg(windows)]
 mod windows;
@@ -134,6 +139,7 @@ pub use crate::lockdown_log::LogCalls;
 pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
 pub use crate::output::drain_child_output;
 pub use crate::process::{ChildProcess, EndWatch};
+pub use crate::program::{StartedProgram, start_program};
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;
 #[cfg(windows)]

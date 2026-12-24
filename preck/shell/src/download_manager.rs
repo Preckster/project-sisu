@@ -9,8 +9,8 @@
 //! DL13). The window shows [`Manager::list`]; it calls [`Manager::tick`] on every turn.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use crate::download::{
@@ -372,24 +372,39 @@ impl Manager {
 /// never opened by itself.
 fn open_file(path: &Path) {
     #[cfg(windows)]
-    let _ = Command::new("explorer.exe").arg(path).spawn();
+    start(&explorer(), &[path.as_os_str()]);
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(path).spawn();
+    start(Path::new("open"), &[path.as_os_str()]);
     #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(path).spawn();
+    start(Path::new("xdg-open"), &[path.as_os_str()]);
 }
 
 /// Asks the system to show a file in its folder (rule DL8).
 fn show_in_folder(path: &Path) {
     #[cfg(windows)]
-    let _ = Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
+    start(
+        &explorer(),
+        &[OsStr::new(&format!("/select,{}", path.display()))],
+    );
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg("-R").arg(path).spawn();
+    start(Path::new("open"), &[OsStr::new("-R"), path.as_os_str()]);
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let folder = path.parent().unwrap_or(path);
-        let _ = Command::new("xdg-open").arg(folder).spawn();
+        start(Path::new("xdg-open"), &[folder.as_os_str()]);
     }
+}
+
+/// Windows' file manager, by its path: nothing is searched for.
+#[cfg(windows)]
+fn explorer() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(windows).join("explorer.exe")
+}
+
+/// Starts a program of the system. Not with Rust's `Command`: on Windows a program that it
+/// starts while a content process is starting can inherit that process's first channels (issue
+/// #1066). A failure is that nothing opens.
+fn start(program: &Path, arguments: &[&OsStr]) {
+    let _ = preck_process::start_program(program, arguments);
 }
