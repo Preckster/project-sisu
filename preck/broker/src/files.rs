@@ -186,7 +186,7 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         FileManagerThreadMsg::PromoteMemory(_, _, _, origin) => {
             blob_of_a_held_origin(record, "PromoteMemory", origin)
         },
-        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, origin) => {
+        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, _, origin) => {
             blob_of_a_held_origin(record, "AddSlicedURLEntry", origin)
         },
         FileManagerThreadMsg::DecRef(_, origin, _) => {
@@ -245,7 +245,7 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
         FileManagerThreadMsg::ReadFile(callback, ..) => {
             let _ = callback.send(Err(FileManagerThreadError::BlobURLStoreError(refused())));
         },
-        FileManagerThreadMsg::AddSlicedURLEntry(_, _, reply, _) => {
+        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, reply, _) => {
             let _ = reply.send(Err(refused()));
         },
         FileManagerThreadMsg::DecRef(_, _, reply) |
