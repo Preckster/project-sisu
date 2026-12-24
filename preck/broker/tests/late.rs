@@ -7,7 +7,8 @@
 //! Messages that are read after the constellation has collected the process (issue #780): a
 //! process that ends honestly may have messages on their way. A message with a reply sender can no
 //! longer be answered into; one that the process had the right to send is dropped and not counted,
-//! and any other is refused and counted as before. Neither is passed on.
+//! and any other is refused and counted as before. Neither is passed on, except an honest
+//! `keepalive` request (issue #1061).
 //!
 //! Each test sends through the real gate: first what is honest, then what is not, and waits for
 //! the refusal of the last (a gate reads in order).
@@ -427,6 +428,34 @@ fn send_fetch(gate: &GenericSender<CoreResourceMsg>, builder: RequestBuilder) ->
     ))
     .expect("the gate takes it");
     id
+}
+
+/// A `keepalive` request outlives its page and its process (issue #1061): read late, an honest
+/// one goes to the network, up to a bound.
+#[test]
+fn a_late_keepalive_fetch_is_passed_on() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    record.close();
+
+    let keepalive = |address: ServoUrl| {
+        let mut builder = fetch_builder(webview, RequestMode::NoCors).origin(address.origin());
+        builder.keep_alive = true;
+        send_fetch(&gate, builder)
+    };
+    // An origin whose site the process does not hold.
+    keepalive(other());
+    let sent: Vec<_> = (0..65).map(|_| keepalive(own())).collect();
+    let mut passed = Vec::new();
+    while let Ok(message) = port.try_recv_timeout(Duration::from_secs(2)) {
+        match message {
+            CoreResourceMsg::Fetch(builder, _) => passed.push(builder.id),
+            _ => panic!("only fetches are passed on"),
+        }
+    }
+    assert_eq!(passed, sent[..64]);
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
 }
 
 fn send_redirect(gate: &GenericSender<CoreResourceMsg>, webview: WebViewId) -> RequestId {

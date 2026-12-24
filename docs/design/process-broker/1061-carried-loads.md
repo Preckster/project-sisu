@@ -15,3 +15,5 @@ The constellation therefore notes on the embedding page's record every load that
 ## A `keepalive` body of a page that is gone (#1061)
 
 The network reads a request's body from the process of its page. A `keepalive` request outlives the page, and the process with it. So the bytes of such a body, at most 64 KiB, go along in the message (`RequestBody::kept`), and the network sends them from there, after a redirect too. The gate passes such a request on although the process has ended, with its stream closed. A content process writes those bytes itself, as it writes the chunks of any body, so they give it nothing new to say.
+
+The gate may read such a request only after the constellation has collected the process, when nobody can be answered. Other late messages are dropped. An honest `keepalive` request is checked and passed on all the same, with an answer that the first process throws away, at most 64 for each process.

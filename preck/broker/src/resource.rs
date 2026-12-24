@@ -11,6 +11,7 @@
 //! until someone has said which of the three it is. The table of
 //! `docs/design/process-broker.md` is this match.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use http::{HeaderName, HeaderValue};
@@ -26,7 +27,7 @@ use net_traits::{
     ResourceFetchTiming, ResourceTimingType,
 };
 use servo_base::generic_channel::{
-    AnswerJob, GenericCallback, LaterScope, SendError, StreamOf, forward_ipc_stream,
+    AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf, forward_ipc_stream,
     proxy_ipc_stream,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
@@ -1134,6 +1135,47 @@ pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> boo
         record.note_request(builder.id);
     }
     honest
+}
+
+/// The `keepalive` requests of one process that are passed on after its record was closed.
+const MOST_LATE_KEEP_ALIVE: u32 = 64;
+
+/// [`late`] for the gate of `record`'s process, which passes into `network`. A `keepalive`
+/// request outlives its page, and the process may have been collected by the time the gate reads
+/// it (issue #1061): an honest one is not dropped but passed on by the rules, with nobody to
+/// answer. Its body must have come with it.
+pub(crate) fn late_keeping_alive(
+    record: Arc<ProcessRecord>,
+    network: GenericSender<CoreResourceMsg>,
+) -> impl Fn(&ProcessRecord, &mut CoreResourceMsg) -> bool + Send {
+    let passed_on = Cell::new(0);
+    move |_, message| {
+        if !late(&record, message) {
+            return false;
+        }
+        let CoreResourceMsg::Fetch(builder, _) = message else {
+            return true;
+        };
+        if !builder.keep_alive ||
+            builder.mode == RequestMode::Navigate ||
+            builder.body.as_ref().is_some_and(|body| body.kept().is_none()) ||
+            passed_on.get() >= MOST_LATE_KEEP_ALIVE
+        {
+            return true;
+        }
+        passed_on.set(passed_on.get() + 1);
+        // A callback of the first process: the network never waits for the process.
+        let Ok(nobody) = GenericCallback::new(|_| {}) else {
+            return true;
+        };
+        let fetch = CoreResourceMsg::Fetch(builder.clone(), FetchChannels::ResponseMsg(nobody));
+        if let Some(fetch) = rule(&record, fetch) &&
+            network.send(fetch).is_ok()
+        {
+            record.note_passed(CHANNEL);
+        }
+        true
+    }
 }
 
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for

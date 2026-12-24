@@ -107,7 +107,7 @@ pub fn admit_resource_threads(
         resource_threads.core_thread.clone(),
         resource::rule,
         resource::turned_away,
-        resource::late,
+        resource::late_keeping_alive(Arc::clone(record), resource_threads.core_thread.clone()),
     ))
 }
 
