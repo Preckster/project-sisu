@@ -48,7 +48,8 @@ fn a_face_whose_file_cannot_be_opened_is_left_out() {
     // With its file the font is listed, so that an empty list below is the file's doing.
     let kept = path("kept");
     let (collection, descriptor) = collection_of_a_copy(&kept);
-    assert_eq!(faces_listed(&collection, &descriptor.family_name), 1);
+    // More than the one face of the file: DirectWrite adds simulated bold and oblique faces.
+    assert_ne!(faces_listed(&collection, &descriptor.family_name), 0);
 
     // Another path, so that DirectWrite has nothing of this file that it kept from before.
     let gone = path("gone");
