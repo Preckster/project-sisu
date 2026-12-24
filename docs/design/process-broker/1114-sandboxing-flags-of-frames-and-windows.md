@@ -19,4 +19,4 @@ A process that states fewer flags is not refused the message: the missing flags 
 
 **What the first process does not know:** the flags that a page gets from its own answer (`Content-Security-Policy: sandbox`), and what a frame's `sandbox` attribute says. Those are still the content process's to say.
 
-**Tests:** `test_a_process_cannot_state_fewer_sandboxing_flags` (`components/servo/tests/multiprocess.rs`) loads a sandboxed frame once as it is and once after `ServoTestUtils.stateNoSandboxingFlags()`, which only test builds with the test helpers switched on have.
+**Tests:** `test_a_process_cannot_state_fewer_sandboxing_flags` (`components/servo/tests/multiprocess.rs`) loads a sandboxed frame once as it is and once after `ServoTestUtils.stateNoSandboxingFlags()`, which is built with the `testbinding` feature and which a page sees only with the `dom_servo_helpers_enabled` preference (off by default). It gives a page nothing that a process that was taken over does not have: the first process adds the flags all the same.

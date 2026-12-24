@@ -1294,7 +1294,10 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
     assert!(said("/first true;", 1), "A new frame");
     assert!(opened("/popup true"), "A new window");
     assert!(opened("/inner true"), "A frame in a new window");
-    assert!(opened("/escaped false"), "A window that may leave the sandbox");
+    assert!(
+        opened("/escaped false"),
+        "A window that may leave the sandbox"
+    );
 
     // So is what the constellation loads into the frame itself: from the history, with what
     // was stated when the frame was made...

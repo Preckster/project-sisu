@@ -58,8 +58,8 @@ use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::fetch::network_listener::ResourceTimingListener;
 use crate::navigation::{
-    CreatorSandboxProvider, determine_creation_sandboxing_flags, stated_sandboxing_flags,
-    determine_iframe_element_referrer_policy,
+    CreatorSandboxProvider, determine_creation_sandboxing_flags,
+    determine_iframe_element_referrer_policy, stated_sandboxing_flags,
 };
 
 #[derive(Clone, Copy, MallocSizeOf, PartialEq)]
