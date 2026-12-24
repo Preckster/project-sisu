@@ -3695,7 +3695,7 @@ where
         for (_, resource_threads, storage_threads) in self.ended_private_sessions.drain(..) {
             Self::retire_private_threads(&resource_threads, &storage_threads);
         }
-        // The first session's thread, if it still runs, leaves too.
+        // The network thread of the private session of now leaves too.
         let _ = self
             .private_resource_threads
             .send(net_traits::CoreResourceMsg::RetirePrivateSession);

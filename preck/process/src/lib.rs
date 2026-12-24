@@ -95,6 +95,8 @@ mod windows;
 #[cfg(windows)]
 mod windows_create;
 #[cfg(windows)]
+mod windows_desktop;
+#[cfg(windows)]
 mod windows_lockdown;
 
 use serde::{Deserialize, Serialize};

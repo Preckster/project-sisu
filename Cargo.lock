@@ -8235,6 +8235,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "tempfile",
+ "uuid",
  "windows-sys 0.101.0",
 ]
 

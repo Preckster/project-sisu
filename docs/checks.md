@@ -51,7 +51,7 @@ None of the six has a `paths:` filter. A required check that a filter skips neve
 A seventh workflow, `.github/workflows/release-build.yml`, is **not** one of the six and is not a required check: it does not run for pull requests or pushes, only when a release is published (or by hand), and it attaches a Windows zip of the browser window to that release ([Releases](#releases)).
 An eighth, `.github/workflows/codeql.yml`, is not a required check either: it scans the code once a week ([Code scanning](#code-scanning)).
 A ninth, `.github/workflows/windows-start-loop.yml`, is no check either: it is started by hand ("The start loop" under [Rules](#rules-that-the-workflows-follow)).
-A tenth, `.github/workflows/job.yml`, is started by hand too and runs one script of a branch ([Jobs by hand](#jobs-by-hand)).
+A tenth, `.github/workflows/job.yml`, is started by hand too and runs one script of a branch ([Jobs by hand](#jobs-by-hand)). An eleventh, `.github/workflows/windows-lockdown.yml` (issue #944), is not a required check: it runs `cargo test -p preck-process` on `windows-11-arm` and `windows-2025`, so that the pieces of the Windows lockdown are shown on Windows 11 and Windows Server 2025 beside the Windows Server 2022 of the Windows check. It runs for a pull request into `dev` or `main` that changes `preck/process/` or the workflow itself, and at no other time. Windows 10 has no runner and is tried by a person.
 
 ### Style
 
@@ -896,11 +896,11 @@ the Windows job does not build Boa.
   a child that stops halfway or floods holds up nobody;
   and it is collected only when its output has been passed on.
 - `tests/windows_lockdown.rs`: Since issue #96 also, on Windows: the probe of the pieces of the Windows lockdown ([`design/process-lockdown-windows.md`](design/process-lockdown-windows.md)), which are a test tool;
-  since issue #270 seven of them are what `--sandbox` uses.
-  For each of 22 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;
-  the last of the 22 names no pieces, and is the lockdown that the crate chooses when nobody names one, which is what `--sandbox` gets.
+  since issue #270 the ones that are turned on are what `--sandbox` uses, eight since issue #944.
+  For each of 23 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;
+  the last of the 23 names no pieces, and is the lockdown that the crate chooses when nobody names one, which is what `--sandbox` gets.
   The child tries what a lockdown is to refuse (other processes, the user's files and registry, the network, a new program, new machine code, pipes, libraries, a library with a low label, a font from memory, the clipboard) and the step prints what Windows answered to each, on lines that begin `probe|`.
-  Of the child that is started as `--sandbox` starts it, it requires for each of the seven pieces an answer that only that piece gives, and that the same child under the plainest piece answers otherwise (for the piece `low` itself, that the first process is at another level): the level that Windows reports;
+  Of the child that is started as `--sandbox` starts it, it requires for each of the eight pieces an answer that only that piece gives, and that the same child under the plainest piece answers otherwise (for the piece `low` itself, that the first process is at another level): the level that Windows reports;
   the limits of the innermost job, and those on the window system, with the clipboard and a new desktop refused;
   each of the four general policies reported as on, and a library with a low label refused;
   the policy for the system's fonts reported as on, and a font from memory refused;
@@ -925,6 +925,12 @@ the Windows job does not build Boa.
   and that a name that is no piece starts nothing.
   On a runner it puts a word into the clipboard;
   elsewhere it leaves the clipboard alone.
+  Since issue #944 also (section 5.13 of that note): under the piece `desktop` the child is on a desktop that is not the first process's, and a message to a window of the first process is refused;
+  a child that finds itself on another desktop than the one it was told does not enter;
+  no token that the lockdown makes holds a privilege, the starting token included;
+  a child inherits an event that is on the list of handles and not one that is left off it;
+  and every handle that the probe's child holds after `enter` and `start`, under three descriptions (`--sandbox` and the two shapes of section 6 of that note), is on a list written in the test, with no more than two files that cannot be named (standard output and standard error).
+  These tests run in the workflow `Windows lockdown` too, on Windows 11 and Windows Server 2025.
 - `tests/windows_token.rs`: On Windows it also runs the tests of the test token of issue #91 ([decision record 0004](decisions/0004-windows-transport.md)) in a real child, which is started at low integrity: the child reports its integrity level and that `OpenProcess` on the process that started it is refused with "access denied" for `PROCESS_DUP_HANDLE` and for each of fifteen other rights, `PROCESS_TERMINATE` and `SYNCHRONIZE` among them, so that it cannot open that process at all (the same child without the token opens it with every one of them, so the refusals are the token's;
   the step prints both lists);
   its first channel is a handle that it inherited;
