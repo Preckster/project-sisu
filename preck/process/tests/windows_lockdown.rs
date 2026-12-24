@@ -1402,6 +1402,10 @@ const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
     ),
     // The random numbers of the system.
     ("File", r"\Device\CNG"),
+    // Windows Server 2022 alone: semaphores with no name, and the device of the part of
+    // Windows' kernel that does its cryptography for programs.
+    ("Semaphore", ""),
+    ("File", r"\Device\KsecDD"),
     // The control pipe and the channels of the launcher.
     ("File", r"\Device\NamedPipe\rust-ipc-*"),
     // Standard output and standard error, which are pipes of the test's own. The question for
