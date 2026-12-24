@@ -815,6 +815,42 @@ impl WebGLRenderingContext {
         }
     }
 
+    /// The size of the framebuffer that `copyTexImage2D` and `copyTexSubImage2D` read. WebGL 2
+    /// has one for reading beside the one for drawing.
+    fn copy_source_size(&self) -> Option<(i32, i32)> {
+        let framebuffer = match self.webgl_version() {
+            WebGLVersion::WebGL1 => self.bound_draw_framebuffer.get(),
+            WebGLVersion::WebGL2 => self.bound_read_framebuffer.get(),
+        };
+        match framebuffer {
+            Some(framebuffer) => framebuffer.size(),
+            None => Some((self.DrawingBufferWidth(), self.DrawingBufferHeight())),
+        }
+    }
+
+    /// Copy the pixels `inside` of the framebuffer into the texture. They are the part of a copy
+    /// from `source` to `offset` that the framebuffer has.
+    fn copy_into_texture(
+        &self,
+        target: TexImageTarget,
+        level: u32,
+        offset: (i32, i32),
+        source: (i32, i32),
+        inside: Rect<u32>,
+    ) {
+        let (x, y) = (inside.origin.x as i32, inside.origin.y as i32);
+        self.send_command(WebGLCommand::CopyTexSubImage2D(
+            target.as_gl_constant(),
+            level as i32,
+            offset.0 + (x - source.0),
+            offset.1 + (y - source.1),
+            x,
+            y,
+            inside.size.width as i32,
+            inside.size.height as i32,
+        ));
+    }
+
     pub(crate) fn get_texture_packing_alignment(&self) -> u8 {
         self.texture_packing_alignment.get()
     }
@@ -3328,6 +3364,47 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             Err(error) => return self.webgl_error(error),
         };
 
+        let Some((fb_width, fb_height)) = self.copy_source_size() else {
+            return self.webgl_error(InvalidOperation);
+        };
+        let size = Size2D::new(width, height);
+        let inside = pixels::clip(
+            Point2D::new(x, y),
+            size,
+            Size2D::new(fb_width as u32, fb_height as u32),
+        );
+        let is_whole = inside.is_some_and(|inside| inside.size == size);
+
+        // What lies outside of the framebuffer is 0 in the texture. GL leaves it undefined, so the
+        // texture is made of zeros first, and only what lies inside is copied.
+        if !is_whole && width != 0 && height != 0 {
+            let Some(data_type) =
+                data_type.or_else(|| internal_format.compatible_data_types().first().copied())
+            else {
+                return self.webgl_error(InvalidOperation);
+            };
+            let format = internal_format.to_unsized();
+            let len = width as usize * height as usize * bytes_per_pixel(format, data_type) as usize;
+            let zeros = TexPixels::from_array(
+                GenericSharedMemory::from_byte(0, len),
+                size,
+                None,
+                YAxisTreatment::AsIs,
+            );
+            self.tex_image_2d(
+                &texture,
+                target,
+                data_type,
+                internal_format,
+                format,
+                level,
+                border,
+                1,
+                size,
+                TexSource::Pixels(zeros),
+            );
+        }
+
         // NB: TexImage2D depth is always equal to 1
         if let Err(error) =
             texture.initialize(target, width, height, 1, internal_format, level, data_type)
@@ -3335,18 +3412,20 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             self.webgl_error(error);
         }
 
-        let msg = WebGLCommand::CopyTexImage2D(
-            target.as_gl_constant(),
-            level as i32,
-            internal_format.as_gl_constant(),
-            x,
-            y,
-            width as i32,
-            height as i32,
-            border as i32,
-        );
-
-        self.send_command(msg);
+        if is_whole || width == 0 || height == 0 {
+            self.send_command(WebGLCommand::CopyTexImage2D(
+                target.as_gl_constant(),
+                level as i32,
+                internal_format.as_gl_constant(),
+                x,
+                y,
+                width as i32,
+                height as i32,
+                border as i32,
+            ));
+        } else if let Some(inside) = inside {
+            self.copy_into_texture(target, level, (0, 0), (x, y), inside);
+        }
 
         if let Some(framebuffer) = self.bound_draw_framebuffer.get() {
             framebuffer.invalidate_texture(&texture);
@@ -3411,18 +3490,17 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             return;
         }
 
-        let msg = WebGLCommand::CopyTexSubImage2D(
-            target.as_gl_constant(),
-            level as i32,
-            xoffset,
-            yoffset,
-            x,
-            y,
-            width as i32,
-            height as i32,
-        );
-
-        self.send_command(msg);
+        let Some((fb_width, fb_height)) = self.copy_source_size() else {
+            return self.webgl_error(InvalidOperation);
+        };
+        // The texels whose pixels lie outside of the framebuffer keep what they hold.
+        if let Some(inside) = pixels::clip(
+            Point2D::new(x, y),
+            Size2D::new(width, height),
+            Size2D::new(fb_width as u32, fb_height as u32),
+        ) {
+            self.copy_into_texture(target, level, (xoffset, yoffset), (x, y), inside);
+        }
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>

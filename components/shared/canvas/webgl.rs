@@ -1344,6 +1344,17 @@ impl TexFormat {
         )
     }
 
+    /// The bytes of a block of 4 by 4 texels of a compressed format whose images can be uploaded
+    /// in parts. `None` for ETC1, which has no such upload, and for a format that is not
+    /// compressed.
+    pub fn compressed_block_bytes(self) -> Option<usize> {
+        match self {
+            TexFormat::CompressedRgbS3tcDxt1 | TexFormat::CompressedRgbaS3tcDxt1 => Some(8),
+            TexFormat::CompressedRgbaS3tcDxt3 | TexFormat::CompressedRgbaS3tcDxt5 => Some(16),
+            _ => None,
+        }
+    }
+
     /// Returns whether this format is a known sized or unsized format.
     pub fn is_sized(&self) -> bool {
         !matches!(
