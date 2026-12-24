@@ -186,7 +186,7 @@ fn switch<'a, M: Clone + 'a>(
         container(
             button(face)
                 .width(Fill)
-                .padding(0.0)
+                .padding(paint.row_button_padding())
                 .style(paint.tool_button(look::BUTTON_RADIUS))
                 .on_press(press(Control::Switch)),
         )
