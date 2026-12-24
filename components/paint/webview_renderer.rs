@@ -1006,6 +1006,8 @@ impl WebViewRenderer {
                         pipeline_id,
                         point_in_viewport: Default::default(),
                         external_scroll_id: node,
+                        // Nothing was touched. No restriction.
+                        touch_action: TouchAction::Auto,
                     },
                     external_scroll_id: node,
                     offset,

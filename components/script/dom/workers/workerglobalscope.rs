@@ -1312,7 +1312,39 @@ impl WorkerGlobalScope {
         if !self.wait_until_resumed() {
             return false;
         }
+        self.run_event(msg, cx);
+        true
+    }
 
+    /// Run what has come for a load that the running script waits for. `close()` lets that script
+    /// go on, so this runs also when the worker is closing. `false`: the worker is told to end, and
+    /// nothing was run.
+    pub(crate) fn process_event_of_running_script(
+        &self,
+        msg: CommonScriptMsg,
+        cx: &mut JSContext,
+    ) -> bool {
+        // This waits while the worker is suspended. Its `false` means that the worker is closing.
+        self.wait_until_resumed();
+        // No handler is started for a worker that is told to end.
+        if !self.is_told_to_end() {
+            self.run_event(msg, cx);
+        }
+        if !self.is_told_to_end() {
+            return true;
+        }
+        // Ending the worker interrupts its script once. A handler run from here may have taken
+        // that interrupt, also one that was running when the worker was told to end, and then
+        // only the handler was aborted. Ask again, for the script that waits for it.
+        if let Some(runtime) = self.runtime.borrow().as_ref() {
+            runtime
+                .thread_safe_js_context()
+                .request_interrupt_callback();
+        }
+        false
+    }
+
+    fn run_event(&self, msg: CommonScriptMsg, cx: &mut JSContext) {
         let mut realm = enter_auto_realm(cx, self);
         let cx = &mut realm;
 
@@ -1330,7 +1362,6 @@ impl WorkerGlobalScope {
                     .report_csp_violations(cx, violations, None, None);
             },
         }
-        true
     }
 
     /// <https://html.spec.whatwg.org/multipage/#close-a-worker>
@@ -1356,6 +1387,9 @@ impl WorkerGlobalScope {
         self.upcast::<GlobalScope>()
             .task_manager()
             .cancel_all_tasks_and_ignore_future_tasks();
+        // The tasks that would have passed these on are gone. The messages are for event loops
+        // of others, which `close()` leaves alone.
+        self.upcast::<GlobalScope>().send_held_port_messages();
 
         // From <https://w3c.github.io/IndexedDB/#database-connection>
         // > The connection can be closed through several means. If the execution context where

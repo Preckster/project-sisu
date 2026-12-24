@@ -610,7 +610,9 @@ pub(crate) struct OngoingHistoryTraversalRequest {
 mod tests {
     use std::time::Duration;
 
-    use embedder_traits::{EventLoopWaker, MouseMoveEvent, PaintHitTestResult, WebViewPoint};
+    use embedder_traits::{
+        EventLoopWaker, MouseMoveEvent, PaintHitTestResult, TouchAction, WebViewPoint,
+    };
     use euclid::Point2D;
     use paint_api::CrossProcessPaintApi;
     use preck_broker::ProcessRecord;
@@ -684,6 +686,7 @@ mod tests {
                     pipeline_id,
                     point_in_viewport: point,
                     external_scroll_id: ExternalScrollId(0, pipeline_id.into()),
+                    touch_action: TouchAction::Auto,
                 }),
                 pressed_mouse_buttons: Default::default(),
                 active_keyboard_modifiers: Default::default(),

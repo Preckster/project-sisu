@@ -35,15 +35,19 @@ const LAYER: u64 = 20_000;
 /// A pixel of a layer: it is cleared, and drawn on the layer below.
 const LAYER_PIXEL: u64 = 120;
 /// The same if the layer is turned, or blended in a way that needs the exact pipeline.
-const SLOW_LAYER_PIXEL: u64 = 250;
+const SLOW_LAYER_PIXEL: u64 = 190;
 /// A pixel of a clip path: a layer, and a mask that is made of it and applied.
 const CLIP_PIXEL: u64 = 60;
 /// The same for a mask.
 const MASK_PIXEL: u64 = 120;
 /// What a pixel of a mask costs beside that if its colours are converted to linear ones.
 const LINEAR_MASK_PIXEL: u64 = 150;
+/// More for a clip path that has a clip path itself. Its layer is kept until the other one is
+/// drawn, so without this a long chain of them could take gigabytes.
+const HELD_PIXEL: u64 = 60;
 /// A pixel of the tile of a pattern. Its shapes count for themselves, but a tile can be very large.
-const PATTERN_PIXEL: u64 = 60;
+/// It takes half as long: this is for the memory.
+const PATTERN_PIXEL: u64 = 120;
 /// A pixel of the picture itself.
 const CANVAS_PIXEL: u64 = 15;
 
@@ -52,24 +56,24 @@ const SHAPE: u64 = 10_000;
 /// A line or a curve of a shape.
 const SEGMENT: u64 = 600;
 /// A line or a curve that gets an outline, before the outline is known.
-const STROKED_SEGMENT: u64 = 6_000;
+const STROKED_SEGMENT: u64 = 2_000;
 /// A line or a curve of such an outline, beside what it costs as a part of a shape.
 const OUTLINE_SEGMENT: u64 = 600;
 /// A dash.
-const DASH: u64 = 10_000;
+const DASH: u64 = 1_500;
 /// The same limit as in `tiny_skia`, which draws nothing beyond it.
 const MAX_DASHES: f64 = 1_000_000.0;
 /// A number in the list of dashes, which is copied and added up for each shape.
 const DASH_NUMBER: u64 = 50;
 /// A piece of a curve with dashes. `tiny_skia` halves the curve until each piece is nearly
 /// straight, and keeps all the pieces.
-const CURVE_PIECE: u64 = 2_000;
+const CURVE_PIECE: u64 = 250;
 /// It halves a curve at most 21 times.
 const MAX_CURVE_PIECES: f64 = 2_097_152.0;
 /// A row of pixels of a shape.
 const ROW: u64 = 200;
 /// A column of pixels of a shape. The count itself goes through all of them.
-const COLUMN: u64 = 40;
+const COLUMN: u64 = 12;
 /// The most rows or columns that a shape may have. The count keeps some numbers for each of them,
 /// so without this a tile that is one pixel wide could take gigabytes.
 const MAX_SIDE: u64 = 1_000_000;
@@ -84,16 +88,16 @@ const SUBROWS: usize = 4;
 /// `tiny_skia` draws a layer that is larger than this in tiles, and each shape again for each tile.
 const TILE: u32 = 8191;
 /// A pixel along a line that is one pixel wide or less. It is drawn in two runs.
-const HAIRLINE_PIXEL: u64 = 400;
+const HAIRLINE_PIXEL: u64 = 300;
 /// One of the lines that a curve of that width is made of.
 const HAIRLINE: u64 = 1_500;
 
 /// A pixel, and a run of pixels at the edge of a shape, in one opaque colour.
-const OPAQUE: Shader = Shader { pixel: 6, run: 400 };
+const OPAQUE: Shader = Shader { pixel: 4, run: 200 };
 /// The same for a colour that is not opaque, and for everything in a clip path.
 const TRANSLUCENT: Shader = Shader {
     pixel: 40,
-    run: 400,
+    run: 250,
 };
 /// The same for a pattern.
 const PATTERN: Shader = Shader {
@@ -113,6 +117,9 @@ const STOP_SETUP: u64 = 500;
 const LINEAR_STOP: u64 = 3_000;
 /// `resvg` halves the space between two stops at most this many times.
 const MAX_LINEAR_DEPTH: u32 = 8;
+
+// The weights of the filters are from before the measurement of #1149. That one was made with
+// `resvg` 0.50, which drew them with other code, and most of its weights are lower.
 
 /// A pixel of a filter: it is copied, and drawn on its layer at the end.
 const FILTER_PIXEL: u64 = 200;
@@ -499,7 +506,10 @@ impl Work {
         self.take(canvas.pixels(), CLIP_PIXEL)?;
         self.clip_path_nodes(clip.root(), transform.pre_concat(clip.transform()), canvas)?;
         match clip.clip_path() {
-            Some(clip) => self.clip_path(clip, transform, canvas),
+            Some(clip) => {
+                self.take(canvas.pixels(), HELD_PIXEL)?;
+                self.clip_path(clip, transform, canvas)
+            },
             None => Ok(()),
         }
     }
@@ -1268,6 +1278,11 @@ mod tests {
     }
 
     #[test]
+    fn test_picture_itself_is_counted() {
+        assert_eq!(work("", ""), PIXELS * CANVAS_PIXEL);
+    }
+
+    #[test]
     fn test_work_grows_with_the_size() {
         let tree = tree("", &shape(r#"opacity="0.5""#).repeat(10));
         let small = count(&tree, 100, u64::MAX).unwrap();
@@ -1339,6 +1354,9 @@ mod tests {
         };
         let one = clip(SHAPE_100, "");
         assert!(one >= plain + PIXELS * CLIP_PIXEL, "{one}");
+        // Its layer is as large if hardly anything is in it but two corners.
+        let tiny = clip(r#"<path d="M0 0h1v1zM99 99h1v1z"/>"#, "");
+        assert!(tiny >= plain + PIXELS * CLIP_PIXEL, "{tiny}");
         // Its shapes are drawn again for each user.
         let content = PIXELS * TRANSLUCENT.pixel + SHAPE;
         assert!(clip(&SHAPE_100.repeat(5), "") >= one + 4 * content);
@@ -1350,9 +1368,10 @@ mod tests {
         );
         // A clip path on it, and one on a shape inside, which needs one more layer.
         let nested = clip(SHAPE_100, r#"clip-path="url(#a)""#);
-        assert!(nested >= one + PIXELS * CLIP_PIXEL);
+        let content = 90 * 100 * TRANSLUCENT.pixel + 800 * (CROSSED_ROW + TRANSLUCENT.run);
+        assert!(nested >= one + PIXELS * (CLIP_PIXEL + HELD_PIXEL) + content);
         let inside = clip(&shape(r#"clip-path="url(#a)""#), "");
-        assert!(inside >= nested + PIXELS * LAYER_PIXEL);
+        assert!(inside >= nested + PIXELS * (LAYER_PIXEL - HELD_PIXEL));
     }
 
     #[test]
@@ -1403,10 +1422,16 @@ mod tests {
             assert!(few >= PIXELS * GRADIENT.pixel);
             let many = each(&gradient(tag, 82), &shape(r#"fill="url(#c)""#));
             assert!(many >= few + PIXELS * 80 * STOP / 8 + 80 * STOP_SETUP);
-            // At the edges it is done for each pixel.
+            // At the edges it is done for each run: two lines cross each of the 400 rows.
             let thin = r#"<path fill="url(#c)" d="M0 0L9 100L10 0"/>"#;
             let runs = each(&gradient(tag, 82), thin) - each(&gradient(tag, 2), thin);
-            assert!(runs >= 100 * 80 * STOP);
+            assert!(runs >= 800 * 80 * STOP, "{runs}");
+            // The stops are set up for a shape outside of the picture too.
+            let outside = shape(r#"x="200" fill="url(#c)""#);
+            assert_eq!(
+                each(&gradient(tag, 82), &outside) - each(&gradient(tag, 2), &outside),
+                80 * STOP_SETUP
+            );
         }
     }
 
@@ -1445,13 +1470,22 @@ mod tests {
         let translucent = each("", &shape(r#"fill-opacity="0.5""#));
         assert_eq!(
             translucent - opaque,
-            PIXELS * (TRANSLUCENT.pixel - OPAQUE.pixel)
+            PIXELS * (TRANSLUCENT.pixel - OPAQUE.pixel) + 800 * (TRANSLUCENT.run - OPAQUE.run)
         );
         // Only what lies on the picture is drawn.
         assert!(each("", &shape(r#"x="200" fill-opacity="0.5""#)) < SHAPE + 10 * SEGMENT);
         let outside = r#"<rect x="-900" y="-900" width="1900" height="1900"/>"#;
         assert!(each("", outside) <= opaque);
         assert_eq!(each("", &shape(r#"visibility="hidden""#)), NODE);
+        // Where two contours lie on each other, the pixels are drawn once.
+        let contours = |count: usize| {
+            let contours = "M0 0h100v100h-100z".repeat(count);
+            each("", &format!(r#"<path fill-opacity="0.5" d="{contours}"/>"#))
+        };
+        let second = contours(2) - contours(1);
+        let lines = 800 * (CROSSED_ROW + TRANSLUCENT.run);
+        assert!(second >= lines, "{second}");
+        assert!(second < lines + PIXELS * TRANSLUCENT.pixel / 2, "{second}");
     }
 
     #[test]
@@ -1463,6 +1497,12 @@ mod tests {
         let near = each("", &path("M20 0"));
         // Only the columns between them count.
         assert_eq!(apart, near + 70 * COLUMN);
+        // The same for rows.
+        let below = |y: u32| {
+            let path = format!(r#"<path d="M0 0h100v10h-100zM0 {y}h100v10h-100z"/>"#);
+            each("", &path)
+        };
+        assert_eq!(below(90), below(20) + 70 * ROW);
         // A contour that is not closed counts as well.
         let open = path("M20 0").replace('z', "");
         assert!(each("", &open) >= near - 10 * SEGMENT);
@@ -1470,17 +1510,22 @@ mod tests {
 
     #[test]
     fn test_lines_that_cross_rows_and_each_other() {
-        let zigzag = |lines: usize, height: u32| {
+        let zigzag = |lines: usize, height: f32| {
             let lines = format!("L100 {height}L0 0").repeat(lines / 2);
             each("", &format!(r#"<path d="M0 0{lines}"/>"#))
         };
-        let (few, many) = (zigzag(100, 100), zigzag(200, 100));
         // All of them are in the same rows and columns, so each pair of them can cross. A row has
         // no more runs than pixels.
         let pairs = (200 * 199 - 100 * 99) / 2;
-        let least = 100 * (400 * CROSSED_ROW + SEGMENT) + pairs * PAIR;
-        assert!(many - few >= least);
-        assert!(many - few <= least + least / 50);
+        assert_eq!(
+            zigzag(200, 100.0) - zigzag(100, 100.0),
+            100 * (400 * CROSSED_ROW + SEGMENT + LINE) + pairs * PAIR
+        );
+        // Lines that end in the first of the four rows of a pixel are never put in order.
+        assert_eq!(
+            zigzag(200, 0.25) - zigzag(100, 0.25),
+            100 * (CROSSED_ROW + SEGMENT + LINE)
+        );
         // A row of its own for each.
         let stairs = |lines: usize| {
             let lines = "h1v1".repeat(lines);
@@ -1510,20 +1555,32 @@ mod tests {
 
     #[test]
     fn test_large_layers_are_drawn_in_tiles() {
-        let path = r#"<path d="M0 0h1v1z"/>"#;
-        let layer = |shapes: usize| {
+        let layer = |attribute: &str, path: &str, shapes: usize| {
             format!(
-                r#"<g opacity="0.5"><path d="M-9000 0h19000v1h-19000z"/>{}</g>"#,
+                r#"<g {attribute}><path d="M-9000 0h19000v1h-19000z"/>{}</g>"#,
                 path.repeat(shapes)
             )
         };
-        let added = |side: u32| {
-            let work = |shapes| count(&tree("", &layer(shapes)), side, u64::MAX).unwrap();
+        let added_to = |attribute: &str, path: &str, side: u32| {
+            let work = |shapes| {
+                let filter = r#"<filter id="f"><feFlood/></filter>"#;
+                let tree = tree(filter, &layer(attribute, path, shapes));
+                count(&tree, side, u64::MAX).unwrap()
+            };
             work(11) - work(1)
         };
-        // At 4,000 pixels the layer is 20,000 pixels wide, which are three tiles.
-        assert!(added(4000) >= 3 * 10 * SHAPE);
-        assert!(added(100) < 2 * 10 * SHAPE);
+        let added = |path: &str, side: u32| added_to(r#"filter="url(#f)""#, path, side);
+        // At 4,000 pixels the layer is 20,000 pixels wide, which are three tiles. This shape is far
+        // smaller than a pixel, so no line of it is in a row.
+        let tiny = r#"<path d="M0 0h.001v.001z"/>"#;
+        assert!(added(tiny, 4000) >= 3 * 10 * SHAPE);
+        assert!(added(tiny, 4000) < 4 * 10 * SHAPE);
+        assert!(added(tiny, 100) < 2 * 10 * SHAPE);
+        // Without a filter the layer is not larger than the picture.
+        assert!(added_to(r#"opacity="0.5""#, tiny, 4000) < 2 * 10 * SHAPE);
+        // Two lines cross the 160 rows of this one, and are looked at in each tile.
+        let small = r#"<path d="M0 0h1v1z"/>"#;
+        assert!(added(small, 4000) >= 10 * 320 * (3 * CROSSED_ROW + OPAQUE.run));
     }
 
     #[test]
@@ -1559,8 +1616,13 @@ mod tests {
             )
         };
         let solid = line("none");
-        assert!(line("0.5") >= solid + 100 * DASH);
-        assert!(line("0.5 0.5 0.25 0.75") >= solid + 100 * DASH);
+        // Each dash gets an outline.
+        assert!(line("0.5") >= solid + 100 * (DASH + STROKED_SEGMENT));
+        // The same dashes from a longer list.
+        assert_eq!(
+            line("0.5 0.5 0.5 0.5"),
+            line("0.5") + 2 * DASH_NUMBER + DASH
+        );
         // Beyond a million dashes nothing is drawn, but the dashes until then may be made.
         let many = line("0.00001");
         assert!(many >= 1_000_000 * DASH);
@@ -1668,13 +1730,21 @@ mod tests {
         assert!(line("0.5", "M0 200L100 300") < 5 * SEGMENT + 3 * SHAPE);
         assert!(line("0.5", "M0 0L90000 90000") < long + 200 * (HAIRLINE_PIXEL + 1_000));
         // A curve is made of more lines the larger it is.
+        let pixel = HAIRLINE_PIXEL + 2 * OPAQUE.run + OPAQUE.pixel;
         let curve = line("0.5", "M0 0C100 0 0 100 100 100");
-        assert!(curve >= 300 * HAIRLINE_PIXEL + 40 * HAIRLINE);
-        assert!(line("0.5", "M0 0Q100 0 100 100") >= 200 * HAIRLINE_PIXEL + 40 * HAIRLINE);
-        // `shape-rendering` switches them off.
-        let sharp = r#"<path shape-rendering="crispEdges" fill="none" stroke="red" stroke-width="0.5"
-            d="M0 0L100 100"/>"#;
-        assert!(each("", sharp) >= STROKED_SEGMENT + 4 * OUTLINE_SEGMENT);
+        assert!(curve >= 400 * pixel + 82 * HAIRLINE, "{curve}");
+        let curve = line("0.5", "M0 0Q100 0 100 100");
+        assert!(curve >= 200 * pixel + 58 * HAIRLINE, "{curve}");
+        // `shape-rendering` switches them off. Outside of the picture only the outline counts.
+        let outside = |rendering: &str| {
+            each(
+                "",
+                &format!(
+                    r#"<path shape-rendering="{rendering}" fill="none" stroke="red" stroke-width="0.5" d="M0 200L100 300"/>"#
+                ),
+            )
+        };
+        assert!(outside("crispEdges") >= outside("geometricPrecision") + 2 * STROKED_SEGMENT);
     }
 
     /// An `<image>` of 10 x 10 pixels that shows `data`.
@@ -1849,6 +1919,11 @@ mod tests {
             ))
         };
         assert_eq!(turbulence("9") - turbulence("1"), 8 * PIXELS * OCTAVE);
+        // It has no input.
+        assert_eq!(
+            turbulence("1") + PIXELS * INPUT_PIXEL + INPUT,
+            flood + TURBULENCE + PIXELS * OCTAVE
+        );
         assert!(turbulence("0") >= TURBULENCE);
         assert_eq!(turbulence("-5"), turbulence("1"));
         assert_eq!(turbulence("4294967295"), turbulence("24"));
@@ -1889,6 +1964,17 @@ mod tests {
             each(&defs, &shape(r#"filter="url(#f)""#))
         };
         assert!(work("1") >= work("0.5") + PIXELS / 2 * (FILTER_PIXEL + PRIMITIVE_PIXEL));
+        // A layer is as large as all its filters together. Each works on its own part.
+        let defs = r#"<filter id="a" x="0" y="0" width="1" height="1"><feFlood/></filter>
+            <filter id="b" x="0" y="0" width="0.5" height="1"><feFlood/></filter>"#;
+        let with_second = |name: &str| {
+            let filters = format!(r#"filter="url(#a) url(#{name})""#);
+            each(defs, &shape(&filters))
+        };
+        assert_eq!(
+            with_second("a") - with_second("b"),
+            PIXELS / 2 * (FILTER_PIXEL + PRIMITIVE_PIXEL + FLOOD_PIXEL)
+        );
         // The layer of a filter that is turned is drawn slowly.
         let filter = r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>"#;
         let turned = format!(
