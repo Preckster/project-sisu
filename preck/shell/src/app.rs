@@ -112,6 +112,7 @@ mod history_page;
 mod location;
 mod menu;
 mod notices;
+mod page_area;
 mod page_input;
 mod permissions;
 mod pump;
