@@ -172,8 +172,8 @@ use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
     IFrameSizeMsg, IFrameVisiblePart, LoadData, LogEntry, MessagePortMsg,
-    NavigationHistoryBehavior, PaintMetricEvent, PortMessageTask, PortTransferInfo,
-    RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
+    NavigationHistoryBehavior, NavigationRequestNumber, PaintMetricEvent, PortMessageTask,
+    PortTransferInfo, RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
     ScriptToConstellationMessage, ScriptToConstellationSender, ScrollStateUpdate,
     ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
     SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
@@ -215,6 +215,8 @@ use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belon
 use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
+    /// The request that the embedder was asked about.
+    number: NavigationRequestNumber,
     load_data: LoadData,
     history_behaviour: NavigationHistoryBehavior,
     target_snapshot_params: TargetSnapshotParams,
@@ -586,6 +588,9 @@ pub struct Constellation<STF, SWF> {
     /// Navigation requests from script awaiting approval from the embedder.
     pending_approval_navigations: PendingApprovalNavigations,
 
+    /// The number of the newest navigation that the embedder was asked about.
+    last_navigation_request: NavigationRequestNumber,
+
     /// The pipelines that were told to reload for the person, and have not asked for it yet.
     reloads_asked_for: FxHashSet<PipelineId>,
 
@@ -880,6 +885,7 @@ where
                     webxr_registry: state.webxr_registry,
                     canvas: OnceCell::new(),
                     pending_approval_navigations: Default::default(),
+                    last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
@@ -1567,8 +1573,8 @@ where
             EmbedderToConstellationMessage::Exit => {
                 self.handle_exit();
             },
-            EmbedderToConstellationMessage::AllowNavigationResponse(pipeline_id, allowed) => {
-                self.handle_allow_navigation_response(pipeline_id, allowed);
+            EmbedderToConstellationMessage::AllowNavigationResponse(pipeline_id, number, allowed) => {
+                self.handle_allow_navigation_response(pipeline_id, number, allowed);
             },
             // Load a new page from a typed url.
             // It replaces a page of the tab that is still pending (self.pending_changes).
@@ -1586,6 +1592,10 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
+                // What the page that is left asked of the history does not follow the person.
+                if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                    webview.drop_history_calls_of_pages();
+                }
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -5251,7 +5261,10 @@ where
         } else {
             LoadAskedBy::Page(load_data.creator_pipeline_id)
         };
+        self.last_navigation_request.0 += 1;
+        let number = self.last_navigation_request;
         let navigation = PendingApprovalNavigation {
+            number,
             load_data: load_data.clone(),
             history_behaviour: history_handling,
             target_snapshot_params,
@@ -5276,7 +5289,7 @@ where
             assert_eq!(load_data.url.as_str(), "about:blank");
             // The initial about:blank is not a navigation; the embedder only
             // cares about a navigation that follows it.
-            self.handle_allow_navigation_response(source_id, true);
+            self.handle_allow_navigation_response(source_id, number, true);
         } else {
             // Whether the pipeline is the top-level document of the webview or one of the frames
             // in it: an embedder may treat what a frame asks for as the page's own matter.
@@ -5288,6 +5301,7 @@ where
                 ConstellationToEmbedderMsg::AllowNavigationRequest(
                     webview_id,
                     source_id,
+                    number,
                     load_data.url,
                     top_level,
                 ),
@@ -5353,8 +5367,21 @@ where
     /// Perform a navigation previously requested by script, if approved by the embedder.
     /// If there is already a pending page (self.pending_changes), it will not be overridden;
     /// However, if the id is not encompassed by another change, it will be.
-    fn handle_allow_navigation_response(&mut self, pipeline_id: PipelineId, allowed: bool) {
-        let pending = self.pending_approval_navigations.remove(&pipeline_id);
+    fn handle_allow_navigation_response(
+        &mut self,
+        pipeline_id: PipelineId,
+        number: NavigationRequestNumber,
+        allowed: bool,
+    ) {
+        // A newer request of the same page may have taken the place of the one that is answered.
+        // The newer one waits for its own answer.
+        let pending = match self.pending_approval_navigations.entry(pipeline_id) {
+            Entry::Occupied(entry) if entry.get().number == number => Some(entry.remove()),
+            Entry::Occupied(_) => {
+                return debug!("{pipeline_id}: Answer to a navigation request that was replaced");
+            },
+            Entry::Vacant(_) => None,
+        };
 
         let webview_id = match self.pipelines.get(&pipeline_id) {
             Some(pipeline) => pipeline.webview_id,
@@ -5703,14 +5730,12 @@ where
             return warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
         };
 
-        // The person does not wait behind a traversal whose page has not come: it is ended
-        // when this one is applied. What pages asked for meanwhile is dropped.
-        if traversal_request.source == HistoryTraversalSource::Embedder &&
-            webview.top_level_traversal_is_pending()
-        {
-            webview
-                .session_history_traversal_request_queue
-                .retain(|request| request.source == HistoryTraversalSource::Embedder);
+        // A page does not undo what the person asked for. What pages asked of the history and
+        // still waits is dropped, and so is what they ask while the person's wish waits.
+        match traversal_request.source {
+            HistoryTraversalSource::Embedder => webview.drop_history_calls_of_pages(),
+            HistoryTraversalSource::Script if webview.person_navigation_is_pending() => return,
+            HistoryTraversalSource::Script => {},
         }
         webview
             .session_history_traversal_request_queue
