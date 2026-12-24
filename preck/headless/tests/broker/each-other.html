@@ -28,8 +28,10 @@
   addEventListener("message", function (event) {
     const { who, ancestors } = event.data;
     // The page that holds the last frame says "refused" some time after the frame's load event,
-    // whether the frame has spoken or not.
-    if (heard.has(who)) {
+    // whether the frame has spoken or not. No frame is refused here, and on a busy machine the
+    // frame's own message can be the later one: only that message counts. A frame that never
+    // speaks leaves the page waiting, which fails the check.
+    if (ancestors === "refused" || heard.has(who)) {
       return;
     }
     // The pages above the last frame, the nearest first.
