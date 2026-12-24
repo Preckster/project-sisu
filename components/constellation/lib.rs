@@ -25,6 +25,7 @@ mod constellation_webview;
 mod embedder;
 mod event_loop;
 mod frame_load;
+mod frame_request;
 mod left_page;
 mod logging;
 #[cfg(feature = "multiprocess")]
@@ -33,6 +34,7 @@ mod pipeline;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+mod sandbox_limits;
 #[cfg(feature = "multiprocess")]
 mod sandboxing;
 mod screenshot_readiness_request;

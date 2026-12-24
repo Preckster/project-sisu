@@ -247,6 +247,9 @@ pub enum ScriptThreadMessage {
         BrowsingContextId,
         LoadData,
         NavigationHistoryBehavior,
+        // Set when the frame asked from another event loop: the number to send back
+        // (`IFrameLoadInfo::frame_request`). The `LoadData` then says nothing of the load.
+        Option<u64>,
     ),
     /// Post a message to a given window.
     PostMessage {
@@ -333,6 +336,8 @@ pub enum ScriptThreadMessage {
     ReportCSSError(PipelineId, String, u32, u32, String),
     /// Reload the given page.
     Reload(PipelineId),
+    /// Stop loading the given page, because the person asked to.
+    Stop(PipelineId),
     /// Notifies the script thread about a new recorded paint metric.
     PaintMetric(PipelineId, PaintMetricEvent),
     /// Notifies the media session about a user requested media session action.
