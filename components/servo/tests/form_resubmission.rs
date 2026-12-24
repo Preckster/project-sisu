@@ -264,7 +264,9 @@ impl Tab {
                 if let Some((node, _)) = update
                     .nodes
                     .iter()
-                    .find(|(_, node)| node.role() == Role::Button)
+                    .find(|(_, node)| {
+                        node.role() == Role::Button && node.supports_action(Action::Click)
+                    })
                 {
                     *request.borrow_mut() = Some(ActionRequest {
                         action: Action::Click,
