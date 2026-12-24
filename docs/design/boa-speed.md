@@ -440,7 +440,11 @@ The gain is not yet in the table below: the distance is measured again when the 
 
 ### Step 5, calls and variables: the first four topics
 
-Four topics of the fork, all merged since. They were measured before their reviews, on the fork without `gc-growth`:
+Four topics of the fork, all merged since. They were measured before their reviews, on the fork without `gc-growth`.
+
+**All programs of this section and the three after it were built with Cargo's own settings (16 codegen units, no link-time optimisation), not as the browser is released** (section "Step 4"). So a counted change of less than about 3% may be chance here too; "Step 5, four more topics" says why. That covers `own-write` and `value-drop` (1%), `text-copies` at positions 135 and 173 (3%), the first `check-names` (0.8%) and the two topics with 1.6% together.
+
+The topics:
 
 - **`open-environments`:** the variables of a call that an inner function may use stay off the heap until something keeps them. Section 6 has the numbers that led to it: 27% of the calls make such an environment, and nine of ten are not needed once the call is over.
 - **`name-access`:** such a variable is read and written at its place directly, when no `with` and no `eval` can have moved it.
@@ -466,7 +470,7 @@ Processor time in milliseconds, five runs in turns, median (smallest to largest)
 - **`open-environments` is nearly all of it.** `own-write` and `value-drop` save 1% on these sites, although they save up to 38% of a small loop that does nothing else: on pages the inline cache already knows most writes.
 - **Position 53 gains nothing.** It is a site of parsing. On the whole list the gain is therefore smaller than here; it was not measured there.
 - **Measured without step 3**, which is off in all columns. Step 3 takes away parsing only, so with it the same saving is a larger share.
-- **The hot loops say nothing:** 5,737 ms before and 4,526 ms after, but the five runs of the build before lie between 4,021 and 6,602 ms.
+- **The hot loops say nothing:** 5,737 ms before and 4,526 ms after, but the five runs of the build before lie between 4,021 and 6,602 ms. The run with step 3 (next section) measured them again and shows no gain: 5,941 ms before (4,372 to 6,683), 6,252 with the four topics (4,850 to 6,615) and 6,021 with step 3 as well (4,935 to 6,731).
 - Test262: no test changes (44,786 pass). 7,787 random programs give the same as before.
 
 The files are `step5-counted.tsv` and `step5-ten-sites.tsv`.
@@ -526,7 +530,7 @@ Change of the instructions, one counted run for each build, first visit, step 3 
 | All added up | **-4.6%** | **-4.2%** | **-1.2%** | **-1.9%** |
 | Mean of the sites | -3.5% | -2.6% | -2.2% | -3.7% |
 
-- **Changes of less than about 3% in this table may be chance.** These programs were built with Cargo's own settings (16 codegen units, no link-time optimisation), and not as the browser is released (section "Step 4"). With 16 units it changes from build to build which small functions are put into their callers. In a later comparison of two builds, about 2% of all instructions moved in functions that the change did not touch. So the sums of `check-names` and `lean-lexer` are not proven; the gains of 4 to 8% at single positions are more than this effect was there. They are to be counted again with the settings of the release.
+- **Changes of less than about 3% in this table may be chance**, and so may those of the two sections before it. With 16 codegen units it changes from build to build which small functions are put into their callers. In a later comparison of two builds, about 2% of all instructions moved in functions that the change did not touch. So the sums of `check-names` and `lean-lexer` are not proven; the gains of 4 to 8% at single positions are more than this effect was there. They are to be counted again with the settings of the release.
 - **The columns must not be added up to a gain in time.** They are instructions, on eight or nine heavy sites, two of which (135 and 175) are more than half of the sum.
 - `binding-list` stands on one topic more in both of its builds, `cheaper-calls`, which is handed in with it.
 
