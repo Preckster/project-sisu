@@ -97,6 +97,9 @@ Options:
                        blocked: no lists file is shipped with the program yet.
   --profile DIR        Keep the sites where blocking was turned off in the folder DIR (one file
                        in it). Without it they are forgotten when the window closes.
+  --check-smooth       Scroll a page for ten seconds with the wheel's steps (the page at
+                       ADDRESS, or one of the program's own), open and close a tab and the
+                       menu, print how smooth it was, and exit. The report holds no address.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
@@ -186,6 +189,9 @@ pub struct Options {
     pub check_system_location: bool,
     /// Run the page test of the place in Settings in the window (`check_place.rs`).
     pub check_place: bool,
+    /// Scroll a page, open and close a tab and the menu, and print how smooth it was
+    /// (`smooth.rs`).
+    pub check_smooth: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
 }
@@ -218,6 +224,7 @@ impl Default for Options {
             check_location: false,
             check_system_location: false,
             check_place: false,
+            check_smooth: false,
             multiprocess: false,
         }
     }
@@ -235,7 +242,8 @@ impl Options {
             self.check_tabs_restarted ||
             self.check_typing ||
             self.check_downloads ||
-            self.check_place
+            self.check_place ||
+            self.check_smooth
     }
 }
 
@@ -269,6 +277,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-location" => options.check_location = true,
             "--check-system-location" => options.check_system_location = true,
             "--check-place" => options.check_place = true,
+            "--check-smooth" => options.check_smooth = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -487,6 +496,26 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err(
                 "--check-system-location starts the engine with no window and runs alone: leave \
                  every option but --multiprocess and the address out"
+                    .to_string(),
+            );
+        }
+    }
+    if options.check_smooth {
+        let alone = Options {
+            check_smooth: true,
+            address: options.address.clone(),
+            size: options.size,
+            lists: options.lists.clone(),
+            system_title_bar: options.system_title_bar,
+            colours: options.colours,
+            palette: options.palette,
+            multiprocess: options.multiprocess,
+            ..Options::default()
+        };
+        if options != alone {
+            return Err(
+                "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
+                 --lists, --colours, --palette, --system-title-bar and --multiprocess"
                     .to_string(),
             );
         }
@@ -749,6 +778,29 @@ mod tests {
         }
         // A person's own start is never ended by the limit.
         assert!(!Options::default().has_time_limit());
+    }
+
+    #[test]
+    fn the_smoothness_check_takes_an_address_and_a_size_and_nothing_that_keeps() {
+        let Ok(Command::Run(options)) =
+            parse_all(&["--check-smooth", "example.org", "--size", "1920x1080"])
+        else {
+            panic!("expected a run");
+        };
+        assert!(options.check_smooth && options.has_time_limit());
+        assert_eq!(options.address.as_deref(), Some("example.org"));
+        assert!(parse_all(&["--check-smooth"]).is_ok());
+        for other in [
+            &["--check"][..],
+            &["--welcome"],
+            &["--profile", "folder"],
+            &["--screenshot", "a.png"],
+            &["--stats"],
+        ] {
+            let mut all = vec!["--check-smooth"];
+            all.extend_from_slice(other);
+            assert!(parse_all(&all).is_err(), "{other:?}");
+        }
     }
 
     #[test]
