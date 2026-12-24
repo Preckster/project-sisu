@@ -14,6 +14,8 @@ mod encoding_detection;
 ))]
 mod glue;
 #[cfg(test)]
+mod held_responses;
+#[cfg(test)]
 mod htmlareaelement;
 #[cfg(test)]
 mod origin;
