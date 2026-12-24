@@ -642,11 +642,17 @@ mod tests {
 
         assert!(!move_over(other));
         assert!(move_over(own));
-        // What the process hears first is for the page of this web view.
-        let message = script_port
-            .try_recv_timeout(Duration::from_secs(10))
-            .ok()
-            .expect("the input event");
+        // Each new page is first told whether its web view is hidden. What the process hears
+        // after that is for the page of this web view.
+        let message = loop {
+            let message = script_port
+                .try_recv_timeout(Duration::from_secs(10))
+                .ok()
+                .expect("the input event");
+            if !matches!(message, ScriptThreadMessage::SetWebViewHidden(..)) {
+                break message;
+            }
+        };
         assert!(
             matches!(
                 message,
