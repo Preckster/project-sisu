@@ -1166,11 +1166,9 @@ where
             registered_domain_name(&load_data.url)
         };
 
-        if let Some(event_loop) = self.get_event_loop_for_new_pipeline(
-            load_data,
-            webview_id,
-            &registered_domain_name,
-        ) {
+        if let Some(event_loop) =
+            self.get_event_loop_for_new_pipeline(load_data, webview_id, &registered_domain_name)
+        {
             return Ok(event_loop);
         }
 
@@ -1229,11 +1227,9 @@ where
         }
         let sandboxing_flags = target_snapshot_params.sandboxing_flags;
 
-        let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
-            webview_id,
-            &load_data,
-            is_private,
-        ) {
+        let event_loop = match self
+            .get_or_create_event_loop_for_new_pipeline(webview_id, &load_data, is_private)
+        {
             Ok(event_loop) => event_loop,
             Err(error) => {
                 // There is no pipeline yet, so `handle_send_error` would ignore this. The page

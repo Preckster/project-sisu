@@ -216,7 +216,10 @@ fn a_frame_of_another_site_goes_on(multiprocess: bool) {
     // The `about:blank` page and the one that Back made of it: neither in the parent's process.
     let blank = blank_pages();
     assert_eq!(blank.len(), 2, "{loads:#?}");
-    assert!(blank.iter().all(|sent| sent.process != *parent), "{blank:#?}");
+    assert!(
+        blank.iter().all(|sent| sent.process != *parent),
+        "{blank:#?}"
+    );
 }
 
 /// The `about:blank` pages that the frame asked for: what they say of its address tells them from
