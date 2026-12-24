@@ -18,7 +18,7 @@ use std::thread;
 use app_units::Au;
 use fonts::platform::font::PlatformFont;
 use fonts::{
-    FontContext, FontDescriptor, FontFamilyDescriptor, FontIdentifier, FontSearchScope,
+    FontContext, FontData, FontDescriptor, FontFamilyDescriptor, FontIdentifier, FontSearchScope,
     PlatformFontMethods, SystemFontService, SystemFontServiceProxy,
 };
 use net_traits::ResourceThreads;
@@ -82,6 +82,16 @@ fn a_font_that_is_not_the_first_face_of_its_file_is_made_from_that_face() {
         font.font_data_and_index().expect("the bytes").index,
         1,
         "the index that goes with the bytes"
+    );
+    // The bytes are a map of the file and not a copy of it, which would be private memory of the
+    // browser for every font file in use (issue #1082). With one process, as here, the service
+    // hands the map on as it is.
+    assert!(
+        matches!(
+            font.font_data_and_index().expect("the bytes").data,
+            FontData::MemoryMapped(_)
+        ),
+        "the file of the font was read into memory and not mapped"
     );
     // The face that was made of the bytes, asked for a table of its own. Which letters it has
     // does not tell the two faces apart, and neither does the height of its lines.

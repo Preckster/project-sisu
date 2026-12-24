@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! **Check 19, the media process of a content process** (issue #460,
-//! `docs/design/process-broker.md`, section 8.5).
+//! `docs/design/process-broker/454-media-process.md`, section 8.5).
 //!
 //! A content process has at most one media process at a time. It is given a new one only after
 //! the last has ended, and not more than [`MOST_MEDIA_STARTS`] in [`MEDIA_START_WINDOW`], so
@@ -51,7 +51,7 @@ pub fn rule(
                 reply,
             }),
             Err(reason) => {
-                record.refuse(CHANNEL, "Start", reason);
+                record.refuse_asked(CHANNEL, "Start", reason);
                 let _ = reply.send(None);
                 None
             },

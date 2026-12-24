@@ -1004,7 +1004,7 @@ impl Window {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#nav-stop>
-    fn stop_loading(&self, cx: &mut JSContext) {
+    pub(crate) fn stop_loading(&self, cx: &mut JSContext) {
         // 1. Let document be navigable's active document.
         let document = self.Document();
         let was_loading = document.ReadyState() != DocumentReadyState::Complete;
@@ -3178,9 +3178,12 @@ impl Window {
             return;
         }
         let document = self.Document();
-        if !document.is_render_blocked() && document.update_the_rendering(cx).0.needs_frame() {
-            self.paint_api()
-                .generate_frame(vec![self.webview_id().into()]);
+        if !document.is_render_blocked() {
+            if document.update_the_rendering(cx).0.needs_frame() {
+                self.paint_api()
+                    .generate_frame(vec![self.webview_id().into()]);
+            }
+            document.send_rendering_epoch();
         }
     }
 
