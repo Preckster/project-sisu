@@ -97,7 +97,7 @@ pub fn over(connection: zbus::blocking::Connection) -> Option<Box<dyn WakeLockDe
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod screen_saver {
     use super::Screen;
-    use crate::strings::APP_NAME;
+    use crate::strings::{APP_NAME, KEEPS_SCREEN_ON};
 
     /// The name, and the interface, that GNOME, KDE and others answer to.
     pub(super) const NAME: &str = "org.freedesktop.ScreenSaver";
@@ -121,7 +121,7 @@ mod screen_saver {
                         PATH,
                         Some(NAME),
                         "Inhibit",
-                        &(APP_NAME, "A page keeps the screen on"),
+                        &(APP_NAME, KEEPS_SCREEN_ON),
                     )
                     .map_err(|error| call("Inhibit", error))?;
                 let cookie = reply.body().deserialize::<u32>();
