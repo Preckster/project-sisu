@@ -61,7 +61,7 @@ fn mn1_the_menu_button_is_the_last_of_the_toolbar_on_every_page() {
         assert!(button.supports_action(Action::Click));
         assert_eq!(button.is_expanded(), Some(false));
         assert_eq!(button.description(), None);
-        assert_eq!(Focus::order(&state).contains(&Focus::MenuButton), true);
+        assert!(Focus::order(&state).contains(&Focus::MenuButton));
     }
 }
 
