@@ -101,7 +101,8 @@ fn a_step_that_hangs_ends_the_program_and_is_named() {
 }
 
 /// Issue #963: `--version` says what About and the report say, the commit of a build that is no
-/// release included.
+/// release included. With the window only: without it Cargo builds no program.
+#[cfg(feature = "window")]
 #[test]
 fn the_version_option_says_the_version_of_this_build() {
     let output = Command::new(env!("CARGO_BIN_EXE_preck-shell"))

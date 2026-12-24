@@ -15,6 +15,7 @@ The release workflow runs it before it builds anything. 0.3.0 was published whil
 said 0.2.0.
 """
 
+import os
 import sys
 import tempfile
 import tomllib
@@ -43,11 +44,12 @@ def self_test() -> None:
     for other in ["[package]\nversion.workspace = true\n", "[workspace]\n"]:
         assert "no version" in (problem("v1.4.2", other) or ""), other
     # The workflow reads the exit code.
-    with tempfile.NamedTemporaryFile("w", suffix=".toml", delete_on_close=False) as file:
-        file.write(manifest)
-        file.close()
-        assert main(["v1.4.2", file.name]) == 0
-        assert main(["v1.4.3", file.name]) == 1
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "Cargo.toml")
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(manifest)
+        assert main(["v1.4.2", path]) == 0
+        assert main(["v1.4.3", path]) == 1
     print("check_release_version: self-test passed")
 
 
