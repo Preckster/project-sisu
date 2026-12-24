@@ -296,7 +296,7 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
         ),
         (
             "NotifyLoadStatusChanged",
-            EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started),
+            EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started, false),
         ),
         (
             "GetSelectedBluetoothDevice",

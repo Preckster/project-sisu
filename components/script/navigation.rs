@@ -584,7 +584,14 @@ pub(crate) fn navigate(
         .task_manager()
         .navigation_and_traversal_task_source()
         .queue(task!(abort_a_document_and_its_descendants: move |cx| {
-            trusted_document.root().abort_a_document_and_its_descendants(cx, AbortReason::Navigate);
+            let document = trusted_document.root();
+            document.abort_a_document_and_its_descendants(cx, AbortReason::Navigate);
+            // This is not in the specification: the constellation keeps how far the load of a
+            // tab's page is, for when the page is shown again (issue #1245), and this one has
+            // ended. A frame says nothing, or its parent would take it to have loaded.
+            if document.window().is_top_level() && !document.completely_loaded() {
+                document.notify_constellation_that_load_finished(true /* aborted */);
+            }
         }));
 
     // Step 24.9. Attempt to populate the history entry's document for historyEntry,

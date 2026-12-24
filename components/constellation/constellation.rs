@@ -207,7 +207,7 @@ use crate::frame_request::{FrameLoad, route_frame_load};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Pipeline, TabPage};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
@@ -2367,15 +2367,13 @@ where
                 self.handle_activate_document_msg(webview_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::TopLevelHeadParsed => {
-                if self.is_top_level_pipeline_in_webview(webview_id, source_pipeline_id) {
-                    self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
-                }
+                self.handle_top_level_head_parsed(webview_id, source_pipeline_id);
             },
             // Update pipeline url after redirections
             ScriptToConstellationMessage::SetFinalUrl(final_url) => {
                 // The script may have finished loading after we already started shutting down.
                 if let Some(ref mut pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
-                    pipeline.url = final_url;
+                    pipeline.set_url(final_url);
                 } else {
                     warn!("constellation got set final url message for dead pipeline");
                 }
@@ -2945,6 +2943,12 @@ where
                     is_frame,
                     self.belongs_to_its_tab(pipeline_id),
                 );
+                if let Some(tab_page) = &pipeline.tab_page {
+                    channels
+                        .admitted
+                        .record
+                        .set_page_of(pipeline_id, tab_page.address().clone());
+                }
             }
             return channels.script_to_constellation.clone();
         }
@@ -5126,6 +5130,7 @@ where
             // An iframe that a page of the process made.
             true,
             self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
+            self.tab_page_of(parent_pipeline_id),
         );
         pipeline.sandboxing_flags = sandbox_limits::of_nested_page(
             self.sandboxing_flags_of(parent_pipeline_id),
@@ -5279,6 +5284,7 @@ where
             // A window that a page opened is the top of its own web view, and belongs to it.
             false,
             true,
+            None,
         );
         pipeline.sandboxing_flags = popup_sandboxing_flags;
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
@@ -6069,6 +6075,20 @@ where
             .is_some_and(|context| context.pipeline_id == pipeline_id)
     }
 
+    /// The body of a tab's page has come. One that is put in after the load has ended does not
+    /// start a load, and a page that is kept in the history says nothing of the tab.
+    fn handle_top_level_head_parsed(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        match self.pipelines.get_mut(&pipeline_id) {
+            Some(pipeline) if pipeline.load_status == LoadStatus::Started => {
+                pipeline.load_status = LoadStatus::HeadParsed;
+            },
+            _ => return,
+        }
+        if self.is_top_level_pipeline_in_webview(webview_id, pipeline_id) {
+            self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
+        }
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn handle_load_finished_message(
         &mut self,
@@ -6082,10 +6102,18 @@ where
             pipeline.load_finished = true;
             if !aborted {
                 pipeline.completely_loaded = true;
+                pipeline.load_status = LoadStatus::Complete;
+            } else if pipeline.load_status != LoadStatus::Complete {
+                pipeline.load_status = LoadStatus::Stopped;
             }
         }
         let is_top_level_pipeline = self.is_top_level_pipeline_in_webview(webview_id, pipeline_id);
         if is_top_level_pipeline {
+            // A link ended this load, and the embedder has not said yet whether it may be
+            // followed. Its answer leads to a new page or to the end of the navigation.
+            if aborted && self.pending_approval_navigations.contains_key(&pipeline_id) {
+                return;
+            }
             self.finish_webview_navigation_if_idle(webview_id, aborted);
         } else {
             self.handle_subframe_load_finished(pipeline_id, aborted, initial_about_blank);
@@ -6103,7 +6131,7 @@ where
             self.end_traversal_of_frames(pipeline_id);
         let (webview_id, history_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                let old_url = replace(&mut pipeline.url, new_url.clone());
+                let old_url = pipeline.set_url(new_url.clone());
                 (pipeline.webview_id, pipeline.history_state_id, old_url)
             },
             None => {
@@ -6843,7 +6871,7 @@ where
     ) {
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.history_state_id = history_state_id;
-            pipeline.url = url.clone();
+            pipeline.set_url(url.clone());
         }
         let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
@@ -6874,7 +6902,7 @@ where
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_history_state_id = pipeline.history_state_id;
-                let old_url = replace(&mut pipeline.url, url.clone());
+                let old_url = pipeline.set_url(url.clone());
                 pipeline.history_state_id = Some(history_state_id);
                 (pipeline.webview_id, old_history_state_id, old_url)
             },
@@ -7012,7 +7040,7 @@ where
         let webview_id = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 pipeline.history_state_id = Some(history_state_id);
-                pipeline.url = url.clone();
+                pipeline.set_url(url.clone());
                 pipeline.webview_id
             },
             None => {
@@ -8110,6 +8138,37 @@ where
             .send(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
                 load_status,
+                false, /* shown_again */
+            ));
+    }
+
+    /// Tells the embedder how far the load of the page is that has become the tab's page. For a
+    /// page that was kept in the history nothing else says it (issue #1245). WebDriver waits for
+    /// the end of the traversal, which it is told of by itself.
+    fn report_load_status_of_page_shown(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+    ) {
+        let Some(load_status) = self
+            .pipelines
+            .get(&pipeline_id)
+            .map(|pipeline| pipeline.load_status)
+        else {
+            return;
+        };
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return;
+        };
+        if webview.load_status() == load_status {
+            return;
+        }
+        webview.set_load_status(load_status);
+        self.embedder_proxy
+            .send(EmbedderMsg::NotifyLoadStatusChanged(
+                webview_id,
+                load_status,
+                true, /* shown_again */
             ));
     }
 
@@ -8684,6 +8743,11 @@ where
         })
     }
 
+    /// The address of the tab that `pipeline_id` is in (check 45).
+    pub(crate) fn tab_page_of(&self, pipeline_id: PipelineId) -> Option<TabPage> {
+        self.pipelines.get(&pipeline_id)?.tab_page.clone()
+    }
+
     /// Whether `pipeline_id`, of a process of its own, was asked to close: it makes no new
     /// pages, or its process could keep itself after it was told to end (check 50).
     fn was_asked_to_close(&self, pipeline_id: PipelineId) -> bool {
@@ -8775,7 +8839,7 @@ where
         webview.active_top_level_pipeline_epoch = new_epoch;
 
         // The first process hears of the change before the script thread does: the page that
-        // is the web view's now may set its title, icon and load status and send the updates of
+        // is the web view's now may set its title and icon and send the updates of
         // its accessibility tree (with this epoch); the one that was may not
         // (docs/design/process-broker.md, check 26).
         if let Some(old_pipeline) = old_pipeline_id.and_then(|id| self.pipelines.get(&id)) {
@@ -8786,6 +8850,7 @@ where
                 .event_loop
                 .top_level_activated(new_pipeline_id, new_epoch);
         }
+        self.report_load_status_of_page_shown(webview_id, new_pipeline_id);
         // Deactivate accessibility in the now-inactive top-level document in the WebView.
         // This ensures that the document stops sending tree updates, since they will be
         // discarded in libservo anyway, and also ensures that when accessibility is

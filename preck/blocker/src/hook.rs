@@ -54,7 +54,7 @@ use servo::{WebResourceLoad, WebResourceRequest, WebResourceResponse};
 
 use crate::blocker::Blocker;
 use crate::policy::Cause;
-use crate::request::{Answer, Question, RequestKind, page_for, tab_page_for};
+use crate::request::{Answer, Question, RequestKind, page_for, unless_off};
 
 /// A question the hook has put to the blocker, with the answer. Kept for the page test and for
 /// whoever has to find out why a request was stopped.
@@ -136,20 +136,15 @@ impl Hook {
         // The switch follows the tab's own page (the site button's rule SW1): a frame of another
         // site inside the page is stopped or let go with the page, not with the frame's site.
         // `question.page` is the referrer, which is the blocker's own business (the
-        // third-party test); the exception asks about the tab, or about the referrer if the
-        // tab's address is not known.
+        // third-party test); the exception never asks about it.
         // The tab's page is the one that the document that made the request names (`page_url`),
         // and the tab's address only if none did: the tab's address is the previous page's while
         // the tab moves to a new one (issue #389), and a switch that is off for the previous
         // page must not decide for the new one.
         let page_url = load.request.page_url.as_ref().map(|url| url.as_str());
-        if self
-            .exception
-            .as_ref()
-            .is_some_and(|off| off(tab_page_for(page_url, tab, &question.page)))
-        {
-            return None;
-        }
+        let off = self.exception.as_deref();
+        let off = off.map(|off| off as &dyn Fn(&str) -> bool);
+        let question = unless_off(question, page_url, tab, off)?;
         let answer = self.blocker.ask(&question);
         let entry = Asked {
             question,
