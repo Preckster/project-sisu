@@ -231,10 +231,13 @@ fn iframe(
 /// constellation then loads what the frame asked for, in the frame's name. So it must be a
 /// question that the constellation asked this process, for that iframe, and has not had an answer
 /// to: otherwise a process could say when a frame of another site loads.
+///
+/// The record keeps the questions of a limited number of iframes, and a page may have more that
+/// all ask at once. So a refusal is not held against the process (check 50).
 fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Result<(), Refused> {
     match load.info.frame_request {
         Some(request) if !record.expects_frame_load(load.info.browsing_context_id, request) => {
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "ScriptLoadedURLInIFrame",
                 format!(
                     "it answered for a load of the frame {:?} that nobody asked for",
