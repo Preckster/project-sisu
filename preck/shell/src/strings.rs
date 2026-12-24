@@ -93,6 +93,17 @@ pub const STATUS: &str = "Status";
 /// Stands over the page's corner when the engine draws no more (issue #968).
 pub const DRAWING_STOPPED: &str =
     "Pages can no longer be drawn. Close the window and start the browser again.";
+/// The same, where the next start opens the pages of the tabs again (issue #1032).
+pub const DRAWING_STOPPED_TABS_KEPT: &str = "Pages can no longer be drawn. Close the window and start the browser again: your tabs with web pages will open again.";
+
+/// What the window says once the engine draws no more.
+pub fn drawing_stopped(tabs_come_back: bool) -> &'static str {
+    if tabs_come_back {
+        DRAWING_STOPPED_TABS_KEPT
+    } else {
+        DRAWING_STOPPED
+    }
+}
 /// The name of the line under the toolbar, which is a status of its own: the other is the panel
 /// over the page's corner.
 pub const LINE_REGION: &str = "Message";

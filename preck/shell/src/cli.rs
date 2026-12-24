@@ -44,7 +44,12 @@ Options:
                        Exit code 0 only if every step did what it should.
   --check-tabs-again   The second half of that test, run after it with the same --profile: the
                        window starts, and the three tabs must be there, in the order they were
-                       left. Cannot be combined with an address or another check.
+                       left. It then ends the engine's drawing and looks at what the window
+                       says. Cannot be combined with an address or another check.
+  --check-tabs-restarted
+                       The third part, run after --check-tabs-again with the same --profile:
+                       the three tabs must be there, none loaded until it is gone to. Cannot
+                       be combined with an address or another check.
   --check-downloads    Run the page test of downloads: a small server on the loopback address
                        sends a file, the window takes it, the button appears, the panel and
                        the page `about:downloads` show it, and \"Clear the list\" empties the
@@ -138,6 +143,7 @@ pub struct Options {
     /// (`check_tabs.rs`).
     pub check_tabs: bool,
     pub check_tabs_again: bool,
+    pub check_tabs_restarted: bool,
     /// Run the page test of typing in the address field (`check_typing.rs`), and, as its
     /// control, send this text with Enter at the end.
     pub check_typing: bool,
@@ -185,6 +191,7 @@ impl Default for Options {
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
+            check_tabs_restarted: false,
             check_typing: false,
             check_typing_enter: None,
             screenshot: None,
@@ -216,6 +223,7 @@ impl Options {
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
+            self.check_tabs_restarted ||
             self.check_typing ||
             self.check_downloads ||
             self.check_place
@@ -242,6 +250,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-start-pages" => options.check_start_pages = true,
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
+            "--check-tabs-restarted" => options.check_tabs_restarted = true,
             "--check-typing" => options.check_typing = true,
             "--check-typing-enter" => {
                 let text = args.next().ok_or("--check-typing-enter needs a text")?;
@@ -334,25 +343,33 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 .to_string(),
         );
     }
-    if options.check_tabs || options.check_tabs_again {
+    let tab_runs = [
+        options.check_tabs,
+        options.check_tabs_again,
+        options.check_tabs_restarted,
+    ]
+    .iter()
+    .filter(|asked| **asked)
+    .count();
+    if tab_runs > 0 {
         let others = options.address.is_some() ||
             options.check ||
             options.welcome ||
             options.check_start_pages ||
             options.licences ||
-            (options.check_tabs && options.check_tabs_again);
+            tab_runs > 1;
         if others {
             return Err(
-                "--check-tabs and --check-tabs-again open their own pages, and run alone: \
-                 leave the address, --check, --welcome, --check-start-pages and the other of the \
-                 two out"
+                "--check-tabs, --check-tabs-again and --check-tabs-restarted open their own \
+                 pages, and run alone: leave the address, --check, --welcome, \
+                 --check-start-pages and the other two out"
                     .to_string(),
             );
         }
         if options.profile.is_none() {
             return Err(
-                "--check-tabs and --check-tabs-again keep the tabs in a profile: give \
-                 --profile DIR"
+                "--check-tabs, --check-tabs-again and --check-tabs-restarted keep the tabs in a \
+                 profile: give --profile DIR"
                     .to_string(),
             );
         }
@@ -367,6 +384,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.check_start_pages ||
             options.check_tabs ||
             options.check_tabs_again ||
+            options.check_tabs_restarted ||
             options.check_downloads ||
             options.check_place ||
             options.check_location ||
@@ -392,6 +410,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.check_start_pages ||
             options.check_tabs ||
             options.check_tabs_again ||
+            options.check_tabs_restarted ||
             options.licences;
         if others {
             return Err(
@@ -415,6 +434,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.check_start_pages ||
             options.check_tabs ||
             options.check_tabs_again ||
+            options.check_tabs_restarted ||
             options.check_downloads ||
             options.check_location ||
             options.check_system_location ||
@@ -590,6 +610,22 @@ mod tests {
             panic!("--check-tabs-again with a profile is a run");
         };
         assert!(again.check_tabs_again && !again.check_tabs);
+        let Ok(Command::Run(third)) =
+            parse_all(&["--check-tabs-restarted", "--profile", "folder"])
+        else {
+            panic!("--check-tabs-restarted with a profile is a run");
+        };
+        assert!(third.check_tabs_restarted && !third.check_tabs_again);
+        assert!(parse_all(&["--check-tabs-restarted"]).is_err(), "no profile");
+        assert!(
+            parse_all(&[
+                "--check-tabs-again",
+                "--check-tabs-restarted",
+                "--profile",
+                "folder"
+            ])
+            .is_err()
+        );
         assert!(!Options::default().check_tabs && !Options::default().check_tabs_again);
         assert!(parse_all(&["--check-tabs"]).is_err(), "no profile");
         assert!(parse_all(&["--check-tabs-again"]).is_err(), "no profile");
