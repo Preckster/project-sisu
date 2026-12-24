@@ -203,6 +203,7 @@ use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversal
 use crate::event_loop::EventLoop;
 use crate::left_page::left_page_to_discard;
 use crate::pipeline::Pipeline;
+use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
@@ -462,6 +463,19 @@ pub struct Constellation<STF, SWF> {
     /// browsing.
     pub(crate) private_storage_threads: StorageThreads,
 
+    /// The number of the current private session. It grows each time a session ends.
+    pub(crate) private_session: u64,
+
+    /// The threads of the current private session, for the embedder's managers.
+    private_session_threads: PrivateSessionThreads,
+
+    /// Starts the threads of the next private session.
+    new_private_session_threads: NewPrivateSessionThreads,
+
+    /// The threads of ended private sessions that an event loop of theirs may still speak to.
+    /// They hold nothing.
+    ended_private_sessions: Vec<(u64, ResourceThreads, StorageThreads)>,
+
     /// A channel for the constellation to send messages to the font
     /// cache thread.
     pub(crate) system_font_service: Arc<SystemFontServiceProxy>,
@@ -677,6 +691,12 @@ pub struct InitialConstellationState {
     /// A channel to the storage thread.
     pub private_storage_threads: StorageThreads,
 
+    /// Where the embedder's managers read the threads of the current private session.
+    pub private_session_threads: PrivateSessionThreads,
+
+    /// Starts the threads of a new private session.
+    pub new_private_session_threads: NewPrivateSessionThreads,
+
     /// A channel to the time profiler thread.
     pub time_profiler_chan: time::ProfilerChan,
 
@@ -830,6 +850,10 @@ where
                     private_resource_threads: state.private_resource_threads,
                     public_storage_threads: state.public_storage_threads,
                     private_storage_threads: state.private_storage_threads,
+                    private_session: 0,
+                    private_session_threads: state.private_session_threads,
+                    new_private_session_threads: state.new_private_session_threads,
+                    ended_private_sessions: Vec::new(),
                     system_font_service: state.system_font_service,
                     sw_managers: Default::default(),
                     message_ports: Default::default(),
@@ -932,6 +956,7 @@ where
             self.finish_completed_session_history_traversal_requests();
             self.update_shared_worker_lifetimes();
             self.clean_up_finished_script_event_loops();
+            self.retire_ended_private_sessions();
         }
         self.handle_shutdown();
 
@@ -1502,7 +1527,10 @@ where
                     .values()
                     .filter(|pipeline| {
                         pipeline.url.origin() == origin &&
-                            pipeline.event_loop.is_private() == is_private
+                            pipeline.event_loop.is_private() == is_private &&
+                            !pipeline
+                                .event_loop
+                                .is_of_ended_session(self.private_session)
                     })
                     .for_each(|pipeline| {
                         if pipeline
@@ -1890,6 +1918,22 @@ where
         };
         let (webview_id, source_pipeline_id, content) = message;
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
+
+        // A page of an ended private session that has not exited yet: what it sends must not
+        // reach the pages, workers or storage of the next one.
+        if matches!(
+            content,
+            ScriptToConstellationMessage::NewBroadcastChannelRouter(..) |
+                ScriptToConstellationMessage::NewBroadcastChannelNameInRouter(..) |
+                ScriptToConstellationMessage::ScheduleBroadcast(..) |
+                ScriptToConstellationMessage::NewClientStorageConnection(..) |
+                ScriptToConstellationMessage::ServiceWorkerAlgorithm(..) |
+                ScriptToConstellationMessage::ForwardDOMMessage(..) |
+                ScriptToConstellationMessage::BroadcastStorageEvent(..)
+        ) && self.is_of_ended_session(source_pipeline_id)
+        {
+            return;
+        }
 
         match content {
             ScriptToConstellationMessage::ConnectSharedWorker(request) => {
@@ -2408,6 +2452,14 @@ where
         }
     }
 
+    fn is_of_ended_session(&self, pipeline_id: PipelineId) -> bool {
+        self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+            pipeline
+                .event_loop
+                .is_of_ended_session(self.private_session)
+        })
+    }
+
     /// Check the origin of a message against that of the pipeline it came from.
     /// Note: this is still limited as a security check,
     /// see <https://github.com/servo/servo/issues/11722>
@@ -2501,6 +2553,9 @@ where
             return;
         };
         if self.shutting_down ||
+            pipeline
+                .event_loop
+                .is_of_ended_session(self.private_session) ||
             pipeline.webview_id != webview_id ||
             request.creation.init.inherited_secure_context.is_none()
         {
@@ -3557,6 +3612,14 @@ where
         let (private_web_storage_generic_sender, private_web_storage_generic_receiver) =
             generic_channel::channel().expect("Failed to create generic channel!");
 
+        for (_, resource_threads, storage_threads) in self.ended_private_sessions.drain(..) {
+            Self::retire_private_threads(&resource_threads, &storage_threads);
+        }
+        // The first session's thread, if it still runs, leaves too.
+        let _ = self
+            .private_resource_threads
+            .send(net_traits::CoreResourceMsg::RetirePrivateSession);
+
         debug!("Exiting core resource threads.");
         if let Err(e) = self
             .public_resource_threads
@@ -3738,6 +3801,10 @@ where
 
         debug!("Shutting-down the async runtime in constellation.");
         self.async_runtime.shutdown();
+
+        // What a content process wrote as it ended is still in its pipe (issue #936).
+        #[cfg(feature = "multiprocess")]
+        preck_process::drain_child_output(std::time::Duration::from_secs(1));
     }
 
     /// Stops waiting for all pending service worker state updates for the given pipeline.
@@ -4249,6 +4316,7 @@ where
             Rc::new(RefCell::new(BrowsingContextGroup::default())),
             browsing_context_id,
             user_content_manager_id,
+            is_private,
         );
         new_webview.add_pending_change(SessionHistoryChange {
             webview_id,
@@ -4309,7 +4377,9 @@ where
             .send(ConstellationToEmbedderMsg::WebViewClosed(webview_id));
 
         // Step 5. Remove traversable from the user agent's top-level traversable set.
+        let mut was_private = false;
         if let Some(mut webview) = self.webviews.remove(&webview_id) {
+            was_private = webview.is_private;
             // Any queued history traversal requests are never going to finish at this point,
             // so notify the embedder that they are now finished.
             if let Some(ongoing_request) = webview.ongoing_history_traversal_request {
@@ -4323,6 +4393,140 @@ where
         }
 
         debug!("{webview_id}: Closed");
+
+        if was_private && !self.webviews.values().any(|webview| webview.is_private) {
+            self.end_private_session();
+        }
+    }
+
+    /// The last private web view is closed (`docs/design/ux/windows.md`, PV4). Its pages have
+    /// been told to exit. Stop their workers, give later private pages new threads, and tell
+    /// the old threads to cancel every request and drop all that they hold. Nothing here waits
+    /// for a content process.
+    fn end_private_session(&mut self) {
+        // Pages: a script that hangs in a content process is stopped.
+        for event_loop in self.event_loops() {
+            if event_loop.is_private() {
+                event_loop.send_message_to_background_hang_monitor(
+                    &BackgroundHangMonitorControlMsg::Exit,
+                );
+            }
+        }
+
+        // Workers.
+        self.shared_worker_managers
+            .retain(|(_, is_private), (_, manager)| {
+                if *is_private && let Err(error) = manager.send(SharedWorkerManagerMessage::Exit) {
+                    warn!("Failed to stop SharedWorker manager: {error}");
+                }
+                !*is_private
+            });
+        self.forget_shared_worker_channels();
+        self.sw_managers.retain(|(_, is_private), manager| {
+            if *is_private && let Err(error) = manager.send(ServiceWorkerMsg::Exit) {
+                warn!("Exit service worker manager failed ({error})");
+            }
+            !*is_private
+        });
+        self.service_workers_pending_update
+            .retain(|_, pending| !pending.is_private);
+        let (sw_manager_sender, sw_manager_receiver) =
+            generic_channel::channel().expect("Failed to create IPC channel!");
+        self.private_sw_manager_sender = sw_manager_sender;
+        self.private_sw_manager_receiver = sw_manager_receiver.route_preserving_errors();
+        self.broadcast_channels.forget_private();
+
+        // A new set of threads. What still holds a sender of the old one cannot reach it.
+        let ended = self.private_session;
+        self.private_session += 1;
+        let (resource_threads, storage_threads) =
+            (self.new_private_session_threads)(self.private_session);
+        self.private_session_threads.replace(
+            self.private_session,
+            resource_threads.clone(),
+            storage_threads.clone(),
+        );
+        let resource_threads =
+            std::mem::replace(&mut self.private_resource_threads, resource_threads);
+        let storage_threads = std::mem::replace(&mut self.private_storage_threads, storage_threads);
+
+        // Requests under way, then storage, then caches and the rest of the network's state.
+        if let Err(error) = resource_threads.send(net_traits::CoreResourceMsg::EndPrivateSession) {
+            warn!("Failed to end the private session of the network ({error})");
+        }
+        if let Err(error) = generic_channel::GenericSend::send(
+            &storage_threads,
+            WebStorageThreadMsg::EndPrivateSession,
+        ) {
+            warn!("Failed to end the private web storage ({error})");
+        }
+        if let Err(error) = storage_threads.send(IndexedDBThreadMsg::EndPrivateSession) {
+            warn!("Failed to end the private IndexedDB ({error})");
+        }
+        if let Err(error) = generic_channel::GenericSend::send(
+            &storage_threads,
+            ClientStorageThreadMessage::EndPrivateSession,
+        ) {
+            warn!("Failed to end the private client storage ({error})");
+        }
+        if let Err(error) = generic_channel::GenericSend::send(
+            &storage_threads,
+            CacheStorageThreadMessage::EndPrivateSession,
+        ) {
+            warn!("Failed to end the private Cache API storage ({error})");
+        }
+        self.ended_private_sessions
+            .push((ended, resource_threads, storage_threads));
+    }
+
+    /// End the threads of ended private sessions once no event loop of theirs is left.
+    fn retire_ended_private_sessions(&mut self) {
+        if self.ended_private_sessions.is_empty() {
+            return;
+        }
+        let in_use: HashSet<u64> = self
+            .event_loops()
+            .iter()
+            .filter(|event_loop| event_loop.is_private())
+            .map(|event_loop| event_loop.private_session())
+            .collect();
+        self.ended_private_sessions
+            .retain(|(session, resource_threads, storage_threads)| {
+                if in_use.contains(session) {
+                    return true;
+                }
+                Self::retire_private_threads(resource_threads, storage_threads);
+                false
+            });
+    }
+
+    fn retire_private_threads(
+        resource_threads: &ResourceThreads,
+        storage_threads: &StorageThreads,
+    ) {
+        let _ = resource_threads.send(net_traits::CoreResourceMsg::RetirePrivateSession);
+        // Nobody waits for the answers.
+        if let Some((sender, _)) = generic_channel::channel() {
+            let _ = generic_channel::GenericSend::send(
+                storage_threads,
+                WebStorageThreadMsg::Exit(sender),
+            );
+        }
+        if let Some((sender, _)) = generic_channel::channel() {
+            let _ = storage_threads.send(IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender)));
+        }
+        if let Some((sender, _)) = generic_channel::channel() {
+            let _ = generic_channel::GenericSend::send(
+                storage_threads,
+                ClientStorageThreadMessage::Exit(sender),
+            );
+        }
+        if let Some((sender, _)) = generic_channel::channel() {
+            let _ = generic_channel::GenericSend::send(
+                storage_threads,
+                CacheStorageThreadMessage::Exit(sender),
+            );
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -4732,6 +4936,7 @@ where
             browsing_context_group,
             new_browsing_context_id,
             user_content_manager_id,
+            is_opener_private,
         );
 
         // Inherit the opener's theme, which is also what script does. This

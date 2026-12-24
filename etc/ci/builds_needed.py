@@ -70,6 +70,7 @@ RUN_BY_STYLE = (
     "etc/ci/check_accessibility_claims.py",
     "etc/ci/check_checks_doc.py",
     "etc/ci/check_licence_headers.py",
+    "etc/ci/check_repository_address.py",
 )
 
 CODE = (".rs", ".py", ".toml", ".yml", ".yaml", ".sh", ".ps1", ".js", ".mjs")
