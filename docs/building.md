@@ -240,6 +240,17 @@ The `Dependencies` check runs the second command on every pull request ([checks.
 
 **A package with no licence text of its own.** A package whose published files hold no licence file (the `iced_*` packages that preck-shell is built from are examples) would get the licence's standard wording with a blank for the copyright notice. `about.toml` has an entry for each, which takes the text from the package's repository, at the commit named in the package, and checks it against a SHA-256 sum. Add an entry in the same way when a page shows `<year> <copyright holders>` for a package whose licence needs the notice.
 
+## Running pages in content processes
+
+The window, `preck-shell`, runs its pages in its own process unless it is started with `--multiprocess`:
+
+```sh
+./mach build -p preck-shell
+target/debug/preck-shell --multiprocess
+```
+
+With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. The processes are **not locked down**, and nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks.md#the-window-with-pages-in-content-processes)).
+
 ## Building with GStreamer
 
 **A published build has no GStreamer.** The download and the release zip are built with `--media-stack dummy`, as decided on issue #191 ([licences-native.md](licences-native.md#4-gstreamer-the-decision) says why). The engine then has its dummy media back end: `<audio>` and `<video>` elements play nothing, and `canPlayType` answers `""` for every type. Build with GStreamer only to test media on your own machine, and do not hand such a build to anyone: GStreamer is under the LGPL, and a copy that carries it asks for what that page lists.

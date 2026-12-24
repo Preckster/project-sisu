@@ -22,5 +22,5 @@ interface WakeLockSentinel : EventTarget {
   readonly attribute WakeLockType type;
 
   // Promise<void> release();
-  // attribute EventHandler onrelease;
+  attribute EventHandler onrelease;
 };

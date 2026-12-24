@@ -47,7 +47,7 @@ use js::rust::{
 };
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
-    ContainerTimingRecord, FragmentType, HitTestFlags, LCPCandidate, Layout,
+    ContainerTimingRecord, ContentBoxMapping, FragmentType, HitTestFlags, LCPCandidate, Layout,
     LayoutImageDestination, PendingImage, PendingImageState, PendingRasterizationImage,
     PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
     ReflowRequestAccessibility, ReflowRequestRestyle, ReflowStatistics, RestyleReason,
@@ -79,9 +79,7 @@ use script_bindings::principals::ServoJSPrincipals;
 #[cfg(not(feature = "spidermonkey"))]
 use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_traits::{
-    ConstellationInputEvent, ScriptThreadMessage, WebViewState, visible_part_within_viewport,
-};
+use script_traits::{ConstellationInputEvent, ScriptThreadMessage, ToldVisiblePart, WebViewState};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
@@ -370,7 +368,7 @@ pub(crate) struct Window {
     /// another script thread said. See [`Window::visible_part`].
     #[no_trace]
     #[ignore_malloc_size_of = "plain numbers"]
-    visible_part: Cell<Option<Rect<f32, CSSPixel>>>,
+    visible_part: ToldVisiblePart,
 
     /// The viewport at the time of the last "run the resize steps".
     ///
@@ -909,9 +907,13 @@ impl Window {
 
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
-        no_gc: &NoGC,
+        cx: &mut JSContext,
         response: RasterizationCompleteResponse,
     ) {
+        if let Some(refusal) = response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal);
+        }
+
         let mut images = self.pending_images_for_rasterization.borrow_mut();
         let nodes = images.entry((response.image_id, response.requested_size));
         let nodes = match nodes {
@@ -919,7 +921,7 @@ impl Window {
             Entry::Vacant(_) => return,
         };
         for node in nodes.get() {
-            node.dirty(no_gc, NodeDamage::Other);
+            node.dirty(cx.no_gc(), NodeDamage::Other);
         }
         nodes.remove();
     }
@@ -3318,6 +3320,19 @@ impl Window {
         self.box_area_query_without_reflow(node, area, exclude_transform_and_inline)
     }
 
+    pub(crate) fn content_box_mapping_query(
+        &self,
+        cx: &mut JSContext,
+        node: &Node,
+        rect: Rect<Au, CSSPixel>,
+        direction: ContentBoxMapping,
+    ) -> Option<Rect<Au, CSSPixel>> {
+        self.layout_reflow(cx, QueryMsg::BoxArea);
+        let layout = self.layout.borrow();
+        layout.ensure_stacking_context_tree(self.viewport_details.get());
+        layout.query_content_box_mapping(node.to_trusted_node_address(), rect, direction)
+    }
+
     pub(crate) fn box_areas_query(
         &self,
         cx: &mut JSContext,
@@ -3826,6 +3841,17 @@ impl Window {
         self.pending_media_query_evaluation.set(true);
     }
 
+    /// Takes up a change of the preference `layout_prefers_reduced_motion`, as
+    /// [`Window::refresh_theme`] does for the theme.
+    pub(crate) fn refresh_reduced_motion(&self) {
+        if !self.layout_mut().refresh_reduced_motion() {
+            return;
+        }
+        self.Document()
+            .add_restyle_reason(RestyleReason::ThemeChanged);
+        self.pending_media_query_evaluation.set(true);
+    }
+
     /// Returns true and clears the flag if a media-feature change has
     /// occurred since the last call.
     pub(crate) fn take_pending_media_query_evaluation(&self) -> bool {
@@ -3849,16 +3875,13 @@ impl Window {
     /// The part of this window's viewport that the person can see, as the page that embeds it
     /// said, when that page runs in another script thread. `None` if no part is, or if nothing
     /// has been said yet.
-    ///
-    /// It is cut to the viewport here, at the time of use, so that a resize that is still on
-    /// its way does not cut off what the embedding page said for good.
     pub(crate) fn visible_part(&self) -> Option<Rect<f32, CSSPixel>> {
-        visible_part_within_viewport(self.visible_part.get()?, self.viewport_details().size)
+        self.visible_part.within(self.viewport_details().size)
     }
 
     /// Set [`Self::visible_part`]. Returns whether it changed.
     pub(crate) fn set_visible_part(&self, part: Option<Rect<f32, CSSPixel>>) -> bool {
-        self.visible_part.replace(part) != part
+        self.visible_part.set(part)
     }
 
     pub(crate) fn add_resize_event(&self, event: ViewportDetails, event_type: WindowSizeType) {
@@ -4538,7 +4561,7 @@ impl Window {
             #[cfg(feature = "bluetooth")]
             bluetooth_extra_permission_data: BluetoothExtraPermissionData::new(),
             unhandled_resize_event: Default::default(),
-            visible_part: Cell::new(None),
+            visible_part: Default::default(),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),

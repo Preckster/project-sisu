@@ -98,6 +98,8 @@ Options:
                        in it). Without it they are forgotten when the window closes.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
+  --multiprocess       Run pages in content processes of their own, apart from the window. Off
+                       without it. The processes are not locked down.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
                        the tabs are in the title bar, on Windows and Linux.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
@@ -184,6 +186,8 @@ pub struct Options {
     pub check_place: bool,
     /// Run the page test of stopping a load in the window (`check_stop.rs`).
     pub check_stop: bool,
+    /// Run pages in content processes (`content_process.rs`).
+    pub multiprocess: bool,
 }
 
 impl Default for Options {
@@ -214,6 +218,7 @@ impl Default for Options {
             check_system_location: false,
             check_place: false,
             check_stop: false,
+            multiprocess: false,
         }
     }
 }
@@ -270,6 +275,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .ok_or("--downloads-folder needs the path of a folder")?;
                 options.downloads_folder = Some(PathBuf::from(path));
             },
+            "--multiprocess" => options.multiprocess = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
@@ -470,12 +476,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     if options.check_location {
         let alone = Options {
             check_location: true,
+            multiprocess: options.multiprocess,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-location starts the engine with no window and runs alone: leave every \
-                 other option and the address out"
+                 option but --multiprocess and the address out"
                     .to_string(),
             );
         }
@@ -483,12 +490,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     if options.check_system_location {
         let alone = Options {
             check_system_location: true,
+            multiprocess: options.multiprocess,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-system-location starts the engine with no window and runs alone: leave \
-                 every other option and the address out"
+                 every option but --multiprocess and the address out"
                     .to_string(),
             );
         }
@@ -548,6 +556,18 @@ mod tests {
 
     fn parse_all(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn content_processes_are_off_unless_asked_for() {
+        let asked = |args: &[&str]| match parse_all(args) {
+            Ok(Command::Run(options)) => options.multiprocess,
+            other => panic!("{other:?}"),
+        };
+        assert!(!asked(&[]));
+        assert!(asked(&["--multiprocess"]));
+        assert!(asked(&["--check-location", "--multiprocess"]));
+        assert!(asked(&["--multiprocess", "--check-system-location"]));
     }
 
     #[test]
