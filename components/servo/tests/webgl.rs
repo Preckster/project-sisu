@@ -98,6 +98,239 @@ const CREATE_SCENES: &str = r#"
 })()
 "#;
 
+/// A WebGL 2 context `gl`, and what the draws below need. Each check pushes what is not as it
+/// should be onto `wrong`.
+const DRAW_HELPERS: &str = r#"
+  const gl = document.createElement("canvas").getContext("webgl2", { antialias: false });
+  const wrong = [];
+  const names = { 0: "no error", 0x500: "INVALID_ENUM", 0x501: "INVALID_VALUE", 0x502: "INVALID_OPERATION" };
+  function program(vertex, fragment) {
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, "#version 300 es\nprecision mediump float;\n" + source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) wrong.push("a program is not linked");
+    gl.useProgram(program);
+    return program;
+  }
+  const white = "out vec4 c; void main() { c = vec4(1.0); }";
+  function buffer(target, data) {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(target, buffer);
+    gl.bufferData(target, data, gl.STATIC_DRAW);
+    return buffer;
+  }
+  function expect(what, error, call) {
+    call();
+    const got = gl.getError();
+    if (got != error) wrong.push(`${what}: ${names[got]}, not ${names[error]}`);
+    if (gl.getError() != 0) wrong.push(`${what}: a second error`);
+  }
+  // The draw covers the middle of the canvas, or gives INVALID_OPERATION and draws nothing.
+  function draws(what, isDrawn, draw) {
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    expect(what, isDrawn ? gl.NO_ERROR : gl.INVALID_OPERATION, draw);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(gl.drawingBufferWidth / 2, gl.drawingBufferHeight / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    if ((pixel[3] != 0) != isDrawn) wrong.push(`${what}: ${isDrawn ? "nothing" : "something"} is drawn`);
+  }
+  const corners = new Float32Array([-1, -1, 3, -1, -1, 3]);
+  const elements = (count, offset = 0) => () => gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, offset);
+"#;
+
+/// Run `script` after [`DRAW_HELPERS`]; nothing may be `wrong`.
+fn assert_draws(script: &str) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_webgl2_enabled = true;
+        builder.preferences(preferences)
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(Url::parse("data:text/html,<!DOCTYPE html>").unwrap())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .build();
+    let script = format!("(() => {{ {DRAW_HELPERS} {script}; return wrong.join('\\n'); }})()");
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview, script),
+        Ok(JSValue::String(String::new())),
+    );
+}
+
+/// `bindBufferBase` and `bindBufferRange` give the errors of the specification.
+#[test]
+fn test_indexed_buffers_are_bound_as_the_specification_says() {
+    assert_draws(
+        r#"
+  const data = buffer(gl.UNIFORM_BUFFER, 1024);
+  const align = gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT);
+  const uniform = (offset, size, b = data, index = 0) =>
+    () => gl.bindBufferRange(gl.UNIFORM_BUFFER, index, b, offset, size);
+  const feedback = (offset, size) =>
+    () => gl.bindBufferRange(gl.TRANSFORM_FEEDBACK_BUFFER, 0, data, offset, size);
+  const base = (target, index, b = data) => () => gl.bindBufferBase(target, index, b);
+  const bindings = gl.getParameter(gl.MAX_UNIFORM_BUFFER_BINDINGS);
+  expect("a range", gl.NO_ERROR, uniform(align, 1));
+  expect("a range beyond the buffer", gl.NO_ERROR, uniform(align, 4096));
+  expect("size 0", gl.INVALID_VALUE, uniform(0, 0));
+  expect("size -1", gl.INVALID_VALUE, uniform(0, -1));
+  expect("size 0 of no buffer", gl.NO_ERROR, uniform(0, 0, null));
+  expect("offset 1", gl.INVALID_VALUE, uniform(1, 16));
+  expect("a negative offset", gl.INVALID_VALUE, uniform(-align, 16));
+  expect("the last binding", gl.NO_ERROR, uniform(0, 16, data, bindings - 1));
+  expect("one binding too many", gl.INVALID_VALUE, uniform(0, 16, data, bindings));
+  expect("one base too many", gl.INVALID_VALUE, base(gl.UNIFORM_BUFFER, bindings));
+  expect("a target without indices", gl.INVALID_ENUM, base(gl.ARRAY_BUFFER, 0));
+  expect("feedback", gl.NO_ERROR, feedback(4, 4));
+  expect("feedback, offset 2", gl.INVALID_VALUE, feedback(2, 4));
+  expect("feedback, size 2", gl.INVALID_VALUE, feedback(4, 2));
+  const indices = buffer(gl.ELEMENT_ARRAY_BUFFER, 16);
+  expect("a buffer of indices", gl.INVALID_OPERATION, base(gl.UNIFORM_BUFFER, 0, indices));
+
+  const vertex = "out float o; void main() { o = 1.0; gl_Position = vec4(0.0); }";
+  const p = program(vertex, white);
+  gl.transformFeedbackVaryings(p, ["o"], gl.SEPARATE_ATTRIBS);
+  gl.linkProgram(p);
+  gl.useProgram(p);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, gl.createTransformFeedback());
+  gl.bindBuffer(gl.UNIFORM_BUFFER, null);
+  expect("feedback of its own", gl.NO_ERROR, base(gl.TRANSFORM_FEEDBACK_BUFFER, 0));
+  expect("feedback begins", gl.NO_ERROR, () => gl.beginTransformFeedback(gl.POINTS));
+  expect("while it is active", gl.INVALID_OPERATION, base(gl.TRANSFORM_FEEDBACK_BUFFER, 0));
+  expect("a range while it is active", gl.INVALID_OPERATION, feedback(0, 4));
+  expect("feedback ends", gl.NO_ERROR, () => gl.endTransformFeedback());
+  expect("and after it", gl.NO_ERROR, base(gl.TRANSFORM_FEEDBACK_BUFFER, 0));
+"#,
+    );
+}
+
+/// A draw whose uniform buffer is missing or too short gives `INVALID_OPERATION` and draws
+/// nothing, whichever draw it is.
+#[test]
+fn test_a_draw_needs_a_long_enough_buffer_for_each_uniform_block() {
+    assert_draws(
+        r#"
+  const p = program(
+    "layout(location = 0) in vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }",
+    "uniform A { vec4 a; }; uniform B { vec4 b; }; out vec4 c; void main() { c = vec4(1.0) + a + b; }");
+  buffer(gl.ARRAY_BUFFER, corners);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2]));
+  const align = gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT);
+  const all = (what, isDrawn) => {
+    draws(what + ", drawArrays", isDrawn, () => gl.drawArrays(gl.TRIANGLES, 0, 3));
+    draws(what + ", drawArraysInstanced", isDrawn, () => gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, 2));
+    draws(what + ", drawElements", isDrawn, elements(3));
+    draws(what + ", drawElementsInstanced", isDrawn,
+      () => gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, 2));
+    draws(what + ", drawRangeElements", isDrawn,
+      () => gl.drawRangeElements(gl.TRIANGLES, 0, 2, 3, gl.UNSIGNED_SHORT, 0));
+  };
+  all("no buffer", false);
+  const data = gl.createBuffer();
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, data);
+  all("a buffer without data", false);
+  gl.bufferData(gl.UNIFORM_BUFFER, 15, gl.STATIC_DRAW);
+  all("15 bytes", false);
+  gl.bufferData(gl.UNIFORM_BUFFER, 16, gl.STATIC_DRAW);
+  all("16 bytes", true);
+  gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, "B"), 7);
+  all("another binding for B, which has no buffer", false);
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 7, data);
+  all("which has one", true);
+  gl.bufferData(gl.UNIFORM_BUFFER, align + 16, gl.STATIC_DRAW);
+  gl.bindBufferRange(gl.UNIFORM_BUFFER, 7, data, align, 16);
+  all("a range at an offset", true);
+  gl.bindBufferRange(gl.UNIFORM_BUFFER, 7, data, 0, 15);
+  all("a range that is too short", false);
+  gl.bindBufferRange(gl.UNIFORM_BUFFER, 7, data, align, 4096);
+  all("a range that ends after the buffer", true);
+  gl.bufferData(gl.UNIFORM_BUFFER, align + 15, gl.STATIC_DRAW);
+  all("a buffer that was made shorter", false);
+"#,
+    );
+}
+
+/// A draw reads only vertices that are in the buffers, also for the values of its indices, the
+/// columns of a matrix and the instances.
+#[test]
+fn test_a_draw_reads_only_vertices_that_are_in_the_buffer() {
+    assert_draws(
+        r#"
+  program("layout(location = 0) in vec2 p; layout(location = 1) in mat2 m;" +
+    "void main() { gl_Position = vec4(p + 0.0 * m[0] + 0.0 * m[1], 0.0, 1.0); }", white);
+  buffer(gl.ARRAY_BUFFER, corners);
+  for (const index of [0, 1, 2]) {
+    gl.enableVertexAttribArray(index);
+    gl.vertexAttribPointer(index, 2, gl.FLOAT, false, 0, 0);
+  }
+  const indices = buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 0xFFFF, 0, 1, 2, 0, 1, 3]));
+  const instanced = count => () => gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, count);
+  const arrays = count => () => gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, count);
+  draws("the control", true, elements(3));
+  draws("a restart between two triangles", true, elements(7));
+  draws("vertex 3", false, elements(3, 14));
+  draws("the control, after a draw that was refused", true, elements(3));
+  gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 4, new Uint16Array([3]));
+  draws("vertex 3, written later", false, elements(3));
+  gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 4, new Uint16Array([2]));
+  draws("and vertex 2 again", true, elements(3));
+
+  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 4);
+  draws("the second column is short, drawElements", false, elements(3));
+  draws("the second column is short, drawArrays", false, () => gl.drawArrays(gl.TRIANGLES, 0, 3));
+  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+  gl.vertexAttribDivisor(2, 1);
+  draws("3 instances", true, instanced(3));
+  draws("4 instances", false, instanced(4));
+  draws("3 instances of drawArrays", true, arrays(3));
+  draws("4 instances of drawArrays", false, arrays(4));
+  gl.vertexAttribDivisor(2, 0);
+  for (const index of [1, 2]) gl.disableVertexAttribArray(index);
+
+  // An error of the script comes first, and the one of the draw is not lost.
+  elements(3, 14)();
+  gl.enable(0);
+  if (gl.getError() != gl.INVALID_ENUM) wrong.push("the first error");
+  if (gl.getError() != gl.INVALID_OPERATION) wrong.push("the second error");
+  if (gl.getError() != gl.NO_ERROR) wrong.push("a third error");
+
+  // Four numbers in 4 bytes: three vertices are 12 bytes and not 48.
+  program("layout(location = 0) in vec4 p; void main() { gl_Position = vec4(p.xy, 0.0, 1.0); }", white);
+  buffer(gl.ARRAY_BUFFER, new Int32Array([0x201 | 0x201 << 10, 0x1FF | 0x201 << 10, 0x1FF << 10]));
+  gl.vertexAttribPointer(0, 4, gl.INT_2_10_10_10_REV, true, 0, 0);
+  draws("packed vertices", true, () => gl.drawArrays(gl.TRIANGLES, 0, 3));
+  draws("packed vertices with indices", true, elements(3));
+  draws("one packed vertex too many", false, () => gl.drawArrays(gl.TRIANGLES, 1, 3));
+"#,
+    );
+}
+
+/// After a link that failed, the program in use draws nothing.
+#[test]
+fn test_a_program_whose_link_failed_draws_nothing() {
+    assert_draws(
+        r#"
+  const p = program("layout(location = 0) in vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }", white);
+  buffer(gl.ARRAY_BUFFER, corners);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2]));
+  const arrays = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
+  draws("the control", true, arrays);
+  gl.detachShader(p, gl.getAttachedShaders(p)[0]);
+  gl.linkProgram(p);
+  draws("drawArrays", false, arrays);
+  draws("drawElements", false, elements(3));
+"#,
+    );
+}
+
 /// A VAO and the buffers it points at can be finalized in the same GC, in any
 /// order. This happens mid-page, and always at shutdown when the script
 /// thread runs its final GC. With the default `hard_fail` option, a panic in
