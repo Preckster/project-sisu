@@ -433,7 +433,6 @@ fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
 
 /// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
 /// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
