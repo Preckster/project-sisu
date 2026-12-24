@@ -447,6 +447,19 @@ impl ConstellationWebView {
             .collect()
     }
 
+    /// As `remove_pending_changes_for_browsing_context_id`, without the crash page for a page
+    /// that is gone.
+    pub(crate) fn remove_pending_changes_that_can_end(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+    ) -> Vec<SessionHistoryChange> {
+        self.pending_changes
+            .extract_if(.., |change| {
+                change.browsing_context_id == browsing_context_id && !change.in_place_of_lost_page
+            })
+            .collect()
+    }
+
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn handle_screenshot_readiness_request(
         &mut self,

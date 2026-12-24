@@ -22,6 +22,7 @@ mod broadcastchannel;
 mod browsingcontext;
 mod constellation;
 mod constellation_webview;
+mod crash;
 mod embedder;
 mod event_loop;
 mod frame_load;
