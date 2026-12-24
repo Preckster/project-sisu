@@ -280,7 +280,10 @@ mod tests {
             .map(|plugin| plugin.plugin_name().to_string())
             .filter(|name| DEVICE_PLUGINS.contains(&name.as_str()))
             .collect();
-        assert!(devices.is_empty(), "a media process has none of {devices:?}");
+        assert!(
+            devices.is_empty(),
+            "a media process has none of {devices:?}"
+        );
         load_all();
         let loaded = crate::registry_scanner::GStreamerRegistryScanner::new().supported_types();
         assert!(!loaded.0.is_empty() && !loaded.1.is_empty());
