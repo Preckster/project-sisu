@@ -122,7 +122,7 @@ use embedder_traits::{
     MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
     NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme, ViewportDetails,
     WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverCookieCommand,
-    WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand, files_of_send_keys,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -7575,6 +7575,16 @@ where
             return warn!("{}: Browsing context is not ready", browsing_context_id);
         };
         let pipeline_id = browsing_context.pipeline_id;
+        // The files that the session names, by the first process's own record, before the page's
+        // process hears of them (docs/design/process-broker.md, check 25).
+        if let WebDriverScriptCommand::WillSendKeys(_, ref text, ..) = cmd &&
+            let Some(pipeline) = self.pipelines.get(&pipeline_id)
+        {
+            pipeline.event_loop.name_files(
+                pipeline_id,
+                files_of_send_keys(text).map(Into::into).collect(),
+            );
+        }
         let control_msg = ScriptThreadMessage::WebDriverScriptCommand(pipeline_id, cmd);
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }

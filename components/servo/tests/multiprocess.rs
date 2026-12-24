@@ -53,6 +53,7 @@ mod multiprocess {
     pub(crate) mod process_end;
     pub(crate) mod shown_in_tab;
     pub(crate) mod text_of_its_own;
+    pub(crate) mod webdriver_file_upload;
     pub(crate) mod webrtc_proxy;
 }
 
