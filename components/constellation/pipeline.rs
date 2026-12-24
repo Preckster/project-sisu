@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::{AnimationState, FocusSequenceNumber};
 use layout_api::ScriptThreadFactory;
 use log::{debug, error, warn};
@@ -66,6 +67,10 @@ pub struct Pipeline {
 
     /// The active history state for this pipeline.
     pub history_state: Option<SavedHistoryState>,
+
+    /// The sandbox flags that the constellation knows this page to be limited by: those it was
+    /// made with. A window or nested frame that it makes gets no fewer (`sandbox_limits.rs`).
+    pub sandboxing_flags: SandboxingFlagSet,
 
     /// Has this pipeline received a notification that it is completely loaded?
     pub completely_loaded: bool,
@@ -163,6 +168,7 @@ impl Pipeline {
             last_callbacks_active_sent_to_paint: false,
             load_data,
             history_state: None,
+            sandboxing_flags: SandboxingFlagSet::empty(),
             completely_loaded: false,
             load_finished: false,
             title: String::new(),
