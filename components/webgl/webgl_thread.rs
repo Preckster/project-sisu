@@ -5462,6 +5462,21 @@ mod tests {
                 );
             }
 
+            // Not on a multiple of their size, where every index would be vertex 0.
+            context.buffer(gl::ELEMENT_ARRAY_BUFFER, &[0; 8]);
+            for (type_, offset, expected) in [
+                (gl::UNSIGNED_SHORT, 1, false),
+                (gl::UNSIGNED_SHORT, 2, true),
+                (gl::UNSIGNED_INT, 2, false),
+                (gl::UNSIGNED_INT, 4, true),
+            ] {
+                assert_eq!(
+                    draws(&mut context, draw_elements(1, type_, offset)),
+                    expected,
+                    "{type_:#x} at {offset}"
+                );
+            }
+
             // Bytes and 32-bit indices.
             context.buffer(gl::ELEMENT_ARRAY_BUFFER, &[0, 1, 2, 3]);
             assert!(draws(&mut context, draw_elements(3, gl::UNSIGNED_BYTE, 0)));
@@ -5839,7 +5854,7 @@ mod tests {
                 (block, 16, true),
                 (block, 1 << 40, true),
                 (block * 2, 16, false),
-                (0, (1 << 32) + 16, true),
+                (0, (1 << 32) + 15, true),
             ] {
                 context.apply(range(offset, size));
                 assert_eq!(
@@ -5860,6 +5875,8 @@ mod tests {
                     base(u32::MAX, Some(first)),
                 ] {
                     context.apply(refused);
+                    let bound = unsafe { context.gl.get_parameter_i32(gl::UNIFORM_BUFFER_BINDING) };
+                    assert_ne!(bound, 0, "GL and the thread know the same buffer");
                     assert_eq!(draws(&mut context, draw()), expected);
                 }
             }
