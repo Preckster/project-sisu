@@ -28,7 +28,7 @@
 //! `ScriptToConstellationMessage` does not compile here until someone has said which of these it
 //! is. The table is section 5.7 of the design note.
 
-use http::{HeaderMap, header};
+use http::header;
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
