@@ -9563,6 +9563,7 @@ dependencies = [
  "mozangle",
  "ohos-pasteboard",
  "parking_lot",
+ "preck-broker",
  "preck-media",
  "preck-process",
  "rustc-hash 2.1.4",

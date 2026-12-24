@@ -22,7 +22,7 @@ use paint_api::{
     unused_font_key,
 };
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
+use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -1386,6 +1386,8 @@ fn check_18_a_font_instance_names_few_variations() {
     // variations are counted here.
     let world = world();
     let painter = PainterId::from(world.webview);
+    world.record.hold_font_key(font_of(painter, 1));
+    world.record.hold_font_instance_key(instance_of(painter, 1));
     assert!(paint::rule(&world.record, add_font(painter, font_of(painter, 1))).is_some());
     let instance = |count: usize| {
         PaintMessage::AddFontInstance(
@@ -1440,6 +1442,8 @@ fn check_18_a_font_instance_is_of_a_font_that_the_process_added_and_not_deleted(
     let font = font_of(painter, 1);
     let instance = instance_of(painter, 2);
     let passes = |message| paint::rule(record, message).is_some();
+    record.hold_font_key(font);
+    record.hold_font_instance_key(instance);
 
     assert!(!passes(add_instance(painter, instance, font)));
     assert!(passes(add_font(painter, font)));
@@ -1450,6 +1454,7 @@ fn check_18_a_font_instance_is_of_a_font_that_the_process_added_and_not_deleted(
     another.set_own_namespace(PipelineNamespaceId(OWN_NAMESPACE));
     another.hold_url(&own());
     another.hold_pipeline(world.page, world.webview, &own());
+    another.hold_font_instance_key(instance);
     assert!(paint::rule(&another, add_instance(painter, instance, font)).is_none());
     assert_eq!(another.refused(), 1);
     // And cannot delete it, or its instance: painting does not hear of them.
@@ -1495,6 +1500,10 @@ fn check_18_the_keys_of_a_font_are_of_the_window_that_the_message_is_for() {
     let painter = PainterId::from(world.webview);
     let elsewhere = PainterId::from(world.foreign_webview);
     let passes = |message| paint::rule(record, message).is_some();
+    // Given, so that only the window of a key is what refuses.
+    record.hold_font_key(font_of(elsewhere, 1));
+    record.hold_font_key(font_of(painter, 1));
+    record.hold_font_instance_key(instance_of(elsewhere, 2));
     assert!(!passes(add_font(painter, font_of(elsewhere, 1))));
     assert!(passes(add_font(painter, font_of(painter, 1))));
     assert!(!passes(add_instance(
@@ -1518,6 +1527,12 @@ fn check_18_a_font_or_instance_under_the_key_of_no_font_is_refused() {
     let record = &world.record;
     let painter = PainterId::from(world.webview);
     let passes = |message| paint::rule(record, message).is_some();
+    // Given (#1028), as the service does for a window that is gone, so that only the number is
+    // what refuses.
+    record.hold_font_key(unused_font_key(painter));
+    record.hold_font_key(font_of(painter, 1));
+    record.hold_font_instance_key(unused_font_instance_key(painter));
+    record.hold_font_instance_key(instance_of(painter, 2));
     assert!(!passes(add_font(painter, unused_font_key(painter))));
     let font = font_of(painter, 1);
     assert!(passes(add_font(painter, font)));
@@ -1531,32 +1546,31 @@ fn check_18_a_font_or_instance_under_the_key_of_no_font_is_refused() {
 }
 
 #[test]
-fn check_18_a_process_adds_a_bounded_number_of_fonts_and_instances() {
+fn check_18_a_font_and_an_instance_are_added_only_under_a_key_that_the_process_was_given() {
+    // `paint::check` (#1028).
     let world = world();
     let record = &world.record;
     let painter = PainterId::from(world.webview);
     let passes = |message| paint::rule(record, message).is_some();
-    let most = MOST_FONT_KEYS as u32;
-    for number in 0..most {
-        assert!(passes(add_font(painter, font_of(painter, number))));
-    }
-    assert!(!passes(add_font(painter, font_of(painter, most))));
-    // One that it has already is not one more.
-    assert!(passes(add_font(painter, font_of(painter, 0))));
-    let font = font_of(painter, 0);
-    for number in 0..most {
-        assert!(passes(add_instance(
-            painter,
-            instance_of(painter, number),
-            font
-        )));
-    }
-    assert!(!passes(add_instance(
-        painter,
-        instance_of(painter, most),
-        font
-    )));
-    assert!(passes(add_instance(painter, instance_of(painter, 0), font)));
+    let (font, instance) = (font_of(painter, 1), instance_of(painter, 2));
+
+    assert!(!passes(add_font(painter, font)));
+    record.hold_font_key(font);
+    assert!(passes(add_font(painter, font)));
+    // Adding it again is not another key.
+    assert!(passes(add_font(painter, font)));
+    assert!(!passes(add_instance(painter, instance, font)));
+    record.hold_font_instance_key(instance);
+    assert!(passes(add_instance(painter, instance, font)));
+    assert_eq!(record.refused(), 2);
+
+    // A key that the process has deleted is not its own any more.
+    let delete = |fonts, instances| PaintMessage::RemoveFonts(painter, fonts, instances);
+    assert!(passes(delete(Vec::new(), vec![instance])));
+    assert!(!passes(add_instance(painter, instance, font)));
+    assert!(passes(delete(vec![font], Vec::new())));
+    assert!(!passes(add_font(painter, font)));
+    assert_eq!(record.refused(), 4);
 }
 
 #[test]
