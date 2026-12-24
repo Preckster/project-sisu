@@ -1243,11 +1243,13 @@ impl App {
             },
             Message::Minimised(minimised) => self.set_minimised(minimised),
             // Linux says nothing of the size: the window is asked when it loses the keyboard.
-            // Wayland does not tell a window, and the answer there is nothing.
+            // X11 reports the loss again when a window is mapped, so one that comes back
+            // without the keyboard is asked too, and both answers count. Wayland does not
+            // tell a window, and the answer there is nothing.
             Message::WindowUnfocused => self.window_task(|id| {
                 window::is_minimized(id).then(|minimised| match minimised {
-                    Some(true) => Task::done(Message::Minimised(true)),
-                    _ => Task::none(),
+                    Some(minimised) => Task::done(Message::Minimised(minimised)),
+                    None => Task::none(),
                 })
             }),
             Message::Width(width, height) => {
