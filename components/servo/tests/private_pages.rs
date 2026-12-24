@@ -27,7 +27,8 @@ use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
 use servo::{
     CookieSource, CreateNewWebViewRequest, DownloadEvent, DownloadFetch, JSValue, LoadStatus, Opts,
-    PageKind, RenderingContext, StorageType, WebView, WebViewBuilder, WebViewDelegate,
+    PageKind, RenderingContext, SiteDataManager, StorageType, WebView, WebViewBuilder,
+    WebViewDelegate,
 };
 use url::Url;
 
@@ -1075,6 +1076,64 @@ fn test_clearing_one_kind_leaves_the_other() {
         );
         network.clear_cache(PageKind::Both);
     }
+}
+
+/// Listing and clearing site data as a private session ends: every call returns, every
+/// callback is called, and the ordinary data stays.
+#[test]
+fn test_site_data_listed_and_cleared_as_a_private_session_ends() {
+    let servo_test = servo_test();
+    let (_server, url, _) = counting_server();
+    let ordinary = Page::open(&servo_test, &url, ORDINARY);
+    keep_for_the_embedder(&ordinary, false);
+    let site_data = servo_test.servo().site_data_manager();
+    let network = servo_test.servo().network_manager();
+    let done = Rc::new(Cell::new(0));
+    let mut asked = 0;
+
+    for _ in 0..3 {
+        let private = Page::open(&servo_test, &url, PRIVATE);
+        keep_for_the_embedder(&private, true);
+        let session = network.private_session();
+        drop(private);
+        // The constellation ends the session on its own thread, while these calls are made.
+        let start = Instant::now();
+        let mut ended = None;
+        let after = Duration::from_millis(200);
+        while ended.is_none_or(|ended: Instant| ended.elapsed() < after) {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the session did not end"
+            );
+            listed(&servo_test, &url, PageKind::Private);
+            site_data.clear_site_data(PageKind::Private, &["localhost"], StorageType::all());
+            network.clear_cache(PageKind::Private);
+            site_data.clear_cookies(PageKind::Private, None);
+            site_data.clear_session_cookies(PageKind::Private, None);
+            for clear in [
+                SiteDataManager::clear_cookies,
+                SiteDataManager::clear_session_cookies,
+            ] {
+                let noted = done.clone();
+                clear(
+                    site_data,
+                    PageKind::Private,
+                    Some(Box::new(move || noted.set(noted.get() + 1))),
+                );
+                asked += 1;
+            }
+            servo_test.servo().spin_event_loop();
+            if ended.is_none() && network.private_session() != session {
+                ended = Some(Instant::now());
+            }
+        }
+    }
+    spin(&servo_test, "every callback", || done.get() == asked);
+
+    let (types, cached, cookies) = listed(&servo_test, &url, PageKind::Ordinary);
+    assert_eq!(types, StorageType::all());
+    assert!(cached > 0);
+    assert_eq!(cookies, ["ordinary"]);
 }
 
 /// A private page that is busy when its session ends runs on, and then writes and asks. Nothing
