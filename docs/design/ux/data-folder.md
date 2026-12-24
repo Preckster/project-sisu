@@ -57,7 +57,7 @@ This is the list for the privacy notice. All of it stays on this computer.
 | The HTTP cache | in memory only | the window closes | "Cached files" |
 | IndexedDB, the Cache API, service workers | the window does not turn them on | | |
 
-The window's own lists: history 90 days (and at most 5,000 pages); bookmarks, settings, zoom by site and the list of downloads until the person removes them; answers to sites until removed, and "Always allow" is taken back after 8 weeks without use; the open tabs only with "the tabs from last time". Downloaded files are the person's own and stay.
+The window's own lists: history 90 days (and at most 5,000 pages); bookmarks, settings, zoom by site and the list of downloads until the person removes them; answers to sites until removed, and "Always allow" is taken back after 8 weeks without use; the open tabs only with "the tabs from last time", and once after the window stopped drawing ([rule TB12 of the tabs](tabs.md)). Downloaded files are the person's own and stay.
 
 ## 6. Limits
 
