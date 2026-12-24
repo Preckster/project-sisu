@@ -46,6 +46,8 @@ pub trait RegistryEngine {
     fn persisted(&mut self, origin: &str) -> Result<bool, String>;
     fn persist(&mut self, origin: &str, permission_granted: bool) -> Result<bool, String>;
     fn estimate(&mut self, origin: &str) -> Result<(u64, u64), String>;
+    /// Drop all that an engine without files holds. An engine with files keeps everything.
+    fn forget(&mut self);
 }
 
 pub struct SqliteEngine {
@@ -495,6 +497,15 @@ fn directory_size(path: &PathBuf) -> Result<u64, String> {
 
 impl RegistryEngine for SqliteEngine {
     type Error = rusqlite::Error;
+
+    fn forget(&mut self) {
+        if self.in_memory.is_none() {
+            return;
+        }
+        // Failing to open a database in memory means there is none to be had; keeping what the
+        // session stored is not an option.
+        *self = Self::without_files().expect("Failed to empty the registry in memory");
+    }
 
     /// Create a database for the indexedDB endpoint.
     fn create_database(
