@@ -14,7 +14,7 @@ The rule looks at every page of the sender's process and not only at the page th
 
 | Piece taken out or changed | Caught by |
 | --- | --- |
-| 17: the origin of any page of the group is told, as before (`Named::Pipeline`), for each of the two messages | `check_17_the_origin_of_a_page_is_told_…` |
+| 17: the origin of any page of the group is told, as before, for each of the two messages | `check_17_the_origin_of_a_page_is_told_…` |
 | 17: `check_named` does not look at what `pipeline_in_process_or_above` says | `check_17_the_origin_of_a_page_is_told_…` |
 | 17: a refused question for an origin is not answered, for each of the two messages | `check_17_the_origin_of_a_page_is_told_…` |
 | 17: a question of a page that is being closed is recorded as a refusal (`rule_named`) | `check_17_a_page_that_is_being_closed_…` |
@@ -22,7 +22,7 @@ The rule looks at every page of the sender's process and not only at the page th
 | 17: an iframe that the constellation has not heard of is told nothing while the page that it is judged as is being closed, also what it may be told | `check_17_a_page_that_is_being_closed_…` |
 | 17: one page that is being closed is enough, where the message is judged as several | `check_17_a_page_that_is_being_closed_…` |
 | 17: a process that holds no page is not refused | `check_17_a_page_that_is_being_closed_…` |
-| 17: any question of a page that is being closed is answered without a refusal, not only one for an origin | `check_17_a_page_that_is_being_closed_…` |
+| 17: any question of a page that is being closed is answered without a refusal, not only one about a page above it | `check_17_a_page_that_is_being_closed_…` |
 | 17: a message of an iframe that the constellation has not heard of is passed on as one of the page that it is judged as | `check_17_a_page_that_is_being_closed_…` |
 | In `ancestors.rs`: only the page that holds the frame counts, and none above it | `check_17_a_process_asks_the_origin_…` |
 | In `ancestors.rs`: only the first page of the process counts | `check_17_each_page_of_the_process_counts` |
@@ -34,16 +34,11 @@ The rule looks at every page of the sender's process and not only at the page th
 
 | Message | What the engine asks it for | What it tells or does beyond that |
 | --- | --- | --- |
-| `GetBrowsingContextInfo` | the pages above a frame, one after the other | For any page of the group, the number of its browsing context and of the page that holds it: the shape of the tree of frames in the other windows, with no address and no origin |
-| `IsCurrentlyFullyActive` | the page that holds a frame | For any page of the group, whether it is shown now: when a frame beside it, or another window, goes to another page |
 | `GetTopForBrowsingContext` | the opener | For any browsing context of the group, which tab it is in |
 | `GetChildBrowsingContextCount`, `GetChildBrowsingContextId` | `length` of a window of another process, and its frames by number | Nothing: the web platform gives both to a page that can reach the window |
-| `ForwardKeyboardScroll` | the page that holds a frame, when the frame cannot scroll further | It can scroll any page of the group. It is told nothing |
 | `FocusRemoteBrowsingContext` | the page that holds a frame, a frame of the page, and `focus()` of a window of another process | It can move the focus among the controls of any page of the group (`RemoteFocusOperation::Sequential`), not only of those two. It is told nothing |
 | `FocusAncestorBrowsingContextsForFocusingSteps` | a frame of the page that has the focus | It can name a browsing context that is no frame of its page. It is told nothing |
 | `PostMessage` | a window that the page can reach | Nothing |
-| the old page of `ScriptLoadedURLInIFrame` | the page that the iframe shows now | For any page of the group, whether it has completely loaded: if it has not, the new page of the iframe takes the place of the current entry in the history instead of coming after it, and the process sees which in `history.length` (`JointSessionHistoryLength`) |
-| `RemoveIFrame` | an iframe of the page that is removed | Its answer lists every page in that iframe and in all the frames below it, with those that are kept in the history and those of other processes: their numbers, and how many pages each of the frames has been through |
 | `GetDocumentOriginDetails` | the origins of the pages above | For a page above, its origin also where the frame has `referrerpolicy="no-referrer"`: the frame's own process hides it from `ancestorOrigins`, and needs it for `frame-ancestors` |
 
-The numbers of pages and browsing contexts are counted up, so a process can guess them. `GetBrowsingContextInfo`, `IsCurrentlyFullyActive` and `ForwardKeyboardScroll` could have the rule of the origins, because the engine asks them only for pages above. The old page of `ScriptLoadedURLInIFrame` could be held to the page that the iframe shows now, the only one that the engine names.
+The numbers of pages and browsing contexts are counted up, so a process can guess them. Five more messages stood in this table (`GetBrowsingContextInfo`, `IsCurrentlyFullyActive`, `ForwardKeyboardScroll`, `ScriptLoadedURLInIFrame`, `RemoveIFrame`): [they say no more than the engine needs since #995](995-frame-messages.md).
