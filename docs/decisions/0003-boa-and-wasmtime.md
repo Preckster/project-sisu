@@ -538,11 +538,23 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 - Where `hour12: true` moves a 24-hour locale to 12, the hour is not padded (`en-GB` `timeStyle`: `9:04:05 pm`, Node `09:04:05 pm`).
 - A short weekday with an hour alone, asked for 24 hours in a locale that has them, is written as without the option (`Wed 21`, Node `Wed, 21`).
 
-**The same pin, `662a199d0f467f98f81c35cc7cf1573154f179c3`, also holds:** no built-in keeps a borrow of an object while code of the script runs ([#611](https://github.com/Preckster/project-sisu/issues/611)); `get_function_realm` is public, and a callback is entered in the function's realm ([#616](https://github.com/Preckster/project-sisu/issues/616)); a direct `eval` finds the bindings around it from everywhere ([#623](https://github.com/Preckster/project-sisu/issues/623)); the text of an arrow function that ends in a template keeps its end ([#641](https://github.com/Preckster/project-sisu/issues/641)); and three further speed topics of [#561](https://github.com/Preckster/project-sisu/issues/561) (`JSON.parse`, regular expressions, a search in a string), of which `JSON.parse` now accepts a lone surrogate, has no limit of 128 levels and gives `Infinity` for a number that is too large, as the specification says.
+**The same pin, `662a199d0f467f98f81c35cc7cf1573154f179c3`, also held:** no built-in keeps a borrow of an object while code of the script runs ([#611](https://github.com/Preckster/project-sisu/issues/611)); `get_function_realm` is public, and a callback is entered in the function's realm ([#616](https://github.com/Preckster/project-sisu/issues/616)); a direct `eval` finds the bindings around it from everywhere ([#623](https://github.com/Preckster/project-sisu/issues/623)); the text of an arrow function that ends in a template keeps its end ([#641](https://github.com/Preckster/project-sisu/issues/641)); and three further speed topics of [#561](https://github.com/Preckster/project-sisu/issues/561) (`JSON.parse`, regular expressions, a search in a string), of which `JSON.parse` without a reviver function accepted a lone surrogate, had no limit of 128 levels and gave `Infinity` for a number that is too large, as the specification says; with a reviver, all three were as before.
 
-**The pin after it, `098b1f191436ae5c85f35aa00fbf735eaa96fe55`, adds for [#705](https://github.com/preck-dev/project-sisu/issues/705):** the cleanup job of a `FinalizationRegistry` is a type that the host can ask whether it is ready, and `Job` names every kind of job, so that a new kind does not compile in `preck/js/src/boa/jobs.rs`. The other topics that came with it are in the fork's `PRECK.md`.
+**The pin after it, `098b1f191436ae5c85f35aa00fbf735eaa96fe55`, added for [#705](https://github.com/preck-dev/project-sisu/issues/705):** the cleanup job of a `FinalizationRegistry` is a type that the host can ask whether it is ready, and `Job` names every kind of job, so that a new kind does not compile in `preck/js/src/boa/jobs.rs`. The other topics that came with it are in the fork's `PRECK.md`.
 
-**The pin `3dbbac5c7f5e18cc900b1108704688b52ef42daa` adds for [#625](https://github.com/preck-dev/project-sisu/issues/625):** a getter, a setter and a proxy trap that are reached through the global object get the realm's `this`, so that script holds no global object of a window (Preckster/boa#59). The window proxy also needs a native function that can run in its caller's realm (Preckster/boa#48), which an earlier pin brought. Test262 with this pin: 44786 passed, 1546 ignored, 7246 failed, no panic.
+**The pin `3dbbac5c7f5e18cc900b1108704688b52ef42daa` added for [#625](https://github.com/preck-dev/project-sisu/issues/625):** a getter, a setter and a proxy trap that are reached through the global object get the realm's `this`, so that script holds no global object of a window (Preckster/boa#59). The window proxy also needs a native function that can run in its caller's realm (Preckster/boa#48), which an earlier pin brought. Test262 with this pin: 44786 passed, 1546 ignored, 7246 failed, no panic.
+
+**The pin `22c821085f54d89aa0a681be9802e7f4b20edadf` adds**, among what the fork's `PRECK.md` lists:
+
+- A script or its data, however deeply nested, ends in an error that script can catch, not in the end of the process ([#517](https://github.com/preck-dev/project-sisu/issues/517); `preck/js/tests/evaluate_script.rs` shows it for data that `JSON.parse` made).
+- The parser takes more scripts that are right and refuses more that are wrong ([#694](https://github.com/preck-dev/project-sisu/issues/694), [#729](https://github.com/preck-dev/project-sisu/issues/729)).
+- An error that leaves evaluated text drops its values from the value stack ([#732](https://github.com/preck-dev/project-sisu/issues/732)).
+- A write reaches the variable that shadows a `const` ([#883](https://github.com/preck-dev/project-sisu/issues/883)), and `++` and `--` keep a variable when they throw ([#913](https://github.com/preck-dev/project-sisu/issues/913)).
+- Two panics are gone ([#979](https://github.com/preck-dev/project-sisu/issues/979)), and Miri's Stacked Borrows rules hold where an object is borrowed as its own type ([#1093](https://github.com/preck-dev/project-sisu/issues/1093)).
+- Speed topics of [#561](https://github.com/preck-dev/project-sisu/issues/561).
+- Two things that the browser does not use yet: a function of the host can take the global object as a getter or setter ([#912](https://github.com/preck-dev/project-sisu/issues/912)), and a host can stop a running script ([#855](https://github.com/preck-dev/project-sisu/issues/855), for which the fork holds a copy of `regress` in `vendor/regress`).
+
+The new crates are `stacker`, `psm` and `ar_archive_writer`.
 
 ### What `Intl` tells a page: locale and time zone
 
@@ -570,7 +582,7 @@ Both are fingerprinting surface, so they are the host's to choose and not the en
 
 Boa leaves regular expressions to the crate `regress`. Two faults came from there: `new RegExp('a|'.repeat(100000))` ended the process, and `/(?:a|b)*c/` on a text of 200,000 characters ran for minutes.
 
-**Decision: the change for the first fault is in front of `regress`, in our fork of Boa. `regress` is not forked.** It is the topic `regexp-stack` ([Preckster/boa#63](https://github.com/Preckster/boa/pull/63), merged into `preck-0.22` as `6722b91b13c29c03f3a172b026cc47da34189e48`). The browser has it once its pin is at that commit or a later one.
+**Decision: the change for the first fault is in front of `regress`, in our fork of Boa. `regress` is not forked.** (Since the topic `interrupt` of #855, the fork holds a copy of `regress` in `vendor/regress`, for stopping a match. The change for this fault is still in front of it.) It is the topic `regexp-stack` ([Preckster/boa#63](https://github.com/Preckster/boa/pull/63), merged into `preck-0.22` as `6722b91b13c29c03f3a172b026cc47da34189e48`). The browser has it once its pin is at that commit or a later one.
 
 ### Why the process ended, and what was done
 
