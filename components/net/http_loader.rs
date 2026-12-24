@@ -93,7 +93,7 @@ use crate::connector::{
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
-use crate::decoder::Decoder;
+use crate::decoder::{Decoder, EndUnknown};
 #[cfg(feature = "devtools")]
 use crate::devtools::{
     body_for_devtools, prepare_devtools_request, send_request_to_devtools,
@@ -1812,7 +1812,8 @@ async fn http_network_or_cache_fetch(
     }
 
     // TODO(#33616) Step 8.22 If there’s a proxy-authentication entry, use it as appropriate.
-    let should_wait = {
+    // `None`: ask again. Otherwise whether the body of a stored response is waited for.
+    let should_wait = 'critical: {
         // Enter critical section on cache entry.
         let mut cache_guard = block_for_cache_ready(
             context,
@@ -1861,6 +1862,7 @@ async fn http_network_or_cache_fetch(
                     .await;
             }
 
+            let mut validated = false;
             // Step 10.4 If the revalidatingFlag is set and forwardResponse’s status is 304, then:
             if revalidating_flag && forward_response.status == StatusCode::NOT_MODIFIED {
                 // Ensure done_chan is None,
@@ -1873,11 +1875,13 @@ async fn http_network_or_cache_fetch(
                 match &mut response {
                     Some(response) => {
                         response.cache_state = CacheState::Validated;
+                        validated = true;
                     },
-                    // The validated entry was no longer in the cache when we expected it to be.
+                    // What the 304 was about broke off, or left the cache, while it was asked
+                    // about.
                     None => {
                         *done_chan = None;
-                        return Response::network_error(NetworkError::CacheError);
+                        break 'critical None;
                     },
                 }
             }
@@ -1895,9 +1899,9 @@ async fn http_network_or_cache_fetch(
                     cache_guard.insert(http_request, forward_response);
                 }
             }
-            false
+            Some(validated)
         } else {
-            true
+            Some(true)
         }
     }; // Exit Critical Section on cache entry
 
@@ -1905,12 +1909,33 @@ async fn http_network_or_cache_fetch(
     // we must wait for it to finish in case it is still receiving from the network.
     // Note: this means only the fetch from which the original network response originated
     // will be able to stream it; all others receive a cached response in one chunk.
-    if should_wait &&
-        wait_for_inflight_requests(done_chan, &mut response).await == Waited::Cancelled
-    {
-        // The load was cancelled, so what is stored is not the answer, and the cache no longer
-        // gives it out. Ask again.
-        return http_network_or_cache_fetch(
+    let ask_again = match should_wait {
+        None => true,
+        Some(true) => {
+            wait_for_inflight_requests(done_chan, &mut response).await == Waited::BrokenOff
+        },
+        Some(false) => false,
+    };
+    if ask_again {
+        // What is stored is not the answer, and the cache no longer gives it out. Ask again,
+        // without the validators that were taken from it: `httpRequest` may be the request
+        // itself (step 8.1).
+        if revalidating_flag {
+            fetch_params
+                .request
+                .headers
+                .remove(header::IF_MODIFIED_SINCE);
+            fetch_params.request.headers.remove(header::IF_NONE_MATCH);
+        }
+        // A 304 that renewed nothing may have been about an answer that is still stored: one
+        // whose `Vary` names a validator matches only until the validator is added. No stored
+        // answer is used this time, or the server would be asked about it without end. The
+        // mode is put back afterwards: a redirect of this fetch may use the cache.
+        let cache_mode = fetch_params.request.cache_mode;
+        if should_wait.is_none() {
+            fetch_params.request.cache_mode = CacheMode::Reload;
+        }
+        let response = http_network_or_cache_fetch(
             fetch_params,
             authentication_fetch_flag,
             cors_flag,
@@ -1918,6 +1943,8 @@ async fn http_network_or_cache_fetch(
             context,
         )
         .await;
+        fetch_params.request.cache_mode = cache_mode;
+        return response;
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2178,8 +2205,8 @@ fn spawn_stale_while_revalidate(
 enum Waited {
     /// The response is the one to use, or a network error.
     Ended,
-    /// The load that brought the body was cancelled.
-    Cancelled,
+    /// The body broke off: the load that brought it was cancelled, or its connection was cut.
+    BrokenOff,
 }
 
 /// Wait for a cached response from channel.
@@ -2208,8 +2235,8 @@ async fn wait_for_inflight_requests(
                 },
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
-                    // The response was cancelled while the fetch was ongoing.
-                    waited = Waited::Cancelled;
+                    // The body broke off while it was arriving.
+                    waited = Waited::BrokenOff;
                     break;
                 },
                 None => panic!("HTTP cache should always send Done or Cancelled"),
@@ -2685,6 +2712,7 @@ async fn http_network_fetch(
     let url2 = request.url();
     let gate = answering_road.map(|road| road.gate.clone());
     let aborted = response.aborted.clone();
+    let end_unknown = response.end_unknown.clone();
     spawn_task(async move {
         handle_response_stream(
             response_stream,
@@ -2696,6 +2724,7 @@ async fn http_network_fetch(
             timing_ptr2,
             gate,
             aborted,
+            end_unknown,
             #[cfg(feature = "devtools")]
             devtools_context,
         )
@@ -2759,12 +2788,15 @@ async fn handle_response_stream(
     timing_ptr: ResourceFetchTimingContainer,
     gate: Option<Gate>,
     aborted: ServoArc<AtomicBool>,
+    end_unknown: ServoArc<AtomicBool>,
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
+    let unclosed = response_stream.extensions().get::<EndUnknown>().cloned();
     let mut body_stream = response_stream.into_body();
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
+    let aborted2 = aborted.clone();
     let end = async move {
         // Waited for together with the next chunk: a server may never send it.
         let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
@@ -2787,6 +2819,8 @@ async fn handle_response_stream(
             };
             // `None`: cancelled or discarded while waiting.
             let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
+                // Marked before the body is emptied, so that it is never taken for the answer.
+                aborted2.store(true, Ordering::Release);
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
@@ -2839,6 +2873,7 @@ async fn handle_response_stream(
                     };
 
                     if let Some(abort_reason) = abort_reason {
+                        aborted2.store(true, Ordering::Release);
                         *response_body2.lock() = ResponseBody::Done(vec![]);
                         let _ = done_sender2.send(Data::Cancelled);
                         return Err(std::io::Error::new(
@@ -2872,6 +2907,9 @@ async fn handle_response_stream(
         } else {
             None
         };
+        // Marked before the body ends, as below.
+        let unknown = unclosed.is_some_and(|unclosed| unclosed.0.load(Ordering::Acquire));
+        end_unknown.store(unknown, Ordering::Release);
         *body = ResponseBody::Done(completed_body);
         #[cfg(feature = "devtools")]
         send_response_values_to_devtools(
@@ -2884,12 +2922,16 @@ async fn handle_response_stream(
         );
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
-        Data::Done
+        // The request that started the load has its answer. Who waits for it in the cache,
+        // which does not keep it, asks the server.
+        if unknown { Data::Cancelled } else { Data::Done }
     }).map_err(|error| {
-        // What a change of the proxy configuration cut off is not the whole answer: it fails,
-        // and the cache does not keep it.
+        // The body broke off: the connection was cut, it could not be decompressed, or the load
+        // was cancelled. It is not the whole answer, and the cache must not give it out. Marked
+        // before the body ends, so that whoever finds it ended sees the mark.
+        aborted.store(true, Ordering::Release);
+        // What a change of the proxy configuration cut off fails.
         if gate.is_some_and(|gate| gate.is_closed()) {
-            aborted.store(true, Ordering::Release);
             *response_body.lock() = ResponseBody::Done(vec![]);
             timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
             let changed = Data::Error(NetworkError::HttpError(Refusal::Changed.to_string()));
@@ -2914,13 +2956,8 @@ async fn handle_response_stream(
         let _ = done_sender.send(Data::Done);
         match error.kind() {
             std::io::ErrorKind::InvalidData => Data::Error(NetworkError::DecompressionError),
-            // Cancelled, which only the loop above reports like this. The cache must not give
-            // the body out to those who are woken now.
-            std::io::ErrorKind::Interrupted => {
-                aborted.store(true, Ordering::Release);
-                Data::Cancelled
-            },
-            _ => Data::Done,
+            // Cut off or cancelled: who waits in the cache for this body asks the server again.
+            _ => Data::Cancelled,
         }
     }).unwrap_or_else(|end| end);
     // The body is complete by now.

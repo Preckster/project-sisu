@@ -160,6 +160,10 @@ pub struct Response {
     /// <https://fetch.spec.whatwg.org/#concept-response-aborted>
     #[conditional_malloc_size_of]
     pub aborted: Arc<AtomicBool>,
+    /// The body ended in a way that does not show whether it was whole. It is used as the
+    /// answer, but the HTTP cache does not keep it.
+    #[conditional_malloc_size_of]
+    pub end_unknown: Arc<AtomicBool>,
     /// track network metrics
     pub resource_timing: ResourceFetchTimingContainer,
 
@@ -196,6 +200,7 @@ impl Response {
             internal_response: None,
             return_internal: true,
             aborted: Arc::new(AtomicBool::new(false)),
+            end_unknown: Arc::new(AtomicBool::new(false)),
             resource_timing: resource_timing.into(),
             range_requested: false,
             request_includes_credentials: true,
@@ -263,6 +268,7 @@ impl Response {
             internal_response: None,
             return_internal: true,
             aborted: Arc::new(AtomicBool::new(false)),
+            end_unknown: Arc::new(AtomicBool::new(false)),
             resource_timing: ResourceFetchTiming::new(ResourceTimingType::Error).into(),
             range_requested: false,
             request_includes_credentials: true,
