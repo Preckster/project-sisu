@@ -78,7 +78,7 @@ mod tests {
         assert!(goes("https://example.com/", "data:text/html,a"));
         assert!(goes("data:text/html,a", "data:text/html,a"));
         assert!(goes("https://example.com/", "about:blank"));
-        assert!(goes("https://example.com/", "file:///a"));
+        assert!(goes("https://example.com/", "file:/a"));
         assert!(!goes("file:///a", "file:///b"));
     }
 

@@ -219,7 +219,10 @@ impl Browser {
             ),
         );
         self.wait(Duration::from_secs(1));
-        assert_eq!(self.ask(popup, "[location.href, heard]"), format!("{shown},"));
+        assert_eq!(
+            self.ask(popup, "[location.href, heard]"),
+            format!("{shown},")
+        );
     }
 
     /// What `opener` holds as `window[name]` works as before.
@@ -282,7 +285,10 @@ pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
     browser.handle_is_of_no_use(&opener, "cut", &cut);
     assert_eq!(browser.ask(&child, "window.opener === null"), "true");
     // The name finds nothing, so that a new tab is opened.
-    browser.opens(&opener, &format!("open('{}', 'cut')", browser.one("/by-name")));
+    browser.opens(
+        &opener,
+        &format!("open('{}', 'cut')", browser.one("/by-name")),
+    );
 
     // Reload, and going back to the page before, bring no tie back.
     cut.reload();

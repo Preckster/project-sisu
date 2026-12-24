@@ -1128,7 +1128,9 @@ where
 
         let event_loop = match other_group {
             Some(group) => EventLoop::spawn(self, is_private).inspect(|event_loop| {
-                group.borrow_mut().add_event_loop(event_loop, &load_data.url);
+                group
+                    .borrow_mut()
+                    .add_event_loop(event_loop, &load_data.url);
             }),
             None => self.get_or_create_event_loop_for_new_pipeline(
                 webview_id,
@@ -2179,7 +2181,7 @@ where
                     .map(|bc| bc.webview_id)
                     // A page that had this browsing context for its opener, before the
                     // person sent its tab to another site, finds none.
-                    .filter(|top| self.same_group(webview_id, *top));
+                    .filter(|top| self.tabs_share_group(webview_id, *top));
                 if let Err(e) = response_sender.send(result) {
                     warn!(
                         "Sending reply to get top for browsing context info failed ({:?}).",
@@ -5308,9 +5310,7 @@ where
                 // A tab with no ties loads as ever. It may get some before the page is there,
                 // which is looked at then.
                 let cuts_ties = cuts_ties.then(|| TiesCut {
-                    group: self
-                        .has_ties(webview_id, opener)
-                        .then(Default::default),
+                    group: self.has_ties(webview_id, opener).then(Default::default),
                 });
                 // Report the navigation before creating the pipeline.
                 self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
@@ -5371,11 +5371,11 @@ where
         opener.is_some() ||
             self.webviews
                 .keys()
-                .any(|other| *other != webview_id && self.same_group(webview_id, *other))
+                .any(|other| *other != webview_id && self.tabs_share_group(webview_id, *other))
     }
 
     /// Whether the pages of two tabs may have handles to each other.
-    fn same_group(&self, first: WebViewId, second: WebViewId) -> bool {
+    fn tabs_share_group(&self, first: WebViewId, second: WebViewId) -> bool {
         match (
             self.browsing_context_group_for_webview_id(&first),
             self.browsing_context_group_for_webview_id(&second),
@@ -6369,7 +6369,7 @@ where
         if !self
             .browsing_contexts
             .get(&browsing_context_id)
-            .is_some_and(|target| self.same_group(source_webview, target.webview_id))
+            .is_some_and(|target| self.tabs_share_group(source_webview, target.webview_id))
         {
             return warn!("{source_pipeline}: PostMessage to another browsing context group");
         }
