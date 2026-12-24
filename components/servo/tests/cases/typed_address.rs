@@ -61,6 +61,16 @@ struct Browser {
     other: Url,
 }
 
+impl Drop for Browser {
+    fn drop(&mut self) {
+        // The delegate of each tab here holds this list, and so keeps the tabs, and Servo with
+        // them, for ever. Servo must shut down before the program ends: in one process, ending
+        // with its script threads at work crashes.
+        let opened = std::mem::take(&mut *self.opened.borrow_mut());
+        drop(opened);
+    }
+}
+
 impl Browser {
     fn new(multiprocess: bool) -> Self {
         let servo_test = ServoTest::new_with_builder(|builder| {
