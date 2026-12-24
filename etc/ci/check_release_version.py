@@ -16,6 +16,7 @@ said 0.2.0.
 """
 
 import sys
+import tempfile
 import tomllib
 
 
@@ -41,6 +42,12 @@ def self_test() -> None:
     assert problem("v1.4.2-rc.1", manifest.replace("1.4.2", "1.4.2-rc.1")) is None
     for other in ["[package]\nversion.workspace = true\n", "[workspace]\n"]:
         assert "no version" in (problem("v1.4.2", other) or ""), other
+    # The workflow reads the exit code.
+    with tempfile.NamedTemporaryFile("w", suffix=".toml", delete_on_close=False) as file:
+        file.write(manifest)
+        file.close()
+        assert main(["v1.4.2", file.name]) == 0
+        assert main(["v1.4.3", file.name]) == 1
     print("check_release_version: self-test passed")
 
 
