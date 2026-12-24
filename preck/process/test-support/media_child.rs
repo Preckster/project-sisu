@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The child that the tests of the media process's lockdown start (issue #460): it enters the
-//! lockdown, tries what the table of section 8.3 of `docs/design/process-broker/454-media-process.md` allows and
+//! lockdown, tries what the table of section 8.3 of `docs/design/process-broker.md` allows and
 //! refuses, and reports what each call returned. On a system with no such lockdown it does
 //! nothing.
 

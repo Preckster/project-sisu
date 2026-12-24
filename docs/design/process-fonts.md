@@ -97,6 +97,8 @@ The smoke test with `--sandbox` is now a step of the Linux job (`docs/checks.md`
 
 ## 4. Windows
 
+**Since issue #943** the design of 4.4 is built. Items 1 to 3 are as written there. For item 4 there is no `cfg`: the Windows backend sets `LOCAL_FONTS_FROM_DATA`, and its `new_from_local_font_identifier` only returns an error; a unit test requires that an installed font whose bytes are not sent is not made. DirectWrite itself works in the locked-down process when it is loaded before the lockdown ([process-lockdown-windows.md, 5.14](process-lockdown-windows.md#514-text-and-fonts-since-943)). The rest of this section is the note as it was written before.
+
 **What this section is.** The third acceptance criterion of #93: a design note on replacing the system font service in content processes on Windows, with the approach that Servo's own comment points to as the reference. Nothing here is built or run: there is no Windows in the team's build container, and the Windows lockdown is [#96](https://github.com/Preckster/project-sisu/issues/96). It says what the Linux change above gives Windows, what it does not, and what to do.
 
 ### 4.1 What Servo's comment points to

@@ -39,11 +39,13 @@ pub mod constellation;
 pub mod embedder;
 pub mod files;
 pub mod fonts;
+pub mod media;
 pub mod orb;
 pub mod paint;
 pub mod profilers;
 pub mod resource;
 pub mod storage;
+pub mod trail;
 pub mod webgl;
 pub mod webxr;
 
@@ -70,12 +72,13 @@ pub use crate::lifeline::{
     CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
     watch_reading as watch_lifeline_reading, what_was_read,
 };
+pub use crate::media::admit as admit_media_process;
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
     MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_KEPT_ANSWERS,
     MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS,
     MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW,
-    RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
+    RELEASED_GRACE, Refusal, Shown, UserInput, WRITE_WINDOW,
 };
 pub use crate::webgl::admit as admit_webgl;
 pub use crate::webxr::{

@@ -8,6 +8,8 @@
 
 Part of [The first process checks what a content process asks for](../process-broker.md). The numbers of sections and of rows F are those of that page.
 
+Since #1064 the thread keeps this state itself and no longer asks GL for it, and it checks more: [what a WebGL draw reads](../process-broker/1064-what-a-webgl-draw-reads.md). `a_draw_reads_only_buffers`, named below, is gone; its tests are kept.
+
 The second review of round 2 found that refusing the two command sequences that set up a client array left the draw itself open: a draw reads an enabled attribute array that has no buffer at `first * stride` (an indexed draw at the index times the stride) from the pointer that was set, memory of the first process at an address that the process chooses. Now the WebGL thread looks at the state before every `DrawArrays`, `DrawArraysInstanced`, `DrawElements` and `DrawElementsInstanced` (`WebGLImpl::a_draw_reads_only_buffers`): the draw is made only if a program is in use and every enabled attribute array has a buffer. It also refuses a stride outside 0 to 255 in the three attribute-pointer commands (the script refuses the same). A page that is not taken over never sends such a draw, because WebGL makes both cases `INVALID_OPERATION` at the script.
 
 Each piece was taken out alone (the thread's tests run on Mesa's software renderer):
