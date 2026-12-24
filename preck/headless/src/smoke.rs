@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
+#[cfg(target_os = "linux")]
+use crate::server::Hit;
 use crate::server::{Server, THIRD_SITE};
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
@@ -43,6 +45,11 @@ use crate::webdriver::Client;
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it.
 const PAGE_PATIENCE: Duration = Duration::from_secs(10);
+
+/// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
+/// far the load got (issue #1067).
+const UNREACHABLE_LOG: &str = "warn,webdriver_server=debug,servoshell=info,\
+    servo_constellation::constellation=debug";
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
@@ -1687,8 +1694,25 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
             return result;
         },
     };
+    let mut options = options.clone();
+    options
+        .shell
+        .environment
+        .push(("RUST_LOG".to_owned(), UNREACHABLE_LOG.to_owned()));
+    let mut run = match Run::start(&options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
     // The listener is closed again: the port is free, so the connection is refused.
-    match load_page(&format!("http://127.0.0.1:{port}/"), options) {
+    let page = collect_page(&mut run, &format!("http://127.0.0.1:{port}/"));
+    let log = run.log_tail();
+    run.finish();
+    match page {
         Ok(page) => result.problems.push(format!(
             "loading an address nothing listens on gave a page (title {:?}, text {:?}) instead of an error",
             page.title, page.text
@@ -1697,6 +1721,11 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
         Err(error) => result
             .problems
             .push(format!("expected \"could not be loaded\", got: {error}")),
+    }
+    if !result.problems.is_empty() {
+        result
+            .problems
+            .push(format!("servoshell's output ends with:\n{log}"));
     }
     result
 }
@@ -1792,6 +1821,7 @@ fn check_first_process_raises_its_descriptor_limit(
             return result;
         },
     };
+    let earlier = server.hits().len();
     let page = collect_page_when(
         &mut run,
         &server.url("/gallery.html"),
@@ -1817,6 +1847,11 @@ fn check_first_process_raises_its_descriptor_limit(
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
+    }
+    if !result.problems.is_empty() {
+        result
+            .problems
+            .push(gallery_requests(&server.hits()[earlier..]));
     }
     match first {
         Some(Ok((Some(soft), Some(hard)))) => {
@@ -1853,6 +1888,37 @@ fn check_first_process_raises_its_descriptor_limit(
             .push("the engine has no process id".to_owned()),
     }
     result
+}
+
+/// What the server saw of the 400 fetches of `gallery.html`: which of them never reached it, and
+/// which it got and did not answer. With what the page says, that tells on which side of the
+/// server a missing fetch was lost (issue #1067).
+#[cfg(target_os = "linux")]
+fn gallery_requests(hits: &[Hit]) -> String {
+    let fetches: Vec<(usize, bool)> = hits
+        .iter()
+        .filter(|hit| hit.path == "/data.json")
+        .filter_map(|hit| {
+            let number = hit
+                .query
+                .split('&')
+                .find_map(|part| part.strip_prefix("n="))?;
+            Some((number.parse().ok()?, hit.answered))
+        })
+        .collect();
+    let never_asked: Vec<usize> = (0..400)
+        .filter(|number| !fetches.iter().any(|(asked, _)| asked == number))
+        .collect();
+    let not_answered: Vec<usize> = fetches
+        .iter()
+        .filter(|(_, answered)| !answered)
+        .map(|(number, _)| *number)
+        .collect();
+    format!(
+        "the server got {} of the 400 fetches; never got: {never_asked:?}; got and did not \
+         answer: {not_answered:?}",
+        400 - never_asked.len()
+    )
 }
 
 /// How long the content processes are given to end after the engine has been killed. Step 9 of
@@ -2281,6 +2347,29 @@ mod tests {
         assert_eq!(result_line(&result, first), "ok    a.html (1.5 s)");
         result.problems.push("broken".to_owned());
         assert_eq!(result_line(&result, second), "FAIL  a.html (0.2 s)");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_fetch_of_the_gallery_is_named() {
+        let hit = |path: &str, number: usize, answered| Hit {
+            run: 0,
+            path: path.to_owned(),
+            query: format!("delay=1500&n={number}"),
+            answered,
+            conditional: false,
+            part_from: None,
+        };
+        let mut hits: Vec<Hit> = (0..400)
+            .filter(|number| *number != 17)
+            .map(|number| hit("/data.json", number, number != 230))
+            .collect();
+        // Another address with a number does not count.
+        hits.push(hit("/other.json", 17, true));
+        assert_eq!(
+            gallery_requests(&hits),
+            "the server got 399 of the 400 fetches; never got: [17]; got and did not answer: [230]"
+        );
     }
 
     #[test]

@@ -396,6 +396,8 @@ The download appears only after all the parts passed. In run 50638499611 the bui
    - **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it.
      Each line of the test ends with the time that the check took, so when the step gets slower the log says which check did (issue #954).
      The test server answers on `127.0.0.1` and on `::1`: the pages of another site are asked for as `localhost`, which the engine looks for at `::1` first, and on Windows a refused connection takes about two seconds before the next address is tried.
+     On Linux and other Unix systems it lets 1,024 connections wait to be accepted, not the 128 of Rust's standard library: the page of 400 fetches opens them all at once, and a connection that finds the queue full is tried again only seconds later (issue #1067).
+      If the page of 400 fetches fails, the output says when each fetch ended and which never reached the server or got no answer from it; if the page that cannot be loaded fails, it ends with servoshell's log of the load.
      It loads five pages (a form with a file among them), a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`).
      It is the place in the workflow that was kept free for #5.
      Since issue #85 page content runs in content processes by default, so this run also checks that a page really ran in a content process and that none is left behind when the engine stops (issue #54, `docs/design/process-split.md`).
