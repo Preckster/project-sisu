@@ -871,7 +871,11 @@ The code that this job ran was from before the two entries of Windows Server 202
 
 | Broken version | Tests that failed because of it |
 | --- | --- |
-MUTANT_ROWS_PART_1
+| The child is not told which desktop | `a_child_on_the_wrong_desktop_does_not_enter`, `what_a_child_can_still_do_under_each_piece` |
+| `desktop` is not turned on by `--sandbox` | `what_a_child_can_still_do_under_each_piece` |
+| The child does not ask which desktop it is on | `a_child_on_the_wrong_desktop_does_not_enter` |
+| The token of `low` keeps its privileges | `a_child_on_the_wrong_desktop_does_not_enter`, `a_handle_that_is_not_on_the_list_is_not_inherited`, `every_handle_of_a_content_process_is_on_the_written_list` (the child did not start), `what_a_child_can_still_do_under_each_piece` |
+| The token of `low` keeps its privileges, and nothing asks | `what_a_child_can_still_do_under_each_piece` |
 | No token loses a privilege | `a_child_on_the_wrong_desktop_does_not_enter`, `a_handle_that_is_not_on_the_list_is_not_inherited`, `every_handle_of_a_content_process_is_on_the_written_list` (the child did not start), `what_a_child_can_still_do_under_each_piece` |
 | No token loses a privilege, and nothing asks | `what_a_child_can_still_do_under_each_piece` |
 | The starting token keeps its privileges | `every_handle_of_a_content_process_is_on_the_written_list` (the child did not start), `what_a_child_can_still_do_under_each_piece` |
