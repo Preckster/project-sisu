@@ -2487,10 +2487,7 @@ impl Document {
     /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>, for this
     /// document and then its frames, each once. The frames that another script thread runs are
     /// told by way of the constellation: nothing waits for them, and they cannot cancel.
-    pub(crate) fn check_if_unloading_is_cancelled(
-        &self,
-        cx: &mut JSContext,
-    ) -> bool {
+    pub(crate) fn check_if_unloading_is_cancelled(&self, cx: &mut JSContext) -> bool {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
         self.incr_ignore_opens_during_unload_counter();
@@ -2514,9 +2511,8 @@ impl Document {
             }
         }
         if self.iframes().iter().next().is_some() {
-            self.window.send_to_constellation(
-                ScriptToConstellationMessage::FireBeforeUnloadInFrames,
-            );
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
         }
         // Step 10
         self.decr_ignore_opens_during_unload_counter();

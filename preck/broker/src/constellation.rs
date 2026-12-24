@@ -876,7 +876,6 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::IFrameVisibleParts(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext |
-        M::FireBeforeUnloadInFrames |
         M::PostMessage { .. } => false,
         #[cfg(feature = "webgpu")]
         M::RequestAdapter(..) | M::GetWebGPUChan(_) => false,
