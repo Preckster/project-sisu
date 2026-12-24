@@ -38,7 +38,7 @@ const NEVER: &str = "/never.js";
 /// The path that the server answers after half a second.
 const LATE: &str = "/late";
 
-/// The path that the server answers after 5 milliseconds.
+/// The path that the server answers at once, and ends the answer 5 milliseconds later.
 const QUICK: &str = "/quick";
 
 type Files = &'static [(&'static str, &'static str)];
@@ -81,7 +81,14 @@ fn answer(mut stream: TcpStream, files: Files, asked_for_never: Sender<()>, gave
         thread::sleep(Duration::from_millis(500));
     }
     if path == QUICK {
+        // With no length given, the answer ends when the connection closes. So the headers and the
+        // body are there at once, and the end, at which `load` fires, is waited for.
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nquick"
+        );
         thread::sleep(Duration::from_millis(5));
+        return;
     }
     let (content_type, body) = match files.iter().find(|(name, _)| *name == path) {
         Some((_, body)) => ("text/javascript", *body),
