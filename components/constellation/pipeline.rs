@@ -193,17 +193,13 @@ impl Pipeline {
             new_pipeline_info.load_data,
             new_pipeline_info.parent_info.is_some(),
             is_in_its_tab,
-<<<<<<< HEAD
+            tab_page,
         );
         #[cfg(feature = "multiprocess")]
         {
             pipeline.target_snapshot_params = new_pipeline_info.target_snapshot_params;
         }
         Ok(pipeline)
-=======
-            tab_page,
-        ))
->>>>>>> origin/dev
     }
 
     /// Creates a new `Pipeline`, after it has been spawned in its [`EventLoop`].
