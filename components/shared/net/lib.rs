@@ -1184,13 +1184,14 @@ pub fn limit_fetches_of_gone_page(
     request_ids: Vec<RequestId>,
     core_resource_thread: &CoreResourceThread,
 ) {
-    let _ = FETCH_THREAD
-        .get_or_init(FetchThread::spawn)
-        .sender
-        .send(ToFetchThreadMessage::PageGone {
-            request_ids,
-            core_resource_thread: core_resource_thread.clone(),
-        });
+    let _ =
+        FETCH_THREAD
+            .get_or_init(FetchThread::spawn)
+            .sender
+            .send(ToFetchThreadMessage::PageGone {
+                request_ids,
+                core_resource_thread: core_resource_thread.clone(),
+            });
 }
 
 /// Instruct the resource thread to cancel an existing request. Does nothing if the

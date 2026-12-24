@@ -2240,8 +2240,8 @@ fn test_closing_a_webview_ends_a_frame_load_answered_205() {
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         read_head(&stream);
-        let _ = stream
-            .write_all(b"HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let _ =
+            stream.write_all(b"HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n");
         let _ = asked.send(());
         let mut bytes = [0; 4096];
         while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {}
