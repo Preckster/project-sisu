@@ -104,7 +104,7 @@ fn test_beacon_to_another_origin_follows_the_cors_protocol() {
 
     let start = Instant::now();
     servo_test.spin(|| {
-        reached.lock().unwrap().len() < expected.len() && start.elapsed() < Duration::from_secs(30)
+        reached.lock().unwrap().len() < expected.len() && start.elapsed() < Duration::from_secs(10)
     });
     // Time for a request that must not be made.
     let settled = Instant::now();
