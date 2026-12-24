@@ -568,8 +568,8 @@ impl Extractable for Blob {
     fn extract(
         &self,
         cx: &mut js::context::JSContext,
-        global: &GlobalScope,
-        keep_alive: bool,
+        _global: &GlobalScope,
+        _keep_alive: bool,
     ) -> Fallible<ExtractedBody> {
         let blob_type = self.Type();
         let content_type = if blob_type.is_empty() {
@@ -578,16 +578,7 @@ impl Extractable for Blob {
             Some(blob_type)
         };
         let total_bytes = self.Size() as usize;
-        // A `keepalive` request may be on the way when its page is gone, and then nothing reads
-        // a stream any more: take the bytes now. A larger body is refused anyway.
-        let stream = if keep_alive && total_bytes <= 64 * 1024 {
-            let bytes = self
-                .get_bytes()
-                .map_err(|()| Error::Type(c"The blob cannot be read".to_owned()))?;
-            stream_from_body_init_bytes(cx, global, bytes.to_vec())?
-        } else {
-            self.get_stream(cx)?
-        };
+        let stream = self.get_stream(cx)?;
         Ok(ExtractedBody {
             stream,
             total_bytes: Some(total_bytes),
