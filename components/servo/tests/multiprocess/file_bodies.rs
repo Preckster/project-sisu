@@ -13,11 +13,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use preck_broker::trail;
-use servo::{EmbedderControl, WebView, WebViewBuilder};
+use servo::{EmbedderControl, MouseButton, WebView, WebViewBuilder};
 use servo_config::opts;
 use url::Url;
+use webrender_api::units::DevicePoint;
 
-use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
+use crate::common::{
+    ServoTest, WebViewDelegateImpl, click_at_point, evaluate_javascript,
+    show_webview_and_wait_for_rendering_to_be_ready,
+};
 use crate::{comes_true, wait_for_title};
 
 tests![
@@ -30,7 +34,8 @@ tests![
 /// The path and the body of each `POST`.
 type Posts = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
-const PAGE: &str = "<!DOCTYPE html><title>page</title><input type=file id=input>";
+const PAGE: &str = "<!DOCTYPE html><title>page</title><input type=file id=input \
+    style=\"position:fixed;left:0;top:0;width:200px;height:100px\">";
 
 /// Serves the page and the redirects, and writes down what is posted.
 fn server() -> (Url, Posts) {
@@ -110,8 +115,8 @@ fn choose_file(
     path: &std::path::Path,
 ) {
     let shown = delegate.number_of_controls_shown.get();
-    let clicked = evaluate_javascript(servo_test, webview.clone(), "input.click(); true");
-    assert_eq!(clicked, Ok(servo::JSValue::Boolean(true)));
+    // A real click: the picker opens only for a person's action.
+    click_at_point(webview, DevicePoint::new(50., 50.), MouseButton::Primary);
     servo_test.spin(|| delegate.number_of_controls_shown.get() == shown);
     let control = delegate.controls_shown.borrow_mut().pop();
     let Some(EmbedderControl::FilePicker(mut picker)) = control else {
@@ -119,7 +124,12 @@ fn choose_file(
     };
     picker.select(&[path.to_owned()]);
     picker.submit();
-    assert!(comes_true(servo_test, webview, "input.files.length === 1"));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a name");
+    let chosen = format!("input.files.length === 1 && input.files[0].name === '{name}'");
+    assert!(comes_true(servo_test, webview, &chosen));
 }
 
 /// Each way to send a `Blob` that is a file, the chosen one and a slice of it.
@@ -170,6 +180,7 @@ fn a_chosen_file_is_sent_as_a_body(multiprocess: bool) {
         .url(url.join("/page").expect("a URL"))
         .build();
     assert!(wait_for_title(&servo_test, &webview, "page"));
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
     choose_file(&servo_test, &webview, &delegate, &chosen);
     let started = evaluate_javascript(&servo_test, webview.clone(), SEND);
     assert_eq!(started, Ok(servo::JSValue::Boolean(true)));

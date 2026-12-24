@@ -122,8 +122,8 @@ impl NavigationListener {
             return None;
         };
 
-        // A `Location` that cannot be followed (it does not parse, or it is not HTTP(S)) goes
-        // to `net` too, whose redirect fetch ends the load with a network error.
+        // This includes a `Location` that cannot be followed; the script thread ends such a
+        // load with a network error.
         let metadata = metadata.metadata();
         metadata.location_url.is_some().then_some(metadata)
     }

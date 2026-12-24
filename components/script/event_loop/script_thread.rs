@@ -4712,7 +4712,26 @@ impl ScriptThread {
         message: FetchResponseMsg,
     ) {
         if let Some(metadata) = NavigationListener::http_redirect_metadata(&message) {
-            self.handle_navigation_redirect(pipeline_id, metadata);
+            // A `Location` that cannot be followed (it does not parse, or it is not HTTP(S)) ends
+            // the load here: there is nothing to ask `net` for.
+            let error = match metadata.location_url {
+                Some(Ok(ref url)) if matches!(url.scheme(), "http" | "https") => {
+                    self.handle_navigation_redirect(pipeline_id, metadata);
+                    return;
+                },
+                Some(Err(ref error)) => NetworkError::ResourceLoadError(format!(
+                    "Location URL parse failure: {error}"
+                )),
+                _ => NetworkError::UnsupportedScheme,
+            };
+            self.handle_fetch_metadata(cx, pipeline_id, Err(error.clone()));
+            self.handle_fetch_eof(
+                cx,
+                pipeline_id,
+                Err(error),
+                ResourceFetchTiming::new(ResourceTimingType::Navigation),
+            );
+            self.end_discarded_navigation_fetch(pipeline_id);
             return;
         };
 
