@@ -186,11 +186,11 @@ mod tests {
             history_view::item_id(at.expect("the item is on the page"))
         };
         let dots = item(Stop::More(url.clone()));
-        let entry = item(Stop::NewTab(url.clone()));
+        let entry = item(Stop::NewTab(url));
         let mut element = view(&page, &items);
         let mut tree = Tree::new(&element);
         let mut places = Places {
-            wanted: vec![dots.clone(), entry.clone()],
+            wanted: vec![dots, entry.clone()],
             found: Vec::new(),
         };
         walk(&mut element, &mut tree, &mut places);
