@@ -894,7 +894,9 @@ impl WebGLFramebuffer {
                 target: read_target,
                 ..
             }) => {
-                read_texture.id() == texture.id() &&
+                // Not by id: GL gives the name of a deleted texture to a new one, also while a
+                // framebuffer still holds the deleted one.
+                *read_texture == texture &&
                     *read_level as u32 == level &&
                     *read_target == target.as_gl_constant()
             },
