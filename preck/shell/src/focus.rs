@@ -193,6 +193,25 @@ impl Focus {
             .collect()
     }
 
+    /// Where the keyboard goes when a tab has just been shown, if it was in the row of tabs: to
+    /// the tab that is shown (`active`), also from the label of a group, which would otherwise be
+    /// scrolled back to and could push that tab out of sight (rule TB2). `None` if it was not in
+    /// the row.
+    pub fn after_showing(self, active: usize) -> Option<Focus> {
+        matches!(self, Focus::Tab(_) | Focus::Group(_)).then_some(Focus::Tab(active))
+    }
+
+    /// Where the keyboard is when the group `id` has been folded or opened: `self` is where it was
+    /// before, `now` where showing another tab has taken it. The group's own label keeps it, so
+    /// that the same key opens the group again (rule GR8).
+    pub fn after_folding(self, id: GroupId, now: Focus) -> Focus {
+        if self == Focus::Group(id) {
+            self
+        } else {
+            now
+        }
+    }
+
     /// The control that really has the keyboard when this one was meant: this one if it can take
     /// it, or else the nearest that can (a button that has just been disabled, a tab that has
     /// just been closed, a stop of a page that has been left).
@@ -1318,5 +1337,22 @@ mod tests {
             Focus::Group(8).settled(&grouped(false)),
             Focus::Tab(_)
         ));
+    }
+
+    #[test]
+    fn showing_a_tab_takes_the_keyboard_in_the_row_to_that_tab() {
+        assert_eq!(Focus::Tab(0).after_showing(2), Some(Focus::Tab(2)));
+        assert_eq!(Focus::Group(7).after_showing(2), Some(Focus::Tab(2)));
+        assert_eq!(Focus::Address.after_showing(2), None);
+        assert_eq!(Focus::Page.after_showing(2), None);
+    }
+
+    #[test]
+    fn only_the_label_that_folded_its_group_keeps_the_keyboard() {
+        let now = Focus::Tab(0);
+        assert_eq!(Focus::Group(7).after_folding(7, now), Focus::Group(7));
+        assert_eq!(Focus::Group(8).after_folding(7, now), now);
+        assert_eq!(Focus::Tab(1).after_folding(7, now), now);
+        assert_eq!(Focus::Address.after_folding(7, Focus::Page), Focus::Page);
     }
 }

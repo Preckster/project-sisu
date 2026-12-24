@@ -176,11 +176,8 @@ impl App {
     /// Where the keyboard goes when a tab has just been shown: if it was in the row, it stays
     /// there, on the tab that is shown; otherwise it is where a new page of that kind puts it.
     fn focus_after_showing(&self) -> Focus {
-        if matches!(self.focus, Focus::Group(_)) {
-            return self.focus;
-        }
-        if matches!(self.focus, Focus::Tab(_)) {
-            return Focus::Tab(self.tabs.active_index());
+        if let Some(in_row) = self.focus.after_showing(self.tabs.active_index()) {
+            return in_row;
         }
         match self.tabs.active().content {
             Content::Start(StartPage::NewTab) => Focus::Address,
@@ -246,6 +243,7 @@ impl App {
                 return Task::none();
             },
         };
+        let before = self.focus;
         let shown = show.map_or_else(Task::none, |index| self.show_tab(index));
         let folded = self.tabs.group(id).is_some_and(|group| group.folded);
         self.tabs_said = Some(strings::group_folded(&name, folded));

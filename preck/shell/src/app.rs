@@ -1021,6 +1021,9 @@ impl App {
             Message::OutsideQuestion => self.press_outside_question(),
             Message::MousePressed => {
                 self.panel_closed_by_page = false;
+                // What was said of the groups is over with the next press, wherever it is. A
+                // group folds when its label is let go, which is after this.
+                self.tabs_said = None;
                 // A click takes the keyboard from a stop of the window's own page, as it does
                 // from a button.
                 if matches!(self.focus, Focus::Stop(_)) &&

@@ -10,9 +10,10 @@
 //! each with its icon and its words, and after the last the button that opens a new tab. The tab
 //! that is shown is raised and has its button that closes it; the others have theirs when the
 //! pointer or the keyboard is on them. When the tabs do not fit, the tabs scroll and the button
-//! stays at the end of the row. The sums (how wide a
-//! tab is, which is under the pointer) are in `tab_row.rs`; which tab is shown, which has the
-//! keyboard and what a press does are the window's (`app.rs`). Iced's buttons cannot take the
+//! stays at the end of the row. The sums are in
+//! `tab_row.rs` (how wide a tab is) and in `group_row.rs` (where each thing is and which is under
+//! the pointer); which tab is shown, which has the keyboard and what a press does are the
+//! window's (`app.rs`). Iced's buttons cannot take the
 //! keyboard (`docs/shell.md`), so the window keeps it itself and these functions only draw the
 //! ring round the control that has it.
 

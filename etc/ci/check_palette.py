@@ -504,6 +504,9 @@ def self_test() -> int:
         ("a dark group's name faint on its band", changed(put("groups-dark", "pink", ["#8a4a66", "#47202f"]))),
         ("a group that the dark table lacks", changed(lambda d: d["groups-dark"].pop("blue"))),
         ("a group with one colour", changed(put("groups-light", "blue", ["#1d4ed8"]))),
+        # The name is read on both of these bands, so only the other measures can refuse them.
+        ("a band too dark for the words of a tab", changed(put("groups-light", "teal", ["#ffffff", "#000000"]))),
+        ("a band on which the ring is lost", changed(put("groups-light", "teal", ["#000000", "#9a9a9a"]))),
         ("high-contrast text made like the window", changed(put("high-contrast", "text", "#000000"))),
         ("high-contrast disabled text made dim", changed(put("high-contrast", "disabled_text", "#303030"))),
         ("high-contrast border made faint", changed(put("high-contrast", "edge", "#303030"))),
