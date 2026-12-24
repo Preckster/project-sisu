@@ -671,10 +671,7 @@ fn check_32_what_the_service_answers_by_the_process_is_sent_on_with_the_number_o
                 SingleFontFamily::Generic(GenericFontFamily::Serif),
                 templates,
             ),
-            SystemFontServiceMessage::GetFontData(
-                local_identifier("/usr/share/fonts/a.ttf"),
-                data,
-            ),
+            SystemFontServiceMessage::GetFontData(local_identifier("/usr/share/fonts/a.ttf"), data),
             message,
         ];
         let mut numbers = Vec::new();

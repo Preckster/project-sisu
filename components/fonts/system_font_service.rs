@@ -381,6 +381,7 @@ impl SystemFontService {
             .clone()
     }
 
+    #[expect(clippy::too_many_arguments)]
     #[servo_tracing::instrument(skip_all)]
     fn get_font_instance(
         &mut self,
