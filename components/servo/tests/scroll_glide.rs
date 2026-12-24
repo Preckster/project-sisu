@@ -84,11 +84,10 @@ impl Page {
         servo_test.set_deadline(Duration::from_secs(60));
         let delegate = Rc::new(WebViewDelegateImpl::default());
         let url = format!("data:text/html,{}", PAGE.replace('#', "%23"));
-        let webview =
-            WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-                .delegate(delegate.clone())
-                .url(Url::parse(&url).unwrap())
-                .build();
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .url(Url::parse(&url).unwrap())
+            .build();
         webview.show();
         webview.resize(PhysicalSize::new(500, 500));
         show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
@@ -158,7 +157,10 @@ impl Page {
         self.wait_for(&format!("Math.abs({script} - {expected}) < 0.5"));
         self.rest();
         let at = self.number(script);
-        assert!((at - expected).abs() < 0.5, "{script} is {at}, not {expected}");
+        assert!(
+            (at - expected).abs() < 0.5,
+            "{script} is {at}, not {expected}"
+        );
     }
 }
 

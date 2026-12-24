@@ -163,9 +163,7 @@ impl ScrollGlides {
     ) {
         self.0.retain_mut(|moving| {
             let moved = moving.movement.advance(now);
-            if moved != LayoutVector2D::zero() &&
-                !scroll(moving.pipeline_id, moving.node, moved)
-            {
+            if moved != LayoutVector2D::zero() && !scroll(moving.pipeline_id, moving.node, moved) {
                 return false;
             }
             !moving.movement.finished()
@@ -295,7 +293,10 @@ mod tests {
         advance(&mut glides, later, &mut places);
         assert!(places[0].y < turned_at);
         advance(&mut glides, later + DURATION, &mut places);
-        assert!((places[0].y - (turned_at - 76.0)).abs() < 0.001, "{places:?}");
+        assert!(
+            (places[0].y - (turned_at - 76.0)).abs() < 0.001,
+            "{places:?}"
+        );
     }
 
     #[test]
