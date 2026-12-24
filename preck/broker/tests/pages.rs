@@ -48,6 +48,9 @@ use webrender_api::{
 /// The namespace of the numbers that the content process makes for itself.
 const OWN_NAMESPACE: u32 = 9;
 
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
 fn url(text: &str) -> ServoUrl {
     ServoUrl::parse(text).expect("an address")
 }
@@ -1544,6 +1547,41 @@ fn check_18_a_font_or_instance_under_the_key_of_no_font_is_refused() {
     )));
     assert!(passes(add_instance(painter, instance_of(painter, 2), font)));
     assert_eq!(record.refused(), 2);
+}
+
+/// Check 50: the engine names the keys of instances that were refused for a limit, when it
+/// removes their font.
+#[test]
+fn check_50_removing_what_was_not_added_does_not_end_a_process() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    never_ends::never_ends(record, || {
+        let message = PaintMessage::RemoveFonts(painter, Vec::new(), vec![instance_of(painter, 1)]);
+        assert!(paint::rule(record, message).is_some());
+    });
+}
+
+/// Check 50: a page that has all the keys that it may have is answered with the key of none,
+/// and the engine adds under it all the same.
+#[test]
+fn check_50_adding_under_the_key_of_no_font_does_not_end_a_process() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let none = unused_font_key(painter);
+    let font = font_of(painter, 1);
+    record.hold_font_key(font);
+    record.hold_font_instance_key(instance_of(painter, 2));
+    let refused = |message| assert!(paint::rule(record, message).is_none());
+
+    never_ends::never_ends(record, || refused(add_font(painter, none)));
+    never_ends::never_ends(record, || {
+        refused(add_instance(painter, instance_of(painter, 2), none))
+    });
+    assert!(paint::rule(record, add_font(painter, font)).is_some());
+    let unused = unused_font_instance_key(painter);
+    never_ends::never_ends(record, || refused(add_instance(painter, unused, font)));
 }
 
 #[test]

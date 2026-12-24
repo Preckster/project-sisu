@@ -76,10 +76,11 @@ const MOST_ALLOWED_FEATURES: usize = 1024;
 /// that asks for what it may not, in a loop, must not fill the log of the first process.
 pub const MOST_REFUSALS_LOGGED: usize = 100;
 
-/// A process with this many refusals within [`REFUSAL_WINDOW`] is ended (check 50). Every kind
-/// of refusal counts, but for a worker's manager that speaks for a page that has gone, which an
-/// honest one does for as long as its worker lives. A process that asks in a loop for what it may
-/// not reaches this in seconds.
+/// A process with this many refusals within [`REFUSAL_WINDOW`] is ended (check 50). Only the
+/// refusals that an honest engine does not send count: see [`Refused::counts`](crate::Refused),
+/// and a worker's manager that speaks for a page that has gone, which an honest one does for as
+/// long as its worker lives. A process that asks in a loop for what counts reaches this in
+/// seconds.
 pub const MOST_REFUSALS_IN_WINDOW: usize = 1000;
 
 /// The time that [`MOST_REFUSALS_IN_WINDOW`] is counted in.
@@ -777,7 +778,6 @@ struct Held {
     request_set: HashSet<RequestId>,
     /// Whether what a page can fill has had to forget something, or turn something away
     /// (check 50): see the methods of these names.
-    forgot_a_request: bool,
     forgot_a_name: bool,
     refused_a_reporter: bool,
     /// The answers that the network keeps for the process (check 12).
@@ -2676,13 +2676,7 @@ impl ProcessRecord {
             let Some(oldest) = held.requests.pop_front()
         {
             held.request_set.remove(&oldest);
-            held.forgot_a_request = true;
         }
-    }
-
-    /// Whether a request of the process has been forgotten to make room.
-    pub(crate) fn has_forgotten_requests(&self) -> bool {
-        self.held().forgot_a_request
     }
 
     /// Whether the process made the request `id` (and it is not forgotten yet).

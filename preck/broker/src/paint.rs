@@ -74,7 +74,9 @@ fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
     if number != UNUSED_KEY_NUMBER {
         return Ok(());
     }
-    Err(Refused::new(
+    // Not one that ends the process: the font service answers with this key when a page has all
+    // the keys that it may have, and the engine adds under it all the same (check 50).
+    Err(Refused::asked_by_a_page(
         message,
         "it named the key of no font".to_string(),
     ))
@@ -371,10 +373,12 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {
+                    // A font under the key of none was refused, as above.
                     return Err(Refused::new(
                         "AddFontInstance",
                         format!("it named {font:?}, a font that it has not added or has deleted"),
-                    ));
+                    )
+                    .asked_by_a_page_if(font.1 == UNUSED_KEY_NUMBER));
                 }
                 given("AddFontInstance", &held.given_instances, instance)?;
             }
@@ -774,7 +778,9 @@ pub fn rule(
             }
             let others = named - keys.len() - instances.len();
             if others > 0 {
-                record.refuse(
+                // Not one that ends the process: the engine also names the keys of instances that
+                // were refused for a limit (check 50).
+                record.refuse_asked(
                     CHANNEL,
                     "RemoveFonts",
                     format!("it named {others} fonts or instances that it has not added"),

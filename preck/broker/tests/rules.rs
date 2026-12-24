@@ -221,13 +221,32 @@ fn check_50_a_page_that_fetches_what_it_may_not_does_not_end_its_process() {
     }
 }
 
+/// Check 50: a request that was refused is not noted, and the engine still cancels it when the
+/// page's script aborts it.
+#[test]
+fn check_50_a_page_that_aborts_fetches_that_were_refused_does_not_end_its_process() {
+    let record = holding_one_site();
+    let mut ids = Vec::new();
+    never_ends::never_ends(&record, || {
+        let message = fetch("file:///etc/hostname");
+        if let CoreResourceMsg::Fetch(request, _) = &message {
+            ids.push(request.id);
+        }
+        assert!(resource::rule(&record, message).is_none());
+    });
+    let mut ids = ids.into_iter();
+    never_ends::never_ends(&record, || {
+        let id = ids.next().expect("a fetch for each");
+        assert!(resource::rule(&record, CoreResourceMsg::Cancel(vec![id])).is_none());
+    });
+}
+
 /// Check 50: what the first process remembers of a process is bounded. What it has forgotten is
 /// refused, and that does not end the process; before it has forgotten anything, it does.
 #[test]
 fn check_50_what_was_forgotten_to_make_room_does_not_end_a_process() {
-    use net_traits::request::RequestId;
     use net_traits::{BlobTokenRevocationRequest, CoreResourceMsg as C};
-    use preck_broker::{MOST_FILE_TOKENS, MOST_REQUESTS};
+    use preck_broker::MOST_FILE_TOKENS;
 
     let ends = |record: &Arc<ProcessRecord>, refused: &dyn Fn() -> CoreResourceMsg| {
         for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
@@ -235,7 +254,6 @@ fn check_50_what_was_forgotten_to_make_room_does_not_end_a_process() {
         }
         record.why_to_end(Duration::from_secs(60)).is_some()
     };
-    let never = || C::Cancel(vec![RequestId::default()]);
     let not_given = || {
         C::RevokeTokenForFile(BlobTokenRevocationRequest {
             blob_id: Uuid::new_v4(),
@@ -250,17 +268,9 @@ fn check_50_what_was_forgotten_to_make_room_does_not_end_a_process() {
         )
     };
 
-    for refused in [&never as &dyn Fn() -> CoreResourceMsg, &not_given, &unnamed] {
+    for refused in [&not_given as &dyn Fn() -> CoreResourceMsg, &unnamed] {
         assert!(ends(&holding_one_site(), refused));
     }
-
-    let record = holding_one_site();
-    for _ in 0..=MOST_REQUESTS {
-        record.note_request(RequestId::default());
-    }
-    never_ends::never_ends(&record, || {
-        assert!(resource::rule(&record, never()).is_none());
-    });
 
     let record = holding_one_site();
     for _ in 0..=MOST_FILE_TOKENS {

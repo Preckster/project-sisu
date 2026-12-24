@@ -406,14 +406,15 @@ fn requests_of_the_process(
 ) -> Result<(), Refused> {
     match ids.iter().find(|id| !record.made_request(id)) {
         None => Ok(()),
-        Some(id) => Err(Refused::new(
+        // Not one that ends the process: the engine cancels a request that a page's script aborts,
+        // also one that was refused and so is not noted.
+        Some(id) => Err(Refused::asked_by_a_page(
             message,
             format!(
                 "it named request {}, which it did not make (or made so long ago that it is forgotten)",
                 id.0
             ),
-        )
-        .asked_by_a_page_if(record.has_forgotten_requests())),
+        )),
     }
 }
 
