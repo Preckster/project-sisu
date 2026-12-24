@@ -161,6 +161,7 @@ pub mod suggest_view;
 pub mod surfaces;
 pub mod switch;
 pub mod tab;
+pub mod tab_drag;
 pub mod tab_menu;
 #[cfg(feature = "window")]
 pub mod tab_menu_view;

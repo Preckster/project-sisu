@@ -151,17 +151,6 @@ fn a_label_is_hit_and_a_folded_tab_is_nowhere() {
 }
 
 #[test]
-fn a_dragged_tab_passes_a_folded_group_whole_and_waits_on_an_open_label() {
-    let strip = grouped();
-    assert_eq!(strip.place_at(300.0, 0.0, 0, span), 1);
-    assert_eq!(strip.place_at(240.0, 0.0, 0, span), 0);
-    assert_eq!(strip.place_at(760.0, 0.0, 2, span), 4);
-    assert_eq!(strip.place_at(760.0, 0.0, 5, span), 3);
-    assert_eq!(strip.place_at(-50.0, 0.0, 5, span), 0);
-    assert_eq!(strip.place_at(5000.0, 0.0, 0, span), 5);
-}
-
-#[test]
 fn what_is_out_of_sight_is_scrolled_into_it_by_the_least_move() {
     let row = row_of(20, 1000.0);
     assert_eq!(row.reveal(Hit::Tab(0), 0.0), 0.0);

@@ -27,7 +27,7 @@ use iced::{Element, Fill, Length, Point};
 
 use crate::animate::{Faded, Place, Shares, Slots, mix};
 use crate::commands::Command;
-use crate::group_row::{Entry, Strip};
+use crate::group_row::{Entry, Hit, Strip};
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::paint::Paint;
@@ -129,6 +129,9 @@ pub struct Tabs<'a> {
     /// Whether a title that is cut shows its tooltip: not while the menu of a tab is open, as the
     /// tooltip would lie over its entries.
     pub hints: bool,
+    /// The tab or the label that a dragged tab is held on, long enough to join it: it has the
+    /// ring (rule GR5 of `tab-groups.md`).
+    pub marked: Option<Hit>,
 }
 
 /// A ring round a control, drawn when it has the keyboard. The room for it is there all the
@@ -311,7 +314,7 @@ fn tab<'a, M: Clone + 'a>(
     let cell = ring(
         paint,
         Element::new(Faded::told(face, shares, pointed, paint.fades(), 0)),
-        keyboard,
+        keyboard || tabs.marked == Some(Hit::Tab(index)),
     );
     // The line is laid over the space between this tab and the one before it.
     let line: Element<'a, M> = if line {
@@ -365,10 +368,11 @@ fn list<'a, M: Clone + 'a>(
                 let Some(label) = label_of(group) else {
                     continue;
                 };
-                let keyboard = tabs.label_keyboard == Some(group);
+                let ringed = tabs.label_keyboard == Some(group) ||
+                    tabs.marked == Some(Hit::Label(group));
                 (
                     Key::Label(group),
-                    group_view::label(paint, label, keyboard, tabs.hints),
+                    group_view::label(paint, label, ringed, tabs.hints),
                 )
             },
             Entry::Tab { index, group } => {
@@ -546,6 +550,7 @@ mod tests {
             groups: &[],
             label_keyboard: None,
             hints,
+            marked: None,
         };
         let close: fn(usize) = |_| ();
         let element: Element<'_, ()> = tab(paint, &tabs, 0, look::TAB_MIN_WIDTH, false, &close);

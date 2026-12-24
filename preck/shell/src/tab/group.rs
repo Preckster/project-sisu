@@ -213,6 +213,32 @@ impl Tabs {
         moved
     }
 
+    /// Puts the tab in the place `from` into the place `to` and into `group`, as a drag does
+    /// (rules GR5 and GR6). The caller keeps the tabs of a group side by side. Answers the move,
+    /// if the tab moved.
+    pub fn put(&mut self, from: usize, to: usize, group: Option<GroupId>) -> Option<Move> {
+        if from >= self.list.len() || to >= self.list.len() {
+            return None;
+        }
+        let moved = self.shift(from, to).then_some((from, to));
+        self.list[to].group = group;
+        self.drop_empty_groups();
+        self.open_shown_group();
+        moved
+    }
+
+    /// Puts a dragged tab back into the place it was picked up from, and into the group it was
+    /// in, which is made again if the drag had taken its last tab away (rule GR5).
+    pub fn put_home(&mut self, from: usize, to: usize, group: Option<Group>) -> Option<Move> {
+        let id = group.as_ref().map(|group| group.id);
+        if let Some(group) = group &&
+            self.group(group.id).is_none()
+        {
+            self.groups.push(group);
+        }
+        self.put(from, to.min(self.list.len().saturating_sub(1)), id)
+    }
+
     /// The tabs stay, the group goes (rule GR4).
     pub fn ungroup(&mut self, id: GroupId) {
         for tab in &mut self.list {
