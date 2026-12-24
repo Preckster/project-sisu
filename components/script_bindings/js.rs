@@ -501,7 +501,8 @@ mod module_load_tests {
         unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
 
         // What the engine answers when asked for a module's namespace. No answer rejects with the pending error.
-        let state = |promise: HandleObject| unsafe { js::rust::wrappers2::GetPromiseState(promise) };
+        let state =
+            |promise: HandleObject| unsafe { js::rust::wrappers2::GetPromiseState(promise) };
         rooted!(&in(cx) let executor = ptr::null_mut::<JSObject>());
         rooted!(&in(cx) let mut result = UndefinedValue());
         rooted!(&in(cx) let mut error = UndefinedValue());
