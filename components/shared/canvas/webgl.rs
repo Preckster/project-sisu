@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use euclid::default::{Rect, Size2D};
 use glow::{
-    self as gl, NativeBuffer, NativeFence, NativeFramebuffer, NativeProgram, NativeQuery,
-    NativeRenderbuffer, NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
+    self as gl, NativeBuffer, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer,
+    NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
 };
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
@@ -740,18 +740,8 @@ define_resource_id!(WebGLProgramId, u32, NativeProgram);
 define_resource_id!(WebGLQueryId, u32, NativeQuery);
 define_resource_id!(WebGLSamplerId, u32, NativeSampler);
 define_resource_id!(WebGLShaderId, u32, NativeShader);
+// Not GL's own name, which is a pointer: the WebGL thread hands these numbers out.
 define_resource_id!(WebGLSyncId, u64);
-impl WebGLSyncId {
-    #[inline]
-    pub fn glow(&self) -> NativeFence {
-        NativeFence(self.0.get() as _)
-    }
-
-    #[inline]
-    pub fn from_glow(glow: NativeFence) -> Self {
-        Self::maybe_new(glow.0 as _).expect("Glow should have valid fence")
-    }
-}
 define_resource_id!(WebGLVertexArrayId, u32, NativeVertexArray);
 define_resource_id!(WebXRLayerManagerId, u32);
 

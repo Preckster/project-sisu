@@ -15,8 +15,9 @@ use bitflags::bitflags;
 use byteorder::{ByteOrder, NativeEndian, WriteBytesExt};
 use euclid::default::Size2D;
 use glow::{
-    self as gl, ActiveTransformFeedback, Context as Gl, HasContext, NativeTransformFeedback,
-    NativeUniformLocation, NativeVertexArray, PixelUnpackData, ShaderPrecisionFormat,
+    self as gl, ActiveTransformFeedback, Context as Gl, HasContext, NativeFence,
+    NativeTransformFeedback, NativeUniformLocation, NativeVertexArray, PixelUnpackData,
+    ShaderPrecisionFormat,
 };
 use half::f16;
 use itertools::Itertools;
@@ -84,6 +85,36 @@ pub(crate) struct GLContextData {
     marked_for_deletion: bool,
 }
 
+/// The syncs of one context, by numbers that this thread hands out. GL's own name of a sync is a
+/// pointer: a content process is never told it, and a number that it sends reaches the driver only
+/// as the sync that it stands for here (docs/design/process-broker.md, section 4.1y).
+#[derive(Debug, Default)]
+struct Syncs {
+    fences: FxHashMap<WebGLSyncId, NativeFence>,
+    /// The last number that was handed out. None is used twice.
+    last: u64,
+}
+
+impl Syncs {
+    /// The number of a new sync. If GL made none (a null pointer), the number stands for nothing.
+    fn add(&mut self, fence: NativeFence) -> WebGLSyncId {
+        self.last += 1;
+        let id = WebGLSyncId::maybe_new(self.last).expect("counted from 1");
+        if !fence.0.is_null() {
+            self.fences.insert(id, fence);
+        }
+        id
+    }
+
+    fn get(&self, id: WebGLSyncId) -> Option<NativeFence> {
+        self.fences.get(&id).copied()
+    }
+
+    fn remove(&mut self, id: WebGLSyncId) -> Option<NativeFence> {
+        self.fences.remove(&id)
+    }
+}
+
 #[derive(Debug)]
 pub struct GLState {
     webgl_version: WebGLVersion,
@@ -109,6 +140,7 @@ pub struct GLState {
     // True when the default framebuffer is bound to DRAW_FRAMEBUFFER
     drawing_to_default_framebuffer: bool,
     default_vao: Option<NativeVertexArray>,
+    syncs: Syncs,
 }
 
 impl GLState {
@@ -218,6 +250,7 @@ impl Default for GLState {
             depth_test_enabled: false,
             depth_clear_value: 1.,
             default_vao: None,
+            syncs: Syncs::default(),
             drawing_to_default_framebuffer: true,
         }
     }
@@ -2038,17 +2071,23 @@ impl WebGLImpl {
                 sender.send_or_warn(value)
             },
             WebGLCommand::FenceSync(ref sender) => {
-                let value = unsafe { gl.fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0).unwrap() };
-                sender.send_or_warn(WebGLSyncId::from_glow(value));
+                let fence = unsafe { gl.fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0).unwrap() };
+                sender.send_or_warn(state.syncs.add(fence));
             },
             WebGLCommand::IsSync(sync_id, ref sender) => {
-                let value = unsafe { gl.is_sync(sync_id.glow()) };
+                let value = match state.syncs.get(sync_id) {
+                    Some(fence) => unsafe { gl.is_sync(fence) },
+                    None => false,
+                };
                 sender.send_or_warn(value);
             },
             WebGLCommand::ClientWaitSync(sync_id, flags, timeout, ref sender) => {
-                let value = match client_wait_timeout(timeout) {
-                    Some(timeout) => unsafe { gl.client_wait_sync(sync_id.glow(), flags, timeout) },
-                    None => {
+                let value = match (state.syncs.get(sync_id), client_wait_timeout(timeout)) {
+                    (Some(fence), Some(timeout)) => unsafe {
+                        gl.client_wait_sync(fence, flags, timeout)
+                    },
+                    (None, _) => gl::WAIT_FAILED,
+                    (_, None) => {
                         warn!("ClientWaitSync: refused a wait of {timeout} ns");
                         gl::WAIT_FAILED
                     },
@@ -2056,14 +2095,21 @@ impl WebGLImpl {
                 sender.send_or_warn(value);
             },
             WebGLCommand::WaitSync(sync_id, flags, timeout) => {
-                unsafe { gl.wait_sync(sync_id.glow(), flags, timeout as u64) };
+                if let Some(fence) = state.syncs.get(sync_id) {
+                    unsafe { gl.wait_sync(fence, flags, timeout as u64) };
+                }
             },
             WebGLCommand::GetSyncParameter(sync_id, param, ref sender) => {
-                let value = unsafe { gl.get_sync_parameter_i32(sync_id.glow(), param) };
+                let value = match state.syncs.get(sync_id) {
+                    Some(fence) => unsafe { gl.get_sync_parameter_i32(fence, param) },
+                    None => 0,
+                };
                 sender.send_or_warn(value as u32);
             },
             WebGLCommand::DeleteSync(sync_id) => {
-                unsafe { gl.delete_sync(sync_id.glow()) };
+                if let Some(fence) = state.syncs.remove(sync_id) {
+                    unsafe { gl.delete_sync(fence) };
+                }
             },
             WebGLCommand::GetParameterBool4(param, ref sender) => {
                 let value = match param {
@@ -4944,6 +4990,77 @@ mod tests {
             ] {
                 assert_eq!(wait(timeout), gl::WAIT_FAILED, "{timeout} ns");
             }
+        }
+
+        /// A sync is known by a number that the thread hands out, for its own context only. A number
+        /// that stands for no sync is answered without the driver, which would take it for an
+        /// address.
+        #[test]
+        fn check_34_a_number_that_is_no_sync_does_not_reach_gl() {
+            fn id(number: u64) -> WebGLSyncId {
+                WebGLSyncId::maybe_new(number).expect("not zero")
+            }
+            fn fence(context: &mut SoftwareContext) -> WebGLSyncId {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::FenceSync(sender));
+                receiver.recv().expect("a fence")
+            }
+            fn is_sync(context: &mut SoftwareContext, number: u64) -> bool {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::IsSync(id(number), sender));
+                receiver.recv().expect("an answer")
+            }
+            fn wait(context: &mut SoftwareContext, number: u64) -> u32 {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::ClientWaitSync(id(number), 0, 0, sender));
+                receiver.recv().expect("an answer")
+            }
+            fn status(context: &mut SoftwareContext, number: u64) -> u32 {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetSyncParameter(
+                    id(number),
+                    gl::SYNC_STATUS,
+                    sender,
+                ));
+                receiver.recv().expect("an answer")
+            }
+
+            let mut first = SoftwareContext::new(WebGLVersion::WebGL2);
+            assert_eq!(fence(&mut first), id(1));
+            assert_eq!(fence(&mut first), id(2));
+
+            // No sync has this number. GL would answer each of these but `IsSync` with an error.
+            assert!(!is_sync(&mut first, 3));
+            assert_eq!(wait(&mut first, 3), gl::WAIT_FAILED);
+            assert_eq!(status(&mut first, 3), 0);
+            first.apply(WebGLCommand::WaitSync(id(3), 0, -1));
+            first.apply(WebGLCommand::DeleteSync(id(3)));
+            assert_eq!(first.error(), gl::NO_ERROR);
+
+            // The control: a number that was handed out reaches GL.
+            let (sender, receiver) = channel().expect("a channel");
+            first.apply(WebGLCommand::Finish(sender));
+            receiver.recv().expect("an answer");
+            assert!(is_sync(&mut first, 1));
+            assert_eq!(wait(&mut first, 1), gl::ALREADY_SIGNALED);
+            assert_eq!(status(&mut first, 1), gl::SIGNALED);
+
+            // Another context, while the syncs of the first one live.
+            let mut second = SoftwareContext::new(WebGLVersion::WebGL2);
+            assert!(!is_sync(&mut second, 1));
+            assert_eq!(fence(&mut second), id(1));
+            assert!(is_sync(&mut second, 1));
+
+            first
+                .device
+                .make_context_current(&first.context)
+                .expect("a current context");
+            first.apply(WebGLCommand::DeleteSync(id(1)));
+            assert!(!is_sync(&mut first, 1));
+            assert_eq!(wait(&mut first, 1), gl::WAIT_FAILED);
+            assert!(is_sync(&mut first, 2));
+            assert_eq!(fence(&mut first), id(3), "no number is used twice");
+            assert_eq!(first.error(), gl::NO_ERROR);
         }
 
         /// A draw that reads from the address that the process names, rather than from a buffer,
