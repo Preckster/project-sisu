@@ -352,7 +352,7 @@ def self_test() -> int:
     expect("prune for a pull request", pruned([run(2)], three, "pull_request"), (1, []))
     expect("prune for a push to main", pruned([run(2)], three, ref="refs/heads/main"), (1, []))
 
-    def cleared(system, published="true", event="push", ref="refs/heads/dev", list_code=0):
+    def cleared(system, published="true", event="push", ref="refs/heads/dev", list_code=0, delete_error=""):
         names = [
             "sccache-added-linux-unit",
             "sccache-added-windows-unit",
@@ -369,7 +369,8 @@ def self_test() -> int:
             "PUBLISHED": published,
         }
         calls = []
-        code = handed_on(system, environment, api_of([], of_run, calls, list_code=list_code))
+        api = api_of([], of_run, calls, list_code=list_code, delete_error=delete_error)
+        code = handed_on(system, environment, api)
         return code, [names[int(c[-1].rsplit("/", 1)[1])] for c in calls if "--method" in c]
 
     expect("handed on, Linux", cleared("linux"), (0, ["sccache-added-linux-unit"]))
@@ -378,6 +379,8 @@ def self_test() -> int:
     expect("handed on for a pull request", cleared("linux", event="pull_request"), (1, []))
     expect("handed on for a push to main", cleared("linux", ref="refs/heads/main"), (1, []))
     expect("the run's list fails", cleared("linux", list_code=1), (1, []))
+    refused = cleared("linux", delete_error="HTTP 403")
+    expect("handed on, a delete that is refused", refused, (1, ["sccache-added-linux-unit"]))
     return failed
 
 
