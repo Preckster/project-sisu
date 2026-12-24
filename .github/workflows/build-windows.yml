@@ -1447,7 +1447,7 @@ jobs:
           @"
           Test build of the browser's Windows programs (not for everyday use)
 
-          Built from commit $env:GITHUB_SHA of https://github.com/Preckster/project-sisu
+          Built from commit $env:GITHUB_SHA of https://github.com/preck-dev/project-sisu
           by run $env:GITHUB_RUN_ID of the Windows build and test check.
 
           These programs are unsigned. Windows may say "Windows protected your PC"

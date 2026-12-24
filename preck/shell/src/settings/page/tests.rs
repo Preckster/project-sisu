@@ -318,6 +318,18 @@ fn a_setting_that_differs_carries_the_mark_and_a_put_back_button_that_follows_it
 }
 
 #[test]
+fn a_downloads_folder_written_by_hand_is_put_back_by_its_button() {
+    let mut p = page(
+        fresh().with_own(&[("downloads.folder", "kept elsewhere")]),
+        OpenAt::Menu,
+    );
+    p.click(Stop::PutBack("downloads.folder"));
+    assert!(!p.profile.own.contains_key("downloads.folder"));
+    assert_eq!(p.focus, Stop::Thing("downloads.folder"));
+    assert!(!p.stops().contains(&Stop::PutBack("downloads.folder")));
+}
+
+#[test]
 fn a_fixed_setting_has_neither_the_mark_nor_put_back_and_stays_a_stop() {
     let mut profile = fresh().with_own(&[("blocking.update_lists", "on")]);
     apply(

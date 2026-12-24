@@ -14,14 +14,16 @@ use std::ops::Range;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::LineHeight;
 use iced::widget::{
-    Id, Space, Text, button, checkbox, column, container, mouse_area, radio, rich_text, row,
-    scrollable, span, stack, text, toggler,
+    Id, Space, Text, button, column, container, mouse_area, radio, rich_text, row, scrollable,
+    span, stack, text, toggler,
 };
 use iced::{Element, Fill, Padding};
 
+use crate::check_box::check_box;
 use crate::icons::{Icon, Picture};
 use crate::look::{Colours, Role, Scheme, System, Variant};
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::{Page, ServerField, Stop};
@@ -359,15 +361,10 @@ fn item<'a, M: Clone + 'static>(
         },
         Kind::CheckBox { ticked } => stop(
             paint,
-            checkbox(ticked)
-                .label(item.name.clone())
-                .size(look::SMALL_TARGET)
-                .text_size(look::TEXT)
-                .style(paint.checkbox())
-                .on_toggle({
-                    let act = item.act.clone();
-                    move |_| press(act.clone())
-                }),
+            check_box(paint, around.scale, ticked, item.name.clone(), {
+                let act = item.act.clone();
+                move |_| press(act.clone())
+            }),
             keyboard,
         ),
         Kind::Field => {
@@ -681,7 +678,7 @@ pub fn page<'a, M: Clone + 'static>(
             container(main).padding([0.0, look::SIDE_NARROW_EDGE]),
         );
     }
-    let main = scrollable(main).id(MAIN_ID).width(Fill).height(Fill);
+    let main = repainted(scrollable(main).id(MAIN_ID).width(Fill).height(Fill));
     let top = container(top)
         .padding([0.0, half - ring])
         .max_width(look::PAGE_COLUMN * 1.5);

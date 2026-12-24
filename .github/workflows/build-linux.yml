@@ -188,7 +188,7 @@ jobs:
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
             # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '5G' }}"
+            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '2G' || '5G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 
@@ -865,6 +865,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_page
+
+      # A check box at the lower edge of a scrolling area leaves no tick below the edge (issue
+      # #500). The box is drawn by the software renderer into memory; no display and no engine.
+      - name: The tick of a check box stays in its scrolling area (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test check_box
 
       # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
       # run for a picture prints its steps from the start on. It needs no display, and the

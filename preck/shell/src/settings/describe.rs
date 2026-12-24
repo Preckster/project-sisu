@@ -662,9 +662,16 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                     item.act = Act::Press(stop);
                 }),
             );
-            for line in &description {
-                items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
-            }
+            under(
+                page,
+                entry,
+                &name,
+                &description,
+                &lines,
+                changed,
+                items,
+                depth,
+            );
         },
         Control::Place => {
             let stored = page.value(entry.id);
@@ -1233,6 +1240,42 @@ mod tests {
                 .iter()
                 .any(|line| line == "Changed by you")
         );
+    }
+
+    #[test]
+    fn the_downloads_folder_says_its_sentence_and_that_it_is_fixed_and_is_not_in_this_window() {
+        let folder = |context: Context, fixed: bool| {
+            let mut profile = Profile::new(&context);
+            let map = if fixed {
+                &mut profile.fixed
+            } else {
+                &mut profile.own
+            };
+            map.insert("downloads.folder".to_owned(), "kept elsewhere".to_owned());
+            let p = Page::open(
+                context,
+                Keymap::model(),
+                profile,
+                Facts::default(),
+                OpenAt::Menu,
+            );
+            (describe(&p), p.stops())
+        };
+        let put_back = Stop::PutBack("downloads.folder");
+        let sentence = "Files you download are saved in this folder.";
+
+        let (items, stops) = folder(Context::model(), true);
+        let said = names(&items);
+        assert!(said.iter().any(|name| name == sentence));
+        assert!(said.iter().any(|name| name == words::FIXED_LINE));
+        assert!(!said.iter().any(|name| name == words::CHANGED_MARK));
+        assert!(!stops.contains(&put_back));
+
+        // This browser's window does not show the setting (rule EE10): neither button nor stop.
+        let (items, stops) = folder(crate::settings::window::context(), false);
+        assert!(!names(&items).iter().any(|name| name == sentence));
+        assert!(items.iter().all(|item| item.stop != Some(put_back)));
+        assert!(!stops.contains(&put_back));
     }
 
     #[test]
